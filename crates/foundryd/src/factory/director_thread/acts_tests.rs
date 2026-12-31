@@ -469,7 +469,7 @@ mod pressing_the_card {
                 ),
                 (
                     format!("/api/factory/runs/{}/answer", run(4)),
-                    Some(json!({ "answers": answers }))
+                    Some(json!({ "answers": answers, "director": true }))
                 ),
                 (format!("/api/factory/runs/{}/stop", run(5)), None),
                 (
@@ -554,7 +554,7 @@ mod pressing_the_card {
         }
     }
 
-    fn lost() -> Vec<Pressed> {
+    pub(super) fn lost() -> Vec<Pressed> {
         let answered = [500, 502, 504].map(|status| Pressed::Answered {
             status,
             body: json!({ "error": "The answer did not come." }),
@@ -606,6 +606,18 @@ mod pressing_the_card {
             "answers": [{ "id": "a", "kind": "fix", "text": "b" }] }]));
         me.settle();
         assert_eq!(me.states(), [unknown("GitHub timed out.")]);
+        assert_eq!(me.presses().len(), 1);
+    }
+
+    #[test]
+    fn an_answer_a_machine_is_too_old_to_take_is_refused_and_names_it() {
+        let older = "worker-2 runs an older Foundry, which cannot take this call";
+        let body = json!({ "error": older });
+        let mut me = Machine::says(ME, Pressed::Answered { status: 503, body });
+        me.asked_to(&json!([{ "do": "answer", "run": run(1),
+            "answers": [{ "id": "a", "kind": "fix", "text": "b" }] }]));
+        me.settle();
+        assert_eq!(me.states(), [refusal(older)]);
         assert_eq!(me.presses().len(), 1);
     }
 
@@ -900,6 +912,16 @@ mod a_takeover_in_the_middle {
         })
     }
 
+    fn posted_answer(failed: Option<AnswerFailure>) -> FactoryBody {
+        let FactoryBody::RunAnswer(record) = run_answer("b", false, failed) else {
+            unreachable!()
+        };
+        FactoryBody::RunAnswer(RunAnswerRecord {
+            posted: Some("https://github.com/acme/app/pull/2#issuecomment-1".into()),
+            ..record
+        })
+    }
+
     fn drafted(state: DirectorState, sent: Option<&str>) -> FactoryBody {
         FactoryBody::Director(DirectorRecord {
             run: run(1),
@@ -1154,18 +1176,68 @@ mod a_takeover_in_the_middle {
             ),
         ] {
             let case = cases().remove(2);
-            let kept = writes(move || {
-                let FactoryBody::RunAnswer(record) = run_answer("b", false, failed.clone()) else {
-                    unreachable!()
-                };
-                FactoryBody::RunAnswer(RunAnswerRecord {
-                    posted: Some("https://github.com/acme/app/pull/2#issuecomment-1".into()),
-                    ..record
-                })
-            });
+            let kept = writes(move || posted_answer(failed.clone()));
             let next = taken_over(&case, Some(kept), &github(&["factory:stuck"]));
             assert_eq!(next.presses(), []);
             assert_eq!(next.states(), [unknown(&reason)]);
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_press_after_the_answers_were_posted_is_unknown_and_says_they_are_public() {
+        let resume_failed = AnswerFailure {
+            part: AnswerPart::Resume,
+            ..post_failed(false)
+        };
+        let public = "The answers were posted on the pull request, but the run is not known to \
+                      have been resumed.";
+        for (failed, reason) in [
+            (None, public.to_owned()),
+            (Some(resume_failed), format!("{public} GitHub said no.")),
+        ] {
+            for says in super::pressing_the_card::lost() {
+                let failed = failed.clone();
+                let mut me = Machine::with(
+                    ME,
+                    &github(&["factory:stuck"]),
+                    says.clone(),
+                    shown(),
+                    |store| {
+                        Some(Box::new(move || {
+                            let kept = posted_answer(failed.clone());
+                            let mut store = store.lock().unwrap();
+                            store.write_own_factory(machine(ME), kept).unwrap();
+                        }))
+                    },
+                    false,
+                );
+                me.asked_to(&json!([{ "do": "answer", "run": run(1), "answers": given("b") }]));
+                me.settle();
+                assert_eq!(me.states(), [unknown(&reason)], "{says:?}");
+                assert_eq!(me.presses().len(), 1, "{says:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_draft_sent_and_back_at_drafted_is_unknown_and_not_sent_again() {
+        for name in ["answer with text", "answer with the draft"] {
+            let case = cases()
+                .into_iter()
+                .find(|case| case.name == name)
+                .expect("the case is listed");
+            let back = writes(|| {
+                let FactoryBody::Director(record) = drafted(DirectorState::Drafted, None) else {
+                    unreachable!()
+                };
+                FactoryBody::Director(DirectorRecord {
+                    reason: Some("The post did not reach GitHub. Send again.".into()),
+                    ..record
+                })
+            });
+            let next = taken_over(&case, Some(back), &github(&["factory:needs-info"]));
+            assert_eq!(next.presses(), [], "{name}");
+            assert_eq!(next.states(), [unknown(MOVED_ON)], "{name}");
         }
     }
 

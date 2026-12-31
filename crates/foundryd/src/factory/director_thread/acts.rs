@@ -469,7 +469,7 @@ impl Acting {
             ),
             DirectorAct::Answer { run, answers, .. } if !answers.is_empty() => (
                 format!("/api/factory/runs/{run}/answer"),
-                Some(json!({ "answers": answers })),
+                Some(json!({ "answers": answers, "director": true })),
             ),
             DirectorAct::Answer { run, text, .. } => (
                 format!("/api/attention/run_needs_info:{run}/send"),
@@ -503,7 +503,7 @@ impl Acting {
         Ok(match act {
             DirectorAct::Resume { run, .. } => self.asked_resume(run)?.map(|(mark, _)| mark),
             DirectorAct::Answer { run, answers, .. } if answers.is_empty() => {
-                self.drafted(run)?.map(|(state, _)| state)
+                self.drafted(run)?.map(|(mark, _)| mark)
             }
             DirectorAct::Label { repo, issue, .. } => self
                 .cards
@@ -555,7 +555,7 @@ impl Acting {
                 }
             }
             DirectorAct::Answer { run, text, .. } => match self.drafted(run)? {
-                Some((state, _)) if Some(state.as_str()) == before => Looked::NotDone,
+                Some((mark, _)) if Some(mark.as_str()) == before => Looked::NotDone,
                 None if before.is_none() => Looked::NotDone,
                 Some((_, sent)) if sent && text.is_none() => Looked::Done,
                 Some((_, sent)) if sent && self.sent_text(run)? == *text => Looked::Done,
@@ -588,7 +588,7 @@ impl Acting {
         Ok(held.map(|held| {
             let state = &held.record.state;
             let sent = matches!(state, DirectorState::Posted | DirectorState::Readied { .. });
-            (state.named().name().to_owned(), sent)
+            (format!("{}/{}", held.owner, held.version), sent)
         }))
     }
 

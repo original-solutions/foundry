@@ -3399,10 +3399,12 @@ mod sending {
     const TIMED_OUT: &str = "`gh api` timed out after 30 s";
     const POST_UNKNOWN: &str =
         "The post's result is not known yet; a pass will look for it on the issue.";
+    const POST_NOT_FOUND: &str = "The post got no answer, and its comment was not on the issue yet. Look at the issue before you send again.";
     const BEING_SENT: &str = "The answer is being sent.";
 
     #[derive(Clone, Copy, PartialEq)]
     enum Fault {
+        Refuse,
         Fail,
         Lose,
     }
@@ -3436,6 +3438,13 @@ mod sending {
         TrackerError::Timeout {
             command: "gh api".into(),
             seconds: 30,
+        }
+    }
+
+    fn denied() -> TrackerError {
+        TrackerError::Other {
+            kind: crate::factory::github::OtherKind::Failed,
+            message: "HTTP 403".into(),
         }
     }
 
@@ -3482,8 +3491,10 @@ mod sending {
             if let Some(during) = during {
                 during();
             }
-            if fault == Some(Fault::Fail) {
-                return Err(timeout());
+            match fault {
+                Some(Fault::Fail) => return Err(timeout()),
+                Some(Fault::Refuse) => return Err(denied()),
+                _ => {}
             }
             let id = self.hub.lock().next_comment;
             self.hub.comment_as(issue, self.login(), text);
@@ -4341,7 +4352,10 @@ mod sending {
         let (run, hand) = sendable(&mut rig);
         hand.faults().posts.push_back(Fault::Fail);
 
-        assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+        assert_eq!(
+            send(&rig, &run),
+            Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
+        );
 
         let back = record(&rig, &run).unwrap();
         assert_eq!(
@@ -4368,10 +4382,16 @@ mod sending {
         hand.faults().posts.push_back(Fault::Fail);
         hand.faults().posts.push_back(Fault::Fail);
 
-        assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+        assert_eq!(
+            send(&rig, &run),
+            Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
+        );
         directed(&mut rig, DIRECTOR);
         let first = shown_draft(&rig, &run).expect("the draft is shown");
-        assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+        assert_eq!(
+            send(&rig, &run),
+            Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
+        );
         directed(&mut rig, DIRECTOR);
         let second = shown_draft(&rig, &run).expect("the draft is shown");
 
@@ -5596,7 +5616,10 @@ mod sending {
             let (run, hand) = as_the_project(&mut rig);
             hand.posts_as(APP_BOT);
             hand.faults().posts.push_back(Fault::Fail);
-            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+            assert_eq!(
+                send(&rig, &run),
+                Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
+            );
             let back = record(&rig, &run).unwrap();
             assert_eq!(back.state, DirectorState::Drafted);
             assert_eq!(
@@ -6083,6 +6106,51 @@ mod sending {
             );
             assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Sending);
             assert_eq!(hand.posts(), 1);
+        }
+
+        #[test]
+        fn a_send_whose_post_got_no_answer_and_is_not_on_the_issue_is_unanswered() {
+            for asked in [
+                Asked::Send { name: "laptop" },
+                Asked::Edited {
+                    name: "laptop",
+                    text: "Use the second one.",
+                },
+            ] {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                hand.faults().posts.push_back(Fault::Fail);
+
+                let sent = act(&rig, &hand, asked, At::default());
+
+                assert_eq!(
+                    sent,
+                    Err(Refused::Unanswered(format!("{POST_NOT_FOUND} {TIMED_OUT}")))
+                );
+                assert_eq!(
+                    super::state_of(&rig, &run),
+                    Some(("drafted", Some(NOT_REACHED.into())))
+                );
+                assert_eq!(hand.posts(), 1);
+            }
+        }
+
+        #[test]
+        fn a_send_github_refused_is_refused_and_can_be_sent_again() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            hand.faults().posts.push_back(Fault::Refuse);
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+            let Err(Refused::Conflict(reason)) = sent else {
+                panic!("not a refusal: {sent:?}");
+            };
+            assert_eq!(reason, NOT_REACHED);
+            assert_eq!(
+                super::state_of(&rig, &run),
+                Some(("drafted", Some(NOT_REACHED.into())))
+            );
         }
 
         struct LostAfterPost {

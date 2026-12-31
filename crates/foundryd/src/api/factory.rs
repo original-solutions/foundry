@@ -911,6 +911,8 @@ async fn open_decision(
 struct AnswerAsk {
     #[serde(default)]
     answers: Option<Vec<GivenAnswer>>,
+    #[serde(default, rename = "director")]
+    _director: bool,
 }
 
 async fn answer_run(

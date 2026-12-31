@@ -156,6 +156,9 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "factory", "runs", _, "pull"] => PULL_READ_SINCE,
         ["", "api", "factory", "runs", _, "queue"]
         | ["", "api", "projects", _, "merge-queue", "try-again"] => QUEUE_RECORD_SINCE,
+        ["", "api", "factory", "runs", _, "answer"] if is_the_directors(body) => {
+            DIRECTOR_ACTS_SINCE
+        }
         ["", "api", "factory", "runs", _, "decision" | "answer"] => RUN_ANSWER_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
@@ -171,6 +174,11 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ] => DIRECTOR_SAVE_SINCE,
         _ => MIN_PROTOCOL,
     }
+}
+
+fn is_the_directors(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body.get("director") == Some(&serde_json::Value::Bool(true)))
 }
 
 fn names_a_comment(body: &[u8]) -> bool {
@@ -779,6 +787,38 @@ mod tests {
                 other => panic!("not refused as older: {other:?}"),
             }
             assert!(lock(&dialed).is_empty());
+        }
+
+        const ANSWER: &str = "/api/factory/runs/rawphp__softfac__8__1/answer";
+
+        #[tokio::test]
+        async fn the_directors_answer_to_a_machine_below_the_constant_names_it_and_is_never_sent() {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, DIRECTOR_ACTS_SINCE - 1, link);
+            let body = br#"{"answers":[],"director":true}"#;
+            match peers
+                .call(old, ANSWER, Some("application/json"), body)
+                .await
+            {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty());
+        }
+
+        #[test]
+        fn a_persons_answer_needs_no_more_than_it_did() {
+            use foundry_proto::messages::RUN_ANSWER_SINCE;
+            for body in [
+                &br#"{"answers":[]}"#[..],
+                br#"{"answers":[],"director":false}"#,
+                b"",
+            ] {
+                assert_eq!(needs(ANSWER, body), RUN_ANSWER_SINCE);
+            }
         }
     }
 

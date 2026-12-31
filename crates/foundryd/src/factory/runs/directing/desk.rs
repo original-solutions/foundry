@@ -13,9 +13,9 @@ use super::super::gating::read_required_checks;
 use super::super::progress::{RunNames, read_progress, run_names};
 use super::{
     APP_UNKNOWN, APPROVAL_GONE, BEING_SENT, COMMENTED, KIND_OFF, LABEL_GONE, MERGED, NEWER_RUN,
-    NO_RECORD, NO_STOP_COMMENT, NO_TEXT_TO_EDIT, NOT_REACHED, NOT_YET, PAUSED, POST_UNKNOWN,
-    POSTED_NOT_READIED, SENT, STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT, edit_length,
-    happened, trimmed_edit,
+    NO_RECORD, NO_STOP_COMMENT, NO_TEXT_TO_EDIT, NOT_REACHED, NOT_YET, PAUSED, POST_NOT_FOUND,
+    POST_UNKNOWN, POSTED_NOT_READIED, SENT, STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT,
+    edit_length, happened, trimmed_edit,
 };
 use crate::factory::director;
 use crate::factory::director_records::{
@@ -299,12 +299,12 @@ impl Desk<'_> {
                 director::retry_comment(run.issue(), run.attempt(), reason, &sent)
             }
         };
-        if self.post(&sending, events, &body).is_err() {
+        let Ok(no_answer) = self.post(&sending, events, &body) else {
             return Ok(Err(NotSent::Unanswered(format!(
                 "{POST_UNKNOWN} This machine lost the lease of {}.",
                 self.repo
             ))));
-        }
+        };
         match self.record(run) {
             Ok(record) if record.state == DirectorState::Dead && record.comment.is_some() => {
                 let reason = record.reason.clone();
@@ -314,6 +314,11 @@ impl Desk<'_> {
                 ))))
             }
             Ok(record) if matches!(record.state, DirectorState::Drafted | DirectorState::Dead) => {
+                if let Some(error) = no_answer {
+                    return Ok(Err(NotSent::Unanswered(format!(
+                        "{POST_NOT_FOUND} {error}"
+                    ))));
+                }
                 let reason = record.reason.clone();
                 Ok(Err(reason.unwrap_or_else(|| not_sendable(&record)).into()))
             }
@@ -411,7 +416,7 @@ impl Desk<'_> {
         };
         let body =
             director::retry_comment(run.issue(), run.attempt(), &retry, &director::Sent::Nobody);
-        self.post(&sending, events, &body)
+        self.post(&sending, events, &body).map(|_| ())
     }
 
     fn passed_on_default(
@@ -499,14 +504,14 @@ impl Desk<'_> {
         sending: &DirectorRecord,
         events: &[RunEvent],
         body: &str,
-    ) -> Result<(), LeaseLost> {
+    ) -> Result<Option<String>, LeaseLost> {
         let run = &sending.run;
         let from = DirectorState::Sending;
         let poster = match self.gate(&sending.stop) {
             Ok(poster) => poster,
             Err(reason) => {
                 self.settle(run, &from, Move::to(DirectorState::Drafted), Some(reason))?;
-                return Ok(());
+                return Ok(None);
             }
         };
         match self.read(sending, events, None) {
@@ -518,11 +523,11 @@ impl Desk<'_> {
                     Move::to(DirectorState::Dead),
                     Some(reason.into()),
                 )?;
-                return Ok(());
+                return Ok(None);
             }
             Err(reason) => {
                 self.settle(run, &from, Move::to(DirectorState::Drafted), Some(reason))?;
-                return Ok(());
+                return Ok(None);
             }
         }
         let Some(sending) = &self.settle(
@@ -536,7 +541,7 @@ impl Desk<'_> {
             None,
         )?
         else {
-            return Ok(());
+            return Ok(None);
         };
         self.guard.check()?;
         let posted = match poster.post_comment(self.repo, run.issue(), body) {
@@ -556,13 +561,17 @@ impl Desk<'_> {
                     "factory: the director's answer was not posted: {}",
                     self.tracker.hide(&error.to_string())
                 );
-                self.found(sending, &*poster)?
+                let found = self.found(sending, &*poster)?;
+                if found.is_none() && error.gave_no_answer() {
+                    return Ok(Some(self.tracker.hide(&error.to_string())));
+                }
+                found
             }
         };
-        match posted {
-            Some(posted) => self.label(&posted, events),
-            None => Ok(()),
+        if let Some(posted) = posted {
+            self.label(&posted, events)?;
         }
+        Ok(None)
     }
 
     fn found(
