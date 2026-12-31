@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 use super::hook::JournalLine;
 use super::journal::{self, Position};
 use super::keys::{self, SessionStep};
-use super::lock;
 use super::schedule::{Action, Facts, Gate, Need, Outcome, Schedule};
 use super::scripts::{
     self, Caller, EXIT_NOT_OWNER, EXIT_NOT_READY, EXIT_SENT_ALREADY, EXIT_SESSION_EXISTS, Kind,
@@ -22,9 +21,10 @@ use super::scripts::{
 };
 use super::sends::Queued;
 use super::terminal::Viewing;
+use super::{failure_text, lock};
 use crate::factory::ledger::Hide;
-use crate::factory::text::{for_comment, sanitize, tail};
 use crate::factory::vims::admission::{Admitted, AskKind, Asker, RoomAsk};
+use crate::factory::vims::keys::attempt_held;
 use crate::factory::vims::{
     Exec, LOG_READS, OpState, Operation, PRECONDITION_FAILED, Refusal, Streams, Vims, VimsError,
 };
@@ -33,7 +33,6 @@ use crate::store::{Applied, Store};
 
 const PROBES: u32 = 32;
 pub(super) const REFUSED_WAIT: Duration = Duration::from_secs(30);
-const FAILURE_CHARS: usize = 2000;
 const NOT_RESUMABLE: &str = "the launch of this session was not kept on this machine, so it cannot be resumed; start a new task instead";
 const TURNS: &str = "turns";
 const CLAUDE_SESSION_PREFIX: &str = "claude-session-";
@@ -217,7 +216,7 @@ pub struct Owner {
     standing: Standing,
     pub(super) session: HostSession,
     unwritten: bool,
-    attempts: HashMap<String, u32>,
+    attempts: BTreeMap<String, u32>,
     unlisted: HashSet<String>,
     listed: HashMap<String, Vec<Operation>>,
     held: HashMap<String, Duration>,
@@ -273,7 +272,7 @@ impl Owner {
             standing: Standing::Settling,
             session,
             unwritten: false,
-            attempts: HashMap::new(),
+            attempts: BTreeMap::new(),
             unlisted: HashSet::new(),
             listed: HashMap::new(),
             held: HashMap::new(),
@@ -684,7 +683,7 @@ impl Owner {
             }
             Ran::Exited { output, .. } => {
                 self.next_attempt(&step);
-                Progress::Failed(failure_text(ctx, &output))
+                Progress::Failed(failure_text(&ctx.hide, &output))
             }
             Ran::Waiting => Progress::Waiting,
         }
@@ -999,7 +998,7 @@ impl Owner {
             }
             Keyed::NoExit(reason) => {
                 self.detaching = None;
-                return Detach::Failed(failure_text(ctx, &reason));
+                return Detach::Failed(failure_text(&ctx.hide, &reason));
             }
             Keyed::Refused(refusal) => {
                 self.keep_attempt(step);
@@ -1008,7 +1007,7 @@ impl Owner {
             Keyed::NotRun(reason) => reason,
         };
         self.detaching = None;
-        let reason = failure_text(ctx, &reason);
+        let reason = failure_text(&ctx.hide, &reason);
         self.detach_refused = Some((ctx.now + REFUSED_WAIT, reason.clone()));
         Detach::Failed(reason)
     }
@@ -1113,7 +1112,7 @@ impl Owner {
             highest_attempts(&mut recorded_attempts, &previous.attempts);
         }
         let last_dropped = dropped.last;
-        let mut attempts = HashMap::new();
+        let mut attempts = BTreeMap::new();
         let mut prompted = false;
         let session = self.plan.session;
         let fence = self.fence_step(ctx);
@@ -1397,7 +1396,7 @@ impl Owner {
                 false
             }
             Ran::Exited { output, .. } => {
-                let failure = failure_text(ctx, &output);
+                let failure = failure_text(&ctx.hide, &output);
                 self.keep_attempt(&step);
                 self.reach(Stage::FenceFailed);
                 self.unrecorded = Some(Unrecorded::Output(failure.clone()));
@@ -1425,7 +1424,7 @@ impl Owner {
                     return false;
                 };
                 self.waiting = None;
-                failure_text(ctx, &output)
+                failure_text(&ctx.hide, &output)
             }
         };
         self.unrecorded = None;
@@ -1481,7 +1480,7 @@ impl Owner {
                 false
             }
             Ran::Exited { output, .. } => {
-                let failure = failure_text(ctx, &output);
+                let failure = failure_text(&ctx.hide, &output);
                 self.reach(Stage::Ended {
                     failure: Some(failure.clone()),
                     prompt: None,
@@ -1524,7 +1523,7 @@ impl Owner {
                 ..
             } => self.next_attempt(&step),
             Ran::Exited { output, .. } => {
-                let failure = failure_text(ctx, &output);
+                let failure = failure_text(&ctx.hide, &output);
                 self.reach(Stage::Ended {
                     failure: Some(failure.clone()),
                     prompt: None,
@@ -1812,7 +1811,7 @@ impl Owner {
     }
 
     fn attempt(&self, step: &SessionStep) -> u32 {
-        self.attempts.get(&step.to_string()).copied().unwrap_or(1)
+        attempt_held(&self.attempts, step)
     }
 
     fn record_attempt(&mut self, ctx: &Ctx, step: &SessionStep) -> bool {
@@ -1865,7 +1864,7 @@ impl Owner {
 
     fn wait_out(&mut self, ctx: &Ctx, step: &SessionStep, reason: &str) {
         self.held.insert(step.to_string(), ctx.now + REFUSED_WAIT);
-        self.waiting = Some(failure_text(ctx, reason));
+        self.waiting = Some(failure_text(&ctx.hide, reason));
     }
 
     fn held(&self, step: &SessionStep, now: Duration) -> bool {
@@ -1901,7 +1900,7 @@ impl Owner {
             }
             Keyed::Refused(refusal) if refusal.code == PRECONDITION_FAILED => {
                 self.unlist(step);
-                self.waiting = Some(failure_text(ctx, &refusal.to_string()));
+                self.waiting = Some(failure_text(&ctx.hide, &refusal.to_string()));
                 if self.session.power != Power::Asleep {
                     self.set_power(Power::Paused, ctx);
                 }
@@ -1992,7 +1991,7 @@ impl Owner {
         tracing::warn!(
             "relay: the output of the {step} step of session {} could not be read ({reads} of {LOG_READS} reads): {}",
             self.plan.session,
-            failure_text(ctx, &error.to_string())
+            failure_text(&ctx.hide, &error.to_string())
         );
         let named = named(step);
         if reads < LOG_READS {
@@ -2121,7 +2120,7 @@ fn ended_reason(operation: &Operation) -> String {
 }
 
 fn first_attempt(recorded: &BTreeMap<String, u32>, step: &SessionStep) -> u32 {
-    recorded.get(&step.to_string()).copied().unwrap_or(1).max(1)
+    attempt_held(recorded, step).max(1)
 }
 
 fn probe(
@@ -2178,11 +2177,6 @@ fn named(step: &SessionStep) -> String {
         SessionStep::Fence { generation, .. } => format!("fence:{generation}"),
         step => step.to_string(),
     }
-}
-
-fn failure_text(ctx: &Ctx, output: &str) -> String {
-    let hidden = for_comment(&(ctx.hide)(&sanitize(output.trim(), true)));
-    tail(&hidden, FAILURE_CHARS).to_owned()
 }
 
 pub(super) fn store_text(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {

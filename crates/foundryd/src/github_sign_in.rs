@@ -11,16 +11,16 @@ use serde::Serialize;
 use serde_yaml_ng::Value;
 use uuid::Uuid;
 
-use crate::accounts::{
-    Cancelled, GITHUB_SIGN_INS, Holds, SAY_FIRST, TOO_LATE, Watch, close, private_folder, remove,
-    watch,
-};
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
 use crate::github_http::{Http, Method, Reply, Request};
-use crate::lock::lock;
+use crate::private_folder;
 use crate::process::output_within;
 use crate::secrets::{Secrets, store_confirmed};
+use crate::sign_in_terminal::{
+    Cancelled, DEADLINE, GITHUB_SIGN_INS, Holds, KEPT, Reached, Reaches, SAY_FIRST, SignInsHeld,
+    TOO_LATE, Watch, close, remove_folder, watch,
+};
 use crate::store::Store;
 use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
@@ -66,8 +66,8 @@ struct Timing {
 
 impl Timing {
     const DAEMON: Self = Self {
-        deadline: Duration::from_secs(15 * 60),
-        kept: Duration::from_secs(60 * 60),
+        deadline: DEADLINE,
+        kept: KEPT,
         help: Duration::from_secs(10),
         repos: Duration::from_secs(60),
     };
@@ -93,6 +93,16 @@ pub enum Outcome {
     },
 }
 
+impl Reaches for Outcome {
+    fn reached(&self) -> Reached {
+        match self {
+            Self::Pending => Reached::Pending,
+            Self::SignedIn { .. } => Reached::Kept,
+            Self::Failed { .. } => Reached::Over,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SignInError {
     #[error("{NO_GH}")]
@@ -105,13 +115,6 @@ pub enum SignInError {
     Terminal(#[from] TerminalError),
 }
 
-struct Entry {
-    terminal: TerminalId,
-    outcome: Outcome,
-    cancelled: bool,
-    storing: bool,
-}
-
 struct Inner {
     me: MachineId,
     dir: PathBuf,
@@ -121,7 +124,7 @@ struct Inner {
     secrets: Arc<dyn Secrets>,
     http: Arc<dyn Http>,
     timing: Timing,
-    entries: Mutex<HashMap<Uuid, Entry>>,
+    held: SignInsHeld<Uuid, Outcome>,
 }
 
 #[derive(Clone)]
@@ -163,7 +166,7 @@ impl SignIns {
                 secrets,
                 http,
                 timing: Timing::DAEMON,
-                entries: Mutex::new(HashMap::new()),
+                held: SignInsHeld::default(),
             }),
         }
     }
@@ -180,24 +183,15 @@ impl SignIns {
     }
 
     pub fn outcome(&self, id: Uuid) -> Option<Outcome> {
-        lock(&self.inner.entries)
-            .get(&id)
-            .map(|entry| entry.outcome.clone())
+        self.inner.held.outcome(id)
     }
 
     pub async fn cancel(&self, id: Uuid) -> Cancelled {
-        let terminal = match lock(&self.inner.entries).get_mut(&id) {
-            None => return Cancelled::Unknown,
-            Some(entry) if matches!(entry.outcome, Outcome::Failed { .. }) => {
-                return Cancelled::Ended;
-            }
-            Some(entry) if entry.storing => return Cancelled::TooLate,
-            Some(entry) => {
-                entry.cancelled = true;
-                entry.terminal
-            }
-        };
-        close(self.inner.terminals.as_ref(), terminal).await
+        let terminals: &dyn Holds = self.inner.terminals.as_ref();
+        match self.inner.held.cancel(id, terminals) {
+            Ok(open) => close(terminals, open.terminal).await,
+            Err(answer) => answer,
+        }
     }
 }
 
@@ -308,40 +302,28 @@ impl Inner {
         let id = Uuid::new_v4();
         let dir = self.dir.join(id.to_string());
         let made = dir.clone();
-        tokio::task::spawn_blocking(move || private_folder(&made))
+        tokio::task::spawn_blocking(move || private_folder::make_own(&made))
             .await
             .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
             .map_err(|error| SignInError::Folder(error.kind()))?;
         let terminal = match self.open(&dir).await {
             Ok(terminal) => terminal,
             Err(error) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 return Err(error);
             }
         };
-        lock(&self.entries).insert(
-            id,
-            Entry {
-                terminal,
-                outcome: Outcome::Pending,
-                cancelled: false,
-                storing: false,
-            },
-        );
+        self.held.opened(id, terminal, Outcome::Pending, ());
         tokio::spawn(async move {
             let deadline = self.timing.deadline;
             let outcome = match watch(self.terminals.as_ref(), terminal, deadline).await {
                 Watch::Ended => self.finish(id, dir).await,
                 Watch::Late => {
-                    remove(dir).await;
+                    remove_folder(dir).await;
                     failed(TOO_LATE)
                 }
             };
-            if let Some(entry) = lock(&self.entries).get_mut(&id) {
-                entry.outcome = outcome;
-            }
-            tokio::time::sleep(self.timing.kept).await;
-            lock(&self.entries).remove(&id);
+            self.held.settled(id, outcome, self.timing.kept).await;
         });
         Ok((id, terminal))
     }
@@ -376,22 +358,6 @@ impl Inner {
         Ok(self.terminals.hold(&argv, &env).await?)
     }
 
-    fn cancelled(&self, id: Uuid) -> bool {
-        lock(&self.entries)
-            .get(&id)
-            .is_none_or(|entry| entry.cancelled)
-    }
-
-    fn begins_storing(&self, id: Uuid) -> bool {
-        match lock(&self.entries).get_mut(&id) {
-            Some(entry) if !entry.cancelled => {
-                entry.storing = true;
-                true
-            }
-            _ => false,
-        }
-    }
-
     async fn ask(&self, path: String, bearer: Arc<str>) -> Result<Reply, String> {
         let http = self.http.clone();
         tokio::task::spawn_blocking(move || {
@@ -409,10 +375,11 @@ impl Inner {
     async fn finish(&self, id: Uuid, dir: PathBuf) -> Outcome {
         let from = dir.clone();
         let read = tokio::task::spawn_blocking(move || read_credential(&from)).await;
-        remove(dir).await;
+        remove_folder(dir).await;
         match read.unwrap_or(Credential::Unreadable) {
             Credential::Missing => {
-                if self.cancelled(id) || self.ask("/meta".to_owned(), "".into()).await.is_ok() {
+                if self.held.cancelled(id) || self.ask("/meta".to_owned(), "".into()).await.is_ok()
+                {
                     failed(NOT_FINISHED)
                 } else {
                     failed(UNREACHABLE)
@@ -459,7 +426,7 @@ impl Inner {
             })?;
         let repos = settings.projects.iter().filter_map(on_github).collect();
         let (no_push, unchecked) = self.access(repos, token.clone()).await;
-        if !self.begins_storing(id) {
+        if !self.held.begins_keeping(id) {
             return Err(NOT_FINISHED);
         }
         let (secrets, name) = (self.secrets.clone(), login.clone());
@@ -532,8 +499,8 @@ pub(crate) mod a_terminal_that_sticks {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::accounts::Watched;
     use crate::secrets::MemorySecrets;
+    use crate::sign_in_terminal::Watched;
     use crate::terminals::Output;
 
     struct NobodyAsks;
@@ -683,6 +650,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+    use crate::lock::lock;
     use crate::secrets::{Edit, MemorySecrets, SecretsError};
     use crate::test_log::Logged;
 

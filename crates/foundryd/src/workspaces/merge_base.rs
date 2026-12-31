@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use self::held::{Held, Left, Started, copy_index, on_disk, plain};
 use super::git::read_worktree_gitdir;
-use super::{Inner, WorkspaceError, Workspaces, branch_refused, carried_logins, is_commit_id};
+use super::{Inner, WorkspaceError, Workspaces, branch_refused, is_commit_id};
 use crate::git_auth::GitAuth;
 use crate::lock::lock;
 
@@ -228,15 +228,8 @@ impl Inner {
     ) -> Result<(String, Option<String>), WorkspaceError> {
         let clone = &self.clone_path(project);
         self.hold(scratch, clone, branch).await?;
-        let (repo, logins) = self
-            .with_store(move |store| {
-                let settings = store.settings_shared()?;
-                let logins = carried_logins(&settings, project, None);
-                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
-            })
-            .await?
-            .ok_or(WorkspaceError::UnknownProject(project))?;
-        let auth = match logins? {
+        let (repo, logins) = self.source_of(project, None).await?;
+        let auth = match logins {
             Some(logins) => Some(self.auth(logins).await?),
             None => None,
         };

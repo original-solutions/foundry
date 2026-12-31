@@ -83,7 +83,7 @@ pub(crate) struct LiveHost<K> {
     sessions: Arc<Sessions>,
 }
 
-enum Failed {
+pub(super) enum Failed {
     Workspace(WorkspaceError),
     Session(SessionError),
     Unwritten(PathBuf, String),
@@ -97,13 +97,60 @@ impl From<WorkspaceError> for Failed {
 }
 
 impl Failed {
-    fn said(&self, stopped: &str) -> String {
+    pub(super) fn said(&self, stopped: &str) -> String {
         match self {
             Failed::Workspace(error) => redact(&error.to_string()),
             Failed::Session(error) => redact(&error.to_string()),
             Failed::Unwritten(_, why) => why.clone(),
             Failed::Stopped => stopped.to_owned(),
         }
+    }
+
+    pub(super) fn unprepared(self, stopped: &str) -> Unprepared {
+        let why = self.said(stopped);
+        let worktree = match self {
+            Failed::Unwritten(worktree, _) => Some(worktree),
+            Failed::Workspace(_) | Failed::Session(_) | Failed::Stopped => None,
+        };
+        Unprepared { worktree, why }
+    }
+}
+
+pub(super) async fn start_unless_stopped<Fut>(
+    workspaces: Arc<Workspaces>,
+    sessions: Arc<Sessions>,
+    workspace: WorkspaceId,
+    stopped: Arc<AtomicBool>,
+    not_ended: &'static str,
+    start: impl FnOnce(Arc<Sessions>, PathBuf) -> Fut + Send + 'static,
+) -> Result<SessionId, Failed>
+where
+    Fut: Future<Output = Result<SessionId, SessionError>> + Send + 'static,
+{
+    workspaces
+        .start_in(workspace, move |worktree| async move {
+            if stopped.load(Ordering::SeqCst) {
+                return Err(Failed::Stopped);
+            }
+            let session = start(sessions.clone(), worktree)
+                .await
+                .map_err(Failed::Session)?;
+            if stopped.load(Ordering::SeqCst) {
+                end_or_warn(&sessions, workspace, not_ended).await;
+                return Err(Failed::Stopped);
+            }
+            Ok(session)
+        })
+        .await
+}
+
+pub(super) async fn end_or_warn(
+    sessions: &Sessions,
+    workspace: WorkspaceId,
+    not_ended: &'static str,
+) {
+    if let Err(error) = sessions.end_factory(workspace).await {
+        tracing::warn!(%workspace, error = %redact(&error.to_string()), "{not_ended}");
     }
 }
 
@@ -133,16 +180,7 @@ impl<K: Kind> SessionHost<K> for LiveHost<K> {
                     }
                 })
                 .await
-                .map_err(|failed: Failed| match failed {
-                    Failed::Unwritten(worktree, why) => Unprepared {
-                        worktree: Some(worktree),
-                        why,
-                    },
-                    other => Unprepared {
-                        worktree: None,
-                        why: other.said(K::STOPPED),
-                    },
-                })
+                .map_err(|failed: Failed| failed.unprepared(K::STOPPED))
         })
     }
 
@@ -157,25 +195,19 @@ impl<K: Kind> SessionHost<K> for LiveHost<K> {
         let workspaces = self.workspaces.clone();
         let sessions = self.sessions.clone();
         Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    if stopped.load(Ordering::SeqCst) {
-                        return Err(Failed::Stopped);
-                    }
-                    let session = kind
-                        .start_session(&sessions, workspace, &worktree, start, first)
+            start_unless_stopped(
+                workspaces,
+                sessions,
+                workspace,
+                stopped,
+                K::STOPPED_NOT_ENDED,
+                move |sessions, worktree| async move {
+                    kind.start_session(&sessions, workspace, &worktree, start, first)
                         .await
-                        .map_err(Failed::Session)?;
-                    if stopped.load(Ordering::SeqCst) {
-                        if let Err(error) = sessions.end_factory(workspace).await {
-                            tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::STOPPED_NOT_ENDED);
-                        }
-                        return Err(Failed::Stopped);
-                    }
-                    Ok(session)
-                })
-                .await
-                .map_err(|failed: Failed| failed.said(K::STOPPED))
+                },
+            )
+            .await
+            .map_err(|failed| failed.said(K::STOPPED))
         })
     }
 
@@ -201,11 +233,7 @@ impl<K: Kind> SessionHost<K> for LiveHost<K> {
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
-        Box::pin(async move {
-            if let Err(error) = sessions.end_factory(workspace).await {
-                tracing::warn!(%workspace, error = %redact(&error.to_string()), "{}", K::NOT_ENDED);
-            }
-        })
+        Box::pin(async move { end_or_warn(&sessions, workspace, K::NOT_ENDED).await })
     }
 }
 

@@ -36,6 +36,7 @@ mod binding;
 pub mod building;
 mod calls;
 pub mod directing;
+pub(in crate::factory) mod faults;
 pub mod feedback;
 pub mod gating;
 pub mod merging;

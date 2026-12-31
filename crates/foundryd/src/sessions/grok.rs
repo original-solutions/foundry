@@ -364,7 +364,7 @@ pub(crate) async fn version_in(
     let folder = home.to_path_buf();
     tokio::task::spawn_blocking(move || {
         crate::removal::gone(std::fs::remove_dir_all(&folder))?;
-        crate::accounts::private_folder(&folder)
+        crate::private_folder::make_own(&folder)
     })
     .await??;
     let set = env(home);

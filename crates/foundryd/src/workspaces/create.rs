@@ -8,7 +8,7 @@ use foundry_proto::record::Workspace;
 use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
     ReviewSettle, ReviewSetup, SETUP_LIMITED, Setup, WorkspaceError, as_worktree, branch_refused,
-    carried_logins, fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
+    fold, is_commit_id, legacy_able, lock, marker_of, safe_branch, setup, sh,
 };
 
 const ONLY_HERE_LISTED: usize = 10;
@@ -67,15 +67,7 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let (repo, logins) = self
-            .with_store(move |store| {
-                let settings = store.settings_shared()?;
-                let logins = carried_logins(&settings, project, login);
-                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
-            })
-            .await?
-            .ok_or(WorkspaceError::UnknownProject(project))?;
-        let logins = logins?;
+        let (repo, logins) = self.source_of(project, login).await?;
         let id = WorkspaceId::random();
         let folder = self.id_folder(project, id);
         let lock = self.lock(project);
