@@ -647,11 +647,26 @@ describe("the login's spelling", () => {
   it("counts a machine as missing the token when its default login is another spelling than the one it holds", async () => {
     const { calls } = await show({ machines: [studio], held: { [ME]: holding(["fm_bot"], "FM_BOT") }, fallback: "FM_BOT", answers: [stored()] });
     expect(screen.getByText("1 machine can receive this login")).toBeTruthy();
+    expect(within(row("studio")).getByText("No token")).toBeTruthy();
+    expect(linked("studio")).toBeUndefined();
+    expect(account(/^FM_BOT/).textContent).toBe("FM_BOTProject default0 of 1");
+    expect(bar(/^FM_BOT/)).toEqual(["none"]);
+    expect(screen.getByText("0 of 1 machines confirmed")).toBeTruthy();
     press("Add token");
     expect(within(choice("studio")).getByText("Add token")).toBeTruthy();
     expect(ticked()).toEqual(["studio"]);
     await send();
     expect(calls.map((c) => c.body)).toEqual([{ name: "github:FM_BOT", value: TOKEN }]);
+  });
+
+  it("clears a failed save once the machine reports the spelling its default uses", async () => {
+    const { report } = await show({ machines: [studio], held: { [ME]: holding(["fm_bot"], "FM_BOT") }, fallback: "FM_BOT", answers: [json(400, { error: "the disk is full" })] });
+    press("Add token");
+    await send();
+    expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+    await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
+    expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    expect(account(/^FM_BOT/).textContent).toBe("FM_BOTProject default1 of 1");
   });
 
   it("is stored without the spaces typed around it", async () => {
@@ -756,13 +771,13 @@ describe("a project default that cannot be read", () => {
 
   it("is said, with the accounts the machines hold still listed", async () => {
     await show({ factory: broken });
-    expect(await screen.findByText("The project default login could not be read.")).toBeTruthy();
+    expect((await screen.findByRole("alert")).textContent).toBe("The project default login could not be read: the store is locked");
     expect(accounts().map((a) => a.textContent)).toEqual(["octoAvailable for project overrides1 of 4", "Work-BotAvailable for project overrides1 of 4"]);
   });
 
   it("does not open the form for a new account", async () => {
     await show({ factory: broken, held: {} });
-    expect(await screen.findByText("The project default login could not be read.")).toBeTruthy();
+    expect(await screen.findByText("The project default login could not be read: the store is locked")).toBeTruthy();
     expect(screen.queryByRole("list", { name: "Choose machines" })).toBeNull();
     press("Add account");
     expect(login().value).toBe("");
