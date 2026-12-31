@@ -664,6 +664,8 @@ describe("the login's spelling", () => {
     press("Add token");
     await send();
     expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+    await report({ [ME]: holding(["fm_bot", "zed"], "FM_BOT") });
+    expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
     await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
     expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
     expect(account(/^FM_BOT/).textContent).toBe("FM_BOTProject default1 of 1");
