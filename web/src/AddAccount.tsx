@@ -8,7 +8,6 @@ import { fieldLook, useReturnFocus } from "./Modal";
 import { rove } from "./roving";
 import { addKey, cancelSignIn, codexOn, GROK_HELP, grokOn, installsClis, installsGrok, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
-import { GROK_OPEN } from "./generated/limits";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
 
@@ -413,7 +412,7 @@ function Choice<T extends string>({ label, options, value, onChoose, disabled }:
   );
 }
 
-const providers = (): { value: SignInProvider; label: string }[] => (["claude", "codex", ...(GROK_OPEN ? (["grok"] as const) : [])] as const).map((value) => ({ value, label: providerLabel(value) }));
+const providers: { value: SignInProvider; label: string }[] = (["claude", "codex", "grok"] as const).map((value) => ({ value, label: providerLabel(value) }));
 
 const methods: { value: AddMethod; label: string }[] = [
   { value: "sign_in", label: "Sign-in" },
@@ -441,7 +440,7 @@ function Choose({ open, title, machines, fleet, here, ...starts }: { open: AddAc
       <div className="flex min-h-0 w-full flex-col overflow-y-auto">
         {open.email === undefined && (
           <div className="flex w-full shrink-0 flex-wrap items-center gap-3 px-5 pt-3 pb-1.5">
-            <Choice label="Provider" options={providers()} value={provider} onChoose={pickProvider} disabled={sending} />
+            <Choice label="Provider" options={providers} value={provider} onChoose={pickProvider} disabled={sending} />
             {provider !== "grok" && <Choice label="Account type" options={provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint")} value={method} onChoose={setMethod} disabled={sending} />}
           </div>
         )}

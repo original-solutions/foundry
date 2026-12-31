@@ -8,21 +8,9 @@ import type { AgentHeld, Provider } from "./generated/wire";
 import { settings } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
-const codexOpen = vi.hoisted(() => ({ sessions: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: {
-    builds: false,
-    seats: false,
-    get sessions() {
-      return codexOpen.sessions;
-    },
-  },
-}));
 
 beforeEach(() => localStorage.clear());
 afterEach(() => {
-  codexOpen.sessions = true;
   vi.unstubAllGlobals();
 });
 
@@ -96,9 +84,8 @@ const created = (calls: { url: string; body?: unknown }[]) => calls.find((c) => 
 const attachNotes = () => fireEvent.change(document.querySelector('input[type="file"]') as HTMLElement, { target: { files: [new File(["x"], "notes.txt")] } });
 const startButton = () => screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
 
-describe("the Composer before Codex opens", () => {
+describe("the Composer on Claude", () => {
   it("asks what Claude should do with the files", async () => {
-    codexOpen.sessions = false;
     daemon();
     await renderApp(<Box attachable />);
     attachNotes();
@@ -106,19 +93,7 @@ describe("the Composer before Codex opens", () => {
     expect(startButton().title).toBe("Say what Claude should do with the files");
   });
 
-  it("names Claude alone and says nothing of Codex", async () => {
-    codexOpen.sessions = false;
-    daemon();
-    await renderApp(<Box />);
-    await on("m3");
-    const popover = await openPicker();
-    expect(popover.getByTestId("provider").textContent).toBe("Claude");
-    expect(document.body.textContent).not.toContain("Codex");
-    expect(efforts()).toEqual(EFFORTS);
-  });
-
   it("shows the default model name as stored, an empty one included", async () => {
-    codexOpen.sessions = false;
     daemon();
     await renderApp(
       <ComposerDraftsContext.Provider value={createComposerDrafts("")}>

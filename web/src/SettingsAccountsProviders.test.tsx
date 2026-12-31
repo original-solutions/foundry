@@ -10,19 +10,6 @@ import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
-const open = vi.hoisted(() => ({ sessions: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  ANTIGRAVITY_OPEN: false,
-  GROK_OPEN: false,
-  CODEX_OPEN: {
-    builds: false,
-    seats: false,
-    get sessions() {
-      return open.sessions;
-    },
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -119,34 +106,9 @@ function daemon(routes: Routes = {}) {
 beforeEach(() => FakeSocket.install());
 afterEach(async () => {
   await endTest();
-  open.sessions = true;
   localStorage.clear();
   sessionStorage.clear();
   vi.restoreAllMocks();
-});
-
-describe("SettingsAccounts while Codex is not open", () => {
-  it("shows today's page and dialog, with no Codex section, account or control", async () => {
-    open.sessions = false;
-    daemon();
-    await page([claude("w4", "a@x.dev"), codex("w4", "Work", { status: "signed_out" })]);
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude"]);
-    expect(screen.queryByRole("button", { name: "Add account" })).toBeNull();
-    expect(screen.queryByText("Work")).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Add Claude account" }));
-    expect(within(dialog()).getByRole("heading", { name: "Add Claude account" })).toBeDefined();
-    expect(within(dialog()).getAllByRole("radiogroup").map((g) => g.getAttribute("aria-label"))).toEqual(["Machine"]);
-    expect(within(dialog()).queryAllByRole("textbox")).toEqual([]);
-  });
-
-  it("shows a ready Claude key as today's account, with the sign-in's Remove words", async () => {
-    open.sessions = false;
-    daemon();
-    await page([key("w4", "claude", "1", "Work key")]);
-    expect(within(row("Work key")).queryByRole("button", { name: "Add to another machine" })).toBeNull();
-    fireEvent.click(within(row("Work key")).getByRole("button", { name: "Remove" }));
-    expect(within(screen.getByRole("alertdialog")).getByText("Foundry stops using it on every machine. Its directories stay, with their sign-in and transcripts, and running sessions are untouched.")).toBeDefined();
-  });
 });
 
 describe("SettingsAccounts Codex sign-in", () => {
@@ -156,7 +118,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     openAdd();
     expect(within(dialog()).getByRole("heading", { name: "Add account" })).toBeDefined();
     const names = (group: string) => within(within(dialog()).getByRole("radiogroup", { name: group })).getAllByRole("radio").map((r) => r.textContent);
-    expect(names("Provider")).toEqual(["Claude", "Codex"]);
+    expect(names("Provider")).toEqual(["Claude", "Codex", "Grok"]);
     expect(names("Account type")).toEqual(["Sign-in", "API key"]);
     pick("Codex");
     expect(names("Account type")).toEqual(["Sign-in", "API key", "Endpoint"]);
@@ -551,7 +513,7 @@ describe("SettingsAccounts key and endpoint", () => {
     expect(results()).toEqual(["name-w4Storing…", "name-w5", "name-mac", "name-vpsOffline"]);
     const button = (name: string) => within(dialog()).getByRole("button", { name }) as HTMLButtonElement;
     const radios = () => within(dialog()).getAllByRole("radio") as HTMLButtonElement[];
-    expect(radios().map((r) => [r.textContent, r.disabled])).toEqual([["Claude", true], ["Codex", true], ["Sign-in", true], ["API key", true], ["Endpoint", true]]);
+    expect(radios().map((r) => [r.textContent, r.disabled])).toEqual([["Claude", true], ["Codex", true], ["Grok", true], ["Sign-in", true], ["API key", true], ["Endpoint", true]]);
     expect(["name-w4", "name-w5", "name-mac"].map((name) => box(name).disabled)).toEqual([true, true, true]);
     expect([input("Label").readOnly, input("API key").readOnly]).toEqual([true, true]);
     expect([button("Add key").disabled, button("Cancel").disabled]).toEqual([true, true]);
@@ -804,7 +766,7 @@ describe("SettingsAccounts lists by provider", () => {
 
   it("gives each provider its own list and order, a sign-in outside the order before a key or an endpoint", async () => {
     await page(all, shared);
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude", "Codex"]);
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude", "Codex", "Antigravity", "Grok"]);
     expect(listed("Claude accounts")).toEqual(["b@x.dev", "a@x.dev"]);
     expect(listed("Codex accounts")).toEqual(["Mine", "Alpha", "Zed", "Key a", "Key b"]);
     expect(within(screen.getByRole("list", { name: "Disabled Codex accounts" })).getAllByRole("listitem").map((r) => r.textContent)).toEqual([expect.stringContaining("Off")]);

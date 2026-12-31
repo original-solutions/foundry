@@ -7,13 +7,6 @@ import { Composer, useCreateWorkspace } from "./Composer";
 import { settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ grok: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  get GROK_OPEN() {
-    return opened.grok;
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -26,7 +19,6 @@ beforeEach(() => {
 });
 afterEach(async () => {
   await endTest();
-  opened.grok = true;
 });
 
 const NOTE = "Grok reads its own skills folders, not this machine's skills hub.";
@@ -88,19 +80,6 @@ const effort = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Ef
 const account = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Account" });
 const start = () => screen.getByRole<HTMLButtonElement>("button", { name: "Start" });
 const sessions = (calls: { url: string; body?: unknown }[]) => calls.filter((c) => c.url.endsWith("/sessions")).map((c) => c.body);
-
-describe("the composer before Grok opens", () => {
-  it("shows nothing of it, on any machine", async () => {
-    opened.grok = false;
-    daemon();
-    await show();
-    for (const id of ["m1", "m2", "m3"]) {
-      await on(id);
-      await openPicker();
-      expect(document.body.textContent).not.toMatch(/grok/i);
-    }
-  });
-});
 
 describe("the composer on Grok", () => {
   it("starts on Grok's own default and the machine's first account by label", async () => {

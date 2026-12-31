@@ -7,14 +7,6 @@ import { ANTIGRAVITY_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld, Provider } from "./generated/wire";
 import { fakeDaemon, FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ antigravity: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: { builds: false, seats: false, sessions: true },
-  get ANTIGRAVITY_OPEN() {
-    return opened.antigravity;
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -23,7 +15,6 @@ vi.mock("./TerminalPane", () => ({
 
 beforeEach(() => FakeSocket.install());
 afterEach(() => {
-  opened.antigravity = true;
   vi.unstubAllGlobals();
 });
 
@@ -84,19 +75,6 @@ async function sent(dialog: HTMLElement, calls: { body?: unknown }[]) {
   return calls[0]!.body;
 }
 const providersIn = (popover: ReturnType<typeof within>) => within(popover.getByRole("group", { name: "Provider" })).getAllByRole("button").map((b) => b.textContent);
-
-describe("New Session before Antigravity opens", () => {
-  it("shows nothing of it, whatever the machine reports", async () => {
-    opened.antigravity = false;
-    for (const machine of [{ hub: HUB }, { agents: [codex] }, { protocol: ANTIGRAVITY_SINCE - 1 }, { agents: [] }]) {
-      const view = await renderApp(page(machine));
-      fireEvent.click(await screen.findByRole("button", { name: "New session" }));
-      await picker(await screen.findByRole("dialog"));
-      expect(document.body.textContent).not.toMatch(/antigravity/i);
-      view.unmount();
-    }
-  });
-});
 
 describe("New Session on Antigravity", () => {
   it("offers it with the reported models, no effort and no account to pick", async () => {
