@@ -120,8 +120,9 @@ impl Log {
         if self.moved.contains(&attempt) || self.failing.contains_key(&attempt) {
             return None;
         }
-        if let Some(review) = review.filter(|req| req.attempt == attempt && !req.dropped) {
-            return (!review.cnr).then_some(review.council.is_some());
+        let review = review.filter(|req| req.attempt == attempt && !req.dropped && !req.cnr);
+        if let Some(review) = review {
+            return Some(review.council.is_some());
         }
         session
             .filter(|req| req.attempt == attempt && !req.cnr)

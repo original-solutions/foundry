@@ -2153,6 +2153,7 @@ impl Log {
             | Step::CouncilShadowAsked { .. }
             | Step::CouncilShadowChosen { .. }
             | Step::CouncilShadowStarted { .. }
+            | Step::CouncilShadowWhy { .. }
             | Step::CouncilShadow { .. }
             | Step::MergeWaiting { .. }
             | Step::MergeUnknown { .. }

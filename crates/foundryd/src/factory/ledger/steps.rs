@@ -786,6 +786,10 @@ pub enum Step {
     CouncilShadowStarted {
         k: u32,
     },
+    CouncilShadowWhy {
+        k: u32,
+        why: String,
+    },
     GateSessionReviewer {
         k: u32,
         council: bool,
@@ -2146,6 +2150,13 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("council-shadow-started", Some(k)) => {
             Some(Step::CouncilShadowStarted { k: canonical(k)? })
         }
+        ("council-shadow-why", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::CouncilShadowWhy {
+                k: canonical(k)?,
+                why: serde_json::from_str(json).ok()?,
+            })
+        }
         ("gate-session-reviewer", Some(rest)) => {
             let (k, reviewer) = rest.split_once(' ')?;
             Some(Step::GateSessionReviewer {
@@ -2962,6 +2973,10 @@ impl fmt::Display for Step {
             }
             Step::CouncilShadowChosen { k } => write!(f, "council-shadow-chosen {k}"),
             Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
+            Step::CouncilShadowWhy { k, why } => {
+                let json = serde_json::to_string(why).map_err(|_| fmt::Error)?;
+                write!(f, "council-shadow-why {k} {json}")
+            }
             Step::GateSessionReviewer { k, council } => {
                 let reviewer = if *council {
                     COUNCIL_REVIEWER
@@ -3293,6 +3308,7 @@ mod tests {
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
                 Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
+                Step::CouncilShadowWhy { .. } => "CouncilShadowWhy",
                 Step::GateSessionReviewer { .. } => "GateSessionReviewer",
                 Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::MergeWaiting { .. } => "MergeWaiting",
@@ -3324,7 +3340,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 142);
+            assert_eq!(distinct.len(), 143);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3495,6 +3511,10 @@ mod tests {
                 },
                 Step::CouncilShadowChosen { k: 3 },
                 Step::CouncilShadowStarted { k: 3 },
+                Step::CouncilShadowWhy {
+                    k: 3,
+                    why: "a \"seat\" is not\nsigned in".into(),
+                },
                 Step::GateSessionReviewer {
                     k: 3,
                     council: true,
@@ -4057,7 +4077,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 142);
+            assert_eq!(named.len(), 143);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5115,6 +5135,7 @@ mod tests {
                             | Step::CouncilShadowAsked { .. }
                             | Step::CouncilShadowChosen { .. }
                             | Step::CouncilShadowStarted { .. }
+                            | Step::CouncilShadowWhy { .. }
                             | Step::GateSessionReviewer { .. }
                             | Step::CouncilShadow { .. }
                             | Step::MergeWaiting { .. }
@@ -6982,6 +7003,7 @@ pub(crate) mod council_forms {
         "CouncilShadowAsked",
         "CouncilShadowChosen",
         "CouncilShadowStarted",
+        "CouncilShadowWhy",
         "GateSessionReviewer",
         "CouncilShadow",
     ];
@@ -7043,6 +7065,7 @@ pub(crate) mod council_forms {
         ),
         ("CouncilShadowChosen", r#"council-shadow-chosen 2"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 2 "it is full""#),
         ("GateSessionReviewer", r#"gate-session-reviewer 2 council"#),
         (
             "GateSessionReviewer",
@@ -7152,6 +7175,9 @@ pub(crate) mod council_forms {
         ("CouncilShadowStarted", r#"council-shadow-started"#),
         ("CouncilShadowStarted", r#"council-shadow-started 02"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2 3"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 2"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 2 it"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 02 "it""#),
         ("GateSessionReviewer", r#"gate-session-reviewer"#),
         ("GateSessionReviewer", r#"gate-session-reviewer 2"#),
         ("GateSessionReviewer", r#"gate-session-reviewer 02 council"#),

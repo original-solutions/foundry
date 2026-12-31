@@ -32,6 +32,10 @@ const TURNS: usize = 2;
 const SEATS_OF_AN_OLD_RECORD: usize = CouncilLens::ALL.len();
 const COMMENT: &str = "the shadow review's comment";
 const NOT_SHOWN: &str = "its workspace is not in the fleet";
+const NO_MACHINE_READY: &str = "no machine has every account and agent the council's seats need";
+const MACHINE_NOT_READY: &str =
+    "its machine no longer has every account and agent the council's seats need";
+const ACCOUNT_NOT_USED: &str = "an account a seat runs on could not be used";
 
 #[derive(Debug, Default)]
 pub struct Shadows {
@@ -555,7 +559,12 @@ impl Driver<'_, '_> {
                 .seats_missing_on(self.shared, &kept.start.seats, machine)
         }) {
             let events = self.ctx.ledger.read(&shadow.run)?;
-            return self.incomplete(shadow, &read_progress(&events), &reason);
+            return self.could_not_run(
+                shadow,
+                &read_progress(&events),
+                MACHINE_NOT_READY,
+                &reason,
+            );
         }
         let given = open_in(&kept.start);
         let last =
@@ -682,7 +691,7 @@ impl Driver<'_, '_> {
             .unwrap_or_else(|| ctx.council_seats(self.shared));
         if let Some(missing) = ctx.seats_not_ready(self.shared, &seats) {
             let reason = format!("no machine can run the council's seats: {missing}");
-            return self.incomplete(shadow, seen, &reason);
+            return self.could_not_run(shadow, seen, NO_MACHINE_READY, &reason);
         }
         let wanted = placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id)
             .ready_for(self.shared, ready::wanted(&seats));
@@ -857,10 +866,48 @@ impl Driver<'_, '_> {
     }
 
     fn incomplete(&self, shadow: &Shadow, seen: &Seen, reason: &str) -> Result<(), RunError> {
+        let public = if self.names_an_account(shadow, reason)? {
+            ACCOUNT_NOT_USED
+        } else {
+            reason
+        };
+        self.could_not_run(shadow, seen, public, reason)
+    }
+
+    fn names_an_account(&self, shadow: &Shadow, reason: &str) -> Result<bool, RunError> {
+        let reason = reason.to_lowercase();
+        let seats = seats_started(&self.ctx.ledger.read(&shadow.run)?, shadow.k);
+        let of_seats = seats
+            .into_iter()
+            .flatten()
+            .filter_map(|seat| seat.account)
+            .map(|account| account.email().to_lowercase());
+        let of_fleet = self
+            .ctx
+            .view
+            .accounts()
+            .into_iter()
+            .map(|account| account.email.to_lowercase());
+        Ok(of_seats
+            .chain(of_fleet)
+            .any(|email| !email.is_empty() && reason.contains(&email)))
+    }
+
+    fn could_not_run(
+        &self,
+        shadow: &Shadow,
+        seen: &Seen,
+        public: &str,
+        full: &str,
+    ) -> Result<(), RunError> {
         let comment = self.posted(shadow, self.pull_request(seen)?, |hide| {
-            Ok(council::shadow_incomplete_text(reason, hide))
+            Ok(council::shadow_incomplete_text(public, hide))
         })?;
-        self.record(shadow, seen, Vec::new(), false, comment)?;
+        let why = (public != full).then(|| Step::CouncilShadowWhy {
+            k: shadow.k,
+            why: self.ctx.hide(full),
+        });
+        self.record(shadow, seen, why.into_iter().collect(), false, comment)?;
         self.archive(shadow)
     }
 
@@ -1087,6 +1134,7 @@ impl Driver<'_, '_> {
             Step::CouncilShadowChosen { .. } => "council-shadow-chosen",
             Step::CouncilShadowAsked { .. } => "council-shadow-asked",
             Step::CouncilShadowStarted { .. } => "council-shadow-started",
+            Step::CouncilShadowWhy { .. } => "council-shadow-why",
             _ => "council-shadow",
         };
         match self
