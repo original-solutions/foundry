@@ -320,6 +320,8 @@ fn seats(kind: CouncilKind, k: u32) -> Step {
             provider: Default::default(),
             model: "opus".into(),
             effort: "high".into(),
+            account: None,
+            added: None,
         }],
     }
 }

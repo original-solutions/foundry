@@ -607,6 +607,8 @@ mod seats {
             label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
+            account: None,
+            added: None,
         };
         c.f.sessions
             .start_council_session(c.workspace, c.f.worktree.path(), start, first)

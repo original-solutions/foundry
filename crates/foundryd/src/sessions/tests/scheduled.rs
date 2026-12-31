@@ -90,6 +90,7 @@ fn launch() -> FactoryLaunch {
         hub: None,
         run: None,
         suite_elsewhere: false,
+        account: None,
     }
 }
 

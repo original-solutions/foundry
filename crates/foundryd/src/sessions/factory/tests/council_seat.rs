@@ -581,6 +581,8 @@ fn seat(project: ProjectId) -> CouncilStart {
         label: "correctness".into(),
         model: SEAT_MODEL.into(),
         effort: EFFORT.into(),
+        account: None,
+        added: None,
     }
 }
 
@@ -1255,4 +1257,46 @@ fn a_seat_with_neither_set_takes_both_from_the_factory_or_its_defaults() {
         (unset.model, unset.effort),
         (defaults.model, defaults.effort)
     );
+}
+
+mod named_accounts_and_added_lenses {
+    use foundry_proto::factory::IdentityKey;
+    use foundry_proto::ids::LensId;
+    use foundry_proto::settings::{AddedLens, CouncilSettings, LensSeat};
+
+    use super::*;
+
+    #[test]
+    fn a_seat_starts_with_its_account_and_its_added_lenss_question() {
+        let added = AddedLens {
+            id: LensId::random(),
+            name: "Security".into(),
+            question: "Can a stranger reach this?".into(),
+        };
+        let account = IdentityKey::new("org", "seat@example.com");
+        let mut council = CouncilSettings::of(vec![
+            LensSeat {
+                lens: CouncilLens::Added(added.id),
+                seat: CouncilSeat {
+                    account: Some(account.clone()),
+                    ..CouncilSeat::default()
+                },
+            },
+            LensSeat {
+                lens: CouncilLens::Intent,
+                seat: CouncilSeat::default(),
+            },
+        ]);
+        council.lenses = vec![added.clone()];
+        let settings = SharedSettings {
+            council,
+            ..SharedSettings::default()
+        };
+
+        let starts = CouncilStart::for_seats(ProjectId::random(), &settings);
+
+        assert_eq!(starts[0].account, Some(account));
+        assert_eq!(starts[0].added, Some(added));
+        assert_eq!((&starts[1].account, &starts[1].added), (&None, &None));
+    }
 }
