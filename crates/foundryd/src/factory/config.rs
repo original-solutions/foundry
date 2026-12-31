@@ -97,7 +97,9 @@ impl Limits {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "ReviewMode"))]
 pub enum Review {
     Off,
     ReviewGate,
@@ -106,15 +108,6 @@ pub enum Review {
 }
 
 impl Review {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Review::Off => "off",
-            Review::ReviewGate => "review-gate",
-            Review::Council => "council",
-            Review::Shadow => "shadow",
-        }
-    }
-
     pub fn council_role(self) -> Option<CouncilRole> {
         match self {
             Review::Off | Review::ReviewGate => None,
@@ -1634,7 +1627,7 @@ factory:
                     ("shadow", Review::Shadow),
                 ] {
                     assert_eq!(with(Some(text), None).review, review, "{text}");
-                    assert_eq!(review.as_str(), text);
+                    assert_eq!(serde_json::to_value(review).unwrap(), text);
                 }
             }
 

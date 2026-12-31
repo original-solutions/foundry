@@ -9,6 +9,7 @@ use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
     ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
     PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
@@ -94,6 +95,9 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
         let was = held.project_factory.get(project);
         if own(factory) != was.map(own).unwrap_or_default() {
             next.own_stamps.insert(*project, at);
+        }
+        if factory.tracker != was.and_then(|was| was.tracker.clone()) {
+            next.tracker_stamps.insert(*project, at);
         }
     }
     next.seen.insert(me, seq);
@@ -583,6 +587,22 @@ pub(super) fn with_copy_among(
         copy.defaults_stamp = held.defaults_stamp;
         copy.defaults_origin = held.defaults_origin;
         unfollow_what_was_changed(held, &mut copy);
+    }
+    if speak < TRACKERS_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.tracker.is_none());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            TRACKERS_SINCE,
+            none_held,
+            false,
+            |theirs, ours| theirs.tracker.clone_from(&ours.tracker),
+        ));
+        copy.tracker_stamps.clone_from(&held.tracker_stamps);
     }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
@@ -1081,6 +1101,19 @@ fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
     }
 }
 
+fn later_tracker_first(
+    (kept, kept_at): (&mut ProjectFactory, Stamp),
+    (other, other_at): (&mut ProjectFactory, Stamp),
+    both_chose: bool,
+) {
+    if other_at > kept_at {
+        std::mem::swap(&mut kept.tracker, &mut other.tracker);
+    }
+    if !both_chose && other_at != kept_at {
+        other.tracker.clone_from(&kept.tracker);
+    }
+}
+
 fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
     for (kept, other) in [
         (&mut kept.kept, &mut other.kept),
@@ -1178,7 +1211,7 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         } else {
             pooled(lost, pool)
         };
-        let held = match (key, held, &lost) {
+        let mut held = match (key, held, &lost) {
             (
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
                 Some(Value::Setting(SettingValue::ProjectFactory(kept))),
@@ -1206,6 +1239,22 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let lost_defaults = if a_holds { b } else { a }.defaults_stamp;
         if covers(seen_held, lost_defaults) {
             lost = defaulted(lost, defaults);
+        }
+        if let StampKey::Setting(SettingKey::ProjectFactory(project)) = key
+            && let Some(Value::Setting(SettingValue::ProjectFactory(kept))) = &mut held
+            && let Some(Value::Setting(SettingValue::ProjectFactory(other))) = &mut lost
+        {
+            let at = |side: &SharedSettings| {
+                let at = side.tracker_stamps.get(project).copied();
+                at.unwrap_or(Stamp::NONE)
+            };
+            let (kept_at, other_at) = if a_holds {
+                (at(a), at(b))
+            } else {
+                (at(b), at(a))
+            };
+            let both_chose = !covers(seen_held, other_at) && !covers(seen_lost, kept_at);
+            later_tracker_first((kept, kept_at), (other, other_at), both_chose);
         }
         let (held, alike) = match (held, &mut lost) {
             (
@@ -1283,6 +1332,10 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let held = out.own_stamps.entry(*project).or_insert(*at);
         *held = (*held).max(*at);
     }
+    for (project, at) in a.tracker_stamps.iter().chain(&b.tracker_stamps) {
+        let held = out.tracker_stamps.entry(*project).or_insert(*at);
+        *held = (*held).max(*at);
+    }
     if let Some(chosen) = defaults
         && a.defaults_origin != b.defaults_origin
     {
@@ -1358,6 +1411,7 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         defaults_origin,
         project_factory,
         own_stamps,
+        tracker_stamps,
         factory_seen: _,
         host,
         project_host,
@@ -1401,6 +1455,7 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         && defaults_origin == &b.defaults_origin
         && project_factory == &b.project_factory
         && own_stamps == &b.own_stamps
+        && tracker_stamps == &b.tracker_stamps
         && host == &b.host
         && project_host == &b.project_host
         && schedules == &b.schedules
@@ -1556,6 +1611,7 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         defaults_origin: _,
         project_factory,
         own_stamps: _,
+        tracker_stamps: _,
         factory_seen: _,
         host,
         project_host,
@@ -2011,7 +2067,7 @@ mod settings_comparison_tests {
 
     type Change = fn(&mut SharedSettings);
 
-    const PAYLOAD_CHANGES: [(&str, Change); 27] = [
+    const PAYLOAD_CHANGES: [(&str, Change); 28] = [
         ("machines", |s| {
             s.machines.push(Machine {
                 id: MachineId::random(),
@@ -2060,6 +2116,9 @@ mod settings_comparison_tests {
         ("defaults_origin", |s| s.defaults_origin = stamped(1)),
         ("own_stamps", |s| {
             s.own_stamps.insert(ProjectId::random(), stamped(1));
+        }),
+        ("tracker_stamps", |s| {
+            s.tracker_stamps.insert(ProjectId::random(), stamped(1));
         }),
         ("project_factory", |s| {
             s.project_factory

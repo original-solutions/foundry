@@ -685,6 +685,7 @@ pub(crate) fn held() -> MachineHeld {
         hub: None,
         skipped: Vec::new(),
         unheard: Vec::new(),
+        trackers: None,
         cli_updates: Vec::new(),
     }
 }
@@ -1502,6 +1503,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             hub: None,
             skipped: Vec::new(),
             unheard: Vec::new(),
+            trackers: None,
             cli_updates: Vec::new(),
         }
     );
@@ -2517,6 +2519,7 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         model: String::new(),
         effort: String::new(),
         follows: Follows::default(),
+        tracker: None,
     };
     assert_eq!(setting.with_legacy_login(), setting);
     assert_eq!(setting, setting.with_legacy_login());
@@ -2538,6 +2541,7 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         model: String::new(),
         effort: String::new(),
         follows: Follows::default(),
+        tracker: None,
     };
     let changed = [
         ProjectFactory {

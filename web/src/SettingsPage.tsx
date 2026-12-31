@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 import { useFactoryOverview } from "./factory";
 import { readFactory, todoCount } from "./factoryReadout";
 import { useLanding } from "./landing";
+import { ProjectWorkflow } from "./ProjectWorkflow";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsCouncil } from "./SettingsCouncil";
@@ -27,8 +28,8 @@ import { useThemeChoice } from "./theme";
 const nowhere = () => undefined;
 
 export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
-  const { category: named, machine, integration } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "plugins") : categoryOf(named);
+  const { category: named, machine, integration, project } = useParams({ strict: false });
+  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "plugins") : project !== undefined ? "projects" : categoryOf(named);
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
@@ -78,7 +79,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
           <SettingsAccounts {...props} />
         ) : (
           <div className={`${category === "factory" || category === "projects" || category === "machines" ? "" : "max-w-[1208px]"} px-10 py-7 font-flow max-md:px-4 max-md:py-5`}>
-            <PageFor category={category} machine={machine} integration={integration} props={props} />
+            <PageFor category={category} machine={machine} integration={integration} project={project} props={props} />
           </div>
         )}
       </div>
@@ -86,7 +87,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
   );
 }
 
-function PageFor({ category, machine, integration, props }: { category: Category; machine: string | undefined; integration: string | undefined; props: PageProps }) {
+function PageFor({ category, machine, integration, project, props }: { category: Category; machine: string | undefined; integration: string | undefined; project: string | undefined; props: PageProps }) {
   switch (category) {
     case "factory":
       return <SettingsFactory {...props} />;
@@ -95,7 +96,7 @@ function PageFor({ category, machine, integration, props }: { category: Category
     case "council":
       return <SettingsCouncil {...props} />;
     case "projects":
-      return <SettingsProjects {...props} />;
+      return project !== undefined ? <ProjectWorkflow {...props} projectId={project} /> : <SettingsProjects {...props} />;
     case "schedules":
       return <SettingsSchedules {...props} />;
     case "skills":
