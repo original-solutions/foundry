@@ -1131,7 +1131,7 @@ mod a_repo_whose_owner_has_capitals {
             issue: IssueKey,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            IssueHost::retry_stuck(self.rest(), repo, issue.into(), approved_at)
+            IssueHost::retry_stuck(self.rest(), repo, issue, approved_at)
         }
     }
 

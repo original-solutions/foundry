@@ -33,7 +33,7 @@ impl Commenting for Meanwhile<'_> {
         if let Some(then) = then {
             then();
         }
-        write::post_claim(self, repo, issue.into(), run, target, mode)
+        write::post_claim(self, repo, issue, run, target, mode)
     }
 }
 

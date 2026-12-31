@@ -117,7 +117,7 @@ impl IssueHost for Refusing {
         issue: IssueKey,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
+        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
     }
 }
 
@@ -617,7 +617,7 @@ mod while_the_queue_is_on {
             issue: IssueKey,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
+            IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
         }
     }
 

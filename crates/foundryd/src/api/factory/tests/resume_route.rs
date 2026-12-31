@@ -475,8 +475,7 @@ mod an_issue_whose_pull_request_merged {
             branches: &BTreeSet<String>,
             instructors: &[String],
         ) -> Result<MergedHold, TrackerError> {
-            let read =
-                IssueHost::merged_hold(self.hub(), repo, issue.into(), prs, branches, instructors);
+            let read = IssueHost::merged_hold(self.hub(), repo, issue, prs, branches, instructors);
             self.lease.0.store(4, Ordering::SeqCst);
             read
         }
@@ -487,7 +486,7 @@ mod an_issue_whose_pull_request_merged {
             issue: IssueKey,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
+            IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
         }
     }
 
@@ -548,7 +547,7 @@ impl IssueHost for Refusing {
         issue: IssueKey,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
+        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
     }
 }
 

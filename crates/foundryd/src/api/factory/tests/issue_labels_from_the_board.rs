@@ -59,7 +59,7 @@ impl IssueHost for Refusing {
         issue: IssueKey,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        IssueHost::retry_stuck(self.hub(), repo, issue.into(), approved_at)
+        IssueHost::retry_stuck(self.hub(), repo, issue, approved_at)
     }
 
     fn set_issue_label(
@@ -72,7 +72,7 @@ impl IssueHost for Refusing {
         if label == self.refuses {
             return Err((self.error)());
         }
-        IssueHost::set_issue_label(self.hub(), repo, issue.into(), label, on)
+        IssueHost::set_issue_label(self.hub(), repo, issue, label, on)
     }
 
     fn create_label(
