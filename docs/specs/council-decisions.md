@@ -2,7 +2,7 @@
 
 Product: Foundry. The council's first job is to help make decisions. Reviewing pull requests becomes its second job, off until a person turns it on. This turns [council.md](council.md) round: that spec was written for a council that only reviews.
 
-Status: awaiting approval, version 1. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
+Status: awaiting approval, version 2. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 adds Tom's decision of the same day that the council is a plugin. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -48,10 +48,12 @@ Foundry's own `.dw/config.yml` has `review: shadow`. It keeps running after this
 
 ## Fits with the plugins spec
 
-A spec for plugins, events and process stages is being written at the same time, and is not merged. The two share the review stage. What they agree on:
+The spec for plugins, events and process stages, `plugins.md` (#2767), is written at the same time. The two share the review stage. What they agree on:
 
 - The review stage holds a list of reviewers for each project. Each one `advises` or `decides`. Review Gate and Council are the first two, and those are the words here too.
-- The council is built in and is not a plugin, because its seats are Foundry sessions. It returns the result every reviewer returns. That spec defines the result.
+- The council is a plugin, and a built-in one, as the Director and Vims are (Tom, 2026-12-31; that spec's PL15). It ships in Foundry's binary, cannot be installed or removed, and sits under Plugins in Settings. Its seats are still Foundry sessions, and nothing in this spec changes because of it. That spec's limits on plugins a person adds, such as a check only advising, do not reach the council: it may be the reviewer that decides.
+- The council returns the result every reviewer returns. That spec defines the result.
+- That spec's issue N moves Settings → Council under Plugins, at the same address. Until it is built, the page stays where it is in the menu. Council Review Gate stays under Review Gates.
 - That spec owns where a project picks its reviewers, and moves the choice from `.dw/config.yml` to Settings. When it lands, CD5's value becomes the council's entry in that list, and the file's `review` key goes. Until then CD5 stands as written.
 - The rule that a new reviewer starts by advising is CD6 for the council.
 - Answering questions (CD1 to CD3) belongs to no stage. The Director asks in the recover stage, and the council gives it no power to act.
