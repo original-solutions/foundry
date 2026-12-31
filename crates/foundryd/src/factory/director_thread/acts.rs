@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::director_thread::{
@@ -333,6 +333,11 @@ enum Looked {
     Posted(Option<String>),
 }
 
+struct Quiet {
+    revision: (u64, i64),
+    waiting: Vec<(String, DirectorAction)>,
+}
+
 pub struct Acting {
     me: MachineId,
     store: Arc<Mutex<Store>>,
@@ -340,7 +345,7 @@ pub struct Acting {
     wall: WallClock,
     cards: Arc<dyn Cards>,
     owed: Option<DirectorAction>,
-    quiet: Option<(u64, i64)>,
+    quiet: Option<Quiet>,
     notes: HashMap<(Stamp, u32), u64>,
 }
 
@@ -383,15 +388,15 @@ impl Acting {
             self.owed = None;
         }
         let revision = self.lock().thread_revision()?;
-        if self.quiet == Some(revision) {
-            return Ok(());
+        if let Some(quiet) = self.quiet.take_if(|quiet| quiet.revision == revision) {
+            return self.wait(quiet);
         }
         let (thread, actions, settings) = {
             let store = self.lock();
             (
                 store.director_thread()?,
                 store.director_actions()?,
-                store.settings()?,
+                store.settings_shared()?,
             )
         };
         let results = Results::of(actions);
@@ -403,7 +408,7 @@ impl Acting {
             })
             .collect();
         replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
-        let mut noted: HashSet<String> = HashSet::new();
+        let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
         for reply in &replies {
             for (index, act, state) in results.each(reply) {
                 if state.ended() {
@@ -412,28 +417,45 @@ impl Acting {
                 let begun = results.held.get(&(reply.place, index));
                 let ended = match (act, begun) {
                     (DirectorAct::QueueNote { repo, .. }, _)
-                        if noted.contains(&repo.to_ascii_lowercase()) =>
+                        if waiting
+                            .iter()
+                            .any(|(held, _)| held.eq_ignore_ascii_case(repo)) =>
                     {
                         continue;
                     }
                     (DirectorAct::QueueNote { repo, .. }, Some(begun)) => {
                         let Some(ended) = self.heard(&settings, repo, begun)? else {
-                            noted.insert(repo.to_ascii_lowercase());
+                            waiting.push((repo.clone(), begun.clone()));
                             continue;
                         };
                         ended
                     }
                     _ => self.act(&settings, reply, index, act, begun.cloned(), &results)?,
                 };
-                self.owed = Some(ended.clone());
-                self.write(ended)?;
-                self.owed = None;
-                return Ok(());
+                return self.end(ended);
             }
         }
-        if noted.is_empty() {
-            self.quiet = Some(revision);
+        self.quiet = Some(Quiet { revision, waiting });
+        Ok(())
+    }
+
+    fn wait(&mut self, quiet: Quiet) -> Result<(), DirectorThreadError> {
+        if !quiet.waiting.is_empty() {
+            let settings = self.lock().settings_shared()?;
+            for (repo, begun) in &quiet.waiting {
+                if let Some(ended) = self.heard(&settings, repo, begun)? {
+                    return self.end(ended);
+                }
+            }
         }
+        self.quiet = Some(quiet);
+        Ok(())
+    }
+
+    fn end(&mut self, ended: DirectorAction) -> Result<(), DirectorThreadError> {
+        self.owed = Some(ended.clone());
+        self.write(ended)?;
+        self.owed = None;
         Ok(())
     }
 

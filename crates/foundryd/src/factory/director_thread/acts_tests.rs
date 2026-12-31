@@ -1371,6 +1371,7 @@ mod queue_note {
 
     use super::*;
     use crate::factory::queue_records::QueueRecords;
+    use crate::store::Op;
 
     const NOTE: &str = "#12 first, please.";
 
@@ -1539,6 +1540,41 @@ mod queue_note {
         me.settle();
         assert_eq!(me.presses().len(), 3);
         assert_eq!(me.presses()[2].1.as_ref().unwrap()["note"], "And #13.");
+    }
+
+    #[test]
+    fn a_look_while_only_notes_wait_reads_no_director_records() {
+        let mut me = Machine::new(ME, &github(&[]));
+        asked(&mut me);
+        me.store.lock().unwrap().fail(Op::DirectorThread, 1);
+        for _ in 0..5 {
+            me.acting.turn().unwrap();
+        }
+        assert_eq!(me.store.lock().unwrap().failing(Op::DirectorThread), 1);
+        me.store.lock().unwrap().fail(Op::DirectorThread, 0);
+        hears(
+            &me,
+            QueueNoteState::Answered {
+                answer: "#12 is first.".into(),
+            },
+        );
+        me.store.lock().unwrap().fail(Op::DirectorThread, 1);
+        me.acting.turn().unwrap();
+        assert_eq!(me.states(), [DirectorActionState::Done]);
+    }
+
+    #[test]
+    fn what_is_asked_while_a_note_waits_is_done_at_the_next_look() {
+        let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+        asked(&mut me);
+        me.message(2);
+        me.replied(2, &list(&json!([{ "do": "retry", "run": run(1) }])), false);
+        me.settle();
+        assert_eq!(me.presses().len(), 2);
+        assert_eq!(
+            me.states(),
+            [DirectorActionState::Asked, DirectorActionState::Done]
+        );
     }
 
     #[test]
