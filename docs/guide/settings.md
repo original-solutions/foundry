@@ -531,7 +531,14 @@ Click an account to see its machines. Under **Machine access**, each reads one o
 
 A machine counts as confirmed when it can be reached, takes settings and last reported that it holds the token, whatever the last save did. A row that reads `Save failed` or `Not confirmed` can still count, for the token the machine held before. The name of a machine that last reported the token links to its page, whatever its row reads.
 
-The factory looks a token up by its exact name. When a machine's own default login is the account in any letter case, the page stores the token there in that default's spelling. When the account is also the project default and the two spellings differ, the page stores the token there under both, because projects that follow the default use one and the machine's own default the other. While the machine lacks a spelling it needs, it reads `No token` and is not counted: storing the token adds the spelling it lacks.
+The factory looks a token up by its exact name. When a machine's own default login is the account in any letter case, the page stores the token there in that default's spelling. When the account is also the project default and the two spellings differ, the page stores the token there under both, because projects that follow the default use one and the machine's own default the other. While such a machine lacks a spelling it needs, it reads `No token` and is not counted. Storing the token adds the spelling it lacks, with one exception below.
+
+Two cases need care when a machine holds the project default account only in another letter case, such as `FM_BOT` when the project default is `fm_bot`:
+
+- The machine's own default login is another account, or it has none: the machine reads `Token stored`, is counted, and keeps `FM_BOT`. Projects there that follow the default look for `fm_bot` and do not find it.
+- The machine's own default login is `FM_BOT`: the machine reads `No token`, and storing the token does not change that. The row reads `Token saved`, but the machine puts the token under the `FM_BOT` it already holds and never adds `fm_bot`.
+
+In both cases, run `foundryd github default fm_bot` on that machine, store the token here again, then set its own default back if it had one. The machine then holds both spellings.
 
 To store a token:
 
@@ -540,7 +547,7 @@ To store a token:
 3. Under **Choose machines**, tick the machines that should store it. Machines with no token start ticked. One that holds the login reads `Already stored` and starts unticked: ticking it replaces its token. A machine that is offline or needs an update has a lock and cannot be chosen.
 4. Click **Add token on 3 machines**, which names how many are ticked.
 
-Each machine stores its own copy, one after another in the order shown. One machine failing does not stop the rest. A machine that holds the login in another letter case keeps the spelling it holds, unless its own default login is the same account: then the token is stored in that default's spelling, and for the project default account in the project default's too. If it stores the first and not the second, it reads `Save failed` or `Not confirmed`, and entering the token again sends both. When the last machine has answered, the token is cleared from the page, whatever the answers, and each machine reads one of these:
+Each machine stores its own copy, one after another in the order shown. One machine failing does not stop the rest. A machine that holds the login in another letter case keeps the spelling it holds, unless its own default login is the same account: then the token is stored in that default's spelling, and for the project default account in the project default's too. Every other spelling of the account that the machine already holds gets the new token as well, so no old copy is left behind. If one spelling is stored and a later one is not, the machine reads `Save failed` or `Not confirmed`, and entering the token again sends them all. When the last machine has answered, the token is cleared from the page, whatever the answers, and each machine reads one of these:
 
 - `Token saved`: it stored the token.
 - `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked. If a machine that failed goes offline, it reads `Offline`, and **Retry** is back when the machine is.
