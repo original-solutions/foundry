@@ -1,4 +1,3 @@
-
 use super::*;
 
 fn pass(rig: &Rig, run: &RunId) -> StopStep {

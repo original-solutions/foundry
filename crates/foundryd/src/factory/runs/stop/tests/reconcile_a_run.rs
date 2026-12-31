@@ -1,4 +1,3 @@
-
 use super::*;
 use crate::factory::github::read::ApprovalIssue;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
