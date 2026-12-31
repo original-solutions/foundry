@@ -763,6 +763,104 @@ describe("the login's spelling", () => {
     });
   });
 
+  describe("on a machine whose own default is another case than the project default", () => {
+    const split = (studioHolds: string[], answers: Setup["answers"] = [stored(), stored()]) => ({ machines: [studio, laptop], held: { [ME]: holding(studioHolds, "FM_BOT"), [OTHER]: holding(["fm_bot"]) }, fallback: "fm_bot", answers });
+    const both = [
+      { name: "github:fm_bot", value: TOKEN },
+      { name: "github:FM_BOT", value: TOKEN },
+    ];
+
+    it.each([
+      ["no token", []],
+      ["only the project default's", ["fm_bot"]],
+      ["only its own default's", ["FM_BOT"]],
+    ])("is stored as both when the machine holds %s, and confirmed once both are reported", async (_, logins) => {
+      const { calls, report, client } = await show(split(logins));
+      expect(account(/^fm_bot/).textContent).toBe("fm_botProject default1 of 2");
+      expect(bar(/^fm_bot/)).toEqual(["none", "confirmed"]);
+      expect(within(row("studio")).getByText("No token")).toBeTruthy();
+      expect(linked("studio")).toBeUndefined();
+      press("Add token");
+      expect(within(choice("studio")).getByText("Add token")).toBeTruthy();
+      expect(ticked()).toEqual(["studio"]);
+      expect(add().textContent).toBe("Add token on 1 machine");
+      await send();
+      expect(calls.map((c) => c.body)).toEqual(both);
+      expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
+      expect(screen.getByText("Token saved on 1 machine")).toBeTruthy();
+      expectNoToken(client);
+      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
+      expect(screen.getByText("1 of 2 machines confirmed")).toBeTruthy();
+      await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
+      expect(screen.getByText("2 of 2 machines confirmed")).toBeTruthy();
+    });
+
+    it("is replaced as both when the machine holds both", async () => {
+      const { calls } = await show(split(["FM_BOT", "fm_bot"]));
+      expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+      expect(screen.getByText("2 of 2 machines confirmed")).toBeTruthy();
+      press("Manage tokens");
+      fireEvent.click(box("studio"));
+      await send();
+      expect(calls.map((c) => c.body)).toEqual(both);
+    });
+
+    it("is stored as both when Add account is given the machine's own case", async () => {
+      const { calls } = await show(split([]));
+      press("Add account");
+      type(login(), "FM_BOT");
+      expect(ticked()).toEqual(["studio"]);
+      await send();
+      expect(calls.map((c) => c.body)).toEqual(both);
+    });
+
+    it("reads Save failed when only the second is refused, until both are reported, and Retry sends both", async () => {
+      const { calls, report, client } = await show(split([], [stored(), refusal("the disk is full"), stored(), stored()]));
+      press("Add token");
+      await send();
+      expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      expect(screen.getByText("0 saved · 1 failed")).toBeTruthy();
+      expectNoToken(client);
+      await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
+      expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      press("Retry studio");
+      await send();
+      expect(calls.map((c) => c.body)).toEqual([...both, ...both]);
+      expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
+    });
+
+    it("reads Save failed without sending the second when the first is refused, and goes on to the next machine", async () => {
+      const { calls } = await show(split([], [refusal("the disk is full"), stored()]));
+      press("Add token");
+      fireEvent.click(box("laptop"));
+      await send();
+      expect(calls.map((c) => [c.url.includes(ME) ? "studio" : "laptop", c.body])).toEqual([
+        ["studio", both[0]],
+        ["laptop", both[0]],
+      ]);
+      expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+      expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
+    });
+
+    it("reads Not confirmed when the answer to the second is lost", async () => {
+      const { client } = await show(split([], [stored(), json(504, { error: "no answer" })]));
+      press("Add token");
+      await send();
+      expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+      expectNoToken(client);
+    });
+
+    it("is not sent a second time once the page is left", async () => {
+      const first = pending();
+      const { calls, unmount } = await show(split([], [first.promise, stored()]));
+      press("Add token");
+      await send();
+      unmount();
+      await first.resolve(stored());
+      expect(calls).toHaveLength(1);
+    });
+  });
+
   it("is stored without the spaces typed around it", async () => {
     const { calls } = await show({ machines: [studio, laptop], answers: [stored(), stored()] });
     press("Add account");
