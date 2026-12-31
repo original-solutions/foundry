@@ -654,6 +654,22 @@ impl Pauses {
     }
 }
 
+pub(crate) fn paused_why(
+    shared: &SharedSettings,
+    project: ProjectId,
+    me: MachineId,
+) -> Option<&'static str> {
+    if shared.factory.as_ref().is_some_and(|fleet| fleet.paused) {
+        Some("the factory is paused")
+    } else if !switch_on(shared, project) {
+        Some("the factory is off or paused for this project")
+    } else if placing::paused(shared).contains(&me) {
+        Some("the machine that runs this project's queue is paused")
+    } else {
+        None
+    }
+}
+
 pub(crate) fn queued(shared: &SharedSettings, project: ProjectId) -> bool {
     shared
         .project_factory

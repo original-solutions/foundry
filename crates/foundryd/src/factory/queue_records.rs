@@ -209,11 +209,13 @@ impl QueueRecords {
     pub fn move_note(
         &self,
         project: ProjectId,
+        reply: Stamp,
+        index: u32,
         from: &QueueNoteState,
         to: QueueNoteState,
     ) -> Result<bool, QueueError> {
         self.change(project, |record| match &mut record.note {
-            Some(note) if note.state == *from => {
+            Some(note) if note.is(reply, index) && note.state == *from => {
                 note.state = to;
                 true
             }
@@ -916,7 +918,13 @@ mod tests {
             assert_eq!(state(&queue, project), waiting);
             assert!(
                 queue
-                    .move_note(project, &QueueNoteState::Waiting, QueueNoteState::Sent)
+                    .move_note(
+                        project,
+                        reply(1),
+                        0,
+                        &QueueNoteState::Waiting,
+                        QueueNoteState::Sent
+                    )
                     .unwrap()
             );
             queue.note(project, reply(1), 0, "#7 first").unwrap();
@@ -931,14 +939,26 @@ mod tests {
             let queue = machine.queue(3);
             queue.note(project, reply(1), 0, "#7 first").unwrap();
             queue
-                .move_note(project, &QueueNoteState::Waiting, QueueNoteState::Sent)
+                .move_note(
+                    project,
+                    reply(1),
+                    0,
+                    &QueueNoteState::Waiting,
+                    QueueNoteState::Sent,
+                )
                 .unwrap();
             assert!(matches!(
                 queue.note(project, reply(2), 0, "#8 first"),
                 Err(QueueError::NoteSent)
             ));
             queue
-                .move_note(project, &QueueNoteState::Sent, QueueNoteState::NoReply)
+                .move_note(
+                    project,
+                    reply(1),
+                    0,
+                    &QueueNoteState::Sent,
+                    QueueNoteState::NoReply,
+                )
                 .unwrap();
             queue.note(project, reply(2), 0, "#8 first").unwrap();
             let waiting = Some(("#8 first".to_owned(), QueueNoteState::Waiting));
@@ -951,10 +971,33 @@ mod tests {
             let project = ProjectId::random();
             let queue = machine.queue(3);
             queue.note(project, reply(1), 0, "#7 first").unwrap();
-            let moved = queue.move_note(project, &QueueNoteState::Sent, QueueNoteState::NoReply);
+            let moved = queue.move_note(
+                project,
+                reply(1),
+                0,
+                &QueueNoteState::Sent,
+                QueueNoteState::NoReply,
+            );
             assert!(!moved.unwrap());
             let waiting = Some(("#7 first".to_owned(), QueueNoteState::Waiting));
             assert_eq!(state(&queue, project), waiting);
+        }
+
+        #[test]
+        fn a_note_that_took_the_place_of_the_one_read_does_not_move() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            queue.note(project, reply(1), 0, "#7 first").unwrap();
+            queue.note(project, reply(2), 0, "#8 first").unwrap();
+            let (from, to) = (QueueNoteState::Waiting, QueueNoteState::Sent);
+            for (reply, index) in [(reply(1), 0), (reply(2), 1)] {
+                let moved = queue.move_note(project, reply, index, &from, to.clone());
+                assert!(!moved.unwrap());
+            }
+            let waiting = Some(("#8 first".to_owned(), from.clone()));
+            assert_eq!(state(&queue, project), waiting);
+            assert!(queue.move_note(project, reply(2), 0, &from, to).unwrap());
         }
 
         #[test]
@@ -970,7 +1013,13 @@ mod tests {
                 queue.note(project, reply(1), 0, "#7 first").unwrap();
             }
             queue
-                .move_note(late, &QueueNoteState::Waiting, QueueNoteState::Sent)
+                .move_note(
+                    late,
+                    reply(1),
+                    0,
+                    &QueueNoteState::Waiting,
+                    QueueNoteState::Sent,
+                )
                 .unwrap();
             for project in [early, late, none] {
                 queue.end_note(project, "it is off").unwrap();
@@ -998,7 +1047,13 @@ mod tests {
                 before.note(project, reply(1), 0, "#7 first").unwrap();
                 if sent {
                     before
-                        .move_note(project, &QueueNoteState::Waiting, QueueNoteState::Sent)
+                        .move_note(
+                            project,
+                            reply(1),
+                            0,
+                            &QueueNoteState::Waiting,
+                            QueueNoteState::Sent,
+                        )
                         .unwrap();
                 }
                 second.takes(&first);

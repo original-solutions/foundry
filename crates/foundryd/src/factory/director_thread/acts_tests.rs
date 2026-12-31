@@ -1400,7 +1400,7 @@ mod queue_note {
         let queue = queue(me);
         queue.note(project(), place(me), 0, NOTE).unwrap();
         queue
-            .move_note(project(), &QueueNoteState::Waiting, ended)
+            .move_note(project(), place(me), 0, &QueueNoteState::Waiting, ended)
             .unwrap();
     }
 
@@ -1480,6 +1480,24 @@ mod queue_note {
             me.settle();
             assert_eq!(me.presses(), []);
             assert_eq!(me.states(), [refusal(reason)]);
+        }
+    }
+
+    #[test]
+    fn an_answer_that_leaves_it_unknown_waits_for_the_reply_and_passes_nothing_again() {
+        for status in [500, 502, 504] {
+            let body = json!({ "error": "the machine did not answer" });
+            let mut me = Machine::says(ME, Pressed::Answered { status, body });
+            asked(&mut me);
+            hears(
+                &me,
+                QueueNoteState::Answered {
+                    answer: "Done.".into(),
+                },
+            );
+            me.settle();
+            assert_eq!(me.states(), [DirectorActionState::Done], "{status}");
+            assert_eq!(me.presses().len(), 1, "{status}");
         }
     }
 

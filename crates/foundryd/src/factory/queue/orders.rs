@@ -23,6 +23,7 @@ pub(super) struct Orders {
     pub(super) refused: Option<String>,
     pub(super) for_a_note: bool,
     failed: Option<Failed>,
+    note_waits: Option<((Stamp, u32), u64)>,
 }
 
 #[derive(Debug)]
@@ -62,6 +63,16 @@ impl Orders {
             times,
             until_ms: now_ms + wait_ms,
         });
+    }
+
+    pub(super) fn note_waits_since(&mut self, note: (Stamp, u32), now_ms: u64) -> u64 {
+        match self.note_waits {
+            Some((waits, since)) if waits == note => since,
+            _ => {
+                self.note_waits = Some((note, now_ms));
+                now_ms
+            }
+        }
     }
 
     pub(super) fn started(&mut self, asked: Vec<Waited>, told: Told) {

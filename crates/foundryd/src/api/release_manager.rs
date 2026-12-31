@@ -613,6 +613,31 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_notes_secret_and_its_replys_are_hidden_before_they_are_written() {
+            let rig = rig(Script::EndsWith(format!(
+                "ORDER: 8 7\nWHY 8: see {SECRET}\nWHY 7: it can wait\nNOTE: see {SECRET}\n"
+            )));
+
+            let text = rig
+                .run(ReleaseManagerStart {
+                    note: Some(format!("#8 first, see {SECRET}")),
+                    ..start()
+                })
+                .await;
+
+            let body = rig.file(BODY_PATH);
+            assert!(body.contains("#8 first, see "), "{body}");
+            assert!(!body.contains("pw0123secret"), "{body}");
+            assert!(!text.contains("pw0123secret"), "{text}");
+            let Some(ReleaseManagerResult::Noted { reply, order, .. }) = read_result(&text, HEAD)
+            else {
+                panic!("{text}");
+            };
+            assert!(reply.unwrap().starts_with("see "));
+            assert_eq!(order.len(), 2);
+        }
+
+        #[tokio::test]
         async fn a_session_that_says_nothing_or_crashes_is_no_answer_and_is_ended() {
             for script in [Script::EndsWith("  \n".into()), Script::Gone] {
                 let rig = rig(script);

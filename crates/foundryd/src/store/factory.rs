@@ -6616,7 +6616,7 @@ mod hand_off {
                 reason: "the secret of an action".into(),
             },
             before: Some("the secret before an action".into()),
-            result: None,
+            result: Some("the secret result of an action".into()),
             state,
         })
     }

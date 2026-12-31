@@ -896,6 +896,65 @@ mod queue_note {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn while_the_queue_is_paused_a_note_is_409_with_what_is_paused() {
+        type Pause = fn(&mut SharedSettings, foundry_proto::ids::MachineId);
+        let cases: [(SettingKey, Pause, &str); 4] = [
+            (
+                SettingKey::Factory,
+                |shared, _| shared.factory.get_or_insert_default().paused = true,
+                "the factory is paused",
+            ),
+            (
+                SettingKey::ProjectFactory(project_id()),
+                |shared, _| {
+                    let factory = shared.project_factory.get_mut(&project_id());
+                    factory.unwrap().paused = true;
+                },
+                "the factory is off or paused for this project",
+            ),
+            (
+                SettingKey::ProjectFactory(project_id()),
+                |shared, _| {
+                    let factory = shared.project_factory.get_mut(&project_id());
+                    factory.unwrap().on = false;
+                },
+                "the factory is off or paused for this project",
+            ),
+            (
+                SettingKey::Factory,
+                |shared, me| {
+                    shared.paused.insert(me);
+                },
+                "the machine that runs this project's queue is paused",
+            ),
+        ];
+        for (key, pause, why) in cases {
+            let fleet = working(MergeQueue::Press, true).await;
+            let holder = &fleet[0];
+            let key = match why.contains("machine") {
+                true => SettingKey::Paused(holder.me),
+                false => key,
+            };
+            let mut paused = holder.settings();
+            paused.seq += 1;
+            let at = Stamp {
+                seq: paused.seq,
+                by: holder.me,
+            };
+            paused.stamps.insert(StampKey::Setting(key), at);
+            pause(&mut paused, holder.me);
+            assert!(holder.store.lock().unwrap().apply_settings(paused).unwrap());
+            let (status, answer) = holder.post(&note_path(), ask(NOTE)).await;
+            assert_eq!(status, 409, "{answer}");
+            assert_eq!(
+                error_of(&answer),
+                format!("{why}, so the note was not passed on")
+            );
+            assert_eq!(record(holder), None);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn a_note_pressed_elsewhere_is_carried_to_the_lease_holder() {
         let fleet = machines(2).await;
         let (first, second) = (&fleet[0], &fleet[1]);

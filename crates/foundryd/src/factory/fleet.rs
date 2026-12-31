@@ -2791,6 +2791,42 @@ mod tests {
         }
 
         #[test]
+        fn a_secret_anywhere_in_the_answer_to_a_note_is_hidden() {
+            let said = "see https://bot:pw0123secret@github.com/a/b";
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "noted",
+                    "reply": said,
+                    "order": [{"number": 7, "why": said}],
+                    "why": said,
+                },
+                "head": HEAD,
+            })
+            .to_string();
+            let read = release_manager_state_read(&answer(200, &body)).unwrap();
+            let ReleaseManagerState::Done {
+                result: ReleaseManagerResult::Noted { reply, order, why },
+            } = &read.state
+            else {
+                panic!("{read:?}");
+            };
+            let [
+                Placed {
+                    number: 7,
+                    why: placed,
+                },
+            ] = order.as_slice()
+            else {
+                panic!("{order:?}");
+            };
+            for text in [reply.as_ref().unwrap(), placed, why] {
+                assert!(text.starts_with("see "), "{text}");
+                assert!(!text.contains("pw0123secret"), "{text}");
+            }
+        }
+
+        #[test]
         fn each_state_is_read_a_reasons_secret_is_hidden_and_an_unreadable_one_is_a_failure() {
             assert_eq!(
                 release_manager_state_read(&answer(200, r#"{"state":"lost"}"#)),

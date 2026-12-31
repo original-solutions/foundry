@@ -751,6 +751,9 @@ pub(super) async fn queue_note(
             "the Release Manager is off for this project, so {NOT_NOTED}"
         )));
     }
+    if let Some(why) = merging::paused_why(&settings, project, view.peers.me()) {
+        return Err(conflict(format!("{why}, so {NOT_NOTED}")));
+    }
     let here = queue_here(&view, project, holding);
     queue_stored(&view, here, NOT_NOTED, move |records, project| {
         records.note(project, ask.reply, ask.index, &note)

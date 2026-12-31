@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use foundry_proto::factory::{QueueNote, QueueNoteState, QueuePlace, QueueRecord};
 
-use super::{Driver, Snapshot, Step, candidate, members, refused, rules};
+use super::{Driver, NOTE_WAITED, Snapshot, Step, candidate, members, refused, rules};
 use crate::factory::queue::members::Member;
 use crate::factory::queue::orders::{self, Heads, Told, Waited};
 use crate::factory::queue::rules::{MINUTE_MS, Named, Pull};
@@ -12,6 +12,7 @@ use crate::factory::runs::release_managing::{Answer, Asker, Asking, LOST, Noting
 use crate::factory::worker::LeaseLost;
 
 const ENOUGH_TO_ORDER: usize = 2;
+const NOTE_WAITS_MS: u64 = 8 * MINUTE_MS;
 
 pub trait Manager {
     fn ask(
@@ -107,16 +108,42 @@ impl Driver<'_, '_> {
                 reason: LOST.to_owned(),
             },
         };
-        self.move_note(&QueueNoteState::Sent, state).map(drop)
+        match self.note_that_is(&QueueNoteState::Sent)? {
+            Some(note) => self
+                .move_note(&note, &QueueNoteState::Sent, state)
+                .map(drop),
+            None => Ok(()),
+        }
     }
 
-    fn move_note(&self, from: &QueueNoteState, to: QueueNoteState) -> Result<bool, RunError> {
-        if self.note_that_is(from)?.is_none() {
-            return Ok(false);
+    pub(super) fn refuse_a_late_note(&self) -> Result<(), RunError> {
+        let Some(note) = self.note_that_is(&QueueNoteState::Waiting)? else {
+            return Ok(());
+        };
+        let now_ms = self.ctx.ledger.now_ms();
+        let since = {
+            let mut reads = self.ctx.reads();
+            let orders = &mut reads.queue.orders;
+            orders.note_waits_since((note.reply, note.index), now_ms)
+        };
+        if now_ms.saturating_sub(since) < NOTE_WAITS_MS {
+            return Ok(());
         }
+        let reason = NOTE_WAITED.into();
+        let refused = QueueNoteState::Refused { reason };
+        self.move_note(&note, &QueueNoteState::Waiting, refused)
+            .map(drop)
+    }
+
+    fn move_note(
+        &self,
+        note: &QueueNote,
+        from: &QueueNoteState,
+        to: QueueNoteState,
+    ) -> Result<bool, RunError> {
         self.ctx.held()?;
         let records = self.ctx.ledger.queue_records();
-        let moved = records.move_note(self.ctx.project.id, from, to);
+        let moved = records.move_note(self.ctx.project.id, note.reply, note.index, from, to);
         moved.map_err(refused)
     }
 
@@ -264,16 +291,27 @@ impl Driver<'_, '_> {
             });
         }
         let sent = || {
-            let marked = self.move_note(&QueueNoteState::Waiting, QueueNoteState::Sent);
-            matches!(marked, Ok(true))
+            let Some(note) = &note else { return false };
+            let marked = self.move_note(note, &QueueNoteState::Waiting, QueueNoteState::Sent);
+            marked.unwrap_or_else(|error| {
+                tracing::warn!(
+                    project = %self.ctx.project.id,
+                    "a note to the merge queue could not be marked as sent: {}",
+                    self.ctx.hide(&error.to_string())
+                );
+                false
+            })
         };
         let noting = note.as_ref().map(|note| Noting {
             text: &note.text,
             sent: &sent,
         });
-        let asking = self.manager.ask(told, noting)?;
-        if note.is_some() && asking != Asking::Started {
-            self.move_note(&QueueNoteState::Sent, QueueNoteState::Waiting)?;
+        let mut asking = self.manager.ask(told.clone(), noting)?;
+        if due && note.is_some() && matches!(asking, Asking::NoMachine(_)) {
+            asking = self.manager.ask(told, None)?;
+        }
+        if let Some(note) = note.as_ref().filter(|_| asking != Asking::Started) {
+            self.move_note(note, &QueueNoteState::Sent, QueueNoteState::Waiting)?;
         }
         let refused = match &asking {
             Asking::NoSlot => Some("no slot is free".to_owned()),
