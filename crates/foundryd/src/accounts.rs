@@ -26,8 +26,8 @@ use crate::private_folder;
 use crate::process::lacks_program;
 use crate::secrets::{PROVIDER_KEY_PREFIX, PROVIDER_URL_PREFIX, Secrets, SecretsError};
 use crate::sign_in_terminal::{
-    Cancelled, DEADLINE, Holds, KEPT, SAY_FIRST, TOO_LATE, Watch, close, follow, remove_folder,
-    watch,
+    Cancelled, DEADLINE, Holds, KEPT, Reached, Reaches, SAY_FIRST, SignInsHeld, TOO_LATE, Watch,
+    close, follow, remove_folder, watch,
 };
 use crate::store::{Store, StoreError};
 use crate::sync::on_store;
@@ -169,6 +169,16 @@ pub enum Outcome {
     Failed { reason: String },
 }
 
+impl Reaches for Outcome {
+    fn reached(&self) -> Reached {
+        match self {
+            Self::Pending => Reached::Pending,
+            Self::MachineSignedIn | Self::Failed { .. } => Reached::Over,
+            Self::SignedIn { .. } | Self::Duplicate { .. } => Reached::Kept,
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SignInError {
     #[error("the sign-in's folder could not be made: {0}")]
@@ -240,29 +250,11 @@ struct Inner {
     terminals: Arc<dyn Holds>,
     orders: Arc<dyn Orders>,
     timing: Timing,
-    entries: Mutex<HashMap<AccountId, Entry>>,
+    held: SignInsHeld<AccountId, Outcome, Option<Standing>>,
     finishing: tokio::sync::Mutex<()>,
     codex_finishing: Mutex<HashMap<IdentityKey, Arc<tokio::sync::Mutex<()>>>>,
     re_adding: Mutex<BTreeSet<IdentityKey>>,
     re_removing: tokio::sync::Mutex<()>,
-}
-
-struct Entry {
-    terminal: TerminalId,
-    outcome: Outcome,
-    cancelled: bool,
-    keeping: bool,
-    standing: Option<Standing>,
-    code: Option<i32>,
-}
-
-impl Entry {
-    fn last_code(&mut self, terminals: &dyn Holds) -> Option<i32> {
-        if !self.cancelled && self.code.is_none() {
-            self.code = terminals.exit_code(self.terminal);
-        }
-        self.code
-    }
 }
 
 #[derive(Clone)]
@@ -444,7 +436,7 @@ impl SignIns {
                 terminals,
                 orders,
                 timing,
-                entries: Mutex::new(HashMap::new()),
+                held: SignInsHeld::default(),
                 finishing: tokio::sync::Mutex::new(()),
                 codex_finishing: Mutex::new(HashMap::new()),
                 re_adding: Mutex::new(BTreeSet::new()),
@@ -604,12 +596,12 @@ impl SignIns {
                 return Err(error);
             }
         };
-        self.inner.opened(id, terminal, None);
+        self.inner.held.opened(id, terminal, Outcome::Pending, None);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let outcome = inner.follow_antigravity(id, terminal, install).await;
             remove_folder(dir).await;
-            inner.settled(id, outcome).await;
+            inner.held.settled(id, outcome, inner.timing.kept).await;
         });
         Ok((id, terminal))
     }
@@ -658,7 +650,7 @@ impl SignIns {
         };
         let login = GrokLogin { dir, before };
         let standing = again.is_some().then(|| Standing::Grok(login.clone()));
-        inner.opened(id, terminal, standing);
+        inner.held.opened(id, terminal, Outcome::Pending, standing);
         let (inner, label) = (inner.clone(), label.to_owned());
         tokio::spawn(async move {
             let ended = inner.grok_ends(id, terminal, &login, install).await;
@@ -666,7 +658,7 @@ impl SignIns {
                 Some(record) => inner.follow_grok_again(id, ended, record).await,
                 None => inner.follow_new_grok(id, ended, login.dir, label).await,
             };
-            inner.settled(id, outcome).await;
+            inner.held.settled(id, outcome, inner.timing.kept).await;
         });
         Ok((id, terminal))
     }
@@ -752,7 +744,9 @@ impl SignIns {
                 return Err(error);
             }
         };
-        self.inner.opened(id, terminal, standing);
+        self.inner
+            .held
+            .opened(id, terminal, Outcome::Pending, standing);
         let inner = self.inner.clone();
         tokio::spawn(async move {
             let terminals: &dyn Holds = inner.terminals.as_ref();
@@ -762,7 +756,7 @@ impl SignIns {
                 None => Installed::Yes,
             };
             let outcome = match watched {
-                Watch::Ended if made_here && inner.cancelled(id) => {
+                Watch::Ended if made_here && inner.held.cancelled(id) => {
                     remove_folder(dir).await;
                     signing.not_signed_in()
                 }
@@ -788,29 +782,20 @@ impl SignIns {
                     }
                 }
             };
-            inner.settled(id, outcome).await;
+            inner.held.settled(id, outcome, inner.timing.kept).await;
         });
         Ok((id, terminal))
     }
 
     pub async fn cancel(&self, id: AccountId) -> Cancelled {
-        let (terminal, standing, code) = {
-            let mut entries = lock(&self.inner.entries);
-            let Some(entry) = entries.get_mut(&id) else {
-                return Cancelled::Unknown;
-            };
-            match entry.outcome {
-                Outcome::Failed { .. } | Outcome::MachineSignedIn => return Cancelled::Ended,
-                Outcome::Pending if !entry.keeping => {}
-                _ => return Cancelled::TooLate,
-            }
-            let code = entry.last_code(self.inner.terminals.as_ref());
-            entry.cancelled = true;
-            (entry.terminal, entry.standing.clone(), code)
+        let terminals: &dyn Holds = self.inner.terminals.as_ref();
+        let open = match self.inner.held.cancel(id, terminals) {
+            Ok(open) => open,
+            Err(answer) => return answer,
         };
-        let closed = close(self.inner.terminals.as_ref(), terminal).await;
-        match standing {
-            Some(login) if closed == Cancelled::Ended && login.signed_in(code).await => {
+        let closed = close(terminals, open.terminal).await;
+        match open.standing {
+            Some(login) if closed == Cancelled::Ended && login.signed_in(open.code).await => {
                 Cancelled::TooLate
             }
             _ => closed,
@@ -818,9 +803,7 @@ impl SignIns {
     }
 
     pub fn outcome(&self, id: AccountId) -> Option<Outcome> {
-        lock(&self.inner.entries)
-            .get(&id)
-            .map(|entry| entry.outcome.clone())
+        self.inner.held.outcome(id)
     }
 
     pub async fn keep_order(self) {
@@ -832,46 +815,6 @@ impl SignIns {
 }
 
 impl Inner {
-    fn opened(&self, id: AccountId, terminal: TerminalId, standing: Option<Standing>) {
-        let entry = Entry {
-            terminal,
-            outcome: Outcome::Pending,
-            cancelled: false,
-            keeping: false,
-            standing,
-            code: None,
-        };
-        lock(&self.entries).insert(id, entry);
-    }
-
-    fn say(&self, id: AccountId, outcome: Outcome) {
-        if let Some(entry) = lock(&self.entries).get_mut(&id) {
-            entry.outcome = outcome;
-        }
-    }
-
-    async fn settled(&self, id: AccountId, outcome: Outcome) {
-        self.say(id, outcome);
-        tokio::time::sleep(self.timing.kept).await;
-        lock(&self.entries).remove(&id);
-    }
-
-    fn cancelled(&self, id: AccountId) -> bool {
-        lock(&self.entries)
-            .get(&id)
-            .is_none_or(|entry| entry.cancelled)
-    }
-
-    fn begins_keeping(&self, id: AccountId) -> bool {
-        match lock(&self.entries).get_mut(&id) {
-            Some(entry) if !entry.cancelled => {
-                entry.keeping = true;
-                true
-            }
-            _ => false,
-        }
-    }
-
     fn codex(&self) -> &[String] {
         self.codex.get_or_init(|| vec!["codex".to_owned()])
     }
@@ -909,9 +852,7 @@ impl Inner {
         let late = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal))
             .await
             .is_err();
-        let code = lock(&self.entries)
-            .get_mut(&id)
-            .and_then(|entry| entry.last_code(terminals));
+        let code = self.held.last_code(id, terminals);
         close(terminals, terminal).await;
         if let (Some(install), Some(grok)) = (install, self.grok.get())
             && let Installed::Failed(name) = install.result(&grok.command).await
@@ -941,8 +882,8 @@ impl Inner {
         label: String,
     ) -> Outcome {
         let refused = match ended {
-            Ok(()) if self.begins_keeping(id) => None,
-            Err(GrokEnd::NotInstalled(name)) if !self.cancelled(id) => {
+            Ok(()) if self.held.begins_keeping(id) => None,
+            Err(GrokEnd::NotInstalled(name)) if !self.held.cancelled(id) => {
                 Some(could_not_be_installed(name, "no account was added"))
             }
             Err(GrokEnd::Late | GrokEnd::NotConfirmed { late: true }) => Some(TOO_LATE.to_owned()),
@@ -1011,7 +952,7 @@ impl Inner {
                 GrokEnd::NotChecked => GROK_AGAIN_NOT_CHECKED,
             });
         }
-        self.begins_keeping(id);
+        self.held.begins_keeping(id);
         let (me, account, was_removed) = (self.me, started.id, started.removed);
         let kept = on_store(&self.store, move |store| {
             let held = store.accounts()?.into_iter().find(|record| {
@@ -1099,7 +1040,7 @@ impl Inner {
         let reason = match (signed_in, watched) {
             (Some(true), _) => return Outcome::MachineSignedIn,
             _ if let Installed::Failed(name) = installed
-                && !self.cancelled(id) =>
+                && !self.held.cancelled(id) =>
             {
                 return failed(&could_not_be_installed(name, "nothing changed"));
             }
@@ -1131,7 +1072,7 @@ impl Inner {
                 .to_owned(),
             };
         }
-        if !self.begins_keeping(id) {
+        if !self.held.begins_keeping(id) {
             remove_folder(dir).await;
             return failed(CODEX_NOT_SIGNED_IN);
         }
@@ -1158,7 +1099,9 @@ impl Inner {
         }
         let is_new = now == LoginNow::New;
         match codex_auth::signed_in(self.codex(), &login.dir).await {
-            Ok(()) if self.begins_keeping(id) || is_new => self.signed_in_again(id, record).await,
+            Ok(()) if self.held.begins_keeping(id) || is_new => {
+                self.signed_in_again(id, record).await
+            }
             Err(LoggedOut::NotLoggedIn) if is_new => failed(AGAIN_NOT_ACCEPTED),
             Err(LoggedOut::Unchecked) if is_new => failed(AGAIN_NOT_CHECKED),
             Err(LoggedOut::Unchecked) => failed(AGAIN_UNCHANGED_NOT_CHECKED),
@@ -1257,7 +1200,7 @@ impl Inner {
                     reason: NOT_CHECKED.to_owned(),
                 }
             }
-            Ok(Ok(sign_in)) if self.begins_keeping(id) => {
+            Ok(Ok(sign_in)) if self.held.begins_keeping(id) => {
                 self.signed_in(id, dir, Provider::Claude, sign_in).await
             }
             Ok(Ok(_)) => {

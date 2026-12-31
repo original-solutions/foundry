@@ -4241,6 +4241,19 @@ mod rules_still_copied_after_174 {
     }
 }
 
+mod rules_still_copied_after_185 {
+    use super::*;
+
+    #[test]
+    fn whether_a_sign_in_can_still_be_cancelled_is_decided_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["entry", ".", "cancelled"])),
+            pinned(&[("sign_in_terminal.rs", 3)]),
+            "ask SignInsHeld: a cancel and the keeping of a login are decided under one lock"
+        );
+    }
+}
+
 mod cause_words {
     use super::*;
 
