@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, test as base, type Locator, type Page } from "@playwright/test";
-import { appUrl, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
+import { expect, test as base, type Page } from "@playwright/test";
+import { appUrl, fromApi, lines, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
 
 interface Fixture {
   now: number;
@@ -52,15 +52,6 @@ test.use({ viewport: { width: 1440, height: 1180 }, deviceScaleFactor: 1, timezo
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(fixture.now);
 });
-
-function lines(locator: Locator): Promise<string[]> {
-  return locator.evaluate((element) =>
-    (element as HTMLElement).innerText
-      .split("\n")
-      .map((line) => line.replace(/\s+/g, " ").trim())
-      .filter((line) => line !== ""),
-  );
-}
 
 async function referenceShots(page: Page, guard: Guard, theme: Theme): Promise<Shot[]> {
   await page.goto(`${REFERENCE}/plugins-${theme}.html`);
