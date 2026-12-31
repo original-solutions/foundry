@@ -138,7 +138,7 @@ function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
   if (credential?.kind === "app") return undefined;
   if (credential?.kind === "login") {
     if (status?.app_to_install) return act({ link: "Install the GitHub App", href: appInstallUrl(status.app_to_install) }, ` on the repo so the factory acts as its bot, not as ${credential.login}.`);
-    return act(`To act as a bot, not as ${credential.login}, store the GitHub App of the repo's owner on the machine that coordinates with `, { code: "foundryd secret set github-app:<owner>" }, ". If it is already stored, check that GitHub answers and accepts its key, and that the App is on the repo.");
+    return act(`To act as a bot, not as ${credential.login}, store the GitHub App of the repo's owner on the machine that coordinates with `, { code: "foundryd secret set github-app:<owner>" }, ".");
   }
   if (!status?.holds) return undefined;
   return act("Install the GitHub App on the repo, or store a token for one of the project's logins.");
