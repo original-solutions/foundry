@@ -1558,6 +1558,7 @@ mod tests {
             held: MachineHeld {
                 agents: Vec::new(),
                 unread_agents: Vec::new(),
+                claude_unnamed: false,
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,

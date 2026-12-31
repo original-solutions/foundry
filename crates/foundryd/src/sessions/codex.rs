@@ -1015,6 +1015,7 @@ pub(crate) mod tests {
             account: SessionAccount {
                 identity: IdentityKey::new("org", "a@example.com"),
                 directory: directory.to_string_lossy().into_owned(),
+                past_gateway: false,
             },
             key,
         }

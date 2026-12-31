@@ -200,7 +200,7 @@ fn place(settings: &SharedSettings, provider: Provider, identity: &IdentityKey) 
     held.order.iter().position(|key| key == identity)
 }
 
-fn last_resort(record: &AccountRecord, settings: &SharedSettings) -> bool {
+pub(crate) fn last_resort(record: &AccountRecord, settings: &SharedSettings) -> bool {
     !record.kind.is_subscription() && place(settings, Provider::Claude, &record.identity).is_none()
 }
 
@@ -649,6 +649,13 @@ async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
     }
 }
 
+#[derive(Default)]
+struct LastAnswer {
+    began: u64,
+    out: Option<LoggedOut>,
+    unnamed: bool,
+}
+
 pub struct Login {
     claude: Vec<String>,
     codex: OnceLock<Vec<String>>,
@@ -656,7 +663,7 @@ pub struct Login {
     secrets: OnceLock<Arc<dyn Secrets>>,
     every: Duration,
     began: AtomicU64,
-    last: Mutex<(u64, Option<LoggedOut>)>,
+    last: Mutex<LastAnswer>,
     held: OnceLock<Held>,
     keys: OnceLock<Arc<Keys>>,
 }
@@ -670,7 +677,7 @@ impl Login {
             secrets: OnceLock::new(),
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
-            last: Mutex::new((0, None)),
+            last: Mutex::default(),
             held: OnceLock::new(),
             keys: OnceLock::new(),
         }
@@ -782,15 +789,23 @@ impl Login {
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
-        lock(&self.last).1
+        lock(&self.last).out
+    }
+
+    pub(crate) fn signed_in_unnamed(&self) -> bool {
+        lock(&self.last).unnamed
     }
 
     async fn ask(&self) -> Answer {
         let began = self.began.fetch_add(1, Ordering::SeqCst) + 1;
         let answer = logged_in(&self.claude, None).await;
         let mut last = lock(&self.last);
-        if began > last.0 {
-            *last = (began, answer.as_ref().err().copied());
+        if began > last.began {
+            *last = LastAnswer {
+                began,
+                out: answer.as_ref().err().copied(),
+                unnamed: matches!(answer, Ok(Err(_))),
+            };
         }
         answer
     }
@@ -848,6 +863,7 @@ impl Login {
             account: SessionAccount {
                 identity: candidate.identity.clone(),
                 directory: candidate.directory.clone(),
+                past_gateway: false,
             },
         };
         if !candidate.kind.is_subscription() {
@@ -898,6 +914,7 @@ impl Login {
         let account = SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+            past_gateway: false,
         };
         self.with_codex_key(account).await
     }
@@ -920,6 +937,7 @@ impl Login {
         self.with_codex_key(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+            past_gateway: false,
         })
         .await
     }
@@ -964,6 +982,7 @@ impl Login {
         Ok(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+            past_gateway: false,
         })
     }
 
@@ -983,6 +1002,7 @@ impl Login {
         Ok(SessionAccount {
             identity: account.identity.clone(),
             directory: account.directory.clone(),
+            past_gateway: false,
         })
     }
 
@@ -1160,7 +1180,9 @@ impl Login {
                 held.default_answer(answer).await;
             }
         } else {
-            lock(&self.last).1 = None;
+            let mut last = lock(&self.last);
+            last.out = None;
+            last.unnamed = false;
         }
         let Some(held) = self.held.get() else {
             return;
@@ -1300,6 +1322,7 @@ mod antigravity {
             let on = SessionAccount {
                 identity: record.identity.clone(),
                 directory: record.directory.clone(),
+                past_gateway: false,
             };
             let by = AtLimit {
                 session: SessionId::random(),

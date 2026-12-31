@@ -42,6 +42,7 @@ use crate::scripts::ScriptWatch;
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::account_choice;
+use crate::sessions::account_choice::Login;
 use crate::sessions::claude::ClaudeVersion;
 use crate::sessions::factory::{BuildSources, ReadBuildSources};
 use crate::sessions::grok;
@@ -589,6 +590,7 @@ pub(crate) struct HeldConfig {
     pub(crate) review: Option<ReviewCheck>,
     pub(crate) sandbox: Option<SandboxCheck>,
     pub(crate) links: Option<LinkCheck>,
+    pub(crate) login: Option<Arc<Login>>,
     pub(crate) claude: Vec<String>,
     pub(crate) codex: Vec<String>,
     pub(crate) agy: AntigravityWatch,
@@ -613,6 +615,7 @@ pub(crate) async fn run(config: HeldConfig) {
         review,
         sandbox,
         links,
+        login,
         claude,
         codex,
         mut agy,
@@ -744,6 +747,9 @@ pub(crate) async fn run(config: HeldConfig) {
             search.clone(),
         );
         let epoch = reader.pool_epoch();
+        let claude_unnamed = login
+            .as_ref()
+            .is_some_and(|login| login.signed_in_unnamed());
         let (checks, scripts, home) = (checks.clone(), scripts.clone(), home.clone());
         let freshness = freshness.clone();
         match tokio::task::spawn_blocking(move || {
@@ -784,6 +790,7 @@ pub(crate) async fn run(config: HeldConfig) {
                     epoch,
                     last,
                     claude: Some(claude_code),
+                    claude_unnamed,
                     agents,
                     unread_agents: unread,
                     cli_updates: noted.updates,
@@ -916,6 +923,7 @@ struct Check<'a> {
     epoch: Option<(String, u64)>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
+    claude_unnamed: bool,
     agents: Vec<AgentHeld>,
     unread_agents: Vec<Provider>,
     cli_updates: Vec<CliUpdate>,
@@ -940,6 +948,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         epoch,
         last,
         claude,
+        claude_unnamed,
         agents,
         unread_agents,
         cli_updates,
@@ -1062,6 +1071,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
             .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
         session_keys,
         claude,
+        claude_unnamed,
         unheard,
         cli_updates,
         trackers: names.as_deref().map(secrets::tracker_projects),
@@ -1573,6 +1583,7 @@ pub(crate) mod tests {
             review: None,
             sandbox: None,
             links: None,
+            login: None,
             claude: Vec::new(),
             codex: Vec::new(),
             agy: AntigravityWatch::new(Vec::new(), Arc::default()),
@@ -1603,6 +1614,7 @@ pub(crate) mod tests {
             epoch: None,
             last: None,
             claude: None,
+            claude_unnamed: false,
             agents: Vec::new(),
             unread_agents: Vec::new(),
             cli_updates: Vec::new(),
@@ -1672,6 +1684,7 @@ pub(crate) mod tests {
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
                 }),
+                claude_unnamed: false,
                 hub: None,
                 skipped: Vec::new(),
                 unheard: Vec::new(),
@@ -1958,6 +1971,19 @@ pub(crate) mod tests {
             .unwrap()
             .get(&me)
             .copied()
+    }
+
+    #[test]
+    fn the_record_says_when_the_default_login_names_no_account() {
+        let (_dir, store, secrets, me) = rig_without_a_task();
+        for claude_unnamed in [true, false] {
+            let held = check(Check {
+                claude_unnamed,
+                ..bare_check(&store, me, &secrets)
+            })
+            .unwrap();
+            assert_eq!(held.claude_unnamed, claude_unnamed);
+        }
     }
 
     #[test]

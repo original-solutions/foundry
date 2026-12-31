@@ -974,9 +974,10 @@ impl Inner {
         } = parts;
         let scheduled = choice.origin.is_some();
         let named = factory.and_then(|launch| launch.account.as_ref());
-        let gateway = match named {
-            Some(_) => None,
-            None => self.issue_now(id).await?,
+        let gateway = if past_the_gateway(named, resume) {
+            None
+        } else {
+            self.issue_now(id).await?
         };
         let chosen = async {
             Ok::<_, SessionError>(match (&gateway, resume) {
@@ -997,7 +998,11 @@ impl Inner {
                     .choose(named.or(choice.account.as_ref()), choice.try_again)
                     .await?
                     .map_or((None, None), |chosen| {
-                        (Some(chosen.account), chosen.config_dir)
+                        let account = SessionAccount {
+                            past_gateway: named.is_some(),
+                            ..chosen.account
+                        };
+                        (Some(account), chosen.config_dir)
                     }),
             })
         }
@@ -3096,6 +3101,13 @@ async fn end_keys(keys: Option<Arc<SessionKeys>>, id: SessionId) {
     }
 }
 
+fn past_the_gateway(named: Option<&IdentityKey>, resume: Option<&Resume>) -> bool {
+    named.is_some()
+        || resume
+            .and_then(|resume| resume.account.as_ref())
+            .is_some_and(|account| account.past_gateway)
+}
+
 async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) {
     if let Some(secrets) = secrets {
         secrets.release(&id.to_string());
@@ -3910,6 +3922,7 @@ mod names_an_update_drops {
                 account: SessionAccount {
                     identity: foundry_proto::factory::IdentityKey::new("org", "a@example.com"),
                     directory: "/accounts/a".into(),
+                    past_gateway: false,
                 },
                 key: None,
             },

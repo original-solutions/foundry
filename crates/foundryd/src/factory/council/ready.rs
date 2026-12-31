@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use foundry_proto::factory::{
     AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, GatewayUrlSource,
-    IdentityKey, MachineHeld, Provider,
+    IdentityKey, KeysMode, MachineHeld, Provider,
 };
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SharedSettings};
@@ -241,8 +241,10 @@ impl<'a> On<'a> {
                 .then(|| "no Grok account is signed in".to_owned()),
             Provider::Codex => no_factory_account(self.accounts, self.settings, self.id)
                 .filter(|_| !candidate().is_some_and(signed_in)),
-            Provider::Claude => (!self.has_a_gateway() && !candidate().is_some_and(signed_in))
-                .then(|| "no gateway and no Claude account signed in".to_owned()),
+            Provider::Claude => (!self.has_a_gateway()
+                && !self.starts_unnamed()
+                && !candidate().is_some_and(signed_in))
+            .then(|| "no gateway and no Claude account signed in".to_owned()),
         }
     }
 
@@ -251,7 +253,11 @@ impl<'a> On<'a> {
         let account = match &entry.account {
             Some(identity) => self.named(provider, identity)?,
             None if provider == Provider::Antigravity => return None,
-            None if provider == Provider::Claude && self.has_a_gateway() => return None,
+            None if provider == Provider::Claude
+                && (self.has_a_gateway() || self.starts_unnamed()) =>
+            {
+                return None;
+            }
             None if provider == Provider::Grok => self
                 .usable(provider)
                 .find(|record| record.status == AccountStatus::Ready)
@@ -277,8 +283,27 @@ impl<'a> On<'a> {
 
     fn has_a_gateway(&self) -> bool {
         self.held.gateway.as_ref().is_some_and(|gateway| {
-            gateway.url != GatewayUrlSource::None && (gateway.key || gateway.management)
+            gateway.url != GatewayUrlSource::None
+                && (gateway.key || gateway.management || self.issues_keys())
         })
+    }
+
+    fn issues_keys(&self) -> bool {
+        self.held
+            .session_keys
+            .as_ref()
+            .is_some_and(|keys| matches!(keys.mode, KeysMode::Issued | KeysMode::IssuedOrStatic))
+    }
+
+    fn starts_unnamed(&self) -> bool {
+        self.held.claude_unnamed
+            && account_choice::factory_candidate(
+                self.accounts,
+                self.settings,
+                self.id,
+                Provider::Claude,
+            )
+            .is_none_or(|record| account_choice::last_resort(record, self.settings))
     }
 
     fn usable(&self, provider: Provider) -> impl Iterator<Item = &AccountRecord> {

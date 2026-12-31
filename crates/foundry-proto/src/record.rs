@@ -113,6 +113,9 @@ pub enum Origin {
 pub struct SessionAccount {
     pub identity: IdentityKey,
     pub directory: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub past_gateway: bool,
 }
 
 impl Record<Session> {
@@ -759,8 +762,25 @@ pub(crate) mod tests {
             record.body.account = Some(SessionAccount {
                 identity: IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000004", "a@example.com"),
                 directory: "/home/tom/.local/share/foundry/accounts/7".into(),
+                past_gateway: false,
             });
             record
+        }
+
+        #[test]
+        fn an_account_past_the_gateway_round_trips_and_one_that_does_not_say_is_not() {
+            let mut record = bound();
+            let account = record.body.account.as_mut().unwrap();
+            account.past_gateway = true;
+            assert_eq!(
+                serde_json::to_value(&*account).unwrap()["past_gateway"],
+                true
+            );
+            assert_round_trip(&record);
+            let read: SessionAccount =
+                serde_json::from_str(r#"{"identity":"org/a@example.com","directory":"/a"}"#)
+                    .unwrap();
+            assert!(!read.past_gateway);
         }
 
         #[test]
