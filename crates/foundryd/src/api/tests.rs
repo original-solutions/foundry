@@ -2309,6 +2309,7 @@ impl Daemon {
             )
             .unwrap();
         let start = crate::sessions::factory::FactoryStart {
+            builder: String::new(),
             project,
             login: FACTORY_LOGIN.into(),
             model: MODEL.into(),

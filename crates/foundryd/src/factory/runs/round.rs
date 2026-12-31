@@ -615,6 +615,7 @@ pub(super) fn start_first(
     cause: CauseStep,
 ) -> Result<Result<SessionId, Stop>, RunError> {
     let start = FactoryStart {
+        builder: seen.builder.clone(),
         project: ctx.project.id,
         login: ctx.acting_login(seen).to_owned(),
         model: model_of(ctx, seen),

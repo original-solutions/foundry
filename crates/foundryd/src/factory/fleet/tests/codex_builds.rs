@@ -4,6 +4,7 @@ use foundry_proto::factory::Provider;
 fn bodies(provider: Provider) -> [Value; 2] {
     let id = uuid::Uuid::from_u128(0x56);
     let start = FactoryStart {
+        builder: String::new(),
         project: foundry_proto::ids::ProjectId(id),
         login: "bot".into(),
         model: "gpt-5.5-codex".into(),

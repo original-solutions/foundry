@@ -342,6 +342,7 @@ mod tests {
                     workspace,
                     self.worktree.path(),
                     FactoryStart {
+                        builder: String::new(),
                         project,
                         login: LOGIN.into(),
                         model: MODEL.into(),

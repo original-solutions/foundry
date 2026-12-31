@@ -439,6 +439,7 @@ fn plan(session: SessionId, generation: u64) -> Plan {
             kind: Kind::Factory {
                 effort: "high".into(),
                 extra: Vec::new(),
+                builder: String::new(),
             },
             hooks: "{}".into(),
         }),

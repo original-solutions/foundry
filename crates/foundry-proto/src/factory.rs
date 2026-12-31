@@ -2783,9 +2783,11 @@ pub struct ProjectFactory {
     pub release_manager: bool,
     pub model: String,
     pub effort: String,
+    pub builder: String,
     pub follows: Follows,
     pub tracker: Option<TrackerConnection>,
     pub legacy_login: bool,
+    pub plain: bool,
 }
 
 impl Default for ProjectFactory {
@@ -2808,9 +2810,11 @@ impl PartialEq for ProjectFactory {
             release_manager,
             model,
             effort,
+            builder,
             follows,
             tracker,
             legacy_login: _,
+            plain: _,
         } = self;
         *on == other.on
             && *logins == other.logins
@@ -2823,6 +2827,7 @@ impl PartialEq for ProjectFactory {
             && *release_manager == other.release_manager
             && *model == other.model
             && *effort == other.effort
+            && *builder == other.builder
             && *follows == other.follows
             && *tracker == other.tracker
     }
@@ -2831,6 +2836,8 @@ impl PartialEq for ProjectFactory {
 impl ProjectFactory {
     pub const MERGE_QUEUE: &'static str = "merge_queue";
     pub const RELEASE_MANAGER: &'static str = "release_manager";
+    pub const BUILDER: &'static str = "builder";
+    const KNOWN_NEEDS: [&'static str; 1] = [Self::BUILDER];
     pub const TRACKER: &'static str = "tracker";
     pub const TRACKER_TICKETS: &'static str = "tracker_tickets";
 
@@ -2889,6 +2896,14 @@ impl ProjectFactory {
         Some(&self.machines).filter(|machines| !machines.is_empty())
     }
 
+    fn needs(&self) -> Option<Needs> {
+        (!self.builder.is_empty()).then(|| Needs {
+            settings: vec![Self::BUILDER.to_owned()],
+            on: self.on,
+            follows_on: self.follows.on,
+        })
+    }
+
     pub fn enabled(&self) -> bool {
         self.on && !self.paused
     }
@@ -2928,8 +2943,26 @@ struct ProjectFactoryRead {
     release_manager: Option<bool>,
     model: String,
     effort: String,
+    builder: String,
     follows: Follows,
+    needs: Option<Needs>,
     tracker: Option<TrackerConnection>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Needs {
+    settings: Vec<String>,
+    on: bool,
+    follows_on: bool,
+}
+
+impl Needs {
+    fn known(&self) -> bool {
+        self.settings
+            .iter()
+            .all(|name| ProjectFactory::KNOWN_NEEDS.contains(&name.as_str()))
+    }
 }
 
 #[derive(Serialize)]
@@ -2967,9 +3000,15 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "str::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
     effort: &'a str,
+    #[serde(skip_serializing_if = "str::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<String>"))]
+    builder: &'a str,
     #[serde(skip_serializing_if = "Follows::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Follows>"))]
     follows: Follows,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(skip))]
+    needs: Option<Needs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     tracker: Option<&'a TrackerConnection>,
@@ -2986,8 +3025,13 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             (None, Some(login)) if !login.is_empty() => vec![login],
             (None, _) => Vec::new(),
         };
+        let (on, follows_on) = match &read.needs {
+            None => (read.on, read.follows.on),
+            Some(needs) if needs.known() => (needs.on, needs.follows_on),
+            Some(_) => (false, false),
+        };
         Self {
-            on: read.on,
+            on,
             logins,
             paused: read.paused,
             priority: read.priority,
@@ -2998,9 +3042,14 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             release_manager: read.release_manager.unwrap_or(true),
             model: read.model,
             effort: read.effort,
-            follows: read.follows,
+            builder: read.builder,
+            follows: Follows {
+                on: follows_on,
+                ..read.follows
+            },
             tracker: read.tracker,
             legacy_login: false,
+            plain: false,
         }
     }
 }
@@ -3015,6 +3064,7 @@ impl ProjectFactory {
     pub fn with_legacy_login(&self) -> Self {
         Self {
             legacy_login: true,
+            plain: true,
             ..self.clone()
         }
     }
@@ -3022,8 +3072,10 @@ impl ProjectFactory {
 
 impl Serialize for ProjectFactory {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let needs = self.needs().filter(|_| !self.plain);
+        let shown = needs.is_none();
         ProjectFactoryWrite {
-            on: self.on,
+            on: self.on && shown,
             logins: &self.logins,
             login: self.legacy_login.then(|| self.first_login()),
             paused: self.paused,
@@ -3035,7 +3087,12 @@ impl Serialize for ProjectFactory {
             release_manager: (!self.release_manager).then_some(false),
             model: &self.model,
             effort: &self.effort,
-            follows: self.follows,
+            builder: &self.builder,
+            follows: Follows {
+                on: self.follows.on && shown,
+                ..self.follows
+            },
+            needs,
             tracker: self.tracker.as_ref(),
         }
         .serialize(serializer)

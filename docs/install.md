@@ -267,7 +267,7 @@ On macOS this replaces the agent. On Linux it rewrites the unit; run the `sudo` 
 
 ## Set up the factory
 
-A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on an account from Settings › AI accounts, which [Before you install](#before-you-install) says how to sign in. The factory never picks: a run starts on the first account in the order that is not disabled and has a sign-in on that machine, and pauses with the reason when that sign-in is not Ready ([ai-accounts.md](specs/ai-accounts.md), A6 and A8).
+A project's factory claims the `factory:ready` issues of its repo and builds each one on a machine of the fleet. [P2-factory.md](specs/P2-factory.md) says how. A machine takes a run only when it holds a token for the project's GitHub login and has the `factory-build` skill, or the project's own [build workflow](guide/build-workflows.md). A gate that runs its checks on a machine, and not in GitHub Actions, needs `factory-build` there even when the project has its own build workflow. A machine without them still runs manual sessions. A machine with no gateway runs its factory sessions on an account from Settings › AI accounts, which [Before you install](#before-you-install) says how to sign in. The factory never picks: a run starts on the first account in the order that is not disabled and has a sign-in on that machine, and pauses with the reason when that sign-in is not Ready ([ai-accounts.md](specs/ai-accounts.md), A6 and A8).
 
 Run the commands below with the same `FOUNDRY_HOME` you gave `install`, as `<home>/current/foundryd …`.
 
@@ -327,7 +327,7 @@ foundryd secret set plugin:<name>:<SECRET>
 
 ### The `factory-build` skill
 
-Each run is a Claude Code session that starts with `/factory-build`. Install the skill from the public [`rawphp/skills`](https://github.com/rawphp/skills) repo, as the user the service runs as (on Linux, the service user):
+Each run is a Claude Code session that starts with `/factory-build`, unless its project names another [build workflow](guide/build-workflows.md). Install the skill from the public [`rawphp/skills`](https://github.com/rawphp/skills) repo, as the user the service runs as (on Linux, the service user):
 
 ```sh
 git clone https://github.com/rawphp/skills ~/rawphp-skills
@@ -336,7 +336,7 @@ cd ~/rawphp-skills/factory-build && AGENTS_SKILLS_HUB=~/.claude/skills ./install
 
 `install.sh` links the clone's `factory-build` folder into `~/.claude/skills`, the machine's skills hub. A `factory-build` folder already there is moved to `~/.claude/skills/.backups/` first. Keep the clone in place, because the hub links to it: move or remove it and the machine has no `factory-build`. `git -C ~/rawphp-skills pull` updates the skill. The command a "no `factory-build`" stuck reason ends with is these two lines joined, the clone by `;`, so it is safe to run again when `~/rawphp-skills` already exists: the clone fails and `install.sh` links the existing clone into the hub again, as it is on disk, without updating it. Run `git -C ~/rawphp-skills pull` first to install the current skill. Foundry keeps no copy of it ([machine-skills.md](specs/machine-skills.md), MS3).
 
-The daemon checks the hub, `~/.claude/skills` under the service user's home, every 5 seconds, following its links, and places no run on a machine whose hub has no `factory-build` folder holding a `SKILL.md`. It checks only that the file is there, so it cannot tell an older copy of the skill from this one. One check that misses it still counts the skill as there; two in a row take it away. A factory build also checks the hub again just before it starts, and goes stuck when `factory-build` is gone.
+The daemon checks the hub, `~/.claude/skills` under the service user's home, every 5 seconds, following its links, and places no run on a machine whose hub has no `factory-build` folder holding a `SKILL.md`. For a build of a project with its own build workflow it asks for that skill's folder instead. It checks only that the file is there, so it cannot tell an older copy of the skill from this one. One check that misses `factory-build` still counts it as there; two in a row take it away. A project's own build workflow has no such grace: one check that misses it takes it away. A factory build also checks the hub again just before it starts, and goes stuck when `factory-build` is gone.
 
 Install it into `~/.claude/skills` even when the service sets `CLAUDE_CONFIG_DIR`. Every factory build is given the hub with `--add-dir`, whichever account it runs on, and so is a manual or scheduled session on an account from Settings › AI accounts. A manual or scheduled session on the machine's default login is not: it reads its personal skills itself, from `~/.claude/skills` when the service sets no `CLAUDE_CONFIG_DIR`, and from `$CLAUDE_CONFIG_DIR/skills/` when it does, so it does not see the hub ([machine-skills.md](specs/machine-skills.md), MS1).
 

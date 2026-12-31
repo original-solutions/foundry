@@ -1329,6 +1329,7 @@ impl Inner {
                 (Some(own), Some(factory)) => (
                     None,
                     Some(factory::BuildFiles {
+                        builder: factory.builder.clone(),
                         own,
                         data: data.clone(),
                         given: given.clone(),
@@ -3865,6 +3866,7 @@ mod names_an_update_drops {
             effort: None,
         };
         let build = FactoryLaunch {
+            builder: String::new(),
             provider: Provider::Claude,
             id: SessionId::random(),
             mark: factory::Mark {

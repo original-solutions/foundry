@@ -2215,14 +2215,20 @@ struct KeptLaunch {
     effort: Option<String>,
     #[serde(default)]
     extra: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    builder: String,
     hooks: String,
 }
 
 impl From<&Launch> for KeptLaunch {
     fn from(launch: &Launch) -> Self {
-        let (effort, extra) = match &launch.kind {
-            Kind::Manual => (None, Vec::new()),
-            Kind::Factory { effort, extra } => (Some(effort.clone()), extra.clone()),
+        let (effort, extra, builder) = match &launch.kind {
+            Kind::Manual => (None, Vec::new(), String::new()),
+            Kind::Factory {
+                effort,
+                extra,
+                builder,
+            } => (Some(effort.clone()), extra.clone(), builder.clone()),
         };
         Self {
             checkout: launch.checkout.clone(),
@@ -2230,6 +2236,7 @@ impl From<&Launch> for KeptLaunch {
             resume: launch.resume.clone(),
             effort,
             extra,
+            builder,
             hooks: launch.hooks.clone(),
         }
     }
@@ -2246,6 +2253,7 @@ impl From<KeptLaunch> for Launch {
                 Some(effort) => Kind::Factory {
                     effort,
                     extra: kept.extra,
+                    builder: kept.builder,
                 },
             },
             hooks: kept.hooks,
