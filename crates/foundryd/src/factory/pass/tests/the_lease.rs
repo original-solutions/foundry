@@ -295,6 +295,8 @@ mod the_council_a_project_uses {
 
 mod a_status_that_lists_no_runs_yet {
     use super::*;
+    use crate::factory::worker::HostPlace;
+    use foundry_proto::factory::{HostKind, OnHost, Power};
 
     fn passes(rig: &mut Rig, failing: &str) -> FactoryStatus {
         rig.clock.advance(SNAPSHOT_EVERY);
@@ -388,6 +390,79 @@ mod a_status_that_lists_no_runs_yet {
         let failed = passes(&mut rig, "factory:ready");
         assert!(!failed.runs_unlisted);
         assert_eq!(failed.ready.len(), 1);
+    }
+
+    fn vims_place(workspaces: Vec<OnHost>) -> HostPlace {
+        HostPlace {
+            workspace: "fac/5-1".into(),
+            waits_on: None,
+            rested: false,
+            slotless: false,
+            excused: Vec::new(),
+            power: workspaces.first().map(|on| on.power),
+            workspaces,
+        }
+    }
+
+    fn running() -> OnHost {
+        OnHost {
+            name: "fac/5-1".into(),
+            role: "build".into(),
+            vcpu: Some(4),
+            power: Power::Running,
+            created: None,
+        }
+    }
+
+    #[test]
+    fn says_so_when_a_pass_claimed_a_vims_run_and_then_failed() {
+        let mut rig = Rig::new();
+        super::overflow::overflowing(&mut rig);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        rig.pass();
+        assert!(!rig.status().runs_unlisted);
+        rig.hub.ready(5);
+        rig.hub.ready(6);
+        rig.clock.advance(SNAPSHOT_EVERY);
+        rig.hub.fail("issues/6/", 9);
+        let report = rig.pass();
+        assert!(report.failed.is_some(), "{report:?}");
+        assert_eq!(report.claimed.len(), 1, "{report:?}");
+        let failed = rig.status();
+        assert!(failed.holds);
+        assert!(failed.runs.is_empty());
+        assert!(failed.runs_unlisted);
+        assert!(passes(&mut rig, "git/ref/heads/main").runs_unlisted);
+    }
+
+    #[test]
+    fn does_not_say_so_for_a_held_up_run() {
+        let mut rig = Rig::new();
+        rig.pass();
+        rig.run_in(5, 1, State::Stuck);
+        assert!(!passes(&mut rig, "factory:ready").runs_unlisted);
+    }
+
+    #[test]
+    fn gives_a_listed_run_the_workspaces_its_host_has_for_it_now() {
+        let mut rig = Rig::new();
+        super::overflow::overflowing(&mut rig);
+        rig.claimed_at = Some(Target::Host(HostKind::Vims));
+        rig.worker.inner.on_to_remove(Some(Vec::new()));
+        let run = rig.run_in(5, 1, State::Building);
+        rig.hub.issue(5, &[State::Building.label()]);
+        rig.hub.edit(5, |i| i.assignees = vec![LOGIN.into()]);
+        rig.worker.inner.on_host_place(&run, vims_place(Vec::new()));
+        rig.pass();
+        let host = |status: &FactoryStatus| status.runs[0].host.clone().unwrap();
+        assert!(host(&rig.status()).workspaces.is_empty());
+        rig.worker
+            .inner
+            .on_host_place(&run, vims_place(vec![running()]));
+        let failed = passes(&mut rig, "git/ref/heads/main");
+        assert!(!failed.runs_unlisted);
+        assert_eq!(host(&failed).workspaces, vec![running()]);
+        assert_eq!(host(&failed).power, Some(Power::Running));
     }
 }
 
