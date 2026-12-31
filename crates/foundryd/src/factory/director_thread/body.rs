@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::sight::{Counts, HELD_UP_FILE, ISSUES_FILE, QUEUES_FILE, SESSIONS_FILE, run_name};
 use foundry_proto::director_thread::{
-    DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent, DirectorEventKind,
-    DirectorMessage, DirectorReply, DirectorSummary, RulingEnd, in_thread_order,
+    CloseReason, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
+    DirectorEventKind, DirectorMessage, DirectorReply, DirectorSummary, RulingEnd, in_thread_order,
 };
 use foundry_proto::factory::{FactoryBody, HeldUpKind, RunId};
 use foundry_proto::ids::ProjectId;
@@ -27,11 +27,15 @@ const ACTIONS: &str = "[\n\
 \x20 {\"do\": \"answer\", \"run\": \"owner__name__12__1\", \"text\": \"The answer to a run that needs info\"},\n\
 \x20 {\"do\": \"answer\", \"run\": \"owner__name__12__1\", \"answers\": [{\"id\": \"the finding\", \"kind\": \"fix\", \"text\": \"What to do\"}]},\n\
 \x20 {\"do\": \"stop\", \"run\": \"owner__name__12__1\"},\n\
-\x20 {\"do\": \"label\", \"repo\": \"owner/name\", \"issue\": 12, \"label\": \"factory:ready\"}\n\
+\x20 {\"do\": \"label\", \"repo\": \"owner/name\", \"issue\": 12, \"label\": \"factory:ready\"},\n\
+\x20 {\"do\": \"comment\", \"repo\": \"owner/name\", \"issue\": 12, \"text\": \"What the issue's build should do\"},\n\
+\x20 {\"do\": \"close\", \"repo\": \"owner/name\", \"issue\": 12, \"reason\": \"duplicate\", \"other\": \"owner/name#9\"},\n\
+\x20 {\"do\": \"close\", \"repo\": \"owner/name\", \"issue\": 12, \"reason\": \"not_needed\", \"why\": \"Why nobody needs it\"}\n\
 ]";
 const RULES: &str = "\
 - A run is named `owner__name__issue__attempt`: owner/name#12, attempt 1 is `owner__name__12__1`.\n\
 - `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. It does either only while the run's card has an open draft; for a run with none, ask the person to answer on the issue. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` on an open issue while no run of it is live, and `factory:ready` only when the issue's text is as an instructor approved it.\n\
+- `comment` puts your text on an issue and gives it to the issue's build, so it changes what the build does. It never overrides the issue's body or an instructor's comment: where it conflicts with either, the build stops and asks. `close` closes an open issue as not planned, for one of three reasons: `duplicate` and `replaced` name the other issue or pull request in `other`, and `not_needed` says why in `why`. It is refused while a run of the issue is live or its pull request is open. Closing an issue releases the issues it was blocking; the result names them.\n\
 - A person's question asks for an answer, not an action.\n\
 - When you are less than 80% sure what to do about a run, do not act on it and do not guess. Ask the person one question about it. Do the rest of the list first, in the same reply, and ask one question for each run you are unsure of.\n\
 - You never merge, add to the merge queue, waive a hold, change a setting, settle a review finding, edit an issue, write code, archive a workspace or run a command. Say so when a person asks.";
@@ -396,7 +400,10 @@ fn results(reply: &DirectorReply, results: &Results) -> String {
         .map(|(index, act, state)| {
             let state = match state {
                 DirectorActionState::Asked => "not finished".to_owned(),
-                DirectorActionState::Done => "done".to_owned(),
+                DirectorActionState::Done => match results.releases(reply, index) {
+                    [] => "done".to_owned(),
+                    released => format!("done. It was blocking {}", released.join(", ")),
+                },
                 DirectorActionState::Refused { reason } => format!("refused: {reason}"),
                 DirectorActionState::Unknown { reason } => format!("not known: {reason}"),
                 DirectorActionState::Later => "not known".to_owned(),
@@ -421,9 +428,27 @@ fn asked_for(act: &DirectorAct) -> String {
         DirectorAct::Stop { run } => format!("stop {}", run_name(run)),
         DirectorAct::Label { repo, issue, label } => format!("label {repo}#{issue} {label}"),
         DirectorAct::Comment { repo, issue, .. } => format!("comment on {repo}#{issue}"),
-        DirectorAct::Close { repo, issue, .. } => format!("close {repo}#{issue}"),
+        DirectorAct::Close {
+            repo,
+            issue,
+            reason,
+            other,
+            ..
+        } => format!(
+            "close {repo}#{issue}{}",
+            closed_as(*reason, other.as_deref())
+        ),
         DirectorAct::NotTaken { name, .. } => name.clone(),
         DirectorAct::Unknown => "an action this build does not know".to_owned(),
+    }
+}
+
+fn closed_as(reason: CloseReason, other: Option<&str>) -> String {
+    match (reason, other) {
+        (CloseReason::Duplicate, Some(other)) => format!(" as a duplicate of {other}"),
+        (CloseReason::Replaced, Some(other)) => format!(" as replaced by {other}"),
+        (CloseReason::NotNeeded, _) => " as not needed".to_owned(),
+        _ => String::new(),
     }
 }
 

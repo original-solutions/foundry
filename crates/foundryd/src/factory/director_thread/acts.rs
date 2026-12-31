@@ -9,13 +9,14 @@ use foundry_proto::factory::{
     AnswerKind, DirectorDecision, DirectorDraft, DirectorState, FactoryBody, GivenAnswer,
     ResumeAsk, RunId,
 };
-use foundry_proto::ids::MachineId;
+use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{SharedSettings, Stamp};
 use serde_json::{Value, json};
 
 use super::conversation::Part;
 use super::sessions::ThreadSessions;
 use super::{DirectorThreadError, settled};
+use crate::factory::director_comments::{closing, comment};
 use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::factory::lifecycle::State;
@@ -41,6 +42,8 @@ const LABEL_MOVED: &str =
 const ANSWER_UNFINISHED: &str = "Foundry stopped before the answer was known to be posted and the run resumed. The run's card shows what is left.";
 const ANSWERS_POSTED: &str =
     "The answers were posted on the pull request, but the run is not known to have been resumed.";
+const EMPTY_COMMENT: &str = "Give the text of the comment.";
+const HALF_DONE: &str = "The coordinator moved while this was done, so it may be half done.";
 const MOVED_ON: &str =
     "The coordinator moved while this was done, and the run changed in a way it cannot check.";
 
@@ -105,7 +108,7 @@ fn act(item: Value) -> DirectorAct {
     let refused = |name: String, reason: String| DirectorAct::NotTaken { name, reason };
     if !matches!(
         name.as_str(),
-        "retry" | "resume" | "answer" | "stop" | "label"
+        "retry" | "resume" | "answer" | "stop" | "label" | "comment" | "close"
     ) {
         return refused(name, NOT_AN_ACTION.to_owned());
     }
@@ -124,6 +127,33 @@ fn act(item: Value) -> DirectorAct {
             answers,
             ..
         }) if !answers.is_empty() => refused(name, "Give text or answers, not both.".to_owned()),
+        Ok(DirectorAct::Comment { text, .. }) if comment(&text).is_none() => {
+            refused(name, EMPTY_COMMENT.to_owned())
+        }
+        Ok(DirectorAct::Comment { repo, issue, text }) => DirectorAct::Comment {
+            repo: github_repo(&repo).unwrap_or(repo),
+            issue,
+            text,
+        },
+        Ok(DirectorAct::Close {
+            repo,
+            issue,
+            reason,
+            other,
+            why,
+        }) => {
+            let repo = github_repo(&repo).unwrap_or(repo);
+            match closing(&repo, issue, reason, other.as_deref(), why.as_deref()) {
+                Ok(closing) => DirectorAct::Close {
+                    repo,
+                    issue,
+                    reason,
+                    other: closing.other.map(|named| named.to_string()),
+                    why,
+                },
+                Err(error) => refused(name, error),
+            }
+        }
         Ok(act) => act,
         Err(error) => refused(name, format!("The action could not be read: {error}")),
     }
@@ -138,6 +168,8 @@ fn settles(act: &DirectorAct) -> bool {
                     .iter()
                     .any(|answer| answer.kind == AnswerKind::Settle || settling_line(&answer.text))
         }
+        DirectorAct::Comment { text, .. } => settling_line(text),
+        DirectorAct::Close { why, .. } => why.as_deref().is_some_and(settling_line),
         _ => false,
     }
 }
@@ -239,6 +271,12 @@ impl Results {
         self.held
             .get(&(reply.place, index))
             .map_or(&DirectorActionState::Asked, |action| &action.state)
+    }
+
+    pub fn releases(&self, reply: &DirectorReply, index: u32) -> &[String] {
+        self.held
+            .get(&(reply.place, index))
+            .map_or(&[], |action| &action.releases)
     }
 
     pub fn each<'a>(
@@ -407,6 +445,15 @@ impl Acting {
             releases: Vec::new(),
             state: DirectorActionState::Asked,
         };
+        let half_done = begun.is_some()
+            && matches!(act, DirectorAct::Comment { .. } | DirectorAct::Close { .. });
+        let not_pressed = |reason: &str| {
+            if half_done {
+                unknown(&format!("{HALF_DONE} {reason}"))
+            } else {
+                refused(reason)
+            }
+        };
         if let Some(begun) = begun {
             match self.look(act, begun.before.as_deref())? {
                 Looked::Done => return Ok(ended(begun, DirectorActionState::Done)),
@@ -430,20 +477,23 @@ impl Acting {
             None
         };
         if let Some(reason) = refusal {
-            return Ok(ended(fresh, refused(reason)));
+            return Ok(ended(fresh, not_pressed(reason)));
         }
-        let (path, body) = match self.card(settings, act) {
+        let (path, body) = match self.card(settings, &fresh) {
             Ok(card) => card,
-            Err(reason) => return Ok(ended(fresh, refused(&(self.hide)(&reason)))),
+            Err(reason) => return Ok(ended(fresh, not_pressed(&(self.hide)(&reason)))),
         };
-        let asked = DirectorAction {
+        let mut asked = DirectorAction {
             before: self.before(act)?,
             ..fresh
         };
         self.write(asked.clone())?;
         let state = match self.cards.press(&path, body.as_ref()) {
             Pressed::Answered { status, body } => match (status, not_given(&body)) {
-                (200..=299, None) => DirectorActionState::Done,
+                (200..=299, None) => {
+                    asked.releases = released(&body).map(|issue| (self.hide)(issue)).collect();
+                    DirectorActionState::Done
+                }
                 (200..=299, Some(reason)) if posted(&body) => {
                     unknown(&(self.hide)(&only_posted(Some(reason))))
                 }
@@ -476,9 +526,17 @@ impl Acting {
     fn card(
         &self,
         settings: &SharedSettings,
-        act: &DirectorAct,
+        action: &DirectorAction,
     ) -> Result<(String, Option<Value>), String> {
-        Ok(match act {
+        let key = || {
+            let place = action.reply;
+            format!("{}-{}-{}", place.seq, place.by, action.index)
+        };
+        let of_issue = |repo: &str, issue: u64, what: &str| {
+            project_of(settings, repo)
+                .map(|project| format!("/api/projects/{}/issues/{issue}/{what}", project.0))
+        };
+        Ok(match &action.act {
             DirectorAct::Retry { run } => (format!("/api/attention/run_stuck:{run}/retry"), None),
             DirectorAct::Resume { run, message } => (
                 format!("/api/factory/runs/{run}/resume"),
@@ -495,26 +553,28 @@ impl Acting {
                 text.as_ref().map(|text| json!({ "text": text })),
             ),
             DirectorAct::Stop { run } => (format!("/api/factory/runs/{run}/stop"), None),
-            DirectorAct::Label { repo, issue, label } => {
-                let project = watched(settings)
-                    .into_iter()
-                    .find(|held| held.repo.eq_ignore_ascii_case(repo))
-                    .map(|held| held.project)
-                    .or_else(|| {
-                        let named = settings.projects.iter().find(|project| {
-                            github_repo(&project.repo)
-                                .is_some_and(|held| held.eq_ignore_ascii_case(repo))
-                        });
-                        named.map(|project| project.id)
-                    })
-                    .ok_or_else(|| format!("No project works {repo}."))?;
-                (
-                    format!("/api/projects/{}/issues/{issue}/state-label", project.0),
-                    Some(json!({ "label": label })),
-                )
-            }
-            DirectorAct::Comment { .. } | DirectorAct::Close { .. } => {
-                return Err(NOT_AN_ACTION.to_owned());
+            DirectorAct::Label { repo, issue, label } => (
+                of_issue(repo, *issue, "state-label")?,
+                Some(json!({ "label": label })),
+            ),
+            DirectorAct::Comment { repo, issue, text } => (
+                of_issue(repo, *issue, "director-comment")?,
+                Some(json!({ "key": key(), "text": text })),
+            ),
+            DirectorAct::Close {
+                repo,
+                issue,
+                reason,
+                other,
+                why,
+            } => {
+                let mut body = json!({ "key": key(), "reason": reason });
+                for (name, value) in [("other", other), ("why", why)] {
+                    if let Some(value) = value {
+                        body[name] = json!(value);
+                    }
+                }
+                (of_issue(repo, *issue, "director-close")?, Some(body))
             }
             DirectorAct::NotTaken { reason, .. } => return Err(reason.clone()),
             DirectorAct::Unknown => return Err(NEWER_ACT.to_owned()),
@@ -663,6 +723,25 @@ fn replies(thread: &[FactoryBody]) -> impl Iterator<Item = &DirectorReply> {
         FactoryBody::DirectorReply(reply) => Some(reply),
         _ => None,
     })
+}
+
+fn project_of(settings: &SharedSettings, repo: &str) -> Result<ProjectId, String> {
+    watched(settings)
+        .into_iter()
+        .find(|held| held.repo.eq_ignore_ascii_case(repo))
+        .map(|held| held.project)
+        .or_else(|| {
+            let named = settings.projects.iter().find(|project| {
+                github_repo(&project.repo).is_some_and(|held| held.eq_ignore_ascii_case(repo))
+            });
+            named.map(|project| project.id)
+        })
+        .ok_or_else(|| format!("No project works {repo}."))
+}
+
+fn released(body: &Value) -> impl Iterator<Item = &str> {
+    let issues = body.get("releases").and_then(Value::as_array);
+    issues.into_iter().flatten().filter_map(Value::as_str)
 }
 
 fn states(labels: &[String]) -> String {
