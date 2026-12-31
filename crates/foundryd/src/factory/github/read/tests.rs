@@ -1936,6 +1936,31 @@ fn an_issue_with_no_blockers_has_no_open_blockers() {
 }
 
 #[test]
+fn the_open_issues_an_issue_blocks_keep_their_repo_and_leave_out_the_closed() {
+    let fake = FakeTracker::answering([Answer::ok(format!(
+        "[{},{}][{}]",
+        blocker_row(13, "open", "rawphp/softfac"),
+        blocker_row(12, "closed", "rawphp/softfac"),
+        blocker_row(7, "open", "acme/widgets")
+    ))]);
+    assert_eq!(
+        open_blocked(&fake, REPO, 14).unwrap(),
+        vec![
+            open_blocker(13, "rawphp/softfac"),
+            open_blocker(7, "acme/widgets")
+        ]
+    );
+    assert_eq!(
+        fake.calls(),
+        vec![args(&[
+            "api",
+            "repos/rawphp/softfac/issues/14/dependencies/blocking",
+            "--paginate",
+        ])]
+    );
+}
+
+#[test]
 fn a_closed_blocker_is_resolved_whatever_closed_it() {
     let fake = FakeTracker::answering([Answer::ok(format!(
         "[{},{}]",
