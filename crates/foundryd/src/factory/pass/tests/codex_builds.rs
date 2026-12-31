@@ -44,6 +44,7 @@ fn both_with(
             holds_codex(AgentCan {
                 can: second_can,
                 why: None,
+                account_only: false,
             }),
         )
         .account(codex_key(builder_machine(), AccountStatus::Ready))
@@ -165,6 +166,7 @@ fn all_three() -> crate::factory::worker::FleetViewBuilder {
             holds_codex(AgentCan {
                 can: true,
                 why: None,
+                account_only: false,
             }),
         )
         .account(codex_key(third(), AccountStatus::Ready))
@@ -310,6 +312,7 @@ fn builder_gone_for(span: Duration, held: MachineHeld) -> StoreView {
             holds_codex(AgentCan {
                 can: true,
                 why: None,
+                account_only: false,
             }),
         )
         .account(codex_key(builder_machine(), AccountStatus::Ready))
@@ -322,7 +325,14 @@ fn builder_that_can_build(can: bool) -> StoreView {
         .online(me())
         .online(builder_machine())
         .sample(sample(builder_machine(), 0))
-        .held(builder_machine(), holds_codex(AgentCan { can, why: None }))
+        .held(
+            builder_machine(),
+            holds_codex(AgentCan {
+                can,
+                why: None,
+                account_only: false,
+            }),
+        )
         .account(codex_key(builder_machine(), AccountStatus::Ready))
         .build()
 }

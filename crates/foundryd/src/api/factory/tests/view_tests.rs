@@ -2083,6 +2083,8 @@ mod a_projects_own_model {
 
 mod the_project_defaults;
 
+mod the_council_gate;
+
 mod the_merge_queue_setting;
 
 mod the_project_builder;

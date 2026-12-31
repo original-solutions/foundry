@@ -10,7 +10,7 @@ use crate::director_thread::{
     DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::settings::{NeedsInfoMode, Stamp, StuckRetryMode};
+use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 use crate::tracker::TrackerConnection;
 
@@ -1321,6 +1321,9 @@ pub struct AgentCan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub why: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub account_only: bool,
 }
 
 impl AgentCan {
@@ -2769,6 +2772,7 @@ pub struct ProjectFactory {
     pub builder: String,
     pub follows: Follows,
     pub tracker: Option<TrackerConnection>,
+    pub council_gate: Option<CouncilGate>,
     pub legacy_login: bool,
     pub plain: bool,
 }
@@ -2796,6 +2800,7 @@ impl PartialEq for ProjectFactory {
             builder,
             follows,
             tracker,
+            council_gate,
             legacy_login: _,
             plain: _,
         } = self;
@@ -2813,6 +2818,7 @@ impl PartialEq for ProjectFactory {
             && *builder == other.builder
             && *follows == other.follows
             && *tracker == other.tracker
+            && *council_gate == other.council_gate
     }
 }
 
@@ -2930,6 +2936,7 @@ struct ProjectFactoryRead {
     follows: Follows,
     needs: Option<Needs>,
     tracker: Option<TrackerConnection>,
+    council_gate: Option<CouncilGate>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -2995,6 +3002,9 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     tracker: Option<&'a TrackerConnection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    council_gate: Option<CouncilGate>,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
@@ -3031,6 +3041,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
                 ..read.follows
             },
             tracker: read.tracker,
+            council_gate: read.council_gate,
             legacy_login: false,
             plain: false,
         }
@@ -3077,6 +3088,7 @@ impl Serialize for ProjectFactory {
             },
             needs,
             tracker: self.tracker.as_ref(),
+            council_gate: self.council_gate,
         }
         .serialize(serializer)
     }

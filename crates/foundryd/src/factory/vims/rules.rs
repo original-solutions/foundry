@@ -36,6 +36,7 @@ pub mod field {
     pub const BUILDER: &str = "builder";
     pub const TRACKER: &str = "tracker";
     pub const MACHINES: &str = "machines";
+    pub const COUNCIL_GATE: &str = "council_gate";
     /// A project's host pause switch.
     pub const PAUSED: &str = "paused";
     /// A project's build template.

@@ -2,7 +2,7 @@
 
 Product: Foundry. The council's first job is to help make decisions. Reviewing pull requests becomes its second job, off until a person turns it on. This turns [council.md](council.md) round: that spec was written for a council that only reviews.
 
-Status: approved by Tom 2026-12-31 (by merging #2780), version 4. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 adds Tom's decision of the same day that the council is a plugin. Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 adds Tom's decision of the same day that the council is a plugin. Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -48,7 +48,7 @@ Each constant is raised by the issue that makes the thing work, and a setting it
 
 | Constant | Raised by | Gates |
 |---|---|---|
-| `COUNCIL_MEMBERS_SINCE` | issue 1 | saving the members and the added lenses |
+| `COUNCIL_MEMBERS_SINCE` | issue 1 | saving the members and the added lenses, and storing an account on a seat or a member, the council's gate and a project's gate. A machine at it holds these and passes them on, but does not obey them |
 | `COUNCIL_GATE_SINCE` | issue 2 | turning the gate on, a seat on an added lens, and an account on a seat or a member. Issue 2 obeys all three states, so `decides` needs no constant of its own |
 | `COUNCIL_ASK_SINCE` | issue 6 | no setting, only asking a question. While a listed machine is below it, the question goes to the person |
 | `COUNCIL_FIRST_SINCE` | issue 7 | CD3's project setting |
