@@ -1684,6 +1684,9 @@ fn place_round(
     if !ctx.view.online(Target::Host(kind)) {
         return Err(refused(format!("host {kind} does not answer")));
     }
+    if let Some(why) = placing::host_start_out(ctx.view, ctx.ledger.me(), kind, &seen.builder) {
+        return Err(refused(why));
+    }
     let host = ctx.host().map_err(|error| refused(error.to_string()))?;
     host.map_or(Ok(()), |host| host.room(false))
         .map_err(refused)?;

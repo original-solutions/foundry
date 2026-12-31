@@ -2587,6 +2587,23 @@ describe("SettingsProjects setting access", () => {
       expect(lacking()).toBeUndefined();
     });
 
+    it("names the machines without factory-build, which a gate still needs, once another skill is chosen", async () => {
+      const gateless = () => screen.queryByTestId("builder-gate")?.textContent;
+      const noFactoryBuild = { ...skills, m1: held(LOGINS, { skill: false, hub: hub("quick-build") }) };
+      await show({ factory: { ...both, p2: { ...both.p2, machines: ["m0", "m1"] } }, machines: three, held: noFactoryBuild }, "foundry");
+      expect(gateless()).toBeUndefined();
+      choose("foundry", "Build workflow", "quick-build");
+      expect(lacking()).toBeUndefined();
+      expect(gateless()).toBe("No factory-build on other. A gate that runs its checks on a machine still needs it.");
+      expect(within(screen.getByTestId("builder-gate")).getByRole("link", { name: "other" }).getAttribute("href")).toBe("/settings/machines/m1");
+    });
+
+    it("says nothing about gates when each machine has factory-build", async () => {
+      await show({ factory: both, machines: [three[0]], held: skills }, "foundry");
+      choose("foundry", "Build workflow", "quick-build");
+      expect(screen.queryByTestId("builder-gate")).toBeNull();
+    });
+
     it("is reviewed and sent alone, and an empty one puts factory-build back", async () => {
       const own = { ...both, p2: { ...both.p2, builder: "quick-build" } };
       const { calls } = fakeDaemon({}, json(200, { factory: both.p2 }));

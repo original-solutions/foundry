@@ -358,6 +358,46 @@ mod builds {
     }
 
     #[tokio::test]
+    async fn a_build_with_a_builder_is_told_to_follow_that_skill() {
+        let c = Codex::acting(
+            "- hook: {event: SessionStart}\n- first_prompt\n- print_env: DONE_PRINTING\n- wait_input\n",
+        )
+        .await;
+        builder(&c);
+        let skill = c.f.home.path().join(".claude/skills/acme-build");
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: acme-build\ndescription: d\n---\n",
+        )
+        .unwrap();
+        let start = FactoryStart {
+            builder: "acme-build".into(),
+            ..start_for(ProjectId::random())
+        };
+        let line = Message::new(
+            "/acme-build acme/widgets#7 {body}".to_owned(),
+            "the issue".to_owned(),
+        );
+        let id =
+            c.f.sessions
+                .start_factory(c.workspace, c.f.worktree.path(), start, line)
+                .await
+                .unwrap();
+        let seen = seen(&c.f, id).await;
+        let told = seen
+            .lines()
+            .find_map(|line| line.trim_end().split_once("PROMPT="))
+            .map(|(_, prompt)| serde_json::from_str::<String>(prompt).unwrap())
+            .unwrap_or_else(|| panic!("{seen}"));
+        let follows = format!(
+            "Read {} and follow it with these arguments: acme/widgets#7 ",
+            skill.canonicalize().unwrap().join("SKILL.md").display()
+        );
+        assert!(told.starts_with(&follows), "{told}");
+    }
+
+    #[tokio::test]
     async fn one_run_starts_takes_a_feedback_round_and_resumes_on_codex() {
         let c = Codex::acting(ROUNDS).await;
         builder(&c);

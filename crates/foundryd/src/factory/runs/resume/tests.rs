@@ -1403,6 +1403,7 @@ mod interrupted_a_thread_that_is_gone {
                 messages::built_by(resumed_message(&run, BRANCH), "acme-build")
             );
             assert!(first_message(&rig).line.starts_with("/acme-build "));
+            assert_eq!(rig.worker.started_builders(), ["acme-build"]);
         }
     }
 

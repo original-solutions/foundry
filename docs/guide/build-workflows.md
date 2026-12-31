@@ -11,6 +11,8 @@ You need a build workflow of your own only to change how an issue is built. A bu
 
 A build goes only to a machine that has the skill. A run keeps the build workflow it was claimed with.
 
+Keep `factory-build` on the machines that gate the project. A gate that runs its checks on a machine, and not in GitHub Actions, still goes only to a machine that has `factory-build`, whatever the project's build workflow is.
+
 ## What the skill is given
 
 The session's first message is one line:
@@ -26,12 +28,13 @@ Claude Code loads the skill from the `/<skill>` at the start of the line. A buil
 
 The brief says what holds for this run:
 
-- to stay on the branch the workspace was started on, and to push it with `git push origin HEAD`;
+- to stay on the branch the workspace was started on, and to push it with `git push origin HEAD`. When the brief names a branch to push to, the run goes on with a pull request that is already open: push to that branch with `git push origin HEAD:<branch>`, and open no second pull request;
+- the base branch to open the pull request against, when the issue's `## Base` names one that is not the repo's default. When the brief names none, it is the default branch;
 - which GitHub login the session acts as, and to stop when `gh api user --jq .login` prints another;
 - which folders the sandbox keeps closed;
 - on a run that goes on from an earlier one, what it goes on from, and on a feedback round, the feedback.
 
-The first launch, a run started again, a resumed run and a feedback round all begin with this line. Other messages can arrive later in the same session without it: a failed check or gate, the findings of a review, a ruling, or an instructor's comment. The skill has to say what to do with those too, and a turn that answers one ends as any other does.
+The first launch, a run started again and a feedback round all begin with this line. Other messages can arrive later in the same session without it: a failed check or gate, the findings of a review, a ruling, an instructor's comment, or a person's **Resume** of a stuck run. A Resume asks the session to read its last result again, or the file that holds the person's message when they wrote one, and to carry on to one of the last lines below. The skill has to say what to do with those too, and a turn that answers one ends as any other does.
 
 ## How a turn ends
 
@@ -39,7 +42,7 @@ Foundry reads the last line of the message that ends the turn. It has to be one 
 
 | Last line | When | What Foundry does |
 |-----------|------|-------------------|
-| `FACTORY-DONE: <PR URL>` | A draft pull request in the project's repo is open, and its head is the workspace's last commit, pushed | Gates the pull request |
+| `FACTORY-DONE: <PR URL>` | A draft pull request in the project's repo is open, it is against the base branch the brief names, or the default branch when it names none, and its head is the workspace's last commit, pushed. One against another base makes the run stuck | Gates the pull request |
 | `FACTORY-STOP: needs-info` | The issue cannot be built as written. The questions are above the line | Posts the questions and moves the issue to `factory:needs-info`. An answer and `factory:ready` start a new run |
 | `FACTORY-STOP: stuck` | The build cannot go on. The reason is above the line | Posts the reason and moves the issue to `factory:stuck` |
 

@@ -85,3 +85,59 @@ fn a_gate_of_such_a_project_is_placed_as_before() {
     let why = placed(mac, BUILDER_SINCE, without, "acme-build", Need::Gate).unwrap_err();
     assert!(why[0].contains("no factory-build skill"), "{why:?}");
 }
+
+fn claim_beside_a_waiting_project(waits_with: &str, speaks: u16, held: MachineHeld) -> bool {
+    let mac = MachineId::random();
+    let settings = SharedSettings::default();
+    let view = StoreView::builder()
+        .online(mac)
+        .speaks(mac, speaks)
+        .sample(sample(mac, 0, 0.0))
+        .held(mac, held)
+        .build();
+    let keep = [Kept {
+        builder: waits_with.to_owned(),
+        ..kept(LOGIN, "alpha")
+    }];
+    let mut reserved = Reserved::default();
+    match place_claim(&view, &settings, LOGIN, &mut reserved, &keep, &[]) {
+        Ok(target) => {
+            assert_eq!(target, Target::Machine(mac));
+            true
+        }
+        Err(refused) => {
+            assert!(
+                refused.reasons[0].ends_with(": kept for alpha"),
+                "{:?}",
+                refused.reasons
+            );
+            false
+        }
+    }
+}
+
+#[test]
+fn a_machine_is_kept_for_a_waiting_project_only_when_it_can_build_with_its_skill() {
+    let with = || holding(&["acme-build"], true);
+    let without = || holding(&["factory-build"], true);
+    assert!(claim_beside_a_waiting_project(
+        "acme-build",
+        BUILDER_SINCE,
+        without()
+    ));
+    assert!(claim_beside_a_waiting_project(
+        "acme-build",
+        BUILDER_SINCE - 1,
+        with()
+    ));
+    assert!(!claim_beside_a_waiting_project(
+        "acme-build",
+        BUILDER_SINCE,
+        with()
+    ));
+    assert!(!claim_beside_a_waiting_project(
+        "",
+        BUILDER_SINCE - 1,
+        without()
+    ));
+}

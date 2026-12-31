@@ -1286,20 +1286,7 @@ fn vims_out(world: &World<'_>, kind: HostKind, state: Option<&HostState>) -> Opt
 
 fn vims_builder_out(world: &World<'_>, kind: HostKind) -> Option<String> {
     let factory = world.shared.project_factory.get(&world.project.id)?;
-    if factory.builder.is_empty() {
-        return None;
-    }
-    let held = world
-        .view
-        .held(Target::Machine(world.me))
-        .cloned()
-        .unwrap_or_default();
-    placing::no_skill(&held, &factory.builder).map(|why| {
-        format!(
-            "the machine that starts its {} builds has {why}",
-            kind.display_name()
-        )
-    })
+    placing::host_start_out(world.view, world.me, kind, &factory.builder)
 }
 
 fn vims_settings_out(world: &World<'_>, kind: HostKind) -> Option<String> {
@@ -2217,6 +2204,11 @@ impl<'a, 'w> Pass<'a, 'w> {
                             return Ok(format!(
                                 "the resume waits for host {kind}: it does not answer"
                             ));
+                        }
+                        if let Some(why) =
+                            placing::host_start_out(world.view, world.me, kind, &k.seen.builder)
+                        {
+                            return Ok(format!("the resume waits for host {kind}: {why}"));
                         }
                         let target = Target::Host(kind);
                         return Ok(format!("resume: {:?}", resume::placed(&ctx, run, target)?));

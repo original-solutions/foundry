@@ -2218,5 +2218,6 @@ mod project_builder {
                 .iter()
                 .any(|event| event.data["step"] == step.as_str())
         );
+        assert_eq!(rig.worker.inner.started_builders(), ["acme-build"]);
     }
 }

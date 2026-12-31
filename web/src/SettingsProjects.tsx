@@ -555,6 +555,7 @@ function BuilderRow({ project: p, draft, state, machines }: { project: Project; 
   const builder = String(values[key]);
   const allowed = splitIds(values[keyMachines(p.id)]);
   const lacking = machinesWithoutBuilder(machines, allowed, state.held, builder);
+  const gateless = builder === "" ? [] : machinesWithoutBuilder(machines, allowed, state.held, "");
   const mark = markOf(key);
   const choices = builderChoices(machines, allowed, state.held, [String(now[key]), builder]);
   return (
@@ -571,6 +572,11 @@ function BuilderRow({ project: p, draft, state, machines }: { project: Project; 
         {lacking.length > 0 && (
           <p data-testid="builder-lacking" className="mt-1.5 text-xs text-(--set-warn)">
             Not on <Machines ids={lacking} machines={machines} />. A build goes only to a machine that has it.
+          </p>
+        )}
+        {gateless.length > 0 && (
+          <p data-testid="builder-gate" className="mt-1.5 text-xs text-(--set-warn)">
+            No factory-build on <Machines ids={gateless} machines={machines} />. A gate that runs its checks on a machine still needs it.
           </p>
         )}
       </td>

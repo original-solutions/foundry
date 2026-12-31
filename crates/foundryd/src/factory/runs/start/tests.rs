@@ -1692,6 +1692,7 @@ mod the_launch {
                 .into_iter()
                 .filter(|step| step.starts_with("builder"))
                 .collect();
+            assert_eq!(rig.worker.started_builders(), [claimed_with]);
             match start_sessions(&rig).remove(0) {
                 Call::StartSession { first, .. } => (steps, first),
                 other => panic!("{other:?}"),

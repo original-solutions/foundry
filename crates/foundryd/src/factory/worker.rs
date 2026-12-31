@@ -2044,6 +2044,7 @@ struct FakeState {
     started_runs: Vec<Option<RunId>>,
     started_suites_elsewhere: Vec<bool>,
     started_providers: Vec<Provider>,
+    started_builders: Vec<String>,
     review_state: VecDeque<Result<ReviewRead, WorkerError>>,
     send: VecDeque<Result<u64, SendRefused>>,
     resume_session: VecDeque<Result<Resumed, ResumeRefused>>,
@@ -2175,6 +2176,10 @@ impl FakeWorker {
 
     pub fn started_providers(&self) -> Vec<Provider> {
         self.lock().started_providers.clone()
+    }
+
+    pub fn started_builders(&self) -> Vec<String> {
+        self.lock().started_builders.clone()
     }
 
     pub fn on_review_state(&self, answer: Result<ReviewState, WorkerError>) -> &Self {
@@ -2419,6 +2424,7 @@ impl Worker for FakeWorker {
         state.started_runs.push(start.run);
         state.started_suites_elsewhere.push(start.suite_elsewhere);
         state.started_providers.push(start.provider);
+        state.started_builders.push(start.builder);
         state.calls.push(Call::StartSession {
             workspace,
             project: start.project,
@@ -2707,6 +2713,7 @@ impl Worker for FakeWorker {
         let mut state = self.lock();
         state.started_suites_elsewhere.push(start.suite_elsewhere);
         state.started_providers.push(start.provider);
+        state.started_builders.push(start.builder);
         state.calls.push(Call::ResumeSession {
             session,
             project: start.project,

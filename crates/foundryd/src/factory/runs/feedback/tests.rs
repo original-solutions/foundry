@@ -3957,6 +3957,10 @@ mod project_builder {
             .build();
         world.rig.worker.on_start_session(Ok(round_session()));
         assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+        assert_eq!(
+            world.rig.worker.started_builders(),
+            [builder.unwrap_or_default()]
+        );
         let Call::StartSession { first, .. } = world.starts().remove(0) else {
             unreachable!()
         };

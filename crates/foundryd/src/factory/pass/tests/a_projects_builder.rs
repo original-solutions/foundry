@@ -1,7 +1,7 @@
 use foundry_proto::factory::HubSkill;
 use foundry_proto::messages::BUILDER_SINCE;
 
-use super::overflow::{VIMS, both_on, no_machine, targets};
+use super::overflow::{VIMS, both_on, held, no_machine, targets};
 use super::*;
 use crate::factory::runs::progress::read_progress;
 
@@ -113,4 +113,42 @@ fn a_claim_overflows_to_vims_only_from_a_machine_that_holds_the_skill() {
     let report = rig.pass();
     assert_eq!(report.failed, None, "{report:?}");
     assert_eq!(targets(&rig), [VIMS]);
+}
+
+fn a_stronger_project_waits_with_the_skill(rig: &mut Rig) {
+    let login = rig.shared.project_factory[&project_id()].logins.clone();
+    rig.shared.project_factory.insert(
+        other_project(),
+        ProjectFactory {
+            on: true,
+            logins: login,
+            priority: Priority::High,
+            builder: SKILL.into(),
+            ..Default::default()
+        },
+    );
+    rig.book.seed(other_project(), held(0));
+    let rival = rig.book.ticket(other_project());
+    rig.book.wait(rival, 7, LOGIN, "Y");
+}
+
+#[test]
+fn a_machine_without_the_skill_a_stronger_project_waits_for_builds_a_weaker_one() {
+    let mut rig = Rig::new();
+    a_stronger_project_waits_with_the_skill(&mut rig);
+    hubs(&mut rig, SKILL, "factory-build");
+    rig.hub.ready(5);
+    let report = rig.pass();
+    assert_eq!(report.failed, None, "{report:?}");
+    assert_eq!(rig.claimed_issues(), [5], "{report:?}");
+}
+
+#[test]
+fn a_machine_with_the_skill_a_stronger_project_waits_for_is_kept_for_it() {
+    let mut rig = Rig::new();
+    a_stronger_project_waits_with_the_skill(&mut rig);
+    hubs(&mut rig, SKILL, SKILL);
+    rig.hub.ready(5);
+    let why = why(&mut rig);
+    assert_eq!(why, "waiting behind Y");
 }
