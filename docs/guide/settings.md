@@ -531,14 +531,9 @@ Click an account to see its machines. Under **Machine access**, each reads one o
 
 A machine counts as confirmed when it can be reached, takes settings and last reported that it holds the token, whatever the last save did. A row that reads `Save failed` or `Not confirmed` can still count, for the token the machine held before. The name of a machine that last reported the token links to its page, whatever its row reads.
 
-The factory looks a token up by its exact name. When a machine's own default login is the account in any letter case, the page stores the token there in that default's spelling. When the account is also the project default and the two spellings differ, the page stores the token there under both, because projects that follow the default use one and the machine's own default the other. While such a machine lacks a spelling it needs, it reads `No token` and is not counted. Storing the token adds the spelling it lacks, with one exception below.
+The factory looks a token up by its exact name. When a machine's own default login is the account in any letter case, the page stores the token there in that default's spelling. When the account is also the project default and the two spellings differ, the page stores the token there under both, because projects that follow the default use one and the machine's own default the other. A machine that needs both is counted, and reads `Token stored`, once it holds either. A machine that needs only its own default's spelling reads `No token`, and is not counted, until it holds that one, and storing the token here adds it.
 
-Two cases need care when a machine holds the project default account only in another letter case, such as `FM_BOT` when the project default is `fm_bot`:
-
-- The machine's own default login is another account, or it has none: the machine reads `Token stored`, is counted, and keeps `FM_BOT`. Projects there that follow the default look for `fm_bot` and do not find it.
-- The machine's own default login is `FM_BOT`: the machine reads `No token`, and storing the token does not change that. The row reads `Token saved`, but the machine puts the token under the `FM_BOT` it already holds and never adds `fm_bot`.
-
-In both cases, run `foundryd github default fm_bot` on that machine, store the token here again, then set its own default back if it had one. The machine then holds both spellings.
+One case needs care: a machine that holds the project default account only in another letter case, such as `FM_BOT` when the project default is `fm_bot`. Unless its own default login is `fm_bot`, it reads `Token stored` and is counted, because it holds a token for the account, but projects there that follow the default look for `fm_bot` and do not find it. Storing the token here again does not add `fm_bot`: the machine puts the token under the `FM_BOT` it already holds. Run `foundryd github default fm_bot` on that machine, store the token here again, then set its own default back if it had one. The machine then holds both spellings.
 
 To store a token:
 
