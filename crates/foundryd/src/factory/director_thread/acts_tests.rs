@@ -429,7 +429,12 @@ mod reading_the_list {
             .collect();
         kinds.sort();
         kinds.dedup();
-        assert_eq!(kinds, ["answer", "label", "resume", "retry", "stop"]);
+        assert_eq!(
+            kinds,
+            [
+                "answer", "close", "comment", "label", "resume", "retry", "stop"
+            ]
+        );
         assert!(
             read.actions
                 .iter()
@@ -1343,5 +1348,216 @@ mod the_turn_after {
         me.settle();
         let (held, results) = thread(&me);
         assert_eq!(next_message(&held, &results), None);
+    }
+}
+
+mod comments_and_closes {
+    use foundry_proto::director_thread::CloseReason;
+
+    use super::*;
+
+    fn comment(text: &str) -> Value {
+        json!({ "do": "comment", "repo": REPO, "issue": 5, "text": text })
+    }
+
+    fn close() -> Value {
+        json!({ "do": "close", "repo": REPO, "issue": 5, "reason": "duplicate", "other": "#9" })
+    }
+
+    fn not_taken(item: Value) -> String {
+        let name = item["do"].as_str().unwrap().to_owned();
+        match listed(&list(&json!([item]))).actions.remove(0) {
+            DirectorAct::NotTaken { name: held, reason } if held == name => reason,
+            other => panic!("{other:?} was taken"),
+        }
+    }
+
+    fn key(me: &Machine) -> String {
+        let stamp = me.records()[0].reply;
+        format!("{}-{}-0", stamp.seq, stamp.by)
+    }
+
+    #[test]
+    fn a_comment_and_the_three_reasons_to_close_are_read() {
+        let page = format!("https://github.com/{REPO}");
+        let read = listed(&list(&json!([
+            { "do": "comment", "repo": page, "issue": 5, "text": "Use the old name." },
+            { "do": "close", "repo": page, "issue": 5, "reason": "duplicate", "other": "#9" },
+            { "do": "close", "repo": REPO, "issue": 5, "reason": "replaced",
+              "other": "https://github.com/acme/web/pull/4", "why": "It does both." },
+            { "do": "close", "repo": REPO, "issue": 5, "reason": "not_needed", "why": "Gone." },
+        ])));
+        let closed = |reason, other: Option<&str>, why: Option<&str>| DirectorAct::Close {
+            repo: REPO.into(),
+            issue: 5,
+            reason,
+            other: other.map(str::to_owned),
+            why: why.map(str::to_owned),
+        };
+        assert_eq!(
+            read.actions,
+            [
+                DirectorAct::Comment {
+                    repo: REPO.into(),
+                    issue: 5,
+                    text: "Use the old name.".into()
+                },
+                closed(CloseReason::Duplicate, Some("acme/app#9"), None),
+                closed(
+                    CloseReason::Replaced,
+                    Some("acme/web#4"),
+                    Some("It does both.")
+                ),
+                closed(CloseReason::NotNeeded, None, Some("Gone.")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_close_with_no_reason_that_holds_and_an_empty_comment_are_refused() {
+        for (item, says) in [
+            (comment(" "), "text"),
+            (
+                json!({ "do": "close", "repo": REPO, "issue": 5, "reason": "completed", "why": "x" }),
+                "duplicate, replaced or not_needed",
+            ),
+            (
+                json!({ "do": "close", "repo": REPO, "issue": 5, "reason": "not_needed" }),
+                "why",
+            ),
+            (
+                json!({ "do": "close", "repo": REPO, "issue": 5, "reason": "duplicate" }),
+                "other",
+            ),
+            (
+                json!({ "do": "close", "repo": REPO, "issue": 5, "reason": "replaced", "other": "5" }),
+                "not this one",
+            ),
+        ] {
+            let reason = not_taken(item);
+            assert!(reason.contains(says), "{reason}");
+        }
+    }
+
+    #[test]
+    fn words_that_would_settle_a_finding_are_refused_in_both() {
+        assert_eq!(
+            not_taken(comment("Go on.\nsettle f1: Keep it.")),
+            NEVER_SETTLES
+        );
+        let mut item = close();
+        item["why"] = json!("Settle f1: Keep it.");
+        assert_eq!(not_taken(item), NEVER_SETTLES);
+    }
+
+    #[test]
+    fn each_presses_its_own_route_with_a_key_of_its_action() {
+        let mut me = Machine::new(ME, &github(&[]));
+        me.asked_to(&json!([comment("Use the old name."), close()]));
+        me.settle();
+        assert_eq!(
+            me.states(),
+            [DirectorActionState::Done, DirectorActionState::Done]
+        );
+        let stamp = me.records()[0].reply;
+        let key = |index: u32| format!("{}-{}-{index}", stamp.seq, stamp.by);
+        let project = Uuid::from_u128(9);
+        assert_eq!(
+            me.presses(),
+            [
+                (
+                    format!("/api/projects/{project}/issues/5/director-comment"),
+                    Some(json!({ "key": key(0), "text": "Use the old name." }))
+                ),
+                (
+                    format!("/api/projects/{project}/issues/5/director-close"),
+                    Some(json!({ "key": key(1), "reason": "duplicate", "other": "acme/app#9" }))
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_a_close_released_is_kept_with_its_result() {
+        let mut me = Machine::says(
+            ME,
+            Pressed::Answered {
+                status: 200,
+                body: json!({ "closed": true, "releases": ["acme/app#6", "acme/web#7"] }),
+            },
+        );
+        me.asked_to(&json!([close()]));
+        me.settle();
+        let held = Results::of(me.records());
+        let action = held.records().next().unwrap();
+        assert_eq!(action.state, DirectorActionState::Done);
+        assert_eq!(action.releases, ["acme/app#6", "acme/web#7"]);
+    }
+
+    #[test]
+    fn a_takeover_presses_again_with_the_same_key() {
+        for item in [comment("Use the old name."), close()] {
+            let labels = github(&[]);
+            let mut first = Machine::with(ME, &labels, no(), shown(), |_| None, true);
+            first.asked_to(&json!([item]));
+            assert!(catch_unwind(AssertUnwindSafe(|| first.acting.turn())).is_err());
+            let mut next = Machine::new(OTHER, &labels);
+            first.hand_over(&next);
+            next.settle();
+            assert_eq!(next.presses(), first.presses());
+            assert_eq!(next.presses()[0].1.as_ref().unwrap()["key"], key(&first));
+            assert_eq!(next.states(), [DirectorActionState::Done]);
+        }
+    }
+
+    #[test]
+    fn one_begun_before_the_pause_may_have_commented_so_it_is_unknown() {
+        for item in [comment("Use the old name."), close()] {
+            let labels = github(&[]);
+            let mut first = Machine::with(ME, &labels, no(), shown(), |_| None, true);
+            first.asked_to(&json!([item]));
+            assert!(catch_unwind(AssertUnwindSafe(|| first.acting.turn())).is_err());
+            let mut next = Machine::new(OTHER, &labels);
+            first.hand_over(&next);
+            next.pause(true);
+            next.settle();
+            assert_eq!(next.presses(), []);
+            let states = next.states();
+            let [DirectorActionState::Unknown { reason }] = &states[..] else {
+                panic!("{states:?}");
+            };
+            assert!(reason.ends_with(PAUSED), "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_lost_answer_leaves_either_unknown() {
+        for item in [comment("Use the old name."), close()] {
+            let mut me = Machine::says(ME, Pressed::Lost("no answer".into()));
+            me.asked_to(&json!([item]));
+            me.settle();
+            assert_eq!(me.presses().len(), 1);
+            assert_eq!(me.states(), [unknown("no answer")]);
+        }
+    }
+
+    #[test]
+    fn a_secret_in_what_a_close_released_never_reaches_the_record() {
+        let mut me = Machine::with(
+            ME,
+            &github(&[]),
+            Pressed::Answered {
+                status: 200,
+                body: json!({ "releases": [SECRET] }),
+            },
+            hiding(SECRET),
+            |_| None,
+            false,
+        );
+        me.asked_to(&json!([close()]));
+        me.settle();
+        let held = Results::of(me.records());
+        assert_eq!(held.records().next().unwrap().releases.len(), 1);
+        assert!(!format!("{:?}", me.records()).contains(SECRET));
     }
 }

@@ -709,7 +709,7 @@ mod tests {
 
         mod director_acts {
             use foundry_proto::director_thread::{
-                DirectorAct, DirectorAction, DirectorActionState,
+                CloseReason, DirectorAct, DirectorAction, DirectorActionState,
             };
 
             use super::super::super::can_do;
@@ -766,7 +766,9 @@ mod tests {
                 ] {
                     at(&can, part);
                 }
-                for name in ["retry", "resume", "answer", "stop", "label"] {
+                for name in [
+                    "retry", "resume", "answer", "stop", "label", "comment", "close",
+                ] {
                     assert!(body.contains(&format!("{{\"do\": \"{name}\"")), "{name}");
                 }
             }
@@ -782,6 +784,48 @@ mod tests {
                 })
                 .body;
                 at(&body, &format!("Trying both.\n\n{RESULT}"));
+            }
+
+            #[test]
+            fn a_close_that_was_done_names_what_it_released() {
+                let FactoryBody::DirectorReply(reply) = answered(1, 2, "Closing it.") else {
+                    unreachable!()
+                };
+                let act = DirectorAct::Close {
+                    repo: "acme/app".into(),
+                    issue: 5,
+                    reason: CloseReason::Duplicate,
+                    other: Some("acme/app#3".into()),
+                    why: None,
+                };
+                let results = Results::of(vec![DirectorAction {
+                    message: reply.message,
+                    reply: reply.place,
+                    index: 0,
+                    at: reply.at.clone(),
+                    act: act.clone(),
+                    before: None,
+                    releases: vec!["acme/app#6".into(), "acme/app#7".into()],
+                    state: DirectorActionState::Done,
+                }]);
+                let reply = DirectorReply {
+                    actions: vec![act],
+                    ..reply
+                };
+                let thread = [
+                    said(1, "Close the older one."),
+                    FactoryBody::DirectorReply(reply),
+                ];
+                let message = message(9, ASKED);
+                let body = files(&Turn {
+                    results: &results,
+                    ..turn(&message, &thread, &[], &[])
+                })
+                .body;
+                at(
+                    &body,
+                    "1. close acme/app#5 as a duplicate of acme/app#3: done. It was blocking acme/app#6, acme/app#7",
+                );
             }
 
             #[test]
