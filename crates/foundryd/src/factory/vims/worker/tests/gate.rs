@@ -2469,3 +2469,65 @@ fn a_found_gate_s_checkout_an_earlier_holder_sent_is_adopted_since_it_is_of_the_
     assert_eq!(state.setup(gate_id(1)), SetupState::Running);
     assert_eq!(rig.calls_of("exec").len(), execs);
 }
+
+mod protocol_floor {
+    use super::*;
+
+    fn peer() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(0x55))
+    }
+
+    fn list_peer(rig: &Rig) {
+        let store = &mut *rig.store.lock().unwrap();
+        let mut held = store.settings().unwrap();
+        held.seq += 1;
+        held.machines = [me(), peer()]
+            .into_iter()
+            .map(|id| foundry_proto::settings::Machine {
+                id,
+                name: id.to_string(),
+                address: String::new(),
+                key: foundry_proto::hex::Hex::default(),
+            })
+            .collect();
+        assert!(store.apply_settings(held).unwrap());
+    }
+
+    #[test]
+    fn a_gate_is_made_and_granted_with_a_listed_peer_at_the_floor_or_with_no_link_noted() {
+        for noted in [None, Some(foundry_proto::messages::MIN_PROTOCOL)] {
+            let rig = Rig::new();
+            round(&rig);
+            script_gate(&rig, 1, &[]);
+            list_peer(&rig);
+            if let Some(protocol) = noted {
+                rig.store
+                    .lock()
+                    .unwrap()
+                    .note_factory_link(peer(), protocol)
+                    .unwrap();
+            }
+            let worker = rig.paced(100, 100);
+            assert_eq!(
+                HostWorker::gate_room(&worker, &run(), 1),
+                Ok(()),
+                "{noted:?}"
+            );
+            assert_eq!(rig.place(&worker).waits_on, None, "{noted:?}");
+            worker
+                .create(VIMS, gate_request(1, HEAD, commands()))
+                .unwrap();
+            assert_eq!(settle(&rig, 1, 10), SetupState::Done, "{noted:?}");
+            let steps = gate_steps(&rig, 1);
+            assert!(
+                steps.iter().any(|s| s.starts_with("new")),
+                "{noted:?}: {steps:?}"
+            );
+            assert_eq!(
+                rig.calls_of("workspace turn-grant put").len(),
+                1,
+                "{noted:?}"
+            );
+        }
+    }
+}

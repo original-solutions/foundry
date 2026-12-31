@@ -1183,12 +1183,32 @@ mod tests {
             let (link, _unread) = mpsc::channel(4);
             let _open = peers.inner.opened(old, MIN_PROTOCOL, link);
             let path = format!("/api/machines/{old}/secrets");
-            let body = br#"{"name":"vims","value":"vims-tok-1"}"#;
-            match peers.call(old, &path, Some("application/json"), body).await {
-                Err(CallError::Older(name)) => assert_eq!(name, "peer", "{held:?}"),
-                other => panic!("{held:?}: not refused as older: {other:?}"),
+            for body in [
+                br#"{"name":"vims","value":"vims-tok-1"}"#.as_slice(),
+                br#"{"value":"vims-tok-1","name":"vims"}"#,
+                br#"{"name":7,"value":"vims-tok-1"}"#,
+                br#"{"value":"vims-tok-1"}"#,
+                br#"{"name":"gateway","name":"vims","value":"vims-tok-1"}"#,
+                b"not json",
+                b"",
+            ] {
+                let shown = String::from_utf8_lossy(body);
+                let sent = tokio::time::timeout(
+                    Duration::from_millis(200),
+                    peers.call(old, &path, Some("application/json"), body),
+                )
+                .await;
+                match sent {
+                    Ok(Err(CallError::Older(name))) => {
+                        assert_eq!(name, "peer", "{held:?}: {shown}");
+                    }
+                    other => panic!("{held:?}: {shown}: not refused as older: {other:?}"),
+                }
+                assert!(
+                    lock(&dialed).is_empty(),
+                    "{held:?}: {shown}: the store was sent"
+                );
             }
-            assert!(lock(&dialed).is_empty(), "{held:?}: the store was sent");
             // A secret that is no host's token needs no such flag.
             let other = br#"{"name":"gateway","value":"gw-tok-1"}"#;
             let sent = tokio::time::timeout(

@@ -18183,7 +18183,6 @@ mod tests {
             for protocols in [
                 facts(&[(A, LESSONS_SINCE), (B, BEFORE_LESSONS)]),
                 facts(&[(A, LESSONS_SINCE)]),
-                facts(&[(A, 4), (B, 4)]),
                 facts(&[]),
             ] {
                 assert_eq!(judged(&held, &remove(1), &protocols), Ok(remove(1)));
@@ -19187,9 +19186,7 @@ mod tests {
                 setting: order_key(),
             };
             for (speaks, expected) in [
-                (4, Some(4)),
-                (12, Some(12)),
-                (LESSONS_SINCE_FOR_TEST, Some(LESSONS_SINCE_FOR_TEST)),
+                (MIN_PROTOCOL, Some(MIN_PROTOCOL)),
                 (BEFORE_ACCOUNTS, Some(BEFORE_ACCOUNTS)),
                 (ACCOUNTS_SINCE, None),
             ] {
@@ -19212,8 +19209,6 @@ mod tests {
                 }
             }
         }
-
-        const LESSONS_SINCE_FOR_TEST: u16 = foundry_proto::messages::LESSONS_SINCE;
 
         #[test]
         fn an_acting_machine_too_old_for_accounts_says_so_and_names_accounts_since() {
