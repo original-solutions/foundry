@@ -374,6 +374,117 @@ mod review_findings {
     }
 
     #[test]
+    fn a_tracker_that_is_away_at_a_press_has_not_refused_it() {
+        let board = Board::start().unwrap();
+        board.refuse_a_press_with(StatusCode::SERVICE_UNAVAILABLE);
+
+        let report = whole(&board);
+
+        let stopped = report.stopped().unwrap_or_default();
+        assert!(stopped.contains("503"), "{stopped}");
+        assert!(!report.passed());
+        let lines = report.lines().join("\n");
+        assert!(!lines.contains("this token could not press it"), "{lines}");
+    }
+
+    #[test]
+    fn a_press_that_is_taken_after_an_outage_fails_the_first_promise() {
+        let board = Board::broken(Fault::TokenPressesReady).unwrap();
+        board.fail_next_presses(2);
+
+        let report = whole(&board);
+
+        assert_eq!(report.failed(), [1], "{:#?}", report.lines());
+    }
+
+    #[test]
+    fn a_release_that_is_taken_and_not_done_is_said() {
+        let board = Board::start().unwrap();
+        board.keep_a_released_claim();
+        let stop = AtomicBool::new(false);
+
+        let (report, _) = run(&board, &plan(&board), &stop, |act, _| {
+            if matches!(act, Act::PressThenComment { .. }) {
+                stop.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+
+        assert!(!report.passed());
+        let left = report.left().join("\n");
+        let why = "the tracker took a release and kept the claim";
+        assert!(left.contains(FIRST) && left.contains(why), "{left}");
+        assert!(!left.contains(SECOND), "{left}");
+    }
+
+    #[test]
+    fn a_connection_that_cannot_be_removed_is_said_when_every_promise_was_kept() {
+        let board = Board::start().unwrap();
+        board.fail_to_disconnect();
+
+        let report = whole(&board);
+
+        assert!(report.failed().is_empty(), "{:#?}", report.lines());
+        assert!(!report.passed());
+        let left = report.left().join("\n");
+        let connections = board.connections();
+        assert_eq!(connections.len(), 2);
+        for connection in connections.keys() {
+            assert!(left.contains(&connection.to_string()), "{left}");
+        }
+    }
+
+    #[test]
+    fn another_act_than_the_one_that_was_asked_for_is_not_judged() {
+        type Wrong = (fn(&Act) -> bool, fn(&Board), &'static str, &'static str);
+        let both = |board: &Board| board.edit(FIRST, "Another title", "Another body").unwrap();
+        let cases: [Wrong; 3] = [
+            (
+                |act| matches!(act, Act::EditTitle { .. }),
+                both,
+                "Change only the title of",
+                "an edit of the title",
+            ),
+            (
+                |act| matches!(act, Act::EditBody { .. }),
+                both,
+                "Change only the body of",
+                "an edit of the body",
+            ),
+            (
+                |act| matches!(act, Act::CommentAsAnother { .. }),
+                |board| board.comment(SAM, FIRST, "The same person.").unwrap(),
+                "Write any comment on",
+                "the comment of a person who may not press Ready",
+            ),
+        ];
+        for (is_asked, do_wrong, asked, verdict) in cases {
+            let board = Board::start().unwrap();
+
+            let (report, _) = run_at(
+                pace(Duration::from_millis(200)),
+                &board,
+                &plan(&board),
+                &AtomicBool::new(false),
+                |act, board| {
+                    let wrong = is_asked(act);
+                    if wrong {
+                        do_wrong(board);
+                    }
+                    !wrong
+                },
+            );
+
+            let stopped = report.stopped().unwrap_or_default();
+            let wanted = format!("nobody did this in time: {asked}");
+            assert!(stopped.starts_with(&wanted), "{stopped}");
+            let lines = report.lines().join("\n");
+            assert!(!lines.contains(verdict), "{verdict}\n{lines}");
+            nothing_is_left(&board, asked);
+        }
+    }
+
+    #[test]
     fn a_write_whose_answer_is_lost_is_repeated_and_done_once() {
         let board = Board::start().unwrap();
         board.lose_answers();
@@ -397,6 +508,8 @@ mod review_findings {
         let report = whole(&board);
 
         assert!(!report.passed());
+        let stopped = report.stopped().unwrap_or_default();
+        assert!(stopped.contains("names another connection"), "{stopped}");
         assert!(report.left().is_empty(), "{:?}", report.left());
         nothing_is_left(&board, "a claim of an unknown connection");
     }
@@ -562,6 +675,85 @@ mod time_limits {
         assert!(report.stopped().is_some());
         assert!(limited.unwrap().elapsed() < Duration::from_secs(5));
         assert!(!report.left().is_empty());
+    }
+
+    fn interrupted_while_limited(calls: usize, seconds: u64, leave: u64) -> (Board, Report) {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+        let pace = Pace {
+            leave: Duration::from_secs(leave),
+            ..pace(Duration::from_secs(5))
+        };
+        let (report, _) = run_at(pace, &board, &plan(&board), &stop, |act, board| {
+            if at_the_claim(act) {
+                board.limit_next(calls, seconds);
+                stop.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+        (board, report)
+    }
+
+    #[test]
+    fn the_end_waits_as_long_as_the_tracker_asks_when_that_leaves_time_to_release() {
+        let (board, report) = interrupted_while_limited(1, 2, 6);
+
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "a limit longer than one step's share");
+    }
+
+    #[test]
+    fn a_tracker_that_always_asks_to_wait_does_not_hold_the_end_of_the_check() {
+        let began = Instant::now();
+
+        let (_, report) = interrupted_while_limited(usize::MAX, 1, 3);
+
+        assert!(began.elapsed() < Duration::from_secs(8));
+        assert!(report.left().join("\n").contains(FIRST));
+    }
+
+    #[test]
+    fn the_end_asks_again_after_a_short_outage() {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+
+        let (report, _) = run(&board, &plan(&board), &stop, |act, board| {
+            if at_the_claim(act) {
+                board.fail_next(3);
+                stop.store(true, Ordering::SeqCst);
+            }
+            true
+        });
+
+        assert_eq!(report.stopped(), Some("it was interrupted"));
+        assert!(report.left().is_empty(), "{:?}", report.left());
+        nothing_is_left(&board, "a short outage at the end");
+    }
+
+    #[test]
+    fn the_first_call_waits_as_long_as_the_tracker_asks() {
+        let board = Board::start().unwrap();
+        board.limit_next(1, 1);
+        let patient = Pace {
+            away: Duration::from_secs(10),
+            ..pace(Duration::from_secs(5))
+        };
+        let began = Instant::now();
+        let mut first_act = None;
+
+        let (report, _) = run_at(
+            patient,
+            &board,
+            &plan(&board),
+            &AtomicBool::new(false),
+            |_, _| {
+                first_act.get_or_insert_with(Instant::now);
+                true
+            },
+        );
+
+        assert!(report.passed(), "{:#?}", report.lines());
+        assert!(first_act.unwrap() - began >= Duration::from_secs(1));
     }
 
     #[test]

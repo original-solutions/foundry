@@ -285,6 +285,9 @@ struct Inner {
     outage: usize,
     limit: Option<(usize, u64)>,
     press_refusal: Option<StatusCode>,
+    press_outage: usize,
+    keeps_released_claim: bool,
+    disconnect_fails: bool,
     loses_answers: bool,
     hides_holder: bool,
     hangs: bool,
@@ -469,6 +472,18 @@ impl Board {
         self.lock().press_refusal = Some(status);
     }
 
+    pub fn fail_next_presses(&self, calls: usize) {
+        self.lock().press_outage = calls;
+    }
+
+    pub fn keep_a_released_claim(&self) {
+        self.lock().keeps_released_claim = true;
+    }
+
+    pub fn fail_to_disconnect(&self) {
+        self.lock().disconnect_fails = true;
+    }
+
     pub fn lose_answers(&self) {
         self.lock().loses_answers = true;
     }
@@ -524,6 +539,9 @@ impl Inner {
             outage: 0,
             limit: None,
             press_refusal: None,
+            press_outage: 0,
+            keeps_released_claim: false,
+            disconnect_fails: false,
             loses_answers: false,
             hides_holder: false,
             hangs: false,
@@ -769,6 +787,9 @@ impl Inner {
                 self.connections.insert(connection, told);
                 Ok(Answer::status(StatusCode::NO_CONTENT))
             }
+            ("DELETE", ["connection"]) if self.disconnect_fails => {
+                Err(StatusCode::INTERNAL_SERVER_ERROR)
+            }
             ("DELETE", ["connection"]) => {
                 self.connections.remove(&connection);
                 Ok(Answer::status(StatusCode::NO_CONTENT))
@@ -786,6 +807,9 @@ impl Inner {
                     _ => connection,
                 };
                 self.held(key, &release.claim, by)?;
+                if self.keeps_released_claim {
+                    return Ok(Answer::status(StatusCode::NO_CONTENT));
+                }
                 let keeps = self.fault == Some(Fault::ReleaseKeepsAssignment);
                 self.found(key)?.end_claim(keeps);
                 Ok(Answer::status(StatusCode::NO_CONTENT))
@@ -848,6 +872,10 @@ impl Inner {
     }
 
     fn press_by_token(&mut self, fault: Fault, key: &str) -> Result<Answer, StatusCode> {
+        if self.press_outage > 0 {
+            self.press_outage -= 1;
+            return Err(StatusCode::SERVICE_UNAVAILABLE);
+        }
         if self.fault != Some(fault) {
             return Err(self.press_refusal.unwrap_or(StatusCode::NOT_FOUND));
         }

@@ -296,3 +296,25 @@ fn a_second_signal_ends_a_release_that_hangs_and_says_what_may_be_left() {
         "{said}"
     );
 }
+
+#[test]
+fn a_repeated_hangup_does_not_end_the_release() {
+    let board = Board::start().unwrap();
+
+    let ran = run(&board, &NAMED, TOKEN, |act, child| {
+        if matches!(act, Act::PressThenComment { .. }) {
+            board.fail_next(usize::MAX);
+            let pid = Pid::from_raw(i32::try_from(child.id()).unwrap());
+            for signal in [Signal::SIGHUP, Signal::SIGHUP, Signal::SIGINT] {
+                kill(pid, signal).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            board.fail_next(0);
+        }
+    });
+
+    assert_eq!(ran.code, Some(1), "{}{}", ran.out, ran.err);
+    assert!(!ran.out.contains("Stopped at once."), "{}", ran.out);
+    assert_eq!(board.ticket(FIRST).unwrap().claim, None, "{}", ran.out);
+    assert!(board.connections().is_empty(), "{}", ran.out);
+}
