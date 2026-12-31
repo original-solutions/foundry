@@ -192,6 +192,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         foreign,
         to_remove,
         credential: None,
+        app_to_install: None,
         pool: None,
         typical_minutes,
         typical_build_minutes,
@@ -237,6 +238,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         unreadable: Vec::new(),
         gate_infra_detail: Vec::new(),
         director_token_missing: Vec::new(),
+        app_to_install: None,
         queue: None,
     }
 }
@@ -874,6 +876,7 @@ mod tests {
                 unreadable: vec![run(11)],
                 gate_infra_detail: vec![detail(9)],
                 director_token_missing: vec![run(12)],
+                app_to_install: None,
                 queue: None,
             }
         );
@@ -968,6 +971,7 @@ mod tests {
                 unreadable: vec![],
                 gate_infra_detail: vec![],
                 director_token_missing: vec![],
+                app_to_install: None,
                 queue: None,
             }
         );

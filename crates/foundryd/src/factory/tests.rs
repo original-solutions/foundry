@@ -532,6 +532,7 @@ struct FakeHost {
     grants: Mutex<Vec<Duration>>,
     drops: AtomicUsize,
     peers: Mutex<BTreeSet<MachineId>>,
+    to_install: Mutex<Option<String>>,
 }
 
 impl FakeHost {
@@ -572,6 +573,9 @@ impl Host for FakeHost {
         let acting = self.acting.load(Ordering::SeqCst);
         let unread = self.acting_unread.load(Ordering::SeqCst);
         Box::pin(async move { (!unread).then_some(acting) })
+    }
+    fn app_to_install(&self, _: &Watched) -> Option<String> {
+        self.to_install.lock().unwrap().clone()
     }
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         *self
@@ -1217,6 +1221,7 @@ fn fake_host() -> Arc<FakeHost> {
         grants: Mutex::new(Vec::new()),
         drops: AtomicUsize::new(0),
         peers: Mutex::new(BTreeSet::new()),
+        to_install: Mutex::default(),
     })
 }
 
@@ -2667,6 +2672,49 @@ impl crate::factory::github::Gh for Flaky {
 
     fn label_writes(&self, repo: &str) -> u64 {
         crate::factory::github::Gh::label_writes(&*self.inner, repo)
+    }
+}
+
+mod app_to_install {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_status_of_a_pass_acting_as_a_login_names_the_app_to_install() {
+        let (_dir, store) = open_store();
+        store
+            .lock()
+            .unwrap()
+            .apply_settings(settings_with(&[(1, LOGIN)]))
+            .unwrap();
+        let host = fake_host();
+        *host.to_install.lock().unwrap() = Some("original-solutions-foundry".into());
+        host.trackers
+            .lock()
+            .unwrap()
+            .insert(LOGIN.into(), Arc::new(Hiding::new(Hub::new(), shown())));
+        let clock = Arc::new(FakeClock::new());
+        let freshness = Arc::new(Freshness::new(clock.clone()));
+        let service = Factory::new(store.clone(), me(), host.clone(), freshness, clock.clone());
+        let running = tokio::spawn(service.serve());
+        let store2 = store.clone();
+        tokio::task::spawn_blocking(move || {
+            wait_for("the first pass", || {
+                status_of(&store2, project(1)).is_some()
+            })
+        })
+        .await
+        .unwrap();
+        running.abort();
+        let status = status_of(&store, project(1)).unwrap();
+        assert_eq!(
+            (status.credential, status.app_to_install),
+            (
+                Some(ActingAs::Login {
+                    login: LOGIN.into()
+                }),
+                Some("original-solutions-foundry".into())
+            )
+        );
     }
 }
 

@@ -124,6 +124,7 @@ fn a_read_that_finds_nothing_holds_no_slot_while_it_waits_on_github() {
     let world = World {
         director: "",
         credential: None,
+        app_to_install: None,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),
@@ -177,6 +178,7 @@ fn pass_finding(
     let world = World {
         director: "",
         credential: None,
+        app_to_install: None,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

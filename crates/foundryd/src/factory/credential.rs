@@ -292,6 +292,10 @@ impl Trackers {
         Some((gh, acting))
     }
 
+    pub(crate) fn app_to_install(&self, _repo: &str) -> Option<String> {
+        None
+    }
+
     pub(crate) fn git_token(&self, repo: &str, logins: &[String]) -> Option<(String, String)> {
         let chose = lock(&self.chosen).get(&repo.to_ascii_lowercase()).cloned();
         let served = match chose {

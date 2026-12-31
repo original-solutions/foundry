@@ -326,6 +326,7 @@ pub struct World<'a> {
     /// The credential `tracker` acts with, written into every status of the pass; `None` when it
     /// has none.
     pub credential: Option<ActingAs>,
+    pub app_to_install: Option<String>,
     pub worker: &'a dyn Worker,
     /// What the fleet shows this pass.
     pub view: &'a dyn FleetView,

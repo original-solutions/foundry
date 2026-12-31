@@ -1582,6 +1582,9 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub queue: Option<QueueLine>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub app_to_install: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -3419,6 +3422,7 @@ pub(crate) mod tests {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            app_to_install: None,
             queue: None,
         }
     }
@@ -5030,6 +5034,7 @@ pub(crate) mod tests {
                         unreadable: vec![],
                         gate_infra_detail: vec![],
                         director_token_missing: vec![],
+                        app_to_install: None,
                         queue: None,
                     }),
                 },
@@ -7702,6 +7707,33 @@ pub(crate) mod tests {
         #[derive(Debug, serde::Deserialize)]
         struct Before {
             pass: u64,
+        }
+    }
+
+    mod app_to_install {
+        use super::*;
+
+        const BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":{"kind":"login","login":"rawphp","text":"login rawphp"}}"#;
+
+        fn before() -> FactoryStatus {
+            serde_json::from_str(BEFORE).unwrap()
+        }
+
+        #[test]
+        fn a_status_written_before_the_field_names_no_app_and_none_writes_no_key() {
+            assert_eq!(before().app_to_install, None);
+            assert_eq!(serde_json::to_string(&before()).unwrap(), BEFORE);
+        }
+
+        #[test]
+        fn the_slug_of_an_app_to_install_round_trips() {
+            let status = FactoryStatus {
+                app_to_install: Some("original-solutions-foundry".into()),
+                ..before()
+            };
+            assert_round_trip(&status);
+            let json = serde_json::to_value(&status).unwrap();
+            assert_eq!(json["app_to_install"], "original-solutions-foundry");
         }
     }
 

@@ -4,11 +4,13 @@ import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FactoryStatus, type MachineHeld, type Project, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import type { FactoryOverview } from "./generated/rest";
-import type { FactorySettings, HostKind } from "./generated/wire";
+import type { ActingAs, FactorySettings, HostKind } from "./generated/wire";
+import { cardKey } from "./cards";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { FACTORY_DEFAULTS, HOSTS_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
 import { factoryStatus, heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -41,6 +43,7 @@ type Given = {
   fleetFactory?: FactorySettings;
   projects?: Project[];
   seq?: number;
+  dismissed?: string[];
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
@@ -52,7 +55,7 @@ function Harness({ initial }: { initial: Given }) {
   const state = {
     ...emptyState,
     synced: true,
-    settings: settings({ projects: given.projects ?? projects, ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }) }),
+    settings: settings({ projects: given.projects ?? projects, ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }), ...(given.dismissed && { dismissed: given.dismissed }) }),
     held: given.held ?? { m0: held(LOGINS) },
     factory: given.statuses,
   };
@@ -1869,6 +1872,79 @@ describe("SettingsProjects: what each project's factory is doing", () => {
     await go("foundry");
     expect(within(block("foundry")).getByText("GitHub credential: none")).toBeDefined();
     expect(within(block("foundry")).getByText("Install the GitHub App on the repo, or store a token for one of the project's logins.")).toBeDefined();
+  });
+});
+
+describe("SettingsProjects: the credential the factory acts with", () => {
+  const LOGIN: ActingAs = { kind: "login", login: "ops" };
+  const SLUG = "acme/foundry";
+  const HREF = "https://github.com/apps/acme%2Ffoundry/installations/new";
+  const status = (over: Partial<FactoryStatus>): FactoryStatus => ({ ...factoryStatus("p2", {}).p2, ...over });
+  const line = () => screen.getByRole("button", { name: "Edit foundry" }).querySelector("p")!;
+  const acts = () => within(settingRow("foundry", "GitHub login")).queryByTestId("acts-as");
+  const install = () => within(settingRow("foundry", "GitHub login")).queryByRole("link", { name: /Install GitHub App/ });
+
+  async function open(over: Partial<FactoryStatus>, given: Given = {}) {
+    const kept = status(over);
+    const entry = { id: "p2", name: "foundry", factory: both.p2, writer: ME, status: kept };
+    fakeDaemon({ "GET /api/factory": () => json(200, overview({ projects: [entry] })) });
+    await show({ factory: both, statuses: { p2: kept }, ...given });
+    await waitFor(() => expect(line().textContent).not.toBe("reading status…"));
+  }
+
+  it("says under the help text which bot or login the factory acts as", async () => {
+    await open({ credential: { kind: "app", slug: "foundry-app" } });
+    await go("foundry");
+    expect(acts()?.textContent).toBe("Factory acts as foundry-app[bot]. Sessions use this login.");
+    expect(acts()?.className).toContain("text-(--set-muted)");
+    expect(acts()?.previousElementSibling?.textContent).toBe(SETTING_HELP.login);
+    expect(install()).toBeNull();
+    act(() => setGiven({ statuses: { p2: status({ credential: LOGIN }) } }));
+    expect(acts()?.textContent).toBe("Factory acts as ops.");
+    expect(install()).toBeNull();
+  });
+
+  it("links to where the App is installed, and says which repo to add it to", async () => {
+    await open({ credential: LOGIN, app_to_install: SLUG });
+    await go("foundry");
+    expect(acts()?.textContent).toBe("Factory acts as ops. Install GitHub App ↗ Add o/foundry on GitHub. An owner of the organisation may have to approve it.");
+    expect([install()?.getAttribute("href"), install()?.getAttribute("target"), install()?.getAttribute("rel")]).toEqual([HREF, "_blank", "noreferrer"]);
+  });
+
+  it("keeps the line and its link while the card is dismissed", async () => {
+    await open({ credential: LOGIN, app_to_install: SLUG }, { dismissed: [cardKey("credential_login", "p2")] });
+    await go("foundry");
+    expect(acts()?.textContent).toContain("Factory acts as ops.");
+    expect(install()?.getAttribute("href")).toBe(HREF);
+  });
+
+  it("says nothing while the factory is off, another machine holds the lease, or it has no credential", async () => {
+    await open({ credential: LOGIN, app_to_install: SLUG });
+    await go("foundry");
+    expect(acts()).not.toBeNull();
+    act(() => setGiven({ statuses: { p2: status({ holds: false, not_holding: { kind: "held_by", machine: "m9", generation: 9 }, credential: LOGIN, app_to_install: SLUG }) } }));
+    expect(acts()).toBeNull();
+    act(() => setGiven({ statuses: { p2: status({ credential: null }) } }));
+    expect(acts()).toBeNull();
+    act(() => setGiven({ statuses: { p2: status({ credential: LOGIN, app_to_install: SLUG }) } }));
+    expect(acts()).not.toBeNull();
+    act(() => setGiven({ factory: { ...both, p2: { ...both.p2, on: false } } }));
+    expect(acts()).toBeNull();
+  });
+
+  it("does not show acting as a login as a problem, and still shows any other", async () => {
+    await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] });
+    expect(line().textContent).toBe("1 building");
+    expect(line().className).toContain("text-(--set-muted)");
+    act(() => setGiven({ statuses: { p2: status({ credential: LOGIN }) } }));
+    expect(line().textContent).toBe("nothing ready");
+    act(() => setGiven({ statuses: { p2: status({ credential: LOGIN, owner_ignored: true }) } }));
+    expect(line().textContent).toBe("This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.");
+    expect(line().className).toContain("text-(--set-err)");
+    await go("foundry");
+    expect(within(block("foundry")).getByText(/^This repo sets factory\.owner/).className).toContain("text-(--set-err)");
+    expect(block("foundry").textContent).not.toContain("GitHub credential");
+    expect(block("foundry").textContent).not.toContain("To act as a bot");
   });
 });
 
