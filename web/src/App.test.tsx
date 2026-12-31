@@ -657,8 +657,8 @@ describe("App", () => {
     const options = () => within(within(dialog).getByRole("listbox")).getAllByRole("option");
 
     fireEvent.change(input, { target: { value: "max sessions" } });
-    const limit = options().find((o) => o.textContent?.includes("Max sessions"));
-    expect(limit?.textContent).toContain("studio");
+    const limit = options().find((o) => o.textContent?.includes("Machines › studio"));
+    expect(limit?.textContent).toContain("Max sessions");
     expect(limit?.textContent).toContain("4");
 
     fireEvent.change(input, { target: { value: "look for issues" } });
@@ -1573,10 +1573,10 @@ describe("App", () => {
       await r.navigate({ to: "/settings/$category", params: { category: "machines" } });
       expect(await screen.findByRole("heading", { name: "Machines" })).toBeDefined();
       expect(screen.getByRole("list", { name: "Coordinator order" })).toBeDefined();
-      expect(screen.getByRole("region", { name: "Install the waiting release" })).toBeDefined();
+      expect(screen.getByRole("region", { name: "Release" })).toBeDefined();
       await r.navigate({ to: "/settings/machines/$machine", params: { machine: ME } });
       expect(await screen.findByRole("region", { name: "studio" })).toBeDefined();
-      expect(screen.getByRole("heading", { name: "In the shared settings" })).toBeDefined();
+      expect(screen.getByRole("heading", { name: "On this machine" })).toBeDefined();
     });
 
     it("opens on Cmd+, from the board, but not from a text field or a terminal", async () => {

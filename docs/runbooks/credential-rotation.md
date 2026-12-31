@@ -12,7 +12,7 @@ What a machine's sessions hold decides which part applies, and a session keeps t
 - A Grok sign-in on a machine: [A Grok sign-in](#a-grok-sign-in). Neither part above stops it.
 - The Antigravity sign-in of a machine: [The Antigravity sign-in](#the-antigravity-sign-in). Neither part above stops it.
 
-`foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does **Clear** on the machine's page.
+`foundryd keys show` prints the `<machine id> <public key>` line the gateway's operator enrolls, and `foundryd secret clear` clears `gateway` and `gateway-management`, as does the machine's page: click **Replace** on the key's row, then **Clear**, and confirm.
 
 Run the drill once a quarter, and at once after any suspected leak. The goal is to revoke every key the gateway issued to the fleet in minutes, without stopping a running session or needing a person at any machine.
 
@@ -45,7 +45,7 @@ Record: date, epoch before, machines and their modes, sessions running.
 The static key is one value, shared by every machine on `static` or `issued-or-static`, and by any machine on `issued` that still stores it or still runs a session that started on it. Rotating it is a fleet step, never one machine's:
 
 1. Make a new client key on the gateway.
-2. On the Settings page of every machine that holds the `gateway` secret, **Replace** it with the new key. A machine on `issued` needs no new key: **Clear** the old one there. Its row cannot tell you whether it holds one, because it goes on showing `Set` after a clear.
+2. On the Settings page of every machine that holds the `gateway` secret, replace it: under **Kept on this machine**, click **Replace** on the **Gateway key** row, type the new key and click **Save**. A machine on `issued` needs no new key: click **Replace** on that row, then **Clear**, and confirm. The row cannot tell you whether it holds one, because it goes on showing `set, not used` after a clear.
 3. Only once every machine on `static` or `issued-or-static` holds the new key, remove the old key on the gateway.
 4. Every session on any machine, whatever its mode, that started with the old key now fails its model calls. Restart each one.
 
@@ -54,7 +54,7 @@ Record: how long it took, and how many sessions had to be restarted across all t
 ## One machine is suspected of a leak
 
 1. While the machine is still listed, write down everything it holds. Its page goes and the account rows stop naming it once it is removed, and removing it does not delete anything stored on it. When you cannot tell whether it holds something, write it down as held.
-   - **Settings → Machines**, the machine's page, under **Kept on this machine**: each of the **GitHub logins**, and whether **Gateway key**, **Gateway management key**, **Vims token** and **Notification webhook** are `Set`. An offline machine shows what it last reported. A machine on `issued` goes on showing both gateway keys as `Set` after a clear.
+   - **Settings → Machines**, the machine's page, under **Kept on this machine**: each of the **GitHub logins**, and whether **Gateway key**, **Gateway management key**, **Vims token** and **Notification webhook** are `set`. An offline machine shows what it last reported. A machine on `issued` goes on showing both gateway keys as `set, not used` after a clear.
    - A GitHub App key, which that page does not list. It is stored on the coordinator and on every machine that can be coordinator ([A GitHub App key](../install.md#a-github-app-key)). If this machine is one of them, write down each App the factory uses.
    - **Settings → AI accounts**: every Claude and Codex sign-in, key and endpoint whose row names the machine.
    - Every Grok account whose row on the same page names the machine, under **Grok**.
@@ -146,8 +146,8 @@ Record: how many machines, and the time from step 1 to the last sign-in.
 
 Once every machine is on `issued`, the first drill passed, and no machine shows **Sessions use the static gateway key** (a session started on the static key before its machine moved keeps that key until it ends; restart any such session first):
 
-1. On each machine, clear `gateway` and `gateway-management`: `foundryd secret clear gateway` and `foundryd secret clear gateway-management`, or **Clear** on each row of the machine's page. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
-2. Check each clear by what the command or the page says when it is done. The rows cannot confirm it: a machine on `issued` goes on showing both as `Set` after a clear. Then check that "Gateway unhealthy" and the Factory view's pool line still work on each.
+1. On each machine, clear `gateway` and `gateway-management`: `foundryd secret clear gateway` and `foundryd secret clear gateway-management`, or, on the machine's page, click **Replace** on each key's row, then **Clear**, and confirm. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
+2. Check each clear by what the command or the page says when it is done. The rows cannot confirm it: a machine on `issued` goes on showing both as `set, not used` after a clear. Then check that "Gateway unhealthy" and the Factory view's pool line still work on each.
 3. On the gateway, remove the old static client key and rotate the management key, so any copy of either left on a disk or in a backup is worthless.
 
 ## Not covered here

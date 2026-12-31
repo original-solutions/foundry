@@ -493,23 +493,33 @@ pub enum Mark {
 }
 
 pub fn no_progress(history: &[Mark]) -> bool {
+    earlier_with_the_same_findings(history) >= 2
+}
+
+pub fn repeats(history: &[Mark]) -> bool {
+    earlier_with_the_same_findings(history) >= 1
+}
+
+fn earlier_with_the_same_findings(history: &[Mark]) -> usize {
     let Some((Mark::Review { open, .. }, earlier)) = history.split_last() else {
-        return false;
+        return 0;
     };
     if open.is_empty() {
-        return false;
+        return 0;
     }
-    for mark in earlier.iter().rev() {
-        match mark {
-            Mark::FeedbackRound => return false,
+    earlier
+        .iter()
+        .rev()
+        .take_while(|mark| !matches!(mark, Mark::FeedbackRound))
+        .filter_map(|mark| match mark {
             Mark::Review {
-                open: before,
+                open,
                 sent_back: true,
-            } => return before == open,
-            Mark::Review { .. } => {}
-        }
-    }
-    false
+            } => Some(open),
+            _ => None,
+        })
+        .take_while(|before| *before == open)
+        .count()
 }
 
 pub struct Reviewed {

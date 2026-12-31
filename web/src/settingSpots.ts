@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { factoryOverview, type FactorySettings, type SharedSettings } from "./api";
+import { factoryOverview, type FactorySettings, type Limits, type SharedSettings } from "./api";
 import { providerLabel, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import type { DesktopStatus } from "./AlertsBell";
 import { directorDefaults } from "./directorApi";
@@ -34,6 +34,7 @@ export interface Setting {
 export interface FindInput {
   factory?: FactorySettings;
   machines: MachineView[];
+  fleetLimits?: Limits;
   host?: SharedSettings["host"];
   director?: DirectorSettings;
   council?: CouncilSettings;
@@ -238,6 +239,7 @@ export function settingsToFind(input: FindInput): Setting[] {
     ...councilFields(input.council, council).map((f) => setting("/settings/council", "Council", f, councilShown(f.part, council[f.key]), "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
+    ...limitFields.map((l) => setting("/settings/machines", "Machines › All machines", l, (input.fleetLimits && l.read(input.fleetLimits)) || "No limit", "limit placement fleet default")),
     ...input.machines
       .filter((m) => m.listed)
       .flatMap((m) => [
@@ -265,9 +267,9 @@ export function useSettingsToFind(input: Omit<FindInput, "factory" | "theme">): 
   const { data } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, enabled: false, retry: false });
   const theme = useThemeChoice();
   const factory = data?.settings;
-  const { machines, host, director, council, accounts, notify, desktop } = input;
+  const { machines, fleetLimits, host, director, council, accounts, notify, desktop } = input;
   return useMemo(
-    () => settingsToFind({ factory, machines, host, director, council, accounts, notify, desktop, theme }),
-    [factory, machines, host, director, council, accounts, notify, desktop, theme],
+    () => settingsToFind({ factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme }),
+    [factory, machines, fleetLimits, host, director, council, accounts, notify, desktop, theme],
   );
 }

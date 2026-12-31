@@ -26,7 +26,7 @@ function Line({ outcome }: { outcome?: Outcome }) {
   );
 }
 
-export function TokenEverywhere({ machines, held, capabilities, here }: { machines: MachineView[]; held: Record<string, MachineHeld>; capabilities: Record<string, Capabilities>; here: string | undefined }) {
+export function TokenEverywhere({ machines, held, capabilities, here, onSending }: { machines: MachineView[]; held: Record<string, MachineHeld>; capabilities: Record<string, Capabilities>; here: string | undefined; onSending?: (sending: boolean) => void }) {
   const [login, setLogin] = useState("");
   const [token, setToken] = useState("");
   const [chosen, setChosen] = useState<Record<string, boolean>>({});
@@ -61,6 +61,7 @@ export function TokenEverywhere({ machines, held, capabilities, here }: { machin
     value.current = token;
     const targets = picked.map((row) => ({ id: row.machine.id, machine: row.machine.name, stored: row.heldAs ?? name }));
     setSending(true);
+    onSending?.(true);
     setOutcomes({});
     for (const target of targets) {
       const secret = value.current;
@@ -78,6 +79,7 @@ export function TokenEverywhere({ machines, held, capabilities, here }: { machin
     value.current = null;
     setToken("");
     setSending(false);
+    onSending?.(false);
   }
 
   return (

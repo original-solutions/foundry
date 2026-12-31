@@ -485,6 +485,8 @@ pub(crate) fn settings() -> SharedSettings {
         queue_seen: Box::default(),
         dismissed: BTreeSet::new(),
         dismissed_seen: Box::default(),
+        fleet_limits: None,
+        fleet_limits_seen: Box::default(),
     }
 }
 
@@ -3072,7 +3074,7 @@ pub(crate) mod machine_pause {
     #[test]
     fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
         assert_eq!(Family::ALL[8], Family::Pause);
-        assert_eq!(Family::ALL.len(), 14);
+        assert_eq!(Family::ALL.len(), 15);
         assert_eq!(Family::Pause.name(), "machine pause");
         assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
         assert!(Family::Learning.since() < Family::Pause.since());
@@ -3179,6 +3181,87 @@ pub(crate) mod machine_pause {
         assert_eq!(copy.limits, settings.limits);
         assert_eq!(copy.learnings, settings.learnings);
         assert_eq!(settings.for_protocol(MACHINE_PAUSE_SINCE), settings);
+    }
+}
+
+pub(crate) mod fleet_limits {
+    use super::*;
+    use crate::messages::FLEET_LIMITS_SINCE;
+
+    fn limits(max_sessions: u32, max_load_per_core: f64, disk: u64) -> Limits {
+        Limits {
+            max_sessions,
+            max_load_per_core,
+            min_free_disk: Bytes(disk),
+        }
+    }
+
+    pub(super) fn hold(settings: &mut SharedSettings) {
+        let by = settings.machines[0].id;
+        let key = SettingKey::FleetLimits;
+        settings.fleet_limits = Some(limits(2, 2.0, 50));
+        for stamped in [
+            StampKey::Setting(key.clone()),
+            StampKey::Overwritten(key.clone()),
+        ] {
+            settings.stamps.insert(stamped, Stamp { seq: 93, by });
+        }
+        settings.overwritten.insert(
+            key,
+            Overwritten {
+                kept: Some(SettingValue::Limits(limits(2, 2.0, 50))),
+                lost: None,
+                lost_stamp: Stamp { seq: 1, by },
+            },
+        );
+        *settings.fleet_limits_seen = [(by, 93)].into();
+    }
+
+    #[test]
+    fn a_machine_takes_the_fleet_s_limit_wherever_its_own_is_unset() {
+        let mut settings = settings();
+        let (own, plain) = (settings.machines[0].id, settings.machines[1].id);
+        settings.fleet_limits = Some(limits(2, 2.0, 50));
+        settings.limits = [(
+            own,
+            Limits {
+                max_sessions: 0,
+                ..Limits::NONE
+            },
+        )]
+        .into();
+        assert_eq!(
+            settings.limits_in_effect(),
+            [(own, limits(0, 2.0, 50)), (plain, limits(2, 2.0, 50))].into()
+        );
+    }
+
+    #[test]
+    fn without_a_fleet_limit_each_machine_keeps_exactly_its_own() {
+        let settings = settings();
+        assert_eq!(settings.limits_in_effect(), settings.limits);
+    }
+
+    #[test]
+    fn the_key_and_the_edit_read_back_and_name_the_constant() {
+        let key = SettingKey::FleetLimits;
+        assert_eq!(key.to_string(), "fleet_limits");
+        assert_eq!(key.to_string().parse(), Ok(key.clone()));
+        assert_eq!(key.since(), FLEET_LIMITS_SINCE);
+        for limits in [Some(limits(3, 1.5, 10)), None] {
+            let edit = Edit::SetFleetLimits { limits };
+            assert_eq!(edit.key(), StampKey::Setting(key.clone()));
+            assert_round_trip(&edit);
+        }
+    }
+
+    #[test]
+    fn a_copy_written_before_the_change_still_parses_with_no_fleet_limit() {
+        let json = serde_json::to_value(settings()).unwrap();
+        assert!(json.get("fleet_limits").is_none());
+        assert!(json.get("fleet_limits_seen").is_none());
+        let back: SharedSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.fleet_limits, None);
     }
 }
 

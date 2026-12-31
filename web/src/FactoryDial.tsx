@@ -68,7 +68,74 @@ export function UsageBar({ used, of, words, warm = false }: { used: number; of: 
 }
 
 const stepButton =
-  "grid h-9 w-10 place-items-center bg-(--set-card) text-base leading-none text-(--set-muted) select-none enabled:hover:bg-(--set-raised) enabled:hover:text-(--set-text) enabled:active:bg-(--set-border) disabled:cursor-not-allowed disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
+  "grid place-items-center bg-(--set-card) text-base leading-none text-(--set-muted) select-none enabled:hover:bg-(--set-raised) enabled:hover:text-(--set-text) enabled:active:bg-(--set-border) disabled:cursor-not-allowed disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
+
+const stepLook = {
+  regular: { box: "flex rounded-lg", button: "h-9 w-10", label: "h-9 px-2", input: "text-sm" },
+  compact: { box: "inline-flex justify-self-start rounded-md", button: "h-[30px] w-[31px]", label: "h-[30px] px-2.5", input: "text-[13px] font-medium" },
+};
+
+export function StepBox({
+  id,
+  name,
+  shown,
+  step,
+  min,
+  unit,
+  width,
+  placeholder,
+  compact = false,
+  disabled = false,
+  lowest = false,
+  onStep,
+  onType,
+  onLeave,
+}: {
+  id?: string;
+  name: string;
+  shown: string;
+  step: number | "any";
+  min?: number;
+  unit?: string;
+  width: number;
+  placeholder?: string;
+  compact?: boolean;
+  disabled?: boolean;
+  lowest?: boolean;
+  onStep: (by: -1 | 1) => void;
+  onType: (text: string) => void;
+  onLeave: () => void;
+}) {
+  const look = compact ? stepLook.compact : stepLook.regular;
+  return (
+    <div className={`${look.box} items-stretch divide-x divide-(--set-border) overflow-hidden border border-(--set-border)`}>
+      <button type="button" data-step="" aria-label={`Lower ${name}`} disabled={disabled || lowest} onClick={() => onStep(-1)} className={`${stepButton} ${look.button}`}>
+        −
+      </button>
+      <label className={`flex items-center justify-center gap-1 bg-(--set-card) focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-(--set-accent) max-sm:h-11 ${look.label}`}>
+        <input
+          id={id}
+          type="number"
+          inputMode={step === "any" ? "decimal" : "numeric"}
+          min={min}
+          step={step}
+          value={shown}
+          placeholder={placeholder}
+          disabled={disabled}
+          onChange={(e) => onType(e.target.value)}
+          onBlur={onLeave}
+          aria-label={name}
+          style={{ width: `${width}ch` }}
+          className={`h-full appearance-none bg-transparent text-center font-flow-mono tabular-nums text-(--set-text) outline-none [appearance:textfield] placeholder:font-normal placeholder:text-(--set-dim) disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none ${look.input}`}
+        />
+        {unit && <span className="text-xs text-(--set-dim)">{unit}</span>}
+      </label>
+      <button type="button" data-step="" aria-label={`Raise ${name}`} disabled={disabled} onClick={() => onStep(1)} className={`${stepButton} ${look.button}`}>
+        +
+      </button>
+    </div>
+  );
+}
 
 const scaled = (value: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(value)) ? value : inUnits(numberIn(value), scale));
 const unscaled = (typed: string, scale: number) => (scale === 1 || !Number.isFinite(numberIn(typed)) ? typed : String(Math.round(numberIn(typed) * scale)));
@@ -98,33 +165,21 @@ export function Stepper({
   const shown = typed !== undefined && unscaled(typed, scale) === value ? typed : scaled(value, scale);
   return (
     <div className="flex flex-col items-end gap-2">
-      <div className="flex items-stretch divide-x divide-(--set-border) overflow-hidden rounded-lg border border-(--set-border)">
-        <button type="button" data-step="" aria-label={`Lower ${name}`} onClick={() => onChange(stepped(value, saved, step, -1))} className={stepButton}>
-          −
-        </button>
-        <label className="flex h-9 items-center justify-center gap-1 bg-(--set-card) px-2 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-(--set-accent) max-sm:h-11">
-          <input
-            id={id}
-            type="number"
-            inputMode="numeric"
-            min={0}
-            step={step / scale}
-            value={shown}
-            onChange={(e) => {
-              setTyped(e.target.value);
-              onChange(unscaled(e.target.value, scale));
-            }}
-            onBlur={() => setTyped(undefined)}
-            aria-label={name}
-            style={{ width: `${Math.max(4, shown.length + 2)}ch` }}
-            className="h-full appearance-none bg-transparent text-center font-flow-mono text-sm tabular-nums text-(--set-text) outline-none disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none"
-          />
-          {unit && <span className="text-xs text-(--set-dim)">{unit}</span>}
-        </label>
-        <button type="button" data-step="" aria-label={`Raise ${name}`} onClick={() => onChange(stepped(value, saved, step, 1))} className={stepButton}>
-          +
-        </button>
-      </div>
+      <StepBox
+        id={id}
+        name={name}
+        shown={shown}
+        step={step / scale}
+        min={0}
+        unit={unit}
+        width={Math.max(4, shown.length + 2)}
+        onStep={(by) => onChange(stepped(value, saved, step, by))}
+        onType={(text) => {
+          setTyped(text);
+          onChange(unscaled(text, scale));
+        }}
+        onLeave={() => setTyped(undefined)}
+      />
       {children}
     </div>
   );

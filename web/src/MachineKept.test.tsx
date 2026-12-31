@@ -40,8 +40,16 @@ function show(over: { machine?: MachineView; held?: MachineHeld; capabilities?: 
   );
 }
 
-const type = (label: string, value: string) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const value = (label: string) => (screen.getByLabelText(label) as HTMLInputElement).value;
+const reveal = (lower: string) => {
+  if (!screen.queryByLabelText(`New ${lower}`)) fireEvent.click(screen.getByRole("button", { name: new RegExp(`^(Replace|Set) ${lower}$`) }));
+};
+const input = (label: string) => {
+  if (label.startsWith("New ")) reveal(label.slice(4));
+  else if (!screen.queryByLabelText(label)) fireEvent.click(screen.getByRole("button", { name: "Add login" }));
+  return screen.getByLabelText<HTMLInputElement>(label);
+};
+const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
+const value = (label: string) => input(label).value;
 
 const noSecret = (client: { getMutationCache(): { getAll(): { state: unknown }[] }; getQueryCache(): { getAll(): { state: unknown }[] } }, secret: string) => {
   expect(JSON.stringify(client.getMutationCache().getAll().map((m) => m.state))).not.toContain(secret);
@@ -74,11 +82,11 @@ describe("MachineKept", () => {
     expect(banner.textContent).toContain("laptop is offline");
     expect(banner.textContent).toContain("can be changed when it is back");
     expect(banner.textContent).toContain("as last reported");
-    expect(screen.queryByRole("button", { name: /Add token|Replace|Set|Make/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Add|Replace|Set|Make/ })).toBeNull();
     expect(screen.queryByLabelText("Token")).toBeNull();
     expect(screen.queryByRole("button", { name: /Make .* default/ })).toBeNull();
     expect(screen.getByText("octo")).toBeTruthy();
-    expect(screen.getByText("Set")).toBeTruthy();
+    expect(screen.getByText("set")).toBeTruthy();
   });
 
   it("locks on protocol 6 and offers the update only while one is ready", async () => {
@@ -88,7 +96,7 @@ describe("MachineKept", () => {
     expect(screen.queryByLabelText("Token")).toBeNull();
     expect(screen.queryByRole("button", { name: /Make .* default/ })).toBeNull();
     expect(screen.queryByRole("button", { name: /Replace|Set/ })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Add token" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^Add/ })).toBeNull();
     unmount();
     await show({ machine: laptop("v0.9.1"), capabilities: { [OTHER]: speaking(6) } });
     expect(screen.getByRole("status").textContent).toContain("Install the update above.");
@@ -96,23 +104,23 @@ describe("MachineKept", () => {
 
   it("is editable on the machine serving the page with no protocol entry", async () => {
     await show({ machine: { ...laptop(), id: ME }, capabilities: {} });
-    expect(screen.getByLabelText("Token")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Add login" })).toBeTruthy();
     expect(screen.queryByRole("status")).toBeNull();
   });
 
   it("takes the token and each key in a password field the browser does not fill", async () => {
     await show();
     for (const label of ["Token", "New gateway key", "New gateway management key"]) {
-      const input = screen.getByLabelText(label);
-      expect(input.getAttribute("type")).toBe("password");
-      expect(input.getAttribute("autocomplete")).toBe("new-password");
+      const box = input(label);
+      expect(box.getAttribute("type")).toBe("password");
+      expect(box.getAttribute("autocomplete")).toBe("new-password");
     }
   });
 
   it("gives a key field no top margin, so it lines up with its button", async () => {
     await show();
     for (const label of ["New gateway key", "New gateway management key"]) {
-      expect(screen.getByLabelText(label).className.split(/\s+/).filter((c) => /^m[ty]?-/.test(c))).toEqual([]);
+      expect(input(label).className.split(/\s+/).filter((c) => /^m[ty]?-/.test(c))).toEqual([]);
     }
   });
 
@@ -224,19 +232,21 @@ describe("MachineKept", () => {
 
   it("reads unknown for both keys, the Vims token and the notification webhook when the record has none of them", async () => {
     await show({ held: { logins: [], skill: false, default: null, gateway: null, vims: null } });
-    expect(screen.getAllByText("unknown")).toHaveLength(4);
+    for (const name of ["Gateway key", "Gateway management key", "Vims token", "Notification webhook"]) {
+      expect(within(screen.getByRole("group", { name })).getByText("unknown")).toBeTruthy();
+    }
   });
 
   it("reads the logins as unknown when there is no held record", async () => {
     await show({ held: undefined });
-    expect(within(screen.getByRole("heading", { name: "GitHub logins" }).parentElement!).getByText("unknown")).toBeTruthy();
+    expect(screen.getByText("GitHub login").parentElement!.textContent).toContain("unknown");
   });
 
   it("reports a 504 as unconfirmed", async () => {
     const calls = mockFetch(json(504, { error: "link dropped" }));
     await show();
     type("New gateway key", "k-1");
-    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway key" }));
     await screen.findByText("Save could not be confirmed. Check laptop's page once it reports again.");
     expect(value("New gateway key")).toBe("");
     expect(calls).toHaveLength(1);
@@ -247,7 +257,7 @@ describe("MachineKept", () => {
     vi.stubGlobal("fetch", fetcher);
     await show();
     type("New gateway key", "k-1");
-    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway key" }));
     await screen.findByText("Save could not be confirmed. Check laptop's page once it reports again.");
     expect(document.body.innerHTML).not.toContain("k-1");
     expect(fetcher).toHaveBeenCalledTimes(1);
@@ -270,6 +280,32 @@ describe("MachineKept", () => {
     fireEvent.click(screen.getByRole("button", { name: "Make work default" }));
     await screen.findByText("no token held for that login");
     expect(screen.queryByText(/is the default once/)).toBeNull();
+  });
+
+  it("keeps a refusal of Make default that arrives after the row was closed", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await show({ held: held({ logins: ["octo"], default: null }) });
+    fireEvent.click(screen.getByRole("button", { name: "Add login" }));
+    fireEvent.click(screen.getByRole("button", { name: "Make octo default" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close GitHub login" }));
+    expect(screen.queryByRole("button", { name: "Make octo default" })).toBeNull();
+    await act(async () => answer(json(400, { error: "no token held for that login" })));
+    expect(screen.getByRole("alert").textContent).toBe("no token held for that login");
+    expect(screen.queryByRole("button", { name: "Make octo default" })).toBeNull();
+  });
+
+  it("keeps a refused GitHub sign-in that arrives after the row was closed", async () => {
+    let answer: (r: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Add login" }));
+    fireEvent.click(screen.getByRole("button", { name: "Sign in with GitHub" }));
+    fireEvent.click(screen.getByRole("button", { name: "Close GitHub login" }));
+    expect(screen.queryByRole("button", { name: "Sign in with GitHub" })).toBeNull();
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(1));
+    await act(async () => answer(json(409, { error: "gh is not installed on laptop" })));
+    expect((await screen.findByRole("alert")).textContent).toBe("gh is not installed on laptop");
   });
 
   it("reports a 504 on Make default as unconfirmed", async () => {
@@ -300,7 +336,7 @@ describe("MachineKept", () => {
     const calls = mockFetch(new Response(null, { status: 204 }));
     const { client } = await show();
     type("New gateway key", "k-1");
-    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway key" }));
     await screen.findByText(/Sessions started from now on use the new key, unless the gateway issues theirs\. Running sessions keep the old one until they end\. Revoke the old key at the gateway\./);
     expect(calls[0].body).toEqual({ name: "gateway", value: "k-1" });
     noSecret(client, "k-1");
@@ -310,7 +346,7 @@ describe("MachineKept", () => {
     const calls = mockFetch(json(400, { error: "the value must be one line" }));
     const { client } = await show();
     type("New gateway key", "k-secret");
-    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway key" }));
     await screen.findByText("the value must be one line");
     expect(calls).toHaveLength(1);
     expect(screen.queryByText(/Sessions started from now on/)).toBeNull();
@@ -323,7 +359,7 @@ describe("MachineKept", () => {
     mockFetch(new Response(null, { status: 204 }));
     await show();
     type("New gateway management key", "m-1");
-    fireEvent.click(screen.getByRole("button", { name: "Set gateway management key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway management key" }));
     await screen.findByText("Stored.");
     expect(screen.queryByText("The next health check uses the new key.")).toBeNull();
   });
@@ -332,7 +368,7 @@ describe("MachineKept", () => {
     const calls = mockFetch(json(200, { health_check: "next" }));
     await show();
     type("New gateway management key", "m-1");
-    fireEvent.click(screen.getByRole("button", { name: "Set gateway management key" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway management key" }));
     await screen.findByText("The next health check uses the new key.");
     expect(calls[0].body).toEqual({ name: "gateway-management", value: "m-1" });
   });
@@ -391,11 +427,11 @@ describe("MachineKept", () => {
 
     it("reads Set, Not set and unknown from held.vims", async () => {
       const { unmount } = await show({ capabilities: vimsOn, held: held({ vims: true }) });
-      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).getByText("set")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Replace Vims token" })).toBeTruthy();
       unmount();
       const second = await show({ capabilities: vimsOn, held: held({ vims: false }) });
-      expect(within(row()).getByText("Not set")).toBeTruthy();
+      expect(within(row()).getByText("not set")).toBeTruthy();
       expect(screen.getByRole("button", { name: "Set Vims token" })).toBeTruthy();
       second.unmount();
       const third = await show({ capabilities: vimsOn, held: held({ vims: null }) });
@@ -408,10 +444,10 @@ describe("MachineKept", () => {
     it("stores the token under the name vims, clears the field and keeps the value out of the page", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       const { client } = await show({ capabilities: vimsOn, held: held({ vims: false }) });
-      expect(screen.getByLabelText("New Vims token").getAttribute("type")).toBe("password");
-      expect(screen.getByLabelText("New Vims token").getAttribute("autocomplete")).toBe("new-password");
+      expect(input("New Vims token").getAttribute("type")).toBe("password");
+      expect(input("New Vims token").getAttribute("autocomplete")).toBe("new-password");
       type("New Vims token", "vims-secret");
-      fireEvent.click(screen.getByRole("button", { name: "Set Vims token" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Vims token" }));
       await screen.findByText("Stored.");
       expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "vims", value: "vims-secret" } }]);
       expect(value("New Vims token")).toBe("");
@@ -423,7 +459,7 @@ describe("MachineKept", () => {
       mockFetch(json(503, { error: "the link to laptop is on a protocol that cannot take this" }));
       await show({ capabilities: vimsOn, held: held({ vims: true }) });
       type("New Vims token", "vims-secret");
-      fireEvent.click(screen.getByRole("button", { name: "Replace Vims token" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save Vims token" }));
       await screen.findByText("the link to laptop is on a protocol that cannot take this");
       expect(value("New Vims token")).toBe("");
       expect(document.body.innerHTML).not.toContain("vims-secret");
@@ -431,30 +467,30 @@ describe("MachineKept", () => {
 
     it("is locked offline and on protocol 6 by the section, with P3's banner", async () => {
       const { unmount } = await show({ capabilities: {}, held: held({ vims: true }) });
-      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
       expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
-      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).getByText("set")).toBeTruthy();
       expect(screen.getByRole("status").textContent).toContain("laptop is offline");
       unmount();
       await show({ capabilities: { [OTHER]: speaking(6) }, held: held({ vims: true }) });
-      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
       expect(screen.getByRole("status").textContent).toContain("Changing this from here needs a newer Foundry on laptop.");
     });
 
     it("is locked on protocol 7 with P3's older reason, while the gateway rows and logins stay editable", async () => {
       await show({ capabilities: { [OTHER]: speaking(7) }, held: held({ vims: true }) });
-      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
       expect(screen.queryByRole("button", { name: "Replace Vims token" })).toBeNull();
       expect(within(row()).getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
-      expect(within(row()).getByText("Set")).toBeTruthy();
-      expect(screen.getByLabelText("New gateway key")).toBeTruthy();
-      expect(screen.getByLabelText("Token")).toBeTruthy();
+      expect(within(row()).getByText("set")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Replace gateway key" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Add login" })).toBeTruthy();
       expect(screen.queryByRole("status")).toBeNull();
     });
 
     it("is locked as older on protocol 8 while the machine's record reports no Vims flag, a v0.18.0 peer, and says unknown", async () => {
       await show({ capabilities: vimsOn, held: held() });
-      expect(screen.queryByLabelText("New Vims token")).toBeNull();
+      expect(within(row()).queryByRole("button")).toBeNull();
       expect(within(row()).getByText("unknown")).toBeTruthy();
       expect(within(row()).getByText("Changing this from here needs a newer Foundry on laptop.")).toBeTruthy();
       expect(screen.queryByRole("status")).toBeNull();
@@ -467,10 +503,10 @@ describe("MachineKept", () => {
 
     it("is editable on protocol 8 and on the machine serving the page whatever its link", async () => {
       const { unmount } = await show({ capabilities: vimsOn, held: held({ vims: false }) });
-      expect(screen.getByLabelText("New Vims token")).toBeTruthy();
+      expect(input("New Vims token")).toBeTruthy();
       unmount();
       await show({ machine: { ...laptop(), id: ME }, capabilities: {} });
-      expect(screen.getByLabelText("New Vims token")).toBeTruthy();
+      expect(input("New Vims token")).toBeTruthy();
     });
 
     it("drops a typed but unsent token when the link falls below protocol 8", async () => {
@@ -540,27 +576,33 @@ describe("MachineKept", () => {
   describe("clearing a gateway key", () => {
     const both = held({ gateway: { key: true, management: true } });
 
-    it("offers Clear beside Replace on each set gateway key row", async () => {
+    it("offers Clear beside Save once a set gateway key row is open, and not before", async () => {
       await show({ held: both });
+      expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
+      reveal("gateway key");
+      reveal("gateway management key");
       const key = screen.getByRole("group", { name: "Gateway key" });
-      expect(within(key).getByRole("button", { name: "Replace gateway key" })).toBeTruthy();
+      expect(within(key).getByRole("button", { name: "Save gateway key" })).toBeTruthy();
       expect(within(key).getByRole("button", { name: "Clear gateway key" }).textContent).toBe("Clear");
       const management = screen.getByRole("group", { name: "Gateway management key" });
-      expect(within(management).getByRole("button", { name: "Replace gateway management key" })).toBeTruthy();
+      expect(within(management).getByRole("button", { name: "Save gateway management key" })).toBeTruthy();
       expect(within(management).getByRole("button", { name: "Clear gateway management key" }).textContent).toBe("Clear");
     });
 
     it("offers no Clear on a gateway key row that is not set or unknown", async () => {
       const { unmount } = await show({ held: held({ gateway: { key: false, management: false } }) });
+      reveal("gateway key");
       expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
       unmount();
       await show({ held: held({ gateway: null }) });
+      reveal("gateway key");
       expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
     });
 
     it("offers no Clear on an integration token row, set or not", async () => {
       await show({ capabilities: { [OTHER]: speaking(8) }, held: held({ gateway: { key: false, management: false }, vims: true }) });
-      expect(screen.getByRole("button", { name: "Replace Vims token" })).toBeTruthy();
+      reveal("Vims token");
+      expect(screen.getByRole("button", { name: "Save Vims token" })).toBeTruthy();
       expect(screen.queryByRole("button", { name: /^Clear/ })).toBeNull();
     });
 
@@ -570,6 +612,7 @@ describe("MachineKept", () => {
     });
 
     const clear = (lower: string) => {
+      reveal(lower);
       fireEvent.click(screen.getByRole("button", { name: `Clear ${lower}` }));
       fireEvent.click(screen.getByRole("button", { name: `Confirm clear ${lower}` }));
     };
@@ -578,6 +621,7 @@ describe("MachineKept", () => {
     it("asks before it clears the gateway key and sends nothing until the clear is confirmed", async () => {
       mockFetch(new Response(null, { status: 204 }));
       await show({ held: both });
+      reveal("gateway key");
       fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
       expect(cleared()).toHaveLength(0);
       const key = screen.getByRole("group", { name: "Gateway key" });
@@ -593,6 +637,7 @@ describe("MachineKept", () => {
     it("asks before it clears the gateway management key", async () => {
       mockFetch(new Response(null, { status: 204 }));
       await show({ held: both });
+      reveal("gateway management key");
       fireEvent.click(screen.getByRole("button", { name: "Clear gateway management key" }));
       expect(cleared()).toHaveLength(0);
       const management = screen.getByRole("group", { name: "Gateway management key" });
@@ -649,6 +694,7 @@ describe("MachineKept", () => {
     it("sends one clear for two confirms before the answer", async () => {
       const answer = pending504();
       await show({ held: both });
+      reveal("gateway key");
       fireEvent.click(screen.getByRole("button", { name: "Clear gateway key" }));
       const confirm = screen.getByRole("button", { name: "Confirm clear gateway key" });
       fireEvent.click(confirm);
@@ -663,6 +709,7 @@ describe("MachineKept", () => {
   describe("clear confirmation focus", () => {
     const both = held({ gateway: { key: true, management: true } });
     const open = (lower: string) => {
+      reveal(lower);
       const opener = screen.getByRole("button", { name: `Clear ${lower}` });
       opener.focus();
       fireEvent.click(opener);
@@ -708,12 +755,12 @@ describe("MachineKept", () => {
 
     it("reads Set with Replace, and Not set with Set, from held.notify_webhook", async () => {
       const { unmount } = await show({ capabilities: on, held: held({ notify_webhook: true }) });
-      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).getByText("set")).toBeTruthy();
       expect(within(row()).getByRole("button", { name: "Replace notification webhook" }).textContent).toBe("Replace");
       expect(within(row()).queryByText(older)).toBeNull();
       unmount();
       await show({ capabilities: on, held: held({ notify_webhook: false }) });
-      expect(within(row()).getByText("Not set")).toBeTruthy();
+      expect(within(row()).getByText("not set")).toBeTruthy();
       expect(within(row()).getByRole("button", { name: "Set notification webhook" }).textContent).toBe("Set");
       expect(within(row()).queryByText(older)).toBeNull();
     });
@@ -754,7 +801,7 @@ describe("MachineKept", () => {
       expect(screen.queryByText(older)).toBeNull();
       expect(screen.queryByText(unreported)).toBeNull();
       type("New notification webhook", url);
-      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save notification webhook" }));
       await within(row()).findByText("Stored. Only the acting coordinator posts.");
       expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "notify-webhook", value: url } }]);
     });
@@ -776,23 +823,31 @@ describe("MachineKept", () => {
       await show({ capabilities: on, held: held({ notify_webhook: false }) });
       expect(screen.queryByText(/posts nothing to it/)).toBeNull();
       type("New notification webhook", url);
-      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save notification webhook" }));
       await within(row()).findByText("Stored. Only the acting coordinator posts.");
       expect(screen.queryByText(/posts nothing to it/)).toBeNull();
     });
 
-    it("comes in its own part after Integration tokens", async () => {
+    it("comes after the gateway keys and the integration tokens", async () => {
       await show({ capabilities: on, held: held({ notify_webhook: false }) });
-      const headings = screen.getAllByRole("heading", { level: 4 }).map((heading) => heading.textContent);
-      expect(headings.slice(headings.indexOf("Integration tokens"))).toEqual(["Integration tokens", "Notification webhook"]);
+      expect(screen.getAllByRole("group").map((group) => group.getAttribute("aria-label"))).toEqual(["Gateway key", "Gateway management key", "Vims token", "Notification webhook"]);
+    });
+
+    it("shows its form only while the row is open, and forgets what was typed when it closes", async () => {
+      await show({ capabilities: on, held: held({ notify_webhook: false }) });
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      type("New notification webhook", url);
+      fireEvent.click(screen.getByRole("button", { name: "Close notification webhook" }));
+      expect(screen.queryByLabelText("New notification webhook")).toBeNull();
+      expect(value("New notification webhook")).toBe("");
     });
 
     it("stores the address under notify-webhook, says who posts, clears the field and keeps the address out of the page", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       const { client } = await show({ capabilities: on, held: held({ notify_webhook: false }) });
-      expect(screen.getByLabelText("New notification webhook").getAttribute("type")).toBe("password");
+      expect(input("New notification webhook").getAttribute("type")).toBe("password");
       type("New notification webhook", url);
-      fireEvent.click(screen.getByRole("button", { name: "Set notification webhook" }));
+      fireEvent.click(screen.getByRole("button", { name: "Save notification webhook" }));
       await within(row()).findByText("Stored. Only the acting coordinator posts.");
       expect(calls).toEqual([{ url: `/api/machines/${OTHER}/secrets`, method: "POST", body: { name: "notify-webhook", value: url } }]);
       expect(value("New notification webhook")).toBe("");
@@ -802,7 +857,7 @@ describe("MachineKept", () => {
 
     it("is locked offline by the section, with one line saying why", async () => {
       await show({ capabilities: {}, held: held({ notify_webhook: true }) });
-      expect(within(row()).getByText("Set")).toBeTruthy();
+      expect(within(row()).getByText("set")).toBeTruthy();
       expect(within(row()).queryByRole("button")).toBeNull();
       expect(screen.queryByLabelText("New notification webhook")).toBeNull();
       expect(within(row()).queryByText(older)).toBeNull();
@@ -846,14 +901,16 @@ describe("MachineKept", () => {
 
     it("says not used on both gateway key rows in issued key mode, set or not, and still offers Clear", async () => {
       const { unmount } = await show({ capabilities: { [OTHER]: speaking(8) }, held: held({ gateway: both, vims: true, session_keys: { mode: "issued", epoch: 7 } }) });
-      expect(within(row("Gateway key")).getByText("Set, not used")).toBeTruthy();
-      expect(within(row("Gateway management key")).getByText("Set, not used")).toBeTruthy();
+      expect(within(row("Gateway key")).getByText("set, not used")).toBeTruthy();
+      expect(within(row("Gateway management key")).getByText("set, not used")).toBeTruthy();
       expect(screen.getAllByText(/not used/)).toHaveLength(2);
+      reveal("gateway key");
+      reveal("gateway management key");
       expect(screen.getByRole("button", { name: "Clear gateway key" })).toBeTruthy();
       expect(screen.getByRole("button", { name: "Clear gateway management key" })).toBeTruthy();
       unmount();
       await show({ held: held({ gateway: { key: false, management: false }, session_keys: { mode: "issued", refused: "revoked" } }) });
-      expect(screen.getAllByText("Not set, not used")).toHaveLength(2);
+      expect(screen.getAllByText("not set, not used")).toHaveLength(2);
     });
 
     it.each<[string, Keys | undefined]>([
@@ -863,7 +920,41 @@ describe("MachineKept", () => {
     ])("does not say not used while the key mode is %s", async (_, session_keys) => {
       await show({ held: held({ gateway: both, session_keys }) });
       expect(screen.queryByText(/not used/)).toBeNull();
-      expect(within(row("Gateway key")).getByText("Set")).toBeTruthy();
+      expect(within(row("Gateway key")).getByText("set")).toBeTruthy();
     });
+  });
+});
+
+describe("the Model gateway row", () => {
+  const change = () => fireEvent.click(screen.getByRole("button", { name: "Change model gateway" }));
+  const close = () => fireEvent.click(screen.getByRole("button", { name: "Close model gateway" }));
+  const url = () => screen.queryByLabelText<HTMLInputElement>("New gateway URL");
+  const typeUrl = () => {
+    fireEvent.click(within(screen.getByRole("group", { name: "Gateway URL" })).getByRole("button", { name: "Set" }));
+    fireEvent.change(url()!, { target: { value: "https://gw.example.test" } });
+  };
+  const open = () => show({ held: held({ gateway: { key: true, management: false, url: "none" } }), capabilities: { [OTHER]: { machine_settings: true, hosts: true } } });
+
+  it("shows a save's failure when the row was closed before the answer came", async () => {
+    const answer = pending504();
+    await open();
+    change();
+    typeUrl();
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    close();
+    expect(screen.queryByRole("group", { name: "Gateway URL" })).toBeNull();
+    answer();
+    expect((await screen.findByRole("alert")).textContent).toBe(UNCONFIRMED);
+    change();
+    expect(screen.getByRole("alert").textContent).toBe(UNCONFIRMED);
+  });
+
+  it("forgets a typed URL when the row closes", async () => {
+    await open();
+    change();
+    typeUrl();
+    close();
+    change();
+    expect(url()).toBeNull();
   });
 });
