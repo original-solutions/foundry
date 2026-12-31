@@ -1,0 +1,287 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use foundryd::factory::tracker::acts::{Act, Hands};
+use foundryd::factory::tracker::check::{Pace, Plan, check};
+use foundryd::factory::tracker::client::{Address, Token};
+use foundryd::factory::tracker::contract::{Connection, Take};
+use foundryd::factory::tracker::fake::{Board, FIRST, Fault, SAM, SCOPE, SECOND, TOKEN};
+use foundryd::factory::tracker::report::Report;
+
+use crate::{act_on, client};
+
+struct Person<'a, F: FnMut(&Act, &Board) -> bool> {
+    board: &'a Board,
+    asked: Vec<Act>,
+    before: F,
+}
+
+impl<F: FnMut(&Act, &Board) -> bool> Hands for Person<'_, F> {
+    fn ask(&mut self, act: &Act) {
+        self.asked.push(act.clone());
+        if (self.before)(act, self.board) {
+            act_on(self.board, act);
+        }
+    }
+}
+
+fn plan(board: &Board) -> Plan {
+    Plan {
+        address: Address::for_test(board.address()).unwrap(),
+        token: Token::parse(TOKEN).unwrap(),
+        scope: SCOPE.to_owned(),
+        first: FIRST.to_owned(),
+        second: SECOND.to_owned(),
+    }
+}
+
+fn pace(person: Duration) -> Pace {
+    Pace {
+        shortest: Duration::from_millis(1),
+        longest: Duration::from_millis(8),
+        person,
+        tries: 4,
+    }
+}
+
+fn run(
+    board: &Board,
+    plan: &Plan,
+    stop: &AtomicBool,
+    before: impl FnMut(&Act, &Board) -> bool,
+) -> (Report, Vec<Act>) {
+    let mut person = Person {
+        board,
+        asked: Vec::new(),
+        before,
+    };
+    let report = check(plan, pace(Duration::from_secs(5)), stop, &mut person);
+    (report, person.asked)
+}
+
+fn whole(board: &Board) -> Report {
+    run(board, &plan(board), &AtomicBool::new(false), |_, _| true).0
+}
+
+fn nothing_is_left(board: &Board, what: &str) {
+    for key in [FIRST, SECOND] {
+        assert_eq!(board.ticket(key).unwrap().claim, None, "{what}: {key}");
+    }
+    assert!(board.connections().is_empty(), "{what}");
+}
+
+#[test]
+fn a_tracker_that_keeps_every_promise_passes_each() {
+    let board = Board::start().unwrap();
+
+    let report = whole(&board);
+
+    let lines = report.lines();
+    assert!(report.passed(), "{lines:#?}");
+    assert_eq!(lines.len(), 7);
+    for (line, promise) in lines.iter().zip(1..) {
+        assert!(line.starts_with(&format!("PASS  {promise}. ")), "{line}");
+    }
+    nothing_is_left(&board, "a pass");
+    assert!(board.ticket(FIRST).unwrap().closed && board.ticket(SECOND).unwrap().closed);
+}
+
+#[test]
+fn what_the_spec_lists_is_seen() {
+    let board = Board::start().unwrap();
+
+    let lines = whole(&board).lines().join("\n");
+
+    for seen in [
+        "a claim read before a new assigned person and a new Ready was answered 409",
+        "a claim whose answer was lost was found again",
+        "it could not be pressed on a claimed ticket",
+        "each write after a person released the claim was refused",
+        "each write that named the person before was answered 409",
+        "it kept that text after an edit",
+        "a second connection does not see it as its own",
+        "this token could not press it",
+    ] {
+        assert!(lines.contains(seen), "{seen}\n{lines}");
+    }
+}
+
+#[test]
+fn a_broken_promise_fails_and_no_other_does() {
+    let broken = |fault: Fault| {
+        let board = Board::broken(fault).unwrap();
+        let report = whole(&board);
+        let lines = report.lines();
+        assert_eq!(report.failed(), [fault.promise()], "{fault:?} {lines:#?}");
+        assert_eq!(report.stopped(), None, "{fault:?}");
+        assert!(!report.passed(), "{fault:?}");
+        let fails = lines.iter().filter(|line| line.starts_with("FAIL"));
+        assert_eq!(fails.count(), 1, "{lines:#?}");
+        nothing_is_left(&board, &format!("{fault:?}"));
+    };
+    std::thread::scope(|scope| {
+        for fault in Fault::ALL {
+            scope.spawn(move || broken(fault));
+        }
+    });
+    let promises: std::collections::BTreeSet<usize> =
+        Fault::ALL.into_iter().map(Fault::promise).collect();
+    assert!(promises.into_iter().eq(1..=7));
+}
+
+#[test]
+fn a_person_who_does_nothing_ends_the_check_with_nothing_left() {
+    let acts = {
+        let board = Board::start().unwrap();
+        run(&board, &plan(&board), &AtomicBool::new(false), |_, _| true).1
+    };
+    std::thread::scope(|scope| {
+        for last in 0..acts.len() {
+            scope.spawn(move || {
+                let board = Board::start().unwrap();
+                let mut asked = 0;
+                let mut person = Person {
+                    board: &board,
+                    asked: Vec::new(),
+                    before: |_: &Act, _: &Board| {
+                        asked += 1;
+                        asked <= last
+                    },
+                };
+                let stop = AtomicBool::new(false);
+                let pace = pace(Duration::from_millis(100));
+
+                let report = check(&plan(&board), pace, &stop, &mut person);
+
+                let stopped = report.stopped().unwrap_or_default();
+                assert!(stopped.contains("nobody did this in time"), "{stopped}");
+                assert_eq!(report.failed(), [1, 2, 3, 4, 5, 6, 7]);
+                assert!(!report.passed());
+                assert!(report.left().is_empty(), "{:?}", report.left());
+                nothing_is_left(&board, &format!("act {last}"));
+            });
+        }
+    });
+}
+
+#[test]
+fn an_interrupt_while_a_ticket_is_claimed_releases_it() {
+    let board = Board::start().unwrap();
+    let stop = AtomicBool::new(false);
+    let mut was_claimed = false;
+
+    let (report, _) = run(&board, &plan(&board), &stop, |act, board| {
+        if matches!(act, Act::PressThenComment { .. }) {
+            was_claimed = board.ticket(FIRST).unwrap().claim.is_some();
+            stop.store(true, Ordering::SeqCst);
+        }
+        true
+    });
+
+    assert!(was_claimed);
+    assert_eq!(report.stopped(), Some("it was interrupted"));
+    assert!(!report.passed());
+    nothing_is_left(&board, "an interrupt");
+}
+
+#[test]
+fn a_tracker_that_is_away_for_a_moment_is_asked_again() {
+    let board = Board::start().unwrap();
+    let (report, _) = run(
+        &board,
+        &plan(&board),
+        &AtomicBool::new(false),
+        |_, board| {
+            board.fail_next(2);
+            true
+        },
+    );
+    assert!(report.passed(), "{:#?}", report.lines());
+}
+
+#[test]
+fn a_claim_that_cannot_be_released_is_said() {
+    let board = Board::start().unwrap();
+    let (report, _) = run(
+        &board,
+        &plan(&board),
+        &AtomicBool::new(false),
+        |act, board| {
+            if matches!(act, Act::PressThenComment { .. }) {
+                board.fail_next(usize::MAX);
+            }
+            true
+        },
+    );
+
+    assert!(!report.passed());
+    let left = report.left().join("\n");
+    assert!(
+        left.contains(FIRST) && left.contains("can release it"),
+        "{left}"
+    );
+    assert!(report.lines().join("\n").contains("Left behind: "));
+}
+
+type Arrange = fn(&Board, &mut Plan);
+
+#[test]
+fn only_the_named_tickets_are_touched_and_a_wrong_one_changes_nothing() {
+    let cases: [(&str, Arrange); 5] = [
+        ("no scope with that id", |_, plan| {
+            plan.scope = "other".to_owned()
+        }),
+        ("must not be the same", |_, plan| {
+            plan.second = FIRST.to_owned()
+        }),
+        ("ISS-2 is closed", |board, _| board.close(SECOND).unwrap()),
+        ("ISS-1 waits for another", |board, _| {
+            board.wait_for(FIRST, SECOND).unwrap();
+        }),
+        ("ISS-1 is claimed", |board, _| {
+            board.press(SAM, FIRST).unwrap();
+            let ticket = board.ticket(FIRST).unwrap();
+            let other = client(board);
+            let me = Connection {
+                scope: SCOPE.to_owned(),
+                take: Take::Everyone,
+            };
+            other.connect(&me, &Default::default()).unwrap();
+            let ask = crate::ask(&ticket);
+            other.claim(FIRST, &ask, &Default::default()).unwrap();
+        }),
+    ];
+    for (why, arrange) in cases {
+        let board = Board::start().unwrap();
+        let mut plan = plan(&board);
+        arrange(&board, &mut plan);
+        let before = (
+            board.ticket(FIRST),
+            board.ticket(SECOND),
+            board.connections(),
+        );
+        let made = board.calls().len();
+
+        let (report, asked) = run(&board, &plan, &AtomicBool::new(false), |_, _| true);
+
+        assert!(
+            report.stopped().unwrap_or_default().contains(why),
+            "{why}: {report:?}"
+        );
+        assert!(!report.passed() && asked.is_empty(), "{why}");
+        let calls = board.calls();
+        assert!(
+            calls[made..].iter().all(|call| call.starts_with("GET ")),
+            "{why}: {calls:?}"
+        );
+        assert_eq!(
+            before,
+            (
+                board.ticket(FIRST),
+                board.ticket(SECOND),
+                board.connections()
+            ),
+            "{why}"
+        );
+    }
+}

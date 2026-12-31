@@ -1,10 +1,13 @@
+mod check;
 mod client;
+mod command;
 mod fake;
 
+use foundryd::factory::tracker::acts::Act;
 use foundryd::factory::tracker::client::{Address, Client, Token};
 use foundryd::factory::tracker::contract::ClaimAsk;
 use foundryd::factory::tracker::contract::Ticket;
-use foundryd::factory::tracker::fake::{Board, TOKEN};
+use foundryd::factory::tracker::fake::{Board, SAM, TOKEN};
 use uuid::Uuid;
 
 pub fn client(board: &Board) -> Client {
@@ -20,5 +23,29 @@ pub fn ask(ticket: &Ticket) -> ClaimAsk {
         ready: ticket.ready_id().unwrap_or_default().to_owned(),
         revision: ticket.revision.clone(),
         assignee: ticket.assignee_id().map(str::to_owned),
+    }
+}
+
+pub fn act_on(board: &Board, act: &Act) {
+    match act {
+        Act::Press { ticket } => {
+            board.press(SAM, ticket).unwrap();
+        }
+        Act::Edit { ticket } => {
+            let revision = board.ticket(ticket).unwrap().revision;
+            let title = format!("Edited by a person after {revision}");
+            board.edit(ticket, &title, "A new body.").unwrap();
+        }
+        Act::Assign { ticket, to } => {
+            let to = to.as_ref().map(|person| person.id.as_str());
+            board.assign(ticket, to).unwrap();
+        }
+        Act::PressThenComment { ticket } => {
+            let _ = board.press(SAM, ticket);
+            board.comment(SAM, ticket, "A person says so.").unwrap();
+        }
+        Act::Release { ticket } => board.release(SAM, ticket).unwrap(),
+        Act::WaitFor { ticket, blocker } => board.wait_for(ticket, blocker).unwrap(),
+        Act::Close { ticket } => board.close(ticket).unwrap(),
     }
 }

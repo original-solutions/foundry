@@ -9,6 +9,7 @@ use foundryd::factory::tracker::client::{
 use foundryd::factory::tracker::contract::{
     ClaimAsk, Connection, Release, Report, RunState, Take, Text, Words,
 };
+use foundryd::factory::tracker::fake::{Board, FIRST, SAM, SCOPE, TOKEN};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -377,5 +378,77 @@ fn a_token_and_a_tickets_text_do_not_show_in_debug_output() {
     assert!(!format!("{ticket:?}").contains(WORDS));
     for bad in ["", "  \n", "two words", "new\nline", "\u{e9}"] {
         assert!(Token::parse(bad).is_err());
+    }
+}
+
+#[derive(Clone, Default)]
+struct Logged(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Logged {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[test]
+fn neither_the_token_nor_a_tickets_text_is_logged() {
+    use tracing_subscriber::util::SubscriberInitExt;
+
+    let logged = Logged::default();
+    let writer = logged.clone();
+    tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish()
+        .init();
+    let board = Board::start().unwrap();
+    let client = crate::client(&board);
+    let connection = Connection {
+        scope: SCOPE.to_owned(),
+        take: Take::Everyone,
+    };
+    client.connect(&connection, &WriteKey::new()).unwrap();
+    board.press(SAM, FIRST).unwrap();
+    let ticket = client.ticket(FIRST).unwrap();
+    let claim = client
+        .claim(FIRST, &crate::ask(&ticket), &WriteKey::new())
+        .unwrap();
+    let words = Words {
+        claim: claim.id,
+        assignee: client
+            .ticket(FIRST)
+            .unwrap()
+            .assignee_id()
+            .map(str::to_owned),
+        body: Text::new("a comment nobody may log"),
+    };
+    client.comment(FIRST, &words, &WriteKey::new()).unwrap();
+    client
+        .release(
+            FIRST,
+            &Release {
+                claim: words.claim.clone(),
+            },
+            &WriteKey::new(),
+        )
+        .unwrap();
+    client.comment(FIRST, &words, &WriteKey::new()).unwrap_err();
+
+    tracing::error!("the log is on");
+    let logged = String::from_utf8(logged.0.lock().unwrap().clone()).unwrap();
+    assert!(logged.contains("the log is on"));
+    for hidden in [
+        TOKEN,
+        "The first ticket",
+        "It works",
+        "a comment nobody may log",
+    ] {
+        assert!(!logged.contains(hidden), "{hidden}\n{logged}");
     }
 }
