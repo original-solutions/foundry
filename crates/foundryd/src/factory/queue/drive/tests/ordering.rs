@@ -36,6 +36,9 @@ impl Manager for Scripted {
             note: note.map(|note| note.text.to_owned()),
         });
         if let Some(refused) = self.refuses.borrow().clone() {
+            if refused == Asking::Later {
+                note.inspect(|note| assert!((note.sent)()));
+            }
             return Ok(refused);
         }
         if note.is_some_and(|note| !(note.sent)()) {
@@ -1008,6 +1011,22 @@ mod queue_note {
         queue.later(HOURS_4);
         queue.pass();
         assert_eq!(state(&queue), QueueNoteState::Sent);
+    }
+
+    #[test]
+    fn a_start_the_machine_refused_hands_the_note_back_for_the_next() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        *queue.manager.refuses.borrow_mut() = None;
+        queue.later(HOURS_4);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+        queue.manager.notes(Some("Yes."), Ok(&[16, 13, 14, 15]));
+        queue.pass();
+        assert_eq!(state(&queue), answered("Yes."));
     }
 
     #[test]
