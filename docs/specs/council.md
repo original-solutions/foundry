@@ -4,6 +4,8 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved by Tom 2026-12-20, version 6. See [docs/specs/README.md](README.md) for build status. Written from a read-only audit of the review stage, the arbiter and Director, the merge path and the `council` skill, on `main` at `b32b46da9`. Reviewed by council over five rounds (claude, gemini, grok, astra, glmu): all five seats are ready on version 5 with no blocking item. Q1 (only `WIN: high` merges), Q2 (turn 2 only unless turn 1 is a clean pass), Q4 (one vendor may merge) and moving the Director's council ruling to a later spec were unanimous. Q3, the `merge.max_lines` default, was decided 400 by majority in round 5 (claude, gemini, glmu; grok and astra held 200, not blocking). Version 6 is an alignment pass against every unbuilt spec and open issue on `main` at `c111d8841`, made after the council's approval of version 5. It has not been back to the council.
 
+Tom set the direction on 2026-12-31: the council first helps make decisions, and reviewing pull requests is its second job. [council-decisions.md](council-decisions.md), awaiting approval, says what changes here.
+
 Amended on 2026-12-29 (#2500): a seat can be a Grok session (CN2). Opened on 2026-12-30 by Tom, once the `Seat` rows of [grok-contract.md](../grok-contract.md) had passed on macOS and Linux.
 
 Amended on 2026-12-30 (#2574): the seats are a list of any length, and several seats can share a lens (CN1, CN2, CN4, CN7, CN8 condition 2, Wire, Risks). Tom decided it that day: "do not fix at 3... it could be any number". Every seat must still agree. The three lenses stay, and there is no majority vote.
