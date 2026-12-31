@@ -26,6 +26,8 @@ export type CleanupsAnswer = { rows: Array<CleanupRow>, freed?: number, };
 
 export type Commit = { hash: string, subject: string, };
 
+export type ConfigGate = { commands: number, in_ci: boolean, };
+
 export type ConfigLimit = { key: string, value: number, default: boolean, };
 
 export type ConfigProblem = { field?: string, message: string, };
@@ -86,7 +88,7 @@ export type DirectorThreadList = { entries: Array<DirectorThreadEntry>, paused: 
 
 export type DirectorWorkShown = { "state": "kept", steps: Array<DirectorStep>, } | { "state": "gone" };
 
-export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, };
+export type FactoryConfig = { text: string, head: string, branch: string, errors: Array<ConfigProblem>, arbiter_set?: boolean, limits?: Array<ConfigLimit>, merge_notes?: Array<string>, gate?: ConfigGate, review?: ReviewMode, };
 
 export type FactoryOverview = { settings: FactorySettings, projects: Array<FactoryProject>, };
 
@@ -167,6 +169,8 @@ export type ReadyPull = { gated: boolean, pr: PullRequest, mergeable: Mergeable,
 export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
+
+export type ReviewMode = "off" | "review-gate" | "council" | "shadow";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
 
