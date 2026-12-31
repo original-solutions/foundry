@@ -468,7 +468,9 @@ describe("sending", () => {
   it("leaves the token nowhere after a success, a refusal and a lost answer", async () => {
     const lines: unknown[] = [];
     const spies = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level).mockImplementation((...said) => void lines.push(said)));
-    const { client, router } = await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), refusal("no"), Promise.reject(new TypeError(`failed ${TOKEN}`))] });
+    const lost = Promise.reject<Response>(new TypeError(`failed ${TOKEN}`));
+    lost.catch(() => {});
+    const { client, router } = await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), refusal("no"), lost] });
     press("Add token");
     await send();
     expect(screen.getByText("1 saved · 1 failed")).toBeTruthy();

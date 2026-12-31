@@ -7,6 +7,7 @@ import { ProjectWorkflow } from "./ProjectWorkflow";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsCouncil } from "./SettingsCouncil";
+import { SettingsCredentials } from "./SettingsCredentials";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
 import { integrationOf } from "./integrations";
@@ -105,6 +106,8 @@ function PageFor({ category, machine, integration, project, props }: { category:
       return machine !== undefined ? <SettingsMachine {...props} machineId={machine} /> : <SettingsMachines {...props} />;
     case "accounts":
       return null;
+    case "credentials":
+      return <SettingsCredentials {...props} />;
     case "plugins":
       return integration !== undefined ? <SettingsIntegrations {...props} integration={integration} /> : <SettingsPlugins {...props} />;
     case "vims":
