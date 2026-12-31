@@ -316,14 +316,15 @@ impl Repo {
             process::Ran::Exit {
                 code,
                 stdout,
-                truncated,
+                stdout_cut,
+                stderr_cut,
                 ..
             } => ended(
                 Outcome::Exit {
                     code,
                     stdout: String::from_utf8_lossy(&stdout).into_owned(),
                 },
-                truncated,
+                stdout_cut || stderr_cut,
             ),
             process::Ran::TimedOut => ended(Outcome::TimedOut, false),
             process::Ran::NotStarted(_) => ended(Outcome::NotStarted, false),

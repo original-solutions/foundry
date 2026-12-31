@@ -27,6 +27,7 @@ pub mod github_http;
 pub mod github_sign_in;
 pub mod grok_auth;
 pub mod home;
+mod interfaces;
 pub mod join;
 pub mod lessons;
 mod link_walk;

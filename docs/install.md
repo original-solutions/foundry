@@ -151,6 +151,8 @@ socat -V
 
 A Mac needs none of these and is not checked for them.
 
+A check from outside Foundry runs in `bwrap` as well, in a sandbox of its own, so a Mac runs no checks.
+
 #### Ubuntu
 
 This section covers Ubuntu 26.04 only. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1.
