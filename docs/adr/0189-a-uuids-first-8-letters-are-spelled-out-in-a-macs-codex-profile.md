@@ -31,15 +31,17 @@ With 8 letters a path of 110 letters worked too. That profile held 323 `deny` en
 - A start on macOS stops with a reason when a folder on the way to a grant already holds such an entry. The reason names the folder and not the entry. An entry that begins with a whole granted name does not stop it: it is granted, or `<name>?*` closes it, as it does the files Foundry keeps beside a session's folder. A folder that does not exist yet stops nothing. One that cannot be listed stops the start, because what it holds is not known.
 - A unit test holds the profile of a build named by UUIDs to at most 340 `deny` entries.
 - The machine's own check (AP6) names its session's folder, clone, project's folder and worktree by UUIDs. With short names it would pass on a Mac that cannot start a real build. The names are fixed, but for the session's folder, which starts with the process's number and is removed after the check.
+- The check's folders are deeper than a build's: they are in `codex-models/build-check` in Foundry's folder. With `clones`, `worktrees` and `messages` there, its profile had 411 `deny` entries, over the 340 a build is held to, so it could fail on a Mac that runs a build. They are now `c`, `w` and `m`. A unit test holds the check's profile to at least a build's count and at most 340.
+- The look for a neighbour has the time limit of the listing on Linux. A folder that is not listed in time, or cannot be listed, holds the start, which is tried again. A neighbour that is there refuses it.
 
 ## Consequences
 
 - Foundry's ids are random. Two share their first 8 letters about once in 4 billion pairs, and the start refuses one that is there. An entry made after the start, with the same 8 letters, can be read by the build: that is the risk that remains.
-- With `codex` in a long path under `~/.codex`, such as `~/.codex/packages/standalone/releases/<version>/bin`, no command starts even with 4 letters of each UUID, because the names on the way add patterns of their own. `~/.codex/bin` works. This is a known limit and is not solved here. The machine's check now reports that such a Mac cannot run a build.
+- With `codex` in a long path under `~/.codex`, such as `~/.codex/packages/standalone/releases/<version>/bin`, no command starts even with 4 letters of each UUID, because the names on the way add patterns of their own. `~/.codex/bin` works. This is a known limit and is not solved here. The machine's check will report that such a Mac cannot run a build once `NO_BUILD_ON_A_MAC` is removed. Until then every Mac reports that fixed reason, and no build check runs on one.
 - The profile changed, so every macOS line of C10 is owed again (#2569). The entries without `/**` were not in the profile the script ran.
 - `NO_BUILD_ON_A_MAC` stays, and the Linux profile does not change.
 
 ## Code
 
-- `crates/foundryd/src/sessions/codex.rs`: `beside`, `spelled_start`, `LETTERS_SPELLED`, `no_neighbour_is_open`, `closed_beside_the_granted`, `build_files`, `build_check`, `CheckPlaces`
+- `crates/foundryd/src/sessions/codex.rs`: `beside`, `spelled_start`, `LETTERS_SPELLED`, `no_neighbour_is_open`, `closed_with_no_open_neighbour`, `closed_beside_the_granted`, `build_files`, `build_check`, `CheckPlaces`
 - `crates/foundryd/tests/codex_contract.rs`: `build_works_in_folders_named_by_uuids`
