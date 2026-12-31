@@ -139,7 +139,7 @@ impl Rig {
             settings.projects.push(Project {
                 id: project,
                 name: "Softfac".into(),
-                repo: "rawphp/softfac".into(),
+                repo: "https://github.com/rawphp/softfac".into(),
             });
         });
         rig.change(
@@ -299,6 +299,8 @@ impl Rig {
 
 const PULL: &str = "build.pull_request";
 const ALL: [&str; 3] = ["run.claimed", "build.started", PULL];
+
+mod shown;
 
 mod which_events {
     use super::*;
