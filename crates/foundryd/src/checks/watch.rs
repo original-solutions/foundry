@@ -48,7 +48,7 @@ impl CheckWatch {
             }
             Err(why) => {
                 if failing.as_ref() != Some(&why) {
-                    tracing::warn!("what was last said of this machine's checks stands: {why}");
+                    tracing::warn!("{why}");
                     *failing = Some(why);
                 }
                 None
@@ -250,7 +250,7 @@ mod tests {
 
     #[test]
     fn checks_that_cannot_be_read_are_warned_of_once_until_they_can_be() {
-        const WARNED: &str = "what was last said of this machine's checks stands";
+        const WARNED: &str = "WARN foundryd::checks::watch: the kept checks cannot be read: ";
         const AGAIN: &str = "the checks kept on this machine can be read again";
         let logged = Logged::default();
         let _guard = logged.capture();
