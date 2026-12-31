@@ -21,6 +21,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use foundry_proto::factory::HostKind;
+use foundry_proto::ids::ProjectId;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
@@ -221,6 +222,18 @@ fn storable(name: &str) -> bool {
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+}
+
+pub fn tracker_secret(_: ProjectId) -> String {
+    String::new()
+}
+
+pub fn tracker_project(_: &str) -> Option<ProjectId> {
+    None
+}
+
+pub fn tracker_projects(_: &[String]) -> Vec<ProjectId> {
+    Vec::new()
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
@@ -4867,3 +4880,7 @@ mod provider_keys;
 #[cfg(test)]
 #[path = "secrets/hider_index_equivalence_tests.rs"]
 mod hider_index_equivalence;
+
+#[cfg(test)]
+#[path = "secrets/tracker_tokens_tests.rs"]
+mod tracker_tokens;
