@@ -1,8 +1,8 @@
 # CLI: plugins
 
-A person keeps a check, a program that looks at a pull request in review, on this machine by running `foundryd plugin add <folder>`. The machine's record then lists it. A script, a program a person writes to show a badge and facts for a run's events, is kept the same way, and `foundryd plugin new` and `foundryd plugin try` write one and run it once. No machine runs a check yet, and the factory starts no script yet.
+A person keeps a check, a program that looks at a pull request in review, on this machine by running `foundryd plugin add <folder>`. The machine's record then lists it. A script, a program a person writes to show a badge and facts for a run's events, is kept the same way, and `foundryd plugin new` and `foundryd plugin try` write one and run it once. No machine runs a check yet. A script that is turned on is started for the factory's events. No page turns one on yet: that is a route of the API.
 
-Source: crates/foundryd/src/main.rs, crates/foundryd/src/scripts/command.rs, crates/foundryd/src/checks/package.rs, crates/foundryd/src/checks/folder.rs, crates/foundryd/src/checks/kept.rs, crates/foundryd/src/checks/watch.rs, crates/foundryd/src/scripts/manifest.rs, crates/foundryd/src/scripts/new.rs, crates/foundryd/src/scripts/trial.rs, crates/foundryd/src/scripts/run.rs, crates/foundryd/src/scripts/answer.rs
+Source: crates/foundryd/src/main.rs, crates/foundryd/src/scripts/command.rs, crates/foundryd/src/checks/package.rs, crates/foundryd/src/checks/folder.rs, crates/foundryd/src/checks/kept.rs, crates/foundryd/src/checks/watch.rs, crates/foundryd/src/scripts/manifest.rs, crates/foundryd/src/scripts/new.rs, crates/foundryd/src/scripts/trial.rs, crates/foundryd/src/scripts/run.rs, crates/foundryd/src/scripts/answer.rs, crates/foundryd/src/scripts/safe_mode.rs, crates/foundryd/src/scripts/starts.rs, crates/foundryd/src/script_runs/mod.rs, crates/foundryd/src/api/scripts.rs
 
 ## Sub-features
 
@@ -15,6 +15,9 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/scripts/command.rs, cra
 - **Write a script**: `foundryd plugin new <name>` writes the folder `<name>` with a `plugin.json` and a `main.py`.
 - **Try a script**: `foundryd plugin try <folder>` really runs the script once, as you, on a sample event, and prints what each place would show, its settings page, its log and what is wrong with its answer. `--event`, `--action` and `--set <id>=<value>` choose the event, a button and a setting. It needs no daemon.
 - **Keep a script**: `foundryd plugin add <folder>` on a folder whose `plugin.json` has `"kind": "script"` copies it, read-only, to `$FOUNDRY_HOME/scripts/<name>/<digest>/`. `list`, `remove` and `secret set` work as for a check. A script and a check cannot have the same name.
+- **Turn a script on**: `POST /api/scripts/<name>/on` with the ids of its projects starts it for their events from then on. `/off`, `/values`, `/version` and `/projects/<id>` change it, `DELETE /api/scripts/<name>` takes it off the list, and `GET /api/scripts` shows its state, its starts, and each run's badges and facts.
+- **A script's log**: `foundryd plugin log <name>` prints the last 20 starts of a script on this machine, each with what started it, its answer and its log.
+- **Safe mode**: `foundryd plugin safe-mode on` stops every script on this machine at once, then on every machine of the fleet. `off` allows them again, each as it was.
 
 ## How to get to it (user POV)
 
@@ -51,6 +54,11 @@ A script, from `cd "$RUN"`, with nothing kept:
 - **Its secret.** Add `"secrets":["FM_KEY"]` to `fm-badge/plugin.json` and set its version to 2.0.0. `fd plugin try fm-badge` says `FM_KEY is not set: foundryd secret set plugin:fm-badge:FM_KEY`. After `fd plugin add --yes fm-badge` and `printf 'fm-value\n' | fd secret set plugin:fm-badge:FM_KEY`, `fd plugin list` prints both versions and `  FM_KEY: set`, `held` has the secret with `set` true, and `grep -c fm-value "$RUN/daemon.log"` finds 0.
 - **Refused fields.** In a copy whose `minutes` is 31, `fd plugin add` prints `foundryd plugin add: plugin.json: minutes: must be a whole number from 1 to 30`. In one whose `kind` is `robot` it prints `foundryd plugin add: plugin.json: kind: must be "script", or left out for a check`. Both exit 1.
 - **Changed by hand.** `chmod u+w` a kept `main.py` and append a line to it. `fd plugin list` prints `  not used: it changed since it was added` under it, `held` no longer lists it, and the daemon's log warns once.
+- **Turn it on.** With `PROJECT` the id of `demo`, `curl -s -X POST -H 'content-type: application/json' -d "{\"projects\":[\"$PROJECT\"]}" http://127.0.0.1:$API_PORT/api/scripts/fm-badge/on` answers `{"given_up":0,"fell_back":[]}` once `GET /api/scripts` lists `fm-badge` under `held`, and that answer then has it under `scripts` with `"state":"on"`. An id of no project answers 404 and `no project <id> here`.
+- **A wrong value.** `curl -s -X PUT -H 'content-type: application/json' -d '{"values":{"nope":1}}' http://127.0.0.1:$API_PORT/api/scripts/fm-badge/values` answers 422 and `has no setting nope in the script fm-badge`.
+- **No start yet.** `fd plugin log fm-badge` prints `foundryd plugin log: no script of that name was started on this machine` and exits 1. A start needs a run of the factory, which this app cannot drive.
+- **Safe mode.** `fd plugin safe-mode on` prints `scripts are stopped on this machine` and `scripts are stopped on every machine`, and `GET /api/scripts` has `"safe_mode":true`. `fd plugin safe-mode off` prints `scripts are allowed again on this machine` and `scripts are allowed again on every machine`. With the daemon stopped, `on` prints that the daemon did not answer and that the switch is kept, and exits 1.
+- **Turn it off.** `POST /api/scripts/fm-badge/off`, then `DELETE /api/scripts/fm-badge`, each answer 200, and `GET /api/scripts` has no `scripts`.
 - **Cleanup of the script.** `echo y | fd plugin remove fm-badge` prints `fm-badge: 2 kept, 1 of its secrets set`, asks, and prints `fm-badge is removed`. `held` lists no scripts, and `$DATA/secrets.json` has no `plugin:` name. `rm -r fm-badge`.
 
 ## Gotchas
