@@ -131,7 +131,8 @@ pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
 pub const TRACKERS_SINCE: u16 = 84;
 pub const BUILDER_SINCE: u16 = 85;
-pub const DIRECTOR_ACTS_SINCE: u16 = 86;
+pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
+pub const DIRECTOR_ACTS_SINCE: u16 = 87;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2394,8 +2395,9 @@ mod project_builder {
     use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
 
     #[test]
-    fn a_projects_builder_is_newer_than_a_projects_tracker() {
+    fn a_projects_builder_is_newer_than_its_tracker() {
         assert_eq!(BUILDER_SINCE, TRACKERS_SINCE + 1);
+        const { assert!(PROTOCOL >= BUILDER_SINCE) };
     }
 
     #[test]
@@ -2466,12 +2468,23 @@ mod project_builder {
 }
 
 #[cfg(test)]
+mod council_members {
+    use super::*;
+
+    #[test]
+    fn the_councils_members_are_newer_than_a_projects_builder() {
+        assert_eq!(COUNCIL_MEMBERS_SINCE, BUILDER_SINCE + 1);
+        const { assert!(PROTOCOL >= COUNCIL_MEMBERS_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod director_acts {
     use super::*;
 
     #[test]
     fn the_directors_actions_are_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_ACTS_SINCE, BUILDER_SINCE + 1);
+        assert_eq!(DIRECTOR_ACTS_SINCE, COUNCIL_MEMBERS_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_ACTS_SINCE);
     }
 }

@@ -3693,3 +3693,62 @@ mod skill_library_removal {
         }
     }
 }
+
+mod council_decisions {
+    use foundry_proto::factory::Provider;
+    use foundry_proto::settings::{CouncilLens, CouncilSettings};
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    fn saved(fixture: &Fixture, body: Value) -> CouncilSettings {
+        let (status, answer) = fixture.call("POST", "/api/council/settings", Some(body.clone()));
+        assert_eq!(status, 200, "{body} answered {answer}");
+        settings_of(fixture).council
+    }
+
+    #[test]
+    fn members_and_a_lens_outlive_a_restart_and_a_save_of_the_seats_alone() {
+        let mut fixture = Fixture::new();
+        fixture.start();
+        let council = saved(
+            &fixture,
+            json!({
+                "seats": [{ "lens": "intent", "model": "opus" }, { "lens": "correctness" }],
+                "members": [
+                    { "model": "opus", "effort": "high" },
+                    { "agent": { "provider": "grok", "model": "grok-4.5", "effort": "high" } },
+                ],
+                "lenses": [{ "name": "Budget", "question": "What does this cost to run?" }],
+            }),
+        );
+        assert_eq!(council.members.len(), 2);
+        assert_eq!(council.members[0].model.as_deref(), Some("opus"));
+        assert_eq!(
+            council.members[1].agent.as_ref().unwrap().provider,
+            Provider::Grok
+        );
+        assert_eq!(council.lenses[0].name, "Budget");
+        assert_eq!(council.seats()[0].lens, CouncilLens::Intent);
+
+        assert_eq!(fixture.stop(), Some(0));
+        fixture.start();
+        assert_eq!(settings_of(&fixture).council, council);
+
+        let after = saved(
+            &fixture,
+            json!({ "seats": [{ "lens": "shipping_risk", "effort": "low" }] }),
+        );
+        assert_eq!(after.seats().len(), 1);
+        assert_eq!(after.seats()[0].lens, CouncilLens::ShippingRisk);
+        assert_eq!(after.members, council.members);
+        assert_eq!(after.lenses, council.lenses);
+
+        let after = saved(
+            &fixture,
+            json!({ "correctness": {}, "shipping_risk": {}, "intent": {} }),
+        );
+        assert_eq!(after.members, council.members);
+        assert_eq!(after.lenses, council.lenses);
+    }
+}

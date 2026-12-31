@@ -13,6 +13,7 @@ const KEEPS_THE_REST: KeptFactory = KeptFactory {
     effort: true,
     builder: true,
     follows: Follows::ALL,
+    council_gate: false,
 };
 
 const KEEPS_LOGINS: KeptFactory = KeptFactory {
@@ -28,6 +29,7 @@ const KEEPS_LOGINS: KeptFactory = KeptFactory {
         on: false,
         priority: false,
     },
+    council_gate: false,
 };
 
 fn paused(factory: ProjectFactory) -> ProjectFactory {

@@ -1799,6 +1799,7 @@ mod council {
             codex: None,
             model: model.map(str::to_owned),
             effort: effort.map(str::to_owned),
+            account: None,
         };
         world.settings.overwritten.insert(
             SettingKey::Council,
@@ -1867,6 +1868,7 @@ mod council {
                 codex: None,
                 model: Some("opus".to_owned()),
                 effort: Some("max".to_owned()),
+                account: None,
             }
         }
 
@@ -1880,6 +1882,7 @@ mod council {
                 }),
                 model: Some("opus".to_owned()),
                 effort: Some("max".to_owned()),
+                account: None,
             };
             assert_eq!(
                 council_line(

@@ -2080,7 +2080,7 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (kind, rest) = rest.split_once(' ')?;
             let (k, json) = rest.split_once(' ')?;
             let seats: Vec<CouncilSeatStart> = serde_json::from_str(json).ok()?;
-            if seats.is_empty() || seats.iter().any(|seat| seat.lens == CouncilLens::Unknown) {
+            if seats.is_empty() || seats.iter().any(|seat| !seat.lens.is_built_in()) {
                 return None;
             }
             Some(Step::CouncilSeats {
@@ -7112,6 +7112,10 @@ pub(crate) mod council_forms {
         (
             "CouncilSeats",
             r#"council-seats review 2 [{"lens":"style","model":"opus","effort":"high"}]"#,
+        ),
+        (
+            "CouncilSeats",
+            r#"council-seats review 2 [{"lens":"6f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9","model":"opus","effort":"high"}]"#,
         ),
         ("CouncilBase", r#"council-base 2"#),
         ("CouncilBase", r#"council-base 2 main"#),
