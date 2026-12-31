@@ -87,6 +87,12 @@ describe("SettingsPlugins", () => {
     expect(line("Vims")).toBe("demo, third · 4 of 12 vCPU in use");
   });
 
+  it("counts the vCPU of a workspace a person started on Vims", async () => {
+    const started = { workspace: "w9", owner: "m1", name: "by-hand", project: "p1", branch: "b", source: "main", power: "running" as const, vcpu: 4 };
+    await show({ host: { vims: { kind: "vims", login: "bot", vcpu_limit: 12 } } }, { hostWorkspaces: [started] });
+    expect(line("Vims")).toBe("No projects · 4 of 12 vCPU in use");
+  });
+
   it("says when no project uses one", async () => {
     await show();
     expect(cells("Council")[1]).toEqual(["No projects"]);
