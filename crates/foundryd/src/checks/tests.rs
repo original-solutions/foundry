@@ -168,6 +168,7 @@ mod answers {
             Reason::ExitStatus,
             Reason::AnswerInvalid,
             Reason::WrongContract,
+            Reason::WrongStage,
             Reason::WrongHead,
             Reason::PassWithFindings,
             Reason::FindingsEmpty,
@@ -186,6 +187,7 @@ mod answers {
                 "exit_status",
                 "answer_invalid",
                 "wrong_contract",
+                "wrong_stage",
                 "wrong_head",
                 "pass_with_findings",
                 "findings_empty",
@@ -344,11 +346,11 @@ mod hiding {
     #[test]
     fn output_cut_at_the_limit_keeps_no_part_of_a_secret() {
         for (printed, kept) in [
-            ("said K9v-Tq27-L", "said "),
-            ("said xK9v-Tq27x", "said "),
-            ("said K9v-join", "said "),
-            ("said short-w", "said "),
-            ("said aXbYbZ", "said "),
+            ("said K9v-Tq27-L", "said ***"),
+            ("said xK9v-Tq27x", "said ***"),
+            ("said K9v-join", "said ***"),
+            ("said short-w", "said ***"),
+            ("said aXbYbZ", "said ***"),
             ("said short-word", "said ***"),
             ("said K9v-join more", "said *** more"),
         ] {
@@ -375,8 +377,32 @@ mod hiding {
         assert_eq!(hidden.text(b"said xK9v-Tq27x", false), "said ***");
         assert_eq!(hidden.text("said é9v-Tq27é".as_bytes(), false), "said ***");
         assert_eq!(hidden.text(b"a box", false), "a box");
-        assert_eq!(hidden.text("said é9v-Tq27é".as_bytes(), true), "said ");
+        assert_eq!(hidden.text("said é9v-Tq27é".as_bytes(), true), "said ***");
+        assert_eq!(
+            hidden.text(&"said é9v-Tq27é".as_bytes()[..14], true),
+            "said ***"
+        );
         assert_eq!(hidden.text(&"said é".as_bytes()[..6], true), "said ");
+    }
+
+    #[test]
+    fn output_cut_inside_a_wrapped_or_coloured_secret_keeps_no_part_of_it() {
+        let secrets = [("A", "K9v-Tq27-Lm4-Zr81-Wp6K")].into();
+        let hidden = Hidden::of(&secrets);
+        for (printed, kept) in [
+            ("K9", "***"),
+            ("said K9v-Tq27\n-Lm4", "said ***"),
+            ("said K9v-Tq27-\n", "said ***"),
+            ("said K9v-Tq27-Lm4\n-Zr81-Wp6K", "said ***"),
+            ("said K9v-\u{1b}[31mTq27", "said ***"),
+            ("said K9v-\u{1b}[31m", "said ***"),
+            ("said K9v-\u{1b}[3", "said ***"),
+            ("said K9v-Tq28", "said K9v-Tq28"),
+            ("said \u{1b}[31mred", "said \u{1b}[31mred"),
+        ] {
+            let text = hidden.text(printed.as_bytes(), true);
+            assert_eq!(text, kept, "{printed:?}");
+        }
     }
 }
 

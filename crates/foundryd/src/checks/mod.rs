@@ -83,6 +83,7 @@ pub enum Reason {
     ExitStatus,
     AnswerInvalid,
     WrongContract,
+    WrongStage,
     WrongHead,
     PassWithFindings,
     FindingsEmpty,

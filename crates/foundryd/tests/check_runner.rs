@@ -456,18 +456,65 @@ fn the_value_of_a_secret_is_hidden_in_findings_and_in_the_output_kept() {
 
 #[test]
 fn a_secret_cut_in_two_by_the_output_limit_leaves_no_part_behind() {
-    let long = "k".repeat(4000) + "-the-end";
-    let mut fixture =
-        check("i=0\nwhile [ $i -lt 262 ]; do printf %s \"$TOKEN\"; i=$((i+1)); done >&2\nexit 1");
+    for stream in ["1", "2"] {
+        let long = "k".repeat(4000) + "-the-end";
+        let mut fixture = check(&format!(
+            "i=0\nwhile [ $i -lt 262 ]; do printf %s \"$TOKEN\"; i=$((i+1)); done >&{stream}\nexit 1"
+        ));
+        fixture.package.secrets = vec!["TOKEN".into()];
+        fixture.secrets = [("TOKEN".to_owned(), long)].into();
+        let outcome = fixture.run();
+        assert_eq!(
+            outcome.verdict,
+            Verdict::CouldNotRun(Reason::OutputTooLarge),
+            "{stream}"
+        );
+        assert!(!outcome.output.is_empty(), "{stream}");
+        assert!(
+            !outcome.output.contains("kk"),
+            "part of the secret is left on {stream}"
+        );
+    }
+}
+
+#[test]
+fn a_wrapped_secret_on_one_stream_is_hidden_when_only_the_other_is_cut() {
+    let mut fixture = check(
+        "printf 'said %s\\n%s' \"${TOKEN%????????}\" \"${TOKEN#?????????}\" >&2\nhead -c 1100000 /dev/zero | tr '\\0' 'y'",
+    );
     fixture.package.secrets = vec!["TOKEN".into()];
-    fixture.secrets = [("TOKEN".to_owned(), long)].into();
+    fixture.secrets = [("TOKEN".to_owned(), "xK9v-Tq27-Lm4-Zrx".to_owned())].into();
     let outcome = fixture.run();
     assert_eq!(
         outcome.verdict,
         Verdict::CouldNotRun(Reason::OutputTooLarge)
     );
-    assert!(!outcome.output.is_empty());
-    assert!(!outcome.output.contains("kk"), "part of the secret is left");
+    assert_eq!(&outcome.output[..12], "said ***yyyy");
+}
+
+#[test]
+fn the_end_of_a_whole_stream_is_kept_when_only_the_other_is_cut() {
+    let mut fixture = check("printf 'a box' >&2\nhead -c 1100000 /dev/zero | tr '\\0' 'y'");
+    fixture.package.secrets = vec!["TOKEN".into()];
+    fixture.secrets = [("TOKEN".to_owned(), "xK9v-Tq27-Lm4-Zrx".to_owned())].into();
+    assert_eq!(&fixture.run().output[..9], "a boxyyyy");
+}
+
+#[test]
+fn a_package_for_another_contract_or_stage_is_refused_and_nothing_starts() {
+    for (contract, stage, reason, detail) in [
+        (2, "review", Reason::WrongContract, "2"),
+        (1, "intake", Reason::WrongStage, "intake"),
+    ] {
+        let mut fixture = pass_after("touch started");
+        fixture.package.contract = contract;
+        fixture.package.stage = stage.into();
+        fixture.package.secrets = vec!["TOKEN".into()];
+        let outcome = fixture.run();
+        assert_eq!(outcome.verdict, Verdict::CouldNotRun(reason));
+        assert!(outcome.detail.contains(detail), "{}", outcome.detail);
+        assert!(!fixture.dir.path().join("package/started").exists());
+    }
 }
 
 #[test]
