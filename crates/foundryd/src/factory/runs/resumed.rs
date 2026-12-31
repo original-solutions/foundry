@@ -28,7 +28,7 @@ use crate::factory::director_records::Move;
 use crate::factory::github::{Commenting, FactoryIdentity, OwnComment, TrackerError};
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{
-    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, names,
+    Cause, CauseStep, Event, ModelOption, OptionValue, ResumedFrom, cause_reason, causes, names,
 };
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
@@ -134,13 +134,8 @@ impl From<StoreError> for NotAsked {
     }
 }
 
-pub(crate) const COPIED: &str = "resumed";
-
 pub(crate) fn copied(event: &RunEvent) -> bool {
-    event
-        .cause
-        .as_ref()
-        .is_some_and(|cause| cause["reason"] == COPIED)
+    cause_reason(event) == Some(causes::RESUMED)
 }
 
 struct Resumable {
@@ -776,7 +771,7 @@ fn missing(
     events: &[RunEvent],
     resumed: Option<&Resumed>,
 ) -> Result<Vec<(Event, Cause)>, RunError> {
-    let cause = Cause::new(CauseStep::Start, COPIED);
+    let cause = Cause::new(CauseStep::Start, causes::RESUMED);
     let mut missing = Vec::new();
     if let Some(resumed) = resumed {
         let at = read_progress(events);

@@ -344,8 +344,8 @@ use super::base_merge::{self, Needed};
 use super::binding;
 use super::building::finish_posted_questions;
 use super::progress::{
-    CHECKS_TIMED_OUT, CiWaiting, GATE_QUEUE_LEFT, PassRecord, SESSION_AT_WORK, Seen, ci_waiting_of,
-    is_lost, parse_machine, read_is_green, read_progress, resume_interrupted, step_text,
+    CiWaiting, PassRecord, Seen, ci_waiting_of, is_lost, parse_machine, read_is_green,
+    read_progress, resume_interrupted, step_text,
 };
 use super::redraft::{Redrafted, redraft};
 use super::resume::ResumeStep;
@@ -363,7 +363,7 @@ use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest};
 use crate::factory::ledger::cut_output;
-use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, names};
+use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, causes, names};
 use crate::factory::ledger::steps::{CouncilEnd, CouncilKind, QueuedKind, SessionStuck, Step};
 use crate::factory::lifecycle::{Action, Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{self, Message, SESSION_GONE, STOPPED_BY_HAND, prepare_output_tail};
@@ -792,8 +792,8 @@ fn waits_to_hear_since(events: &[RunEvent]) -> Option<u64> {
         .filter_map(|(at, event)| Some((at, cause_of(event)?)))
         .filter(|(_, cause)| cause.step == CauseStep::Gate)
         .filter_map(|(at, cause)| match cause.reason.as_str() {
-            WAITS_TO_HEAR => Some((at, true)),
-            HEARS_AGAIN => Some((at, false)),
+            causes::GATE_WAITS_TO_HEAR => Some((at, true)),
+            causes::GATE_HEARS_AGAIN => Some((at, false)),
             _ => None,
         })
         .collect();
@@ -816,10 +816,6 @@ fn to_start(events: &[RunEvent]) -> Option<(ReqKind, u32, bool)> {
 fn cause_of(event: &RunEvent) -> Option<Cause> {
     serde_json::from_value(event.cause.clone()?).ok()
 }
-
-const WAITS_TO_HEAR: &str = "gate-waits-to-hear";
-
-const HEARS_AGAIN: &str = "gate-hears-again";
 
 pub fn gate_retries_used(events: &[RunEvent], attempt: u32) -> u32 {
     u32::try_from(Log::read(events).tally(attempt).gate_retries).unwrap_or(u32::MAX)
@@ -3192,7 +3188,7 @@ impl Gate<'_, '_> {
                             self.run,
                             &seen,
                             CauseStep::Gate,
-                            SESSION_AT_WORK,
+                            causes::SESSION_AT_WORK,
                         )?;
                     }
                     return Ok(GateStep::NotReady);
@@ -3228,7 +3224,11 @@ impl Gate<'_, '_> {
             return Ok(());
         }
         slots.gates_free -= 1;
-        super::building::write_machine_wait_over(self.ctx, self.run, &self.cause(HEARS_AGAIN))
+        super::building::write_machine_wait_over(
+            self.ctx,
+            self.run,
+            &self.cause(causes::GATE_HEARS_AGAIN),
+        )
     }
 
     fn keep_waiting(&self, before: &[RunEvent]) -> Result<(), RunError> {
@@ -3249,7 +3249,11 @@ impl Gate<'_, '_> {
         {
             return Ok(());
         }
-        super::building::write_machine_wait(self.ctx, self.run, &self.cause(WAITS_TO_HEAR))
+        super::building::write_machine_wait(
+            self.ctx,
+            self.run,
+            &self.cause(causes::GATE_WAITS_TO_HEAR),
+        )
     }
 
     // ----- placing and reading a gate -----
@@ -3609,7 +3613,7 @@ impl Gate<'_, '_> {
     fn no_criteria(&self) -> Result<GateStep, RunError> {
         let (seen, _) = self.fresh()?;
         if !seen.questions_posted {
-            let cause = self.cause("no-acceptance-criteria");
+            let cause = self.cause(causes::NO_ACCEPTANCE_CRITERIA);
             post_once(
                 self.ctx,
                 self.run,
@@ -3970,7 +3974,7 @@ impl Gate<'_, '_> {
                     if !seen.gate_queue_holds {
                         return Ok(());
                     }
-                    let cause = self.cause(GATE_QUEUE_LEFT);
+                    let cause = self.cause(causes::GATE_QUEUE_LEFT);
                     super::building::write_machine_wait_over(ctx, self.run, &cause)
                 };
                 let waits = |slots: &mut Slots, reason: String| {
