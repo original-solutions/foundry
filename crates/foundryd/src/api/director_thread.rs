@@ -264,6 +264,9 @@ struct DirectorReplyEntry {
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct DirectorActionLine {
     act: DirectorAct,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    releases: Vec<String>,
     #[serde(flatten)]
     state: DirectorActionState,
 }
@@ -275,8 +278,9 @@ fn none_left(left: &u32) -> bool {
 fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionLine> {
     results
         .each(reply)
-        .map(|(_, act, state)| DirectorActionLine {
+        .map(|(index, act, state)| DirectorActionLine {
             act: act.clone(),
+            releases: results.releases(reply, index).to_vec(),
             state: match state {
                 DirectorActionState::Later => DirectorActionState::Unknown {
                     reason: LATER_STATE.to_owned(),

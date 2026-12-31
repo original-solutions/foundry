@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState, type ReactNode } from "react";
+import { Fragment, useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
 import { issueUrl, parseRun } from "./factory";
@@ -252,22 +252,44 @@ function Action({ line }: { line: DirectorActionLine }) {
         <Target act={act} />
         <span className={`min-w-0 break-words ${stateLook[line.state]}`}>{stateOf(line)}</span>
       </p>
+      {act.do === "close" && act.reason !== "other" && (
+        <p className="break-words text-neutral-400">
+          {closedAs[act.reason]}
+          {act.other && <IssueLink name={act.other} />}
+        </p>
+      )}
       {says && <p className="line-clamp-3 whitespace-pre-line break-words text-neutral-400">{says}</p>}
+      {!!line.releases?.length && (
+        <p className="break-words text-neutral-400">
+          {"It was blocking "}
+          {line.releases.map((name, at) => (
+            <Fragment key={name}>
+              {at > 0 && ", "}
+              <IssueLink name={name} />
+            </Fragment>
+          ))}
+        </p>
+      )}
     </li>
   );
 }
 
 const linkLook = "min-w-0 break-all text-sky-300 hover:underline";
 
+const closedAs = { duplicate: "duplicate of ", replaced: "replaced by ", not_needed: "not needed" };
+
+function IssueLink({ name }: { name: string }) {
+  const [path, issue] = name.split("#");
+  const [owner, repo] = path.split("/");
+  return (
+    <a href={issueUrl({ owner, repo, issue: Number(issue) })} target="_blank" rel="noreferrer" className={linkLook}>
+      {name}
+    </a>
+  );
+}
+
 function Target({ act }: { act: DirectorAct }) {
-  if (act.do === "label") {
-    const [owner, repo] = act.repo.split("/");
-    return (
-      <a href={issueUrl({ owner, repo, issue: act.issue })} target="_blank" rel="noreferrer" className={linkLook}>
-        {`${act.repo}#${act.issue}`}
-      </a>
-    );
-  }
+  if ("issue" in act) return <IssueLink name={`${act.repo}#${act.issue}`} />;
   if (!("run" in act)) return null;
   const run = parseRun(act.run);
   return (
@@ -277,7 +299,7 @@ function Target({ act }: { act: DirectorAct }) {
   );
 }
 
-const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop" };
+const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", comment: "Comment on", close: "Close" };
 
 function deedOf(act: DirectorAct): string {
   if (act.do === "label") return `Label ${act.label}`;
@@ -288,6 +310,8 @@ function deedOf(act: DirectorAct): string {
 
 function wordsOf(act: DirectorAct): string | undefined {
   if (act.do === "resume") return act.message;
+  if (act.do === "comment") return act.text;
+  if (act.do === "close") return act.why;
   if (act.do === "answer") return [act.text, ...(act.answers ?? []).map(({ id, text }) => `${id}: ${text}`)].filter(Boolean).join("\n");
   return undefined;
 }
