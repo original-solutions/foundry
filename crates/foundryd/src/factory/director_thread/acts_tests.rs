@@ -304,6 +304,25 @@ mod reading_the_list {
     }
 
     #[test]
+    fn an_action_on_a_key_with_a_prefix_is_refused_and_no_such_key_is_kept() {
+        let run = "acme__app__ISS-6__1";
+        let items = json!([
+            { "do": "retry", "run": run },
+            { "do": "resume", "run": run },
+            { "do": "answer", "run": run, "text": "Go on." },
+            { "do": "stop", "run": run },
+            { "do": "label", "repo": REPO, "issue": "ISS-6", "label": "factory:proposed" },
+        ]);
+        assert_eq!(
+            names(&list(&items)),
+            ["retry", "resume", "answer", "stop", "label"]
+                .map(|name| (name.to_owned(), PREFIXED.to_owned()))
+        );
+        let kept = serde_json::to_string(&listed(&list(&items)).actions).unwrap();
+        assert!(!kept.contains("ISS-6"), "{kept}");
+    }
+
+    #[test]
     fn an_answer_that_settles_a_finding_is_refused() {
         let items = json!([{ "do": "answer", "run": run(1), "answers": [
             { "id": "a", "kind": "fix", "text": "b" },
@@ -650,21 +669,6 @@ mod pressing_the_card {
         assert_eq!(
             me.presses()[0].0,
             format!("/api/projects/{}/issues/6/state-label", watched.0)
-        );
-    }
-
-    #[test]
-    fn a_label_on_a_prefixed_issue_keeps_its_key() {
-        let mut me = Machine::new(ME, &github(&[]));
-        me.asked_to(&json!([{ "do": "label", "repo": REPO, "issue": "ISS-6",
-            "label": "factory:proposed" }]));
-        me.settle();
-        assert_eq!(
-            me.presses()[0].0,
-            format!(
-                "/api/projects/{}/issues/ISS-6/state-label",
-                Uuid::from_u128(9)
-            )
         );
     }
 
