@@ -48,7 +48,7 @@ use crate::attention::{Retrier, no_answer};
 use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::{CodeHost, TrackerError};
 use crate::factory::github_repo;
 use crate::secrets::redact;
 use crate::store::Store;
@@ -301,7 +301,7 @@ struct Target {
 }
 
 enum Reached {
-    Here(Arc<dyn Tracker>),
+    Here(Arc<dyn CodeHost>),
     Carried(Response),
 }
 
@@ -438,7 +438,7 @@ async fn reach(
         return Ok(Reached::Carried(answer));
     }
     match configs.retrier.tracker(&target.login) {
-        Some(tracker) => Ok(Reached::Here(tracker)),
+        Some(hosts) => Ok(Reached::Here(hosts.code)),
         None => Err(conflict(format!(
             "machine {me} holds no usable GitHub token for {login}, so nothing was read or \
              changed; run `foundryd secret set github:{login}` there",
@@ -447,7 +447,7 @@ async fn reach(
     }
 }
 
-fn read_at_tip(tracker: &dyn Tracker, repo: &str) -> Result<FactoryConfig, TrackerError> {
+fn read_at_tip(tracker: &dyn CodeHost, repo: &str) -> Result<FactoryConfig, TrackerError> {
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
     let text = match tracker.file_at(repo, config::PATH, &head) {
@@ -508,7 +508,7 @@ impl From<TrackerError> for Proposing {
 }
 
 fn propose_at(
-    tracker: &dyn Tracker,
+    tracker: &dyn CodeHost,
     repo: &str,
     proposal: &Proposal,
 ) -> Result<ConfigProposed, Proposing> {
@@ -1428,7 +1428,7 @@ mod tests {
         use super::*;
         use crate::attention::Retrier;
         use crate::factory::config;
-        use crate::factory::github::{Answer, FakeTracker, Tracker};
+        use crate::factory::github::{Answer, FakeTracker, Hosts};
         use crate::sync::call::CARRIED;
 
         const URL: &str = "https://github.com/rawphp/softfac";
@@ -1449,11 +1449,9 @@ mod tests {
         }
 
         impl Retrier for Tokens {
-            fn tracker(&self, login: &str) -> Option<Arc<dyn Tracker>> {
+            fn tracker(&self, login: &str) -> Option<Hosts> {
                 self.asked.lock().unwrap().push(login.to_owned());
-                self.trackers
-                    .get(login)
-                    .map(|fake| fake.clone() as Arc<dyn Tracker>)
+                self.trackers.get(login).map(|fake| fake.clone().into())
             }
 
             fn hide(&self, text: &str) -> String {

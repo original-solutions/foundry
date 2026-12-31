@@ -1,4 +1,4 @@
-use super::super::Tracker;
+use super::super::CodeHost;
 use super::super::fake::FakeTracker;
 use super::super::gh::Answer;
 use super::*;
