@@ -281,8 +281,8 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 
 ## The lease
 
-- Each project's repo has one ref, `refs/factory/lease`. It points at a commit with no parent, whose message holds the holder's machine id, a generation number and a renewal count. The ref never grows a history.
-- The coordinator keeps a small bare git directory per project for the lease alone. It holds the empty tree and lease commits, fetches only that ref, and is no clone of the repo.
+- Each project on GitHub issues has one ref in its repo, `refs/factory/lease`. It points at a commit with no parent, whose message holds the holder's machine id, a generation number and a renewal count. The ref never grows a history.
+- The coordinator keeps a small bare git directory per project for the lease alone. It holds the empty tree and lease commits, fetches only that ref and, for a project on a tracker, `refs/factory/issues`, and is no clone of the repo.
 - The holder renews every 60 seconds, from a task of its own beside the pass, with a compare-and-swap push: `git push --force-with-lease=refs/factory/lease:<sha it read>`. A renewal keeps the generation and adds one to the count, which makes a new commit. A takeover adds one to the generation. A push ends within 30 seconds or counts as failed.
 - A machine acts on a project only while less than 120 seconds have passed since it started its last successful push. The age is counted from before the push began, since GitHub may take the push long before the answer arrives. The machine checks the age before every change it makes on GitHub or asks of a worker, not once per pass.
 - Another machine takes over only after it has seen the same lease commit unchanged for 180 seconds. With every `gh` call and push ending within 30 seconds, a change the old holder started in time has landed before a takeover can.
@@ -292,6 +292,8 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 - Only the acting coordinator takes or renews leases. A machine that stops acting stops renewing, and the next coordinator takes over after the wait. A move of the role therefore pauses the factory for about three minutes and stops no run.
 - A machine that loses a push race stops acting on that project at once. That is not an error.
 - In a split, only the side whose push lands can act. The other side's Factory view says who holds the lease and at which generation.
+- A project on a tracker has the second form of the ref, `refs/factory/leases/<connection id>` ([plugins.md](plugins.md), "More than one Foundry"). Every rule above holds for it, and leases with different ids do not touch each other.
+- `refs/factory/issues` says that a tracker feeds the repo. A project on GitHub issues lists it, and every lease under `refs/factory/leases/`, in the same call as its own lease. It stops when `refs/factory/issues` is there, and its idle reason names that ref. After the ref is removed it starts only when each of those leases is gone or has gone 180 seconds with no renewal. A repo with none of these refs is as it was ([ADR 0191](../adr/0191-a-factory-lease-can-be-one-of-several-on-a-repo.md)).
 
 ## Factory records
 
