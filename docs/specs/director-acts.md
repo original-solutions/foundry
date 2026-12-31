@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to [director-thread.md](director-thread.md) S1 and T6. A message to the Director can ask for work, and the Director does it: it retries, resumes, answers, labels, comments, closes and messages sessions, over every project. Before this it could only reply with text.
 
-Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 1, what the Director sees (#2791), and Cut 2, acting on runs (#2783). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-31, version 2, partly built: Cut 1, what the Director sees (#2791), Cut 2, acting on runs (#2783), and Cut 3, issues (#2792). Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
 
 ## The brief
 
@@ -18,7 +18,7 @@ Tom, 2026-12-30, after the Director answered "unblock all stuck issues" with "I 
 
 ## Why it could not act before
 
-A rule, not a missing part. S1 said a message can only ask, and the prompt said "you cannot act". Retry, Resume with a message, Answer and Stop were built and run from the cards, and the coordinator already posted comments and moved labels for the project. Cut 2 (#2783) changed the rule and the prompt: a message can now ask for the first five actions below.
+A rule, not a missing part. S1 said a message can only ask, and the prompt said "you cannot act". Retry, Resume with a message, Answer and Stop were built and run from the cards, and the coordinator already posted comments and moved labels for the project. Cut 2 (#2783) changed the rule and the prompt: a message can now ask for the first five actions below. Cut 3 (#2792) added `comment` and `close`.
 
 Four things were missing, and the later cuts add them:
 
@@ -118,7 +118,7 @@ DA15 for the sessions that exist today is a fix of its own and does not wait for
 
 ## Protocol
 
-`DIRECTOR_ACTS_SINCE` gates the action record and the calls that carry an action to another machine. An older coordinator keeps today's prompt and takes no action. A machine too old for a call gives a refused action that names it.
+`DIRECTOR_ACTS_SINCE` gates the action record and the calls that carry an action to another machine. An older coordinator keeps today's prompt and takes no action. A machine too old for a call gives a refused action that names it. `DIRECTOR_COMMENTS_SINCE` gates a `comment` or `close` record and the calls that carry the two to the machine that holds the project's lease, in the same way.
 
 ## Risks
 
