@@ -22,6 +22,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::causes;
+use crate::factory::run_issue::RunIssue;
 use crate::factory::stuck_rounds::{self, Ending};
 use crate::factory::worker::{Guard, LeaseLost, Target};
 use crate::lock::lock;
@@ -759,10 +760,11 @@ impl Director<'_> {
 
     fn text(&self, run: &RunId) -> Option<(String, String)> {
         let issue = run.issue();
-        if let Some(snapped) = self.snapshot.and_then(|snapshot| snapshot.issue(issue)) {
+        let snapped = self.snapshot.and_then(|snapshot| snapshot.issue(issue));
+        if let Some(snapped) = snapped.filter(|_| issue.plain().is_some()) {
             return Some((snapped.title.clone(), snapped.body.clone()));
         }
-        match self.tracker.issue(&self.project.repo, issue) {
+        match RunIssue::new(self.tracker, &self.project.repo, issue).text() {
             Ok(read) => Some((read.title, read.body)),
             Err(error) => {
                 tracing::warn!(

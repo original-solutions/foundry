@@ -920,7 +920,7 @@ impl Gate<'_, '_> {
             let issue_body = if comments.comments.is_empty() {
                 self.attempt_issue_body()?
             } else {
-                ctx.tracker()?.issue(ctx.repo(), self.issue)?.body
+                ctx.issue(self.issue)?.text()?.body
             };
             if !self.has_the_criteria(&issue_body, &req.criteria)? {
                 return self.session_lost(req, CRITERIA_CHANGED);
@@ -1076,10 +1076,12 @@ impl Gate<'_, '_> {
                 .retry_turn(req, gated, "the gate session wrote no receipt")
                 .map(Some);
         };
-        let body = if req.criteria.is_empty() {
-            issue_detail(ctx, self.issue)?.live(ctx)?.body
-        } else {
+        let body = if !req.criteria.is_empty() {
             held_issue_body(&req.criteria)
+        } else if let Some(claimed) = ctx.claimed(self.issue)? {
+            claimed.body
+        } else {
+            issue_detail(ctx, self.issue)?.live(ctx)?.body
         };
         let not_executed = gated
             .setup_output

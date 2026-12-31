@@ -1559,7 +1559,7 @@ impl Gate<'_, '_> {
         let tracker = ctx.tracker()?;
         let repo = ctx.repo();
         let (title, body) = tracker.pull_request_text(repo, self.pr)?;
-        let issue = tracker.issue(repo, self.issue)?;
+        let issue = ctx.issue(self.issue)?.text()?;
         let (seen, _) = self.fresh()?;
         let poster = match tracker.review_poster() {
             Ok(poster) => poster,
@@ -2112,9 +2112,7 @@ impl RunContext<'_> {
         &self,
         issue: IssueKey,
     ) -> Result<InstructorComments, RunError> {
-        Ok(self
-            .tracker()?
-            .instructor_comments(self.repo(), issue, &self.config.instructors)?)
+        Ok(self.issue(issue)?.comments(&self.config.instructors)?)
     }
 
     pub(in crate::factory::runs) fn issue_with_instructor_comments(
@@ -2122,7 +2120,7 @@ impl RunContext<'_> {
         issue: IssueKey,
     ) -> Result<String, RunError> {
         let comments = self.instructor_comments(issue)?;
-        let body = self.tracker()?.issue(self.repo(), issue)?.body;
+        let body = self.issue(issue)?.text()?.body;
         let section = messages::instructor_comments_section(&comments, messages::BODY_LIMIT);
         Ok(format!("{body}{section}"))
     }

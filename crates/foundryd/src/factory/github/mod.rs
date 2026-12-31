@@ -17,6 +17,9 @@ pub mod app;
 pub mod fake;
 pub mod gh;
 pub mod read;
+#[cfg(test)]
+#[cfg(not(macos_check))]
+pub mod tickets;
 pub mod write;
 
 use std::collections::BTreeSet;
@@ -39,10 +42,10 @@ pub use read::{
     Activity, Actor, Blocker, BodyEdit, BranchRules, ChangedFile, ChangedFiles, CheckState,
     CheckStatus, ChecksRule, Comment, CommitShape, ComparedFile, Comparison, DropReason, Dropped,
     FactoryIdentity, Feedback, FeedbackKind, InlineComment, InstructorComment, InstructorComments,
-    InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LatestReview, Listing,
-    MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest, PullChange, PullFile, PullHead,
-    PullRequest, PullSummary, PullToMerge, RefCheck, RefCheckState, RefJob, RefRun, ReviewState,
-    RulesetView, RunPull, SnapshotIssue, WorkflowRun,
+    InstructorWords, IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, IssueText,
+    LatestReview, Listing, MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest,
+    PullChange, PullFile, PullHead, PullRequest, PullSummary, PullToMerge, RefCheck, RefCheckState,
+    RefJob, RefRun, ReviewState, RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
     Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueRefGone,
@@ -369,7 +372,7 @@ macro_rules! forward_tracker {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
     };
     (@issues $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_text, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
     };
     (@code $to:ident $skips:tt) => {
         $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, pr_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, pull_label_names, create_pull_label, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
@@ -381,6 +384,7 @@ macro_rules! forward_tracker {
     (@unless $to:ident snapshot [snapshot $($rest:ident)*]) => {};
     (@unless $to:ident list_issues [list_issues $($rest:ident)*]) => {};
     (@unless $to:ident issue [issue $($rest:ident)*]) => {};
+    (@unless $to:ident issue_text [issue_text $($rest:ident)*]) => {};
     (@unless $to:ident issue_labels [issue_labels $($rest:ident)*]) => {};
     (@unless $to:ident approval [approval $($rest:ident)*]) => {};
     (@unless $to:ident claimed_approval [claimed_approval $($rest:ident)*]) => {};
@@ -470,6 +474,11 @@ macro_rules! forward_tracker {
     (@ $to:ident issue) => {
         fn issue(&self, repo: &str, number: ::foundry_proto::factory::IssueKey) -> ::std::result::Result<$crate::factory::github::IssueDetail, $crate::factory::github::TrackerError> {
             $crate::factory::github::IssueHost::issue(self.$to(), repo, number)
+        }
+    };
+    (@ $to:ident issue_text) => {
+        fn issue_text(&self, repo: &str, issue: ::foundry_proto::factory::IssueKey) -> ::std::result::Result<$crate::factory::github::IssueText, $crate::factory::github::TrackerError> {
+            $crate::factory::github::IssueHost::issue_text(self.$to(), repo, issue)
         }
     };
     (@ $to:ident issue_labels) => {
@@ -916,6 +925,8 @@ pub trait IssueHost: Send + Sync {
     /// One issue with its labels, assignees and body.
     fn issue(&self, repo: &str, number: IssueKey) -> Result<IssueDetail, TrackerError>;
 
+    fn issue_text(&self, repo: &str, issue: IssueKey) -> Result<IssueText, TrackerError>;
+
     /// The labels and open or closed state of each issue numbered, read 100 to a call; a number
     /// GitHub has no issue for is not in the answer.
     fn issue_labels(
@@ -1290,6 +1301,10 @@ impl<T: Gh> IssueHost for T {
 
     fn issue(&self, repo: &str, number: IssueKey) -> Result<IssueDetail, TrackerError> {
         read::issue(self, repo, gh_number(repo, number)?)
+    }
+
+    fn issue_text(&self, repo: &str, issue: IssueKey) -> Result<IssueText, TrackerError> {
+        IssueHost::issue(self, repo, issue).map(|read| IssueText::on_github(repo, read))
     }
 
     fn issue_labels(
@@ -2001,6 +2016,7 @@ mod an_issue_key_with_a_prefix {
         };
         let answers = [
             ("issue", host.issue(REPO, issue).is_err()),
+            ("issue_text", host.issue_text(REPO, issue).is_err()),
             (
                 "issue_labels",
                 host.issue_labels(REPO, &[key("7"), issue]).is_err(),

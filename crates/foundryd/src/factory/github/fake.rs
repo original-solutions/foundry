@@ -18,11 +18,11 @@ use super::read::{
     self, Activity, Actor, ApprovalIssue, Blocker, BodyHistory, BranchRules, ChangedFile,
     ChangedFiles, CheckState, CheckStatus, CommitShape, ComparedFile, Comparison, EditEntry,
     EditHistory, FactoryIdentity, Feedback, InstructorComment, InstructorComments, InstructorWords,
-    IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, LabelChange, LabelName, Listing,
-    MAX_COMPARED_FILES, MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest, PullChange,
-    PullFile, PullHead, PullRequest, PullSummary, PullToMerge, RefAsked, RefCheck, RefJob, RefRun,
-    ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun, edited_since,
-    factory_state, full_id, is_instructor, judge_approval, judge_claimed_approval,
+    IssueDetail, IssueLabels, IssueSnapshot, IssueSummary, IssueText, LabelChange, LabelName,
+    Listing, MAX_COMPARED_FILES, MergeState, Mergeable, MergedHold, MergedPull, OpenPullRequest,
+    PullChange, PullFile, PullHead, PullRequest, PullSummary, PullToMerge, RefAsked, RefCheck,
+    RefJob, RefRun, ReviewState, RulesetView, SnapshotIssue, Timeline, TimelineNode, WorkflowRun,
+    edited_since, factory_state, full_id, is_instructor, judge_approval, judge_claimed_approval,
     judge_merged_hold, plain_label, text_changes_since, timeline_reaches,
 };
 use super::write::{
@@ -2193,6 +2193,11 @@ impl IssueHost for FakeGitHub {
                 closed: issue.closed,
             })
         })
+    }
+
+    fn issue_text(&self, repo: &str, issue: IssueKey) -> Result<IssueText, TrackerError> {
+        self.issue(repo, issue)
+            .map(|read| IssueText::on_github(repo, read))
     }
 
     fn issue_labels(

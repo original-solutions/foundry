@@ -1464,7 +1464,11 @@ fn launch_message(
         BODY_PATH,
     );
     let first = messages::built_by(first, &read_progress(&events).builder);
-    Ok(messages::reviewed(first, ctx.config.review_gate))
+    let first = messages::reviewed(first, ctx.config.review_gate);
+    Ok(match ctx.issue_section(run.issue())? {
+        Some(section) => section.added_to(first),
+        None => first,
+    })
 }
 
 pub(super) fn paragraphs(
@@ -1798,6 +1802,9 @@ fn existing_pull_request(
                 return Ok(Some((pull.head_ref, recorded.url.clone())));
             }
         }
+    }
+    if issue.plain().is_none() {
+        return Ok(None);
     }
     let pulls = ctx
         .tracker()?

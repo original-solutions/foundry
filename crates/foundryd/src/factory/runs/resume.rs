@@ -1939,8 +1939,15 @@ fn launch_message(
     let launch = messages::built_by(launch, &seen.builder);
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
-    Ok(match owing.failure(Some(room), merged)? {
+    let section = ctx.issue_section(run.issue())?;
+    let taken = section.as_ref().map_or(0, |section| section.room(room / 2));
+    let left = room.saturating_sub(taken);
+    let launch = match owing.failure(Some(left), merged)? {
         Some(failure) => messages::with_gate_failure(launch, failure),
+        None => launch,
+    };
+    Ok(match section {
+        Some(section) => section.added_to(launch),
         None => launch,
     })
 }

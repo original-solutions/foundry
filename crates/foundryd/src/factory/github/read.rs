@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use super::gh::{invalid_argument, parse_error};
 use super::write::{github_refusal, queue_branch};
 use super::{Gh, OtherKind, TrackerError};
+use crate::factory::issue_url;
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
 use crate::factory::text::{digits, escape_line_ends, is_commit_id};
@@ -177,6 +178,25 @@ pub struct IssueDetail {
     pub state: Option<State>,
     /// GitHub has the issue closed.
     pub closed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssueText {
+    pub key: IssueKey,
+    pub address: String,
+    pub title: String,
+    pub body: String,
+}
+
+impl IssueText {
+    pub(super) fn on_github(repo: &str, issue: IssueDetail) -> Self {
+        Self {
+            key: issue.number,
+            address: issue_url(repo, issue.number).unwrap_or_default(),
+            title: issue.title,
+            body: issue.body,
+        }
+    }
 }
 
 /// One issue as [`issue_labels`] reads it.

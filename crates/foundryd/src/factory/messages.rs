@@ -44,7 +44,7 @@ use foundry_proto::settings::{Machine, machine_name, skill_name_ok};
 pub const OUTPUT_TAIL_LIMIT: usize = 20_000;
 
 /// The first `max` bytes of `text` at most, cut on a character boundary.
-fn head_bytes(text: &str, max: usize) -> &str {
+pub(super) fn head_bytes(text: &str, max: usize) -> &str {
     &text[..text.floor_char_boundary(max)]
 }
 
@@ -58,8 +58,8 @@ const FACTORY_BUILD_LINE: &str = "/factory-build ";
 /// The line that loads the skill for an issue and names the body's file.
 fn skill_line(repo: &str, issue: IssueKey, body_path: &str) -> String {
     format!(
-        "{FACTORY_BUILD_LINE}{} {}",
-        issue.in_repo(&on_the_line(repo)),
+        "{FACTORY_BUILD_LINE}{}#{issue} {}",
+        on_the_line(repo),
         on_the_line(body_path)
     )
 }
@@ -699,6 +699,7 @@ pub fn feedback(
 
 #[allow(clippy::too_many_arguments)]
 pub fn reviewed_feedback(
+    limit: usize,
     repo: &str,
     issue: IssueKey,
     login: &str,
@@ -721,7 +722,7 @@ pub fn reviewed_feedback(
     });
     let merge = if merges { BASE_MERGE_ROOM + 2 } else { 0 };
     let (first, shown) = feedback_within(
-        BODY_LIMIT - line - merge,
+        limit - line - merge,
         repo,
         issue,
         login,
@@ -943,7 +944,7 @@ fn head_chars(text: &str, max: usize) -> &str {
 
 /// `text` as one line of at most `max` characters: cleaned like other untrusted text, and cut
 /// with a final `…` when it was longer.
-fn one_line(text: &str, max: usize) -> String {
+pub(super) fn one_line(text: &str, max: usize) -> String {
     let line = sanitize(text, false);
     let shown = head_chars(&line, max);
     if shown.len() < line.len() {
@@ -4264,6 +4265,7 @@ mod tests {
 
         fn round_of(items: &[Feedback], review_gate: bool) -> (String, usize) {
             let (message, shown) = reviewed_feedback(
+                BODY_LIMIT,
                 "o/r",
                 1.into(),
                 "rawphp",
@@ -6299,6 +6301,7 @@ mod arbiter_ruled {
                     item(FeedbackKind::PrComment, wide),
                 ];
                 let (first, _) = reviewed_feedback(
+                    BODY_LIMIT,
                     "o/r",
                     7.into(),
                     "tom",
@@ -6389,7 +6392,7 @@ mod an_issue_key_with_a_prefix {
     fn is_named_in_the_launch_line_after_the_repo() {
         assert_eq!(
             launch(REPO, issue(), "rawphp", None, PATH).line,
-            format!("/factory-build acme/widgets ISS-123 {PATH}")
+            format!("/factory-build acme/widgets#ISS-123 {PATH}")
         );
     }
 

@@ -1598,7 +1598,10 @@ fn read_and_decide(
             .map(|item| to_message(ctx.repo(), issue, last.pr, item)),
     );
     ids.extend(items.iter().map(|item| item.id.clone()));
+    let section = ctx.issue_section(issue).map_err(failed)?;
+    let taken = section.map_or(0, |section| section.room(messages::BODY_LIMIT / 2));
     let (first, shown) = messages::reviewed_feedback(
+        messages::BODY_LIMIT - taken,
         ctx.repo(),
         issue,
         ctx.acting_login(seen),
@@ -2081,7 +2084,7 @@ fn first_message(
     round: &Round,
     last: &super::progress::PullRequest,
     merged: Option<&str>,
-) -> Message {
+) -> Result<Message, RunError> {
     let line = messages::feedback(
         ctx.repo(),
         run.issue(),
@@ -2097,10 +2100,14 @@ fn first_message(
         body: Some(round.message.clone()),
     };
     let message = messages::built_by(message, &seen.builder);
-    match merged {
+    let message = match merged {
         Some(merged) => messages::with_base_merge(message, merged),
         None => message,
-    }
+    };
+    Ok(match ctx.issue_section(run.issue())? {
+        Some(section) => section.added_to(message),
+        None => message,
+    })
 }
 
 fn base_to_merge(
@@ -2258,7 +2265,7 @@ fn launch_round(
             with_launch: None,
         },
         || base_to_merge(ctx, round, last),
-        |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
+        |merged| first_message(ctx, run, seen, round, last, merged),
     )?;
     match step {
         RoundStep::GivenUp => {
@@ -2315,7 +2322,7 @@ fn resend_first(
         round.n,
         (thread, workspace),
         || base_to_merge(ctx, round, last),
-        |merged| Ok(first_message(ctx, run, seen, round, last, merged)),
+        |merged| first_message(ctx, run, seen, round, last, merged),
     )?;
     match step {
         RoundStep::Resent { session } => Ok(FeedbackStep::Resent { session }),

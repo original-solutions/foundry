@@ -71,14 +71,15 @@ use super::config::ProjectConfig;
 use super::decision;
 use super::github::read::factory_state;
 use super::github::{
-    self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, MARKER, OwnComment, PullRequest,
-    SnapshotIssue, TrackerError, as_posted_body,
+    self, Commenting, FactoryIdentity, IssueDetail, IssueSnapshot, IssueText, MARKER, OwnComment,
+    PullRequest, SnapshotIssue, TrackerError, as_posted_body,
 };
 use super::ledger::events::{Cause, CauseStep, Event, Outcome, PrEnd, causes};
 use super::ledger::{Ledger, LedgerError};
 use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State, transition};
 use super::messages::{self, Message, WorkLeft};
 use super::placing;
+use super::run_issue::{IssueSection, RunIssue};
 use super::text;
 use super::worker::{
     CreateWorkspace, FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError,
@@ -707,6 +708,27 @@ impl<'a> RunContext<'a> {
 
     pub fn tracker(&self) -> Result<&'a dyn Commenting, RunError> {
         self.calls.tracker()
+    }
+
+    pub fn issue(&self, issue: IssueKey) -> Result<RunIssue<'_>, RunError> {
+        Ok(RunIssue::new(self.tracker()?, self.repo(), issue))
+    }
+
+    pub(super) fn claimed(&self, issue: IssueKey) -> Result<Option<IssueText>, RunError> {
+        match issue.plain() {
+            Some(_) => Ok(None),
+            None => Ok(self.issue(issue)?.claimed()?),
+        }
+    }
+
+    pub(super) fn issue_section(&self, issue: IssueKey) -> Result<Option<IssueSection>, RunError> {
+        if issue.plain().is_some() {
+            return Ok(None);
+        }
+        let instructors = &self.config.instructors;
+        Ok(self
+            .issue(issue)?
+            .for_brief(instructors, |text| self.hide(text))?)
     }
 
     pub fn worker(&self) -> Result<&'a dyn Worker, RunError> {

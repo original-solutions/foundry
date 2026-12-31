@@ -19,11 +19,12 @@ use super::{
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
-use crate::factory::github::Commenting;
 use crate::factory::github::read::is_factory_comment;
+use crate::factory::github::{Commenting, TrackerError};
 use crate::factory::job_failure::JobFailure;
 use crate::factory::placing;
 use crate::factory::receipt;
+use crate::factory::run_issue::RunIssue;
 use crate::factory::text::sha256;
 use crate::factory::worker::{
     DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRequest,
@@ -444,7 +445,7 @@ impl Drafter<'_> {
         {
             match self.tracker.branch_tip(repo, branch) {
                 Ok(tip) => return Some(tip),
-                Err(crate::factory::github::TrackerError::NotFound { .. }) => {}
+                Err(TrackerError::NotFound { .. }) => {}
                 Err(error) => {
                     tracing::warn!(
                         project = %self.project.id,
@@ -472,12 +473,40 @@ impl Drafter<'_> {
         }
     }
 
+    fn instructor_comments(
+        &self,
+        of_run: &RunIssue<'_>,
+        issue: IssueKey,
+    ) -> Result<Vec<DirectorComment>, TrackerError> {
+        if issue.plain().is_none() {
+            let instructing = of_run.comments(self.instructors)?.comments;
+            return Ok(instructing
+                .into_iter()
+                .map(|comment| DirectorComment {
+                    author: comment.author,
+                    body: comment.body,
+                })
+                .collect());
+        }
+        let comments = self.tracker.issue_comments(&self.project.repo, issue)?;
+        Ok(comments
+            .into_iter()
+            .filter(|comment| !is_factory_comment(&comment.body))
+            .map(|comment| DirectorComment {
+                author: comment.author.unwrap_or_default(),
+                body: comment.body,
+            })
+            .filter(|comment| crate::secrets::lists_login(self.instructors, &comment.author))
+            .collect())
+    }
+
     fn request(&self, run: &RunId, seen: &Seen) -> Option<DirectorRequest> {
         let repo = &self.project.repo;
         let issue = run.issue();
         let read = (|| {
-            let detail = self.tracker.issue(repo, issue)?;
-            let comments = self.tracker.issue_comments(repo, issue)?;
+            let of_run = RunIssue::new(self.tracker, repo, issue);
+            let text = of_run.text()?;
+            let instructor_comments = self.instructor_comments(&of_run, issue)?;
             let pull_request = match seen.last_pr.as_ref() {
                 Some(pr) => match self.tracker.pull_request(repo, pr.pr)? {
                     Some(found) if found.open => {
@@ -498,9 +527,9 @@ impl Drafter<'_> {
                 },
                 None => None,
             };
-            Ok::<_, crate::factory::github::TrackerError>((detail, comments, pull_request))
+            Ok::<_, TrackerError>((text, instructor_comments, pull_request))
         })();
-        let (detail, comments, pull_request) = match read {
+        let (text, instructor_comments, pull_request) = match read {
             Ok(read) => read,
             Err(error) => {
                 tracing::warn!(
@@ -511,19 +540,10 @@ impl Drafter<'_> {
                 return None;
             }
         };
-        let instructor_comments = comments
-            .into_iter()
-            .filter(|comment| !is_factory_comment(&comment.body))
-            .map(|comment| DirectorComment {
-                author: comment.author.unwrap_or_default(),
-                body: comment.body,
-            })
-            .filter(|comment| crate::secrets::lists_login(self.instructors, &comment.author))
-            .collect();
         Some(DirectorRequest {
             issue,
-            title: detail.title,
-            issue_body: detail.body,
+            title: text.title,
+            issue_body: text.body,
             instructor_comments,
             other_comments: Vec::new(),
             pull_request,

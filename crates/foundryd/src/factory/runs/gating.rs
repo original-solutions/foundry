@@ -3572,6 +3572,9 @@ impl Gate<'_, '_> {
         if let Some(body) = self.issue_body.get() {
             return Ok(body.clone());
         }
+        if let Some(claimed) = self.ctx.claimed(self.issue)? {
+            return Ok(self.issue_body.get_or_init(|| claimed.body).clone());
+        }
         let issue = match &self.read {
             Some(issue) => issue.clone(),
             None => issue_detail(self.ctx, self.issue)?,
