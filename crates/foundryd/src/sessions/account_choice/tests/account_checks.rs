@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -591,6 +592,7 @@ mod key_accounts {
     use foundry_proto::factory::AccountKind;
 
     use super::*;
+    use crate::sessions::claude::{KEY_RIVALS, KEY_VAR, without};
 
     fn codex(rig: &Rig, id: &str) -> AccountRecord {
         let record = AccountRecord {

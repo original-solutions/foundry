@@ -2097,7 +2097,7 @@ mod github_web {
 
     const ORIGIN_READERS: &[(&str, &str)] = &[
         (
-            "api/factory.rs",
+            "api/factory/settings.rs",
             "the turn-on refusal names the origin a factory's repo URL must start with",
         ),
         (
@@ -2475,7 +2475,7 @@ mod session_wrote_owner {
     const OWNER: &str = "factory/receipt.rs";
 
     const CALLERS: &[(&str, &str)] = &[
-        ("factory/runs/directing.rs", "the director session"),
+        ("factory/runs/directing/drafter.rs", "the director session"),
         ("factory/runs/gating.rs", "the gate and review sessions"),
         (
             "factory/runs/release_managing.rs",
@@ -3895,9 +3895,13 @@ mod rules_still_copied_after_167 {
             .collect();
         assert_eq!(
             read_by_a_route,
-            pinned(&[("api/carry.rs", 1), ("api/factory.rs", 3)]),
-            "ask api::acting_elsewhere; api/factory.rs asks for room on Vims, grants it, and words \
-             a merge queue's gate"
+            pinned(&[
+                ("api/carry.rs", 1),
+                ("api/factory.rs", 2),
+                ("api/factory/settings.rs", 1)
+            ]),
+            "ask api::acting_elsewhere; api/factory.rs asks for room on Vims and grants it, and \
+             api/factory/settings.rs words a merge queue's gate"
         );
     }
 

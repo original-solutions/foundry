@@ -1,5 +1,6 @@
 use std::os::unix::fs::symlink;
 
+use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Machine;
 
 use super::*;
