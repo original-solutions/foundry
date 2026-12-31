@@ -16,6 +16,7 @@ const groups = [
   "Director",
   "Council",
   "Integrations",
+  "Credentials",
   "Plugins",
   "Vims",
   "Personal",

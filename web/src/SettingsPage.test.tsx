@@ -61,6 +61,7 @@ describe("SettingsPage integrations", () => {
     ["/settings/vims", "Vims"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/integrations/vims#vcpu_limit", "Vims"],
+    ["/settings/credentials", "Credentials"],
     ["/settings/plugins", "Plugins"],
   ])("opens %s with only its own entry marked open in the menu", async (path, title) => {
     await at(path);
@@ -73,7 +74,7 @@ describe("SettingsPage integrations", () => {
   it("keeps each entry's own address in the menu", async () => {
     await at("/settings/factory");
     expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
-      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "plugins", "integrations/vims", "notifications", "appearance", "keyboard"].map((at) => `/settings/${at}`),
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "credentials", "plugins", "integrations/vims", "notifications", "appearance", "keyboard"].map((at) => `/settings/${at}`),
     );
   });
 });
@@ -317,6 +318,7 @@ describe("SettingsPage's one frame", () => {
     ["/settings/skills", "Skills"],
     ["/settings/machines", "Machines"],
     ["/settings/machines/machine-1", "Machines"],
+    ["/settings/credentials", "Credentials"],
     ["/settings/plugins", "Plugins"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/notifications", "Notifications"],
