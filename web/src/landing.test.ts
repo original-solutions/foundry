@@ -104,10 +104,20 @@ describe("land", () => {
     expect(document.activeElement).toBe(root.querySelector("select"));
   });
 
-  it("focuses the row itself when its only control is disabled", () => {
-    const root = page(`<div data-land="desktop"><span>Desktop alerts</span><button role="switch" aria-checked="false" disabled>Off</button></div>`);
+  it.each([
+    ["button", `<button role="switch" aria-checked="false" disabled>Off</button>`],
+    ["select", `<select disabled><option>a</option></select>`],
+    ["switch", `<input type="checkbox" role="switch" disabled>`],
+  ])("focuses the row itself when its only control is a disabled %s", (_, control) => {
+    const root = page(`<div data-land="desktop"><span>Desktop alerts</span>${control}</div>`);
     expect(land(root, { mark: "desktop", kept: false })).toBe(root.querySelector('[data-land="desktop"]'));
     expect(document.activeElement).toBe(root.querySelector('[data-land="desktop"]'));
+  });
+
+  it("passes a disabled select for the button after it", () => {
+    const root = page(`<div data-land="desktop"><select disabled><option>a</option></select><button>Change</button></div>`);
+    land(root, { mark: "desktop", kept: false });
+    expect(document.activeElement).toBe(root.querySelector("button"));
   });
 
   it("does not land until the marked control is on the page", () => {
