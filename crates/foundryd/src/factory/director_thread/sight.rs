@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use foundry_proto::factory::{FactoryStatus, HeldUp, HeldUpKind, MergeQueue, RunId, Target};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId};
@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 
 use super::conversation::{Issues, LEFT_OUT_NAMES_BYTES, NOTE_BYTES, cut_with_note, json};
 use super::sessions::ThreadSessions;
+use crate::clock::Clock;
 use crate::factory::github::{Commenting, FactoryIdentity, SnapshotIssue, TrackerError};
 use crate::factory::ledger::Hide;
 use crate::factory::ledger::list::{cap_reason, whole_reason};
@@ -38,7 +39,7 @@ const KEEP_FAILED: Duration = Duration::from_secs(30);
 pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
 pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> Option<Account> + Send + Sync>;
 type Reading = (Arc<dyn Commenting>, FactoryIdentity, Vec<String>);
-type Instructors = HashMap<String, (Instant, Result<Vec<String>, String>)>;
+type Instructors = HashMap<String, (Duration, Result<Vec<String>, String>)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -62,6 +63,7 @@ pub(super) struct Eyes {
     store: Arc<Mutex<Store>>,
     hide: Hide,
     github: GitHub,
+    clock: Arc<dyn Clock>,
     issues: Mutex<HashMap<(String, u64), Kept>>,
     instructors: Mutex<Instructors>,
 }
@@ -70,7 +72,7 @@ struct Kept {
     updated_at: String,
     instructors: Vec<String>,
     identity: FactoryIdentity,
-    at: Instant,
+    at: Duration,
     seen: Seen,
 }
 
@@ -136,12 +138,19 @@ impl Lines {
 }
 
 impl Eyes {
-    pub(super) fn new(me: MachineId, store: Arc<Mutex<Store>>, hide: Hide, github: GitHub) -> Self {
+    pub(super) fn new(
+        me: MachineId,
+        store: Arc<Mutex<Store>>,
+        hide: Hide,
+        github: GitHub,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             me,
             store,
             hide,
             github,
+            clock,
             issues: Mutex::default(),
             instructors: Mutex::default(),
         }
@@ -530,7 +539,7 @@ impl Eyes {
     }
 
     fn seen(&self, settings: &SharedSettings, wanted: &[Wanted]) -> Vec<Seen> {
-        let until = Instant::now() + READ_FOR;
+        let until = self.clock.now() + READ_FOR;
         let mut trackers = HashMap::new();
         for one in wanted {
             trackers
@@ -573,12 +582,14 @@ impl Eyes {
             .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())?;
         let kept = lock(&self.instructors).get(&watched.repo).cloned();
         let instructors = match kept {
-            Some((at, kept)) if at.elapsed() < keep_for(kept.is_ok()) => kept,
+            Some((at, kept)) if self.clock.now().saturating_sub(at) < keep_for(kept.is_ok()) => {
+                kept
+            }
             _ => {
                 let read = config::instructors(&*tracker, &watched.repo)
                     .unwrap_or_else(|error| Err(error.to_string()));
                 lock(&self.instructors)
-                    .insert(watched.repo.clone(), (Instant::now(), read.clone()));
+                    .insert(watched.repo.clone(), (self.clock.now(), read.clone()));
                 read
             }
         };
@@ -593,18 +604,19 @@ impl Eyes {
         identity: &FactoryIdentity,
         instructors: &[String],
         one: &Wanted,
-        until: Instant,
+        until: Duration,
     ) -> Seen {
         let key = (one.watched.repo.clone(), one.issue.number);
         if let Some(kept) = lock(&self.issues).get(&key)
             && kept.updated_at == one.issue.updated_at
             && kept.instructors == instructors
             && kept.identity == *identity
-            && kept.at.elapsed() < keep_for(!matches!(kept.seen, Seen::NotRead(_)))
+            && self.clock.now().saturating_sub(kept.at)
+                < keep_for(!matches!(kept.seen, Seen::NotRead(_)))
         {
             return kept.seen.clone();
         }
-        if Instant::now() >= until {
+        if self.clock.now() >= until {
             return Seen::NotRead(
                 "there was no time to read it for this message; ask again".to_owned(),
             );
@@ -618,7 +630,7 @@ impl Eyes {
                 updated_at: one.issue.updated_at.clone(),
                 instructors: instructors.to_vec(),
                 identity: identity.clone(),
-                at: Instant::now(),
+                at: self.clock.now(),
                 seen: seen.clone(),
             },
         );

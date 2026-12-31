@@ -139,9 +139,10 @@ impl Conversation {
         issues: Issues,
         online: Online,
         github: GitHub,
+        clock: Arc<dyn Clock>,
     ) -> Self {
         Self {
-            eyes: Eyes::new(me, store.clone(), hide.clone(), github),
+            eyes: Eyes::new(me, store.clone(), hide.clone(), github, clock),
             thread: DirectorThread::new(store.clone(), me, hide.clone(), wall.clone()),
             me,
             store,
@@ -1101,6 +1102,7 @@ pub async fn run(driver: Driver) {
         driver.issues.clone(),
         driver.online.clone(),
         driver.github.clone(),
+        driver.clock.clone(),
     );
     let handing_off = HandingOff {
         hand_off: HandOff::new(driver.me, driver.hide.clone()),
@@ -1323,6 +1325,7 @@ mod tests {
     struct Rig {
         _dir: TempDir,
         github: Hub,
+        eyes_clock: Arc<dyn Clock>,
         store: Arc<Mutex<Store>>,
         clock: Arc<AtomicU64>,
         wall: WallClock,
@@ -1359,6 +1362,7 @@ mod tests {
                     answering(&reads),
                     hearing(&online),
                     hub_of(&github),
+                    crate::clock::system(),
                 ),
                 sessions: FakeThreads::default(),
                 store,
@@ -1368,6 +1372,7 @@ mod tests {
                 reads,
                 online,
                 github,
+                eyes_clock: crate::clock::system(),
                 version: 0,
             };
             rig.settings(|settings| {
@@ -1410,6 +1415,7 @@ mod tests {
                 answering(&self.reads),
                 hearing(&self.online),
                 hub_of(&self.github),
+                self.eyes_clock.clone(),
             );
         }
 
@@ -3753,16 +3759,18 @@ mod tests {
 
     mod director_sight {
         use foundry_proto::factory::{
-            FactoryStatus, HeldUp, HeldUpKind, MergeQueue, ProjectFactory,
+            FactoryStatus, HeldUp, HeldUpKind, MergeQueue, ProjectFactory, QueueLine, QueuePlace,
+            QueueRecord, QueueStop, QueueStopWhy,
         };
         use foundry_proto::settings::Machine;
         use serde_json::{Value, json};
 
         use super::*;
+        use crate::clock::FakeClock;
         use crate::factory::director_thread::sessions::LastMessages;
         use crate::factory::github::FactoryIdentity;
         use crate::factory::github::fake::{FakeGitHub, FakeIssue, Op as Call, approval_history};
-        use crate::factory::github::read::ApprovalIssue;
+        use crate::factory::github::read::{ApprovalIssue, Blocker};
         use crate::factory::pass::idle_not_holding;
         use crate::factory::pass::testing::{CONFIG, LABELED_AT};
 
@@ -4096,11 +4104,18 @@ mod tests {
                 "run": run_of(7), "title": "Live", "step": "gate",
                 "machine": machine(OTHER), "gate_retries_used": 0, "minutes_used": 1,
                 "workspaces": [], "sessions": [],
-                "queue": { "state": "person", "head": "abc", "why": "a person must look" },
+                "queue": {
+                    "state": "person", "head": "abc", "place": 2, "why": "a person must look",
+                    "holds": [{ "key": "label:hold", "text": "Hold until Monday" }],
+                },
             }))
             .unwrap();
             let status = FactoryStatus {
                 runs: vec![live],
+                queue: Some(QueueLine {
+                    line: Some("testing 1 pull request".into()),
+                    try_again: false,
+                }),
                 ..idle()
             };
             writes(rig, status);
@@ -4263,6 +4278,329 @@ mod tests {
             rig.reads([at_rest(2, "Answer 2.", Some(10))]);
             assert_eq!(rig.sends().len(), 2);
             assert!(hub.calls().len() > first);
+        }
+
+        fn again(rig: &mut Rig, n: u64) -> Vec<ThreadFile> {
+            if n > 2 {
+                rig.reads([at_rest(n - 1, "Answer.", Some(10))]);
+            }
+            rig.ask(n.into());
+            rig.reads([at_rest(n - 1, "Answer.", Some(10))]);
+            let mut sent = rig.sends();
+            assert_eq!(sent.len() as u64, n - 1);
+            sent.pop().unwrap().1
+        }
+
+        fn given(files: &[ThreadFile], name: &str) -> Vec<Value> {
+            text(files, name)
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect()
+        }
+
+        fn clocked(rig: &mut Rig) -> Arc<FakeClock> {
+            let clock = Arc::new(FakeClock::new());
+            rig.eyes_clock = clock.clone();
+            rig.restart();
+            clock
+        }
+
+        fn running(rig: &mut Rig, issue: u64, title: &str) {
+            let live = serde_json::from_value(json!({
+                "run": run_of(issue), "title": title, "step": "gate",
+                "machine": machine(OTHER), "gate_retries_used": 0, "minutes_used": 1,
+                "workspaces": [], "sessions": [],
+            }))
+            .unwrap();
+            let status = FactoryStatus {
+                runs: vec![live],
+                ..idle()
+            };
+            writes(rig, status);
+        }
+
+        fn title_of_the_run(start: &ThreadStart) -> Value {
+            lines(start, "factory-status.jsonl")[0]["runs"][0]["title"].clone()
+        }
+
+        #[test]
+        fn a_repo_written_in_mixed_case_hides_an_unapproved_title_and_keeps_an_approved_one() {
+            const MIXED: &str = "Tom/Foundry";
+            for (by, expected) in [("mallory", Value::Null), ("tom", json!("SECRET TITLE"))] {
+                let (mut rig, hub) = rig_with(shown());
+                rig.settings(|settings| {
+                    settings.projects[0].repo = format!("https://github.com/{MIXED}");
+                });
+                hub.add_repo(MIXED, "main");
+                hub.set_tip(MIXED, "main", "c0");
+                hub.put_file(MIXED, ".dw/config.yml", "c0", CONFIG);
+                let issue = FakeIssue {
+                    title: "SECRET TITLE".into(),
+                    author: Some("ann".into()),
+                    labels: vec!["factory:building".into()],
+                    history: approval_history(LABELED_AT, by, &[]),
+                    ..FakeIssue::default()
+                };
+                hub.put_issue(MIXED, 7, issue);
+                snapshot(&rig, &[(7, "SECRET TITLE", "")]);
+                let same = rig.reads.lock().unwrap().get(REPO).cloned().unwrap();
+                rig.told(MIXED, same);
+                rig.told(REPO, None);
+                running(&mut rig, 7, "SECRET TITLE");
+
+                let start = asked(&mut rig);
+
+                assert_eq!(title_of_the_run(&start), expected, "{by}");
+                assert_eq!(lines(&start, ISSUES)[0]["issue"], "tom/foundry#7");
+                if by == "mallory" {
+                    nowhere(&start, "SECRET");
+                }
+            }
+        }
+
+        #[test]
+        fn a_run_s_title_is_given_only_when_its_issue_is_approved_or_known_to_be_closed() {
+            let told = |given: Option<IssueSnapshot>| {
+                let (mut rig, _hub) = rig_with(shown());
+                rig.told(REPO, given);
+                running(&mut rig, 7, "SECRET TITLE");
+                title_of_the_run(&asked(&mut rig))
+            };
+            let (rig, _hub) = rig_with(shown());
+            snapshot(&rig, &[(7, "SECRET TITLE", "")]);
+            let mut unlabelled = rig.reads.lock().unwrap()[REPO].clone().unwrap();
+            unlabelled.issues[0].labels = vec!["bug".into()];
+            let mut cut = read(&[]);
+            cut.cut = true;
+
+            assert_eq!(told(None), Value::Null);
+            assert_eq!(told(Some(cut)), Value::Null);
+            assert_eq!(told(Some(unlabelled)), Value::Null);
+            assert_eq!(told(Some(read(&[]))), "SECRET TITLE");
+        }
+
+        #[test]
+        fn a_merge_queue_gives_its_order_its_stops_and_who_holds_a_place() {
+            let (mut rig, _hub) = rig_with(shown());
+            rig.another_machine_writes(FactoryBody::Queue(QueueRecord {
+                order: [8, 7]
+                    .map(|issue| QueuePlace {
+                        run: run_of(issue),
+                        head: format!("head{issue}"),
+                        why: String::new(),
+                    })
+                    .into(),
+                stops: vec![QueueStop {
+                    why: QueueStopWhy::Check {
+                        check: "test".into(),
+                        candidates: vec!["c1".into()],
+                    },
+                    tip: "c0".into(),
+                    tried_again: false,
+                }],
+                ..QueueRecord::new(foundry(), 3)
+            }));
+
+            let given = rig_queue(&mut rig, MergeQueue::Auto);
+
+            let order: Vec<_> = given[0]["order"].as_array().unwrap().iter().collect();
+            assert_eq!(order.len(), 2);
+            assert_eq!(order[0]["run"], json!(run_of(8)));
+            assert_eq!(order[1]["run"], json!(run_of(7)));
+            assert_eq!(given[0]["stops"][0]["why"]["kind"], "check");
+            assert_eq!(given[0]["stops"][0]["why"]["check"], "test");
+            assert_eq!(given[0]["queue"]["line"], "testing 1 pull request");
+            assert_eq!(given[0]["runs"][0]["place"], 2);
+            assert_eq!(given[0]["runs"][0]["held_by"], json!(["Hold until Monday"]));
+        }
+
+        #[test]
+        fn a_factory_that_is_off_has_no_run_in_its_merge_queue() {
+            let (mut rig, _hub) = rig_with(shown());
+            rig.settings(|settings| {
+                settings.project_factory.get_mut(&foundry()).unwrap().on = false;
+            });
+            let given = rig_queue(&mut rig, MergeQueue::Auto);
+            assert_eq!(given.len(), 1);
+            assert_eq!(given[0]["runs"], json!([]));
+            assert_eq!(given[0]["queue"], Value::Null);
+        }
+
+        #[test]
+        fn a_removed_instructor_s_approval_and_comments_go_within_five_minutes() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "SECRET TITLE", "SECRET BODY")], &rig);
+            hub.add_comment(REPO, 7, Some("tom"), "SECRET COMMENT");
+            rig.answered(1, 10);
+            let other = CONFIG.replace("[tom]", "[ann]");
+            hub.put_file(REPO, ".dw/config.yml", "c0", &other);
+
+            clock.advance(Duration::from_secs(299));
+            let kept = again(&mut rig, 2);
+            assert_eq!(given(&kept, ISSUES)[0]["body"], "SECRET BODY");
+            clock.advance(Duration::from_secs(1));
+            let gone = again(&mut rig, 3);
+
+            assert_eq!(given(&gone, ISSUES)[0]["approval"], "not approved");
+            assert!(gone.iter().all(|file| !file.text.contains("SECRET")));
+        }
+
+        #[test]
+        fn an_issue_that_was_not_read_is_tried_again_after_thirty_seconds() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "Fix the pump", "The pump leaks.")], &rig);
+            hub.fail(Call::TrustedComments, 1);
+            rig.answered(1, 10);
+
+            clock.advance(Duration::from_secs(29));
+            let soon = again(&mut rig, 2);
+            assert!(given(&soon, ISSUES)[0]["not_read"].is_string());
+            clock.advance(Duration::from_secs(1));
+            let later = again(&mut rig, 3);
+
+            assert_eq!(given(&later, ISSUES)[0]["body"], "The pump leaks.");
+        }
+
+        struct Held {
+            answered: std::sync::mpsc::Sender<()>,
+            helper: std::thread::JoinHandle<bool>,
+        }
+
+        impl Held {
+            fn at(hub: &FakeGitHub, clock: &Arc<FakeClock>, call: Call, times: usize) -> Self {
+                let holds: Vec<_> = (0..times).map(|_| hub.hold(call)).collect();
+                let (answered, waits) = std::sync::mpsc::channel();
+                let clock = clock.clone();
+                let helper = std::thread::spawn(move || {
+                    let mut releases = Vec::new();
+                    for (arrived, release) in holds {
+                        arrived.blocking_recv().unwrap();
+                        releases.push(release);
+                    }
+                    clock.advance(Duration::from_secs(60));
+                    let in_time = waits.recv_timeout(Duration::from_secs(10)).is_ok();
+                    drop(releases);
+                    in_time
+                });
+                Self { answered, helper }
+            }
+
+            fn was_answered_in_time(self) -> bool {
+                let _ = self.answered.send(());
+                self.helper.join().unwrap()
+            }
+        }
+
+        const NO_TIME: &str = "there was no time to read it for this message; ask again";
+
+        #[test]
+        fn a_message_waits_twenty_seconds_for_github_and_the_stuck_run_s_issue_is_read_first() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            let all: Vec<_> = (1..=20).map(|n| (n, "A title", "A body")).collect();
+            approved(&hub, &all, &rig);
+            stuck_on(&mut rig, 20, "stopped", None);
+            let github = Held::at(&hub, &clock, Call::ClaimedApproval, 8);
+
+            let start = asked(&mut rig);
+            let claimed: Vec<_> = hub
+                .calls()
+                .into_iter()
+                .filter(|(call, _)| *call == Call::ClaimedApproval)
+                .collect();
+
+            assert!(github.was_answered_in_time());
+            assert_eq!(claimed.len(), 8);
+            assert!(
+                claimed.iter().any(|(_, line)| line.contains("20 tom")),
+                "{claimed:?}"
+            );
+            let issues = lines(&start, ISSUES);
+            assert_eq!(issues.len(), 20);
+            assert!(issues.iter().all(|line| line["not_read"] == NO_TIME));
+        }
+
+        #[test]
+        fn a_project_whose_instructors_do_not_come_back_holds_no_message() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            let github = Held::at(&hub, &clock, Call::DefaultBranch, 1);
+
+            let start = asked(&mut rig);
+
+            assert!(github.was_answered_in_time());
+            assert_eq!(lines(&start, ISSUES)[0]["not_read"], NO_TIME);
+        }
+
+        #[test]
+        fn an_issue_names_the_open_issues_it_waits_for_from_a_link_and_from_its_text() {
+            let (mut rig, hub) = rig_with(shown());
+            let by_text = "The pump.\n\n## Depends on\n\n- #9\n";
+            let all = [
+                (7, "Linked", "A body"),
+                (8, "In text", by_text),
+                (9, "First", "x"),
+            ];
+            approved(&hub, &all, &rig);
+            let linked = FakeIssue {
+                title: "Linked".into(),
+                body: "A body".into(),
+                author: Some("ann".into()),
+                labels: vec!["factory:stuck".into()],
+                history: approval_history(LABELED_AT, "tom", &[]),
+                blocked_by: vec![Blocker {
+                    repo: REPO.into(),
+                    number: 9,
+                    readable: true,
+                }],
+                ..FakeIssue::default()
+            };
+            hub.put_issue(REPO, 7, linked);
+
+            let start = asked(&mut rig);
+
+            for line in lines(&start, ISSUES) {
+                let expected = match line["issue"].as_str().unwrap() {
+                    "tom/foundry#9" => json!([]),
+                    _ => json!(["tom/foundry#9"]),
+                };
+                assert_eq!(line["blocked_by"], expected, "{line}");
+            }
+        }
+
+        #[test]
+        fn the_message_body_gives_the_count_of_each_file() {
+            let (mut rig, hub) = rig_with(shown());
+            rig.session_at(600, "/h/a.jsonl", SessionState::Idle);
+            let all = [(7, "A", "a"), (8, "B", "b"), (9, "C", "c")];
+            approved(&hub, &all, &rig);
+            let stranger = approval_history(LABELED_AT, "mallory", &[]);
+            put(&hub, 9, "C", "c", stranger);
+            hub.fail(Call::TrustedComments, 1);
+            rig.settings(|settings| {
+                let factory = settings.project_factory.get_mut(&foundry()).unwrap();
+                factory.merge_queue = MergeQueue::Auto;
+            });
+            let status = FactoryStatus {
+                held_up: vec![held(&run_of(7), "one"), held(&run_of(8), "two")],
+                ..idle()
+            };
+            writes(&mut rig, status);
+
+            let start = asked(&mut rig);
+
+            let body = text(&start.files, "conversation.md");
+            for line in [
+                "- `held-up.jsonl`: held-up runs, each with its whole reason and its session's last message: 2\n",
+                "- `issues.jsonl`: open issues with a `factory:*` label: 3, of which 1 not approved and 1 not read\n",
+                "- `sessions.jsonl`: live sessions, each with its last message: 1\n",
+                "- `merge-queues.jsonl`: merge queues, each with its order, what is being tested and what is held: 1\n",
+            ] {
+                assert!(body.contains(line), "{line}{body}");
+            }
         }
     }
 }

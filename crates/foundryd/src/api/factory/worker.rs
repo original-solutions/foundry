@@ -1225,6 +1225,11 @@ mod release_manager;
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
+#[path = "tests/director_thread_body.rs"]
+mod director_thread_body;
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
 #[path = "tests/base_merge.rs"]
 mod base_merge;
 

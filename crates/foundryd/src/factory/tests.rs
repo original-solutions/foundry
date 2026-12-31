@@ -1074,6 +1074,7 @@ mod the_issues_the_director_is_told {
             issues,
             online,
             Arc::new(|_, _| None),
+            crate::clock::system(),
         )
         .tick(&sessions);
         sessions

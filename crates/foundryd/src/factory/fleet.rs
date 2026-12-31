@@ -3584,6 +3584,34 @@ mod tests {
             assert!(matches!(ask(), Err(WorkerError::Failed(said)) if said.contains("mac")));
         }
 
+        struct Silent;
+
+        impl Carrier for Silent {
+            fn call<'a>(
+                &'a self,
+                _path: &'a str,
+                _body: &'a [u8],
+            ) -> Answering<'a, Result<Answer, CallError>> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        #[test]
+        fn a_machine_that_never_answers_for_last_messages_is_given_up_on() {
+            let mut f = Fx::new();
+            f.threads.worker.reach.carrier = Arc::new(Silent);
+            let (told, hears) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let asked = f.threads.last_messages(f.me, &[SessionId::random()]);
+                let _ = told.send(asked);
+            });
+            let asked = hears.recv_timeout(std::time::Duration::from_secs(30));
+            assert!(
+                matches!(&asked, Ok(Err(WorkerError::Unreachable(_)))),
+                "{asked:?}"
+            );
+        }
+
         #[test]
         fn a_part_its_machine_no_longer_knows_gives_its_slot_back() {
             let f = Fx::new();
