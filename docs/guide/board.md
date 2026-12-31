@@ -237,12 +237,12 @@ Type a few words. A row matches when it holds every word, in any of its workspac
 
 You do not have to watch the board. Foundry tells you once when a session finishes its turn, and once when one needs you. A session needs you when it is waiting for you, stuck after ten minutes with no output, or failed. A session in a live factory run never needs you, since the factory tends it. It raises no toast or alert when it waits, is stuck or failed, the tab does not count it, and the **While you were away** card shows it as the board does. You are still told when it finishes its turn. If its run is then held up, a session in it that already waits, is stuck or failed needs you, and you are told then. You get no toast for a terminal that is on screen.
 
-[**Settings → Notifications**](settings.md) is where you choose how the news reaches you. Open it from Settings' own list, or pick **Settings: Notifications** in the jump palette. **Cards in the page**, **Desktop alerts** and **Catch-up when you come back** take effect at once. **When nobody is watching** waits in the bar until you save it.
+[**Settings → This browser**](settings.md#this-browser) is where you choose how the news reaches you, under **Notifications**. Open it from Settings' own list, or pick **Settings: This browser** in the jump palette. **Cards in the page**, **Desktop alerts** and **Catch-up when you come back** take effect at once. [**When nobody is watching**](settings.md#when-nobody-is-watching), a page you open from there, waits in the bar until you save it.
 
-![Settings → Notifications with Cards in the page and Catch-up when you come back on, Desktop alerts off, and the browser's permission not asked yet](images/settings-notifications.png)
+![Settings → This browser with Cards in the page and Catch-up when you come back on, Desktop alerts off, and the browser's permission not asked yet](images/settings-browser.png)
 
 - **Cards in the page.** On by default. While you are at Foundry, a toast slides in at the top right, with what Claude said or is doing.
-- **Desktop alerts.** Off by default. When Foundry is in the background, you get a desktop alert instead of a toast. Turning it on asks your browser for permission. A click on the alert opens that session. Returning to the page clears the alerts. If your browser blocks them, the switch is disabled and says to allow notifications in the site settings. **Browser permission**, under the switch, says what your browser allows: allowed, blocked, not asked yet or not supported.
+- **Desktop alerts.** Off by default. When Foundry is in the background, you get a desktop alert instead of a toast. Turning it on asks your browser for permission. A click on the alert opens that session. Returning to the page clears the alerts. If your browser blocks them, the switch is disabled and says to allow notifications in the site settings. While your browser does not allow them, a line under the switch says why: **Browser permission blocked**, **Browser permission not asked yet** or **Browser permission not supported**.
 - **Catch-up when you come back.** On by default. After two minutes away, a card says what each session did meanwhile.
 
 The three choices are kept in this browser.
@@ -345,7 +345,7 @@ Foundry archives a workspace with no session in it by itself once it has been qu
 
 ## Theme
 
-The sun or moon button on the connection error page switches between dark and light. In the jump palette, **Switch to light theme** or **Switch to dark theme** does the same, and [**Settings → Appearance**](settings.md) sets the same choice. Each shows a change made in the others at once. System is the default: Foundry follows the device until you pick Dark or Light. The choice is kept in this browser.
+The sun or moon button on the connection error page switches between dark and light. In the jump palette, **Switch to light theme** or **Switch to dark theme** does the same, and [**Settings → This browser**](settings.md#theme) sets the same choice. Each shows a change made in the others at once. System is the default: Foundry follows the device until you pick Dark or Light. The choice is kept in this browser.
 
 ## When the connection drops
 
