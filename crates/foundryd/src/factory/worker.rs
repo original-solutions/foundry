@@ -2897,6 +2897,7 @@ mod tests {
 
     fn start() -> FactoryStart {
         FactoryStart {
+            builder: String::new(),
             project: project(1),
             login: "bot".into(),
             model: "m".into(),
@@ -6279,6 +6280,7 @@ mod tests {
 
         fn start() -> FactoryStart {
             FactoryStart {
+                builder: String::new(),
                 project: project(1),
                 login: "bot".into(),
                 model: "opus".into(),

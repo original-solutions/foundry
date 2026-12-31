@@ -30,9 +30,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ARBITER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
-    REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
+    ARBITER_SINCE, BUILDER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE,
+    REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -145,6 +145,7 @@ pub struct For<'a> {
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
     codex_build: Option<&'a SharedSettings>,
+    builder: &'a str,
     floor: Floor,
 }
 
@@ -159,6 +160,7 @@ impl<'a> For<'a> {
             grok_seats: None,
             antigravity_seats: None,
             codex_build: None,
+            builder: "",
             floor: Floor::Any,
         }
     }
@@ -199,6 +201,10 @@ impl<'a> For<'a> {
             codex_build: (provider == Provider::Codex).then_some(settings),
             ..self
         }
+    }
+
+    pub fn built_by(self, builder: &'a str) -> Self {
+        For { builder, ..self }
     }
 
     pub fn heard_in(self, project: ProjectId) -> Self {
@@ -1039,6 +1045,11 @@ fn kept_for(machine: MachineId, held: Option<&MachineHeld>, kept: &[Kept]) -> Ve
     names
 }
 
+pub(crate) fn no_skill(held: &MachineHeld, builder: &str) -> Option<String> {
+    let holds = held.hub.iter().flatten().any(|skill| skill.name == builder);
+    (!holds).then(|| format!("no {builder} skill"))
+}
+
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
 /// login is matched in its exact case, as the machine's secret store looks its token up.
 fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need) -> Option<String> {
@@ -1066,6 +1077,9 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
     }
     match need {
+        Need::Run if !who.builder.is_empty() => why.extend(
+            below(speaks, BUILDER_SINCE, "BUILDER_SINCE").or_else(|| no_skill(held, who.builder)),
+        ),
         Need::Run | Need::Gate if !held.skill => {
             why.push("no factory-build skill; see docs/install.md".to_owned())
         }
@@ -3882,6 +3896,7 @@ mod tests {
 
     mod antigravity_seats;
     mod codex_builds;
+    mod project_builder;
 
     mod grok_seat {
         use foundry_proto::factory::{

@@ -1674,6 +1674,47 @@ mod the_launch {
         messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH)
     }
 
+    mod project_builder {
+        use super::*;
+
+        fn launched(claimed_with: &str, later: &str) -> (Vec<String>, Message) {
+            let mut rig = Rig::new();
+            rig.settings.project.builder = claimed_with.into();
+            rig.worker.on_create(Ok(ws_id()));
+            rig.worker.on_start_session(Ok(session()));
+            let run = claim_run(&rig);
+            rig.settings.project.builder = later.into();
+            assert_eq!(pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+            show_workspace(&mut rig);
+            pass(&rig, &run);
+            let steps = rig
+                .steps(&run)
+                .into_iter()
+                .filter(|step| step.starts_with("builder"))
+                .collect();
+            match start_sessions(&rig).remove(0) {
+                Call::StartSession { first, .. } => (steps, first),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        #[test]
+        fn a_run_is_launched_with_the_builder_it_was_claimed_with() {
+            let (steps, first) = launched("acme-build", "other-build");
+            assert_eq!(steps, ["builder acme-build"]);
+            assert_eq!(
+                first.line,
+                format!("/acme-build {REPO}#{ISSUE} {BODY_PATH}")
+            );
+            assert_eq!(first.body, launch_message().body);
+        }
+
+        #[test]
+        fn a_run_claimed_with_no_builder_is_launched_as_before_and_records_none() {
+            assert_eq!(launched("", "acme-build"), (vec![], launch_message()));
+        }
+    }
+
     mod factory_build_session {
         use super::*;
         use foundry_proto::messages::FACTORY_RUN_SINCE;

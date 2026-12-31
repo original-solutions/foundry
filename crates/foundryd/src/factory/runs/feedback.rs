@@ -1673,7 +1673,8 @@ fn place_round(
     let Some(kind) = Target::claimed_host(seen.machine.as_deref()) else {
         let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
             .heard_in(ctx.project.id)
-            .run_on(shared, agent_of(seen));
+            .run_on(shared, agent_of(seen))
+            .built_by(&seen.builder);
         return placing::place_claim(ctx.view, shared, who, reserved, &[], &[]);
     };
     let refused = |why: String| placing::Refused {
@@ -2092,6 +2093,7 @@ fn first_message(
         line,
         body: Some(round.message.clone()),
     };
+    let message = messages::built_by(message, &seen.builder);
     match merged {
         Some(merged) => messages::with_base_merge(message, merged),
         None => message,

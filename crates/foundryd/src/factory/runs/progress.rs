@@ -240,6 +240,7 @@ pub struct Seen {
     /// The instructor on that step's cause (`actor`), who applied the label; `None` when the line names none.
     pub approved_by: Option<String>,
     pub director_accepted: Option<RunId>,
+    pub builder: String,
     /// From the last `state_changed`; `None` before any.
     pub state: Option<State>,
     /// The `session_launched` line's thread.
@@ -880,6 +881,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     }
                     Step::DirectorAccepted { run } if seen.director_accepted.is_none() => {
                         seen.director_accepted = Some(run.clone());
+                    }
+                    Step::Builder { skill } if seen.builder.is_empty() => {
+                        seen.builder.clone_from(skill);
                     }
                     Step::GateFailing { attempt, kind } => {
                         failing.insert(*attempt, kind.clone());

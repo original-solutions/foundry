@@ -653,6 +653,7 @@ pub fn advance(ctx: &RunContext<'_>, held: &StoredResumeAsk) -> Result<ResumedSt
             }
         } else {
             let start = FactoryStart {
+                builder: before.builder.clone(),
                 project: ctx.project.id,
                 login: ctx.acting_login(&before).to_owned(),
                 model: model_of(ctx, &before),
@@ -803,6 +804,17 @@ fn missing(
                 Event::StepChanged {
                     step: Step::DirectorAccepted {
                         run: answered.clone(),
+                    }
+                    .to_string(),
+                },
+                cause.clone(),
+            ));
+        }
+        if at.builder.is_empty() && !before.builder.is_empty() {
+            missing.push((
+                Event::StepChanged {
+                    step: Step::Builder {
+                        skill: before.builder.clone(),
                     }
                     .to_string(),
                 },

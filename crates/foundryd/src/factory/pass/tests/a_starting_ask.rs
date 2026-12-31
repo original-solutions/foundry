@@ -2194,3 +2194,29 @@ mod a_store_that_fails {
         assert_eq!(rig.book.runs_free(3), 3);
     }
 }
+
+mod project_builder {
+    use super::*;
+
+    #[test]
+    fn a_resumed_run_keeps_the_builder_of_the_run_it_takes_up() {
+        let mut rig = Rig::new();
+        let step = "builder acme-build".to_owned();
+        let run = stuck_after_a_pull_request_with(
+            &rig,
+            7,
+            vec![Event::StepChanged { step: step.clone() }],
+        );
+        ask_with(&rig, &run, None);
+        replacement_runs(&mut rig, 7, SessionState::Working);
+        rig.worker.inner.on_resume_session(resumed());
+        let report = rig.pass();
+        assert_eq!(report.failed, None, "{report:?}");
+        let events = rig.ledger.read(&next_run(&run)).unwrap();
+        assert!(
+            events
+                .iter()
+                .any(|event| event.data["step"] == step.as_str())
+        );
+    }
+}

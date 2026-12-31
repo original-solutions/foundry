@@ -3910,3 +3910,75 @@ mod first_build_activity {
         }
     }
 }
+
+mod project_builder {
+    use foundry_proto::factory::HubSkill;
+    use foundry_proto::messages::BUILDER_SINCE;
+
+    use super::*;
+
+    fn holding_the_skill() -> FleetViewBuilder {
+        StoreView::builder()
+            .online(m1())
+            .speaks(m1(), BUILDER_SINCE)
+            .sample(sample(m1(), 0))
+            .held(
+                m1(),
+                MachineHeld {
+                    logins: vec![LOGIN.into()],
+                    skill: true,
+                    sandbox: Some(true),
+                    hub: Some(vec![HubSkill {
+                        name: "acme-build".into(),
+                        description: String::new(),
+                        alias: None,
+                    }]),
+                    ..Default::default()
+                },
+            )
+    }
+
+    fn first_line(builder: Option<&str>) -> String {
+        let mut world = World::new();
+        if let Some(builder) = builder {
+            world.rig.step(&world.run, &format!("builder {builder}"));
+        }
+        world.rig.view = holding_the_skill().build();
+        world.rig.step(&world.run, "resolve-conflicts-asked");
+        assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+        world.rig.worker.on_create(Ok(fresh()));
+        assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
+        world.rig.view = holding_the_skill()
+            .workspace(workspace_record(m1(), fresh(), "fac/8-1-f1").with(|w| {
+                w.branch = BRANCH.into();
+                w.setup = Some(setup_terminal());
+            }))
+            .terminal(terminal_record(TerminalState::Exited, Some(0)))
+            .build();
+        world.rig.worker.on_start_session(Ok(round_session()));
+        assert!(matches!(world.go(), FeedbackStep::Started { .. }));
+        let Call::StartSession { first, .. } = world.starts().remove(0) else {
+            unreachable!()
+        };
+        first.line
+    }
+
+    #[test]
+    fn a_round_starts_with_the_skill_its_run_was_claimed_with() {
+        let plain = first_line(None);
+        assert!(plain.starts_with("/factory-build "), "{plain}");
+        assert_eq!(
+            first_line(Some("acme-build")),
+            plain.replacen("/factory-build ", "/acme-build ", 1)
+        );
+    }
+    #[test]
+    fn a_round_waits_when_no_machine_holds_the_skill_its_run_was_claimed_with() {
+        let world = World::new();
+        world.rig.step(&world.run, "builder acme-build");
+        world.rig.step(&world.run, "resolve-conflicts-asked");
+        let step = format!("{:?}", world.go());
+        assert!(step.contains("no acme-build skill"), "{step}");
+        assert!(world.starts().is_empty());
+    }
+}

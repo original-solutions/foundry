@@ -1867,6 +1867,7 @@ impl Log {
             | Step::ApprovalWithdrawn
             | Step::ApprovalRechecked
             | Step::DirectorAccepted { .. }
+            | Step::Builder { .. }
             | Step::DirectorAsked { .. }
             | Step::DirectorAnswered { .. }
             | Step::ResumeByComment

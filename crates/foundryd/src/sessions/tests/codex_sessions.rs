@@ -328,6 +328,7 @@ mod builds {
 
     fn start_for(project: ProjectId) -> FactoryStart {
         FactoryStart {
+            builder: String::new(),
             project,
             login: LOGIN.into(),
             model: MODEL.into(),

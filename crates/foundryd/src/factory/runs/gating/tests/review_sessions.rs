@@ -3038,6 +3038,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 .start_session(
                     workspace(),
                     FactoryStart {
+                        builder: String::new(),
                         project: project_id(),
                         login: LOGIN.into(),
                         model: "opus".into(),
