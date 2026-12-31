@@ -47,6 +47,7 @@ pub mod secrets;
 pub mod service;
 pub mod session_keys;
 pub mod sessions;
+pub mod sign_in_terminal;
 pub mod skills;
 pub mod status;
 pub mod storage;

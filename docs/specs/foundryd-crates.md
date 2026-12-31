@@ -50,7 +50,7 @@ Module names are those `crates/foundryd/src/lib.rs` declares today. Lines are th
 
 | Crate | Modules | Lines | Depends on |
 |---|---|---|---|
-| `foundry-core` | `accounts`, `antigravity`, `base64`, `claude_auth`, `cli_install`, `cli_version`, `clock`, `codex_auth`, `file_stamp`, `gateway`, `git_auth`, `github_http`, `grok_auth`, `home`, `join`, `lessons`, `link_walk`, `lister`, `lock`, `machine`, `placement`, `plain_file`, `private_folder`, `process`, `raise`, `redraw`, `removal`, `sandbox`, `schedule`, `secrets`, `session_keys`, `skills`, `status`, `store`, `sync`, `tail`, `tailscale`, `terminals`, `update`, `usage`, `wall`, and the test helpers `test_env`, `test_holder`, `test_log` | 84,760 | none of the five |
+| `foundry-core` | `accounts`, `antigravity`, `base64`, `claude_auth`, `cli_install`, `cli_version`, `clock`, `codex_auth`, `file_stamp`, `gateway`, `git_auth`, `github_http`, `grok_auth`, `home`, `join`, `lessons`, `link_walk`, `lister`, `lock`, `machine`, `placement`, `plain_file`, `private_folder`, `process`, `raise`, `redraw`, `removal`, `sandbox`, `schedule`, `secrets`, `session_keys`, `sign_in_terminal`, `skills`, `status`, `store`, `sync`, `tail`, `tailscale`, `terminals`, `update`, `usage`, `wall`, and the test helpers `test_env`, `test_holder`, `test_log` | 84,760 | none of the five |
 | `foundry-sessions` | `cli_update`, `codex_models`, `sessions`, `workspaces` | 94,494 | `foundry-core` |
 | `foundry-factory` | `factory`, `github_sign_in` | 401,448 | `foundry-core`, `foundry-sessions` |
 | `foundry-coordinator` | `coordinator` | 24,036 | `foundry-core`, `foundry-sessions`, `foundry-factory` |

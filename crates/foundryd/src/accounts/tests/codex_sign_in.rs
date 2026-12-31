@@ -4,11 +4,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use bytes::Bytes;
 use foundry_proto::factory::{AccountKind, AtLimit};
 use foundry_proto::ids::SessionId;
-use futures::stream;
+use futures::{StreamExt as _, stream};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
 use super::*;
+use crate::sign_in_terminal::Watched;
+use crate::terminals::Output;
 use crate::test_log::Logged;
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -440,7 +442,7 @@ impl Rig {
     fn has(&self, status: AccountStatus, signed_in: bool) -> AccountRecord {
         let id = AccountId::random();
         let directory = self.accounts().join(id.to_string());
-        private_folder(&directory).unwrap();
+        crate::private_folder::make_own(&directory).unwrap();
         std::fs::write(directory.join("config.toml"), "kept = true\n").unwrap();
         std::fs::create_dir(directory.join("sessions")).unwrap();
         std::fs::write(directory.join("sessions").join("one.jsonl"), "a talk").unwrap();
@@ -651,45 +653,6 @@ mod not_installed {
         let error = rig.sign_ins.start_codex("Work", false).await.unwrap_err();
 
         assert!(matches!(error, SignInError::Terminal(_)), "{error}");
-    }
-
-    #[test]
-    fn a_program_is_looked_for_in_every_folder_of_the_search_path() {
-        let root = tempfile::tempdir().unwrap();
-        let [empty, folder, dangling, holds] =
-            ["empty", "folder", "dangling", "holds"].map(|name| root.path().join(name));
-        for dir in [&empty, &folder, &dangling, &holds] {
-            std::fs::create_dir(dir).unwrap();
-        }
-        std::fs::create_dir(folder.join("codex")).unwrap();
-        std::os::unix::fs::symlink(root.path().join("gone"), dangling.join("codex")).unwrap();
-        std::fs::write(holds.join("codex"), "").unwrap();
-        let lacks = |dirs: &[&Path]| {
-            let search = std::env::join_paths(dirs).unwrap();
-            lacks_program(&["codex".to_owned()], Some(&search))
-        };
-
-        assert!(lacks(&[&empty, &folder, &dangling]));
-        assert!(!lacks(&[&empty, &folder, &dangling, &holds]));
-        assert!(!lacks_program(&["codex".to_owned()], None));
-        assert!(!lacks_program(&[], Some(holds.as_os_str())));
-    }
-
-    #[test]
-    fn a_program_in_a_folder_the_daemon_may_not_read_is_not_called_missing() {
-        let root = tempfile::tempdir().unwrap();
-        let shut = root.path().join("shut");
-        std::fs::create_dir(&shut).unwrap();
-        std::fs::write(shut.join("codex"), "").unwrap();
-        let mode = |bits| {
-            std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(bits)).unwrap();
-        };
-
-        mode(0o000);
-        let lacks = lacks_program(&["codex".to_owned()], Some(shut.as_os_str()));
-        mode(0o700);
-
-        assert!(!lacks);
     }
 }
 

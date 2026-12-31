@@ -186,6 +186,26 @@ fn each_cut_cycle_keeps_only_its_one_direction() {
 
 const UNREACHED: &[(&str, &str, &str)] = &[
     (
+        "github_sign_in",
+        "accounts",
+        "a GitHub sign-in is no AI account: both hold a terminal through sign_in_terminal, so neither names the other",
+    ),
+    (
+        "accounts",
+        "github_sign_in",
+        "a GitHub sign-in is no AI account: both hold a terminal through sign_in_terminal, so neither names the other",
+    ),
+    (
+        "sign_in_terminal",
+        "accounts",
+        "sign_in_terminal holds a sign-in of any kind, so it never names one that uses it",
+    ),
+    (
+        "factory",
+        "accounts",
+        "whether a program is missing is asked of process, so the factory never names the accounts of this machine",
+    ),
+    (
         "service",
         "sessions",
         "the service passes Claude Code's config directory variable through by claude_auth's name for it, so the service never names sessions",

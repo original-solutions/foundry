@@ -894,7 +894,7 @@ fn unread_agents(
         .into_iter()
         .filter(|(provider, command)| {
             let read = agents.iter().any(|agent| agent.provider == *provider);
-            !read && !command.is_empty() && !crate::accounts::lacks_program(command, search)
+            !read && !command.is_empty() && !crate::process::lacks_program(command, search)
         })
         .map(|(provider, _)| provider)
         .collect()
@@ -1186,7 +1186,7 @@ fn with_grok_seat(
 }
 
 fn has_bwrap(search: Option<&OsStr>) -> bool {
-    !cfg!(target_os = "linux") || !crate::accounts::lacks_program(&["bwrap".to_owned()], search)
+    !cfg!(target_os = "linux") || !crate::process::lacks_program(&["bwrap".to_owned()], search)
 }
 
 fn grok_seat(

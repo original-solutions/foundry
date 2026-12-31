@@ -11,16 +11,17 @@ use serde::Serialize;
 use serde_yaml_ng::Value;
 use uuid::Uuid;
 
-use crate::accounts::{
-    Cancelled, GITHUB_SIGN_INS, Holds, SAY_FIRST, TOO_LATE, Watch, close, private_folder, remove,
-    watch,
-};
 use crate::factory::github_repo;
 use crate::git_auth::{GH_TOKEN_VAR, gh_without_prompts, github_page};
 use crate::github_http::{Http, Method, Reply, Request};
 use crate::lock::lock;
+use crate::private_folder;
 use crate::process::output_within;
 use crate::secrets::{Secrets, store_confirmed};
+use crate::sign_in_terminal::{
+    Cancelled, DEADLINE, GITHUB_SIGN_INS, Holds, KEPT, SAY_FIRST, TOO_LATE, Watch, close,
+    remove_folder, watch,
+};
 use crate::store::Store;
 use crate::sync::on_store;
 use crate::terminals::{TerminalError, Terminals};
@@ -66,8 +67,8 @@ struct Timing {
 
 impl Timing {
     const DAEMON: Self = Self {
-        deadline: Duration::from_secs(15 * 60),
-        kept: Duration::from_secs(60 * 60),
+        deadline: DEADLINE,
+        kept: KEPT,
         help: Duration::from_secs(10),
         repos: Duration::from_secs(60),
     };
@@ -308,14 +309,14 @@ impl Inner {
         let id = Uuid::new_v4();
         let dir = self.dir.join(id.to_string());
         let made = dir.clone();
-        tokio::task::spawn_blocking(move || private_folder(&made))
+        tokio::task::spawn_blocking(move || private_folder::make_own(&made))
             .await
             .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
             .map_err(|error| SignInError::Folder(error.kind()))?;
         let terminal = match self.open(&dir).await {
             Ok(terminal) => terminal,
             Err(error) => {
-                remove(dir).await;
+                remove_folder(dir).await;
                 return Err(error);
             }
         };
@@ -333,7 +334,7 @@ impl Inner {
             let outcome = match watch(self.terminals.as_ref(), terminal, deadline).await {
                 Watch::Ended => self.finish(id, dir).await,
                 Watch::Late => {
-                    remove(dir).await;
+                    remove_folder(dir).await;
                     failed(TOO_LATE)
                 }
             };
@@ -409,7 +410,7 @@ impl Inner {
     async fn finish(&self, id: Uuid, dir: PathBuf) -> Outcome {
         let from = dir.clone();
         let read = tokio::task::spawn_blocking(move || read_credential(&from)).await;
-        remove(dir).await;
+        remove_folder(dir).await;
         match read.unwrap_or(Credential::Unreadable) {
             Credential::Missing => {
                 if self.cancelled(id) || self.ask("/meta".to_owned(), "".into()).await.is_ok() {
@@ -532,8 +533,8 @@ pub(crate) mod a_terminal_that_sticks {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::accounts::Watched;
     use crate::secrets::MemorySecrets;
+    use crate::sign_in_terminal::Watched;
     use crate::terminals::Output;
 
     struct NobodyAsks;
