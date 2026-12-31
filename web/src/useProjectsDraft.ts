@@ -4,7 +4,7 @@ import { ApiError, refusedField, saveFactorySettings, type Priority, type Projec
 import { FACTORY_OFF, factoryKey, keepAnswer, stillKept, type KeptAnswer } from "./factory";
 import { codexSent, codexTexts } from "./factoryFields";
 import { machineName, type MachineView } from "./fleet";
-import { CODEX_OPEN, FACTORY_DEFAULTS } from "./generated/limits";
+import { FACTORY_DEFAULTS } from "./generated/limits";
 import type { FactorySettings, MergeQueue } from "./generated/wire";
 import { onGithub } from "./integrations";
 import { factoryRefusalField, factorySwitch, hostRefusalField, overflowSwitch, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
@@ -129,7 +129,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
           max_gates: fleet.max_gates,
           poll_seconds: fleet.poll_seconds,
           feedback_seconds: fleet.feedback_seconds,
-          ...codexSent(CODEX_OPEN.builds, codexTexts(fleet.codex), false),
+          ...codexSent(codexTexts(fleet.codex), false),
           ...(changes.some((c) => [FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY].includes(c.key)) ? { project_defaults: { login: String(values[FLEET_LOGIN]).trim(), on: values[FLEET_ON] === true, priority: String(values[FLEET_PRIORITY]) as Priority } } : {}),
         },
         fleet.codex,

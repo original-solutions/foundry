@@ -7,7 +7,7 @@ import { factoryKey } from "./factory";
 import { SettingInput, SettingPick, SettingSelect } from "./SettingSelect";
 import { ClaimBanner, Segmented, Stepper, UsageBar } from "./FactoryDial";
 import { AGENT_OPTIONS, CODEX_KEYS, codexEfforts, codexMissing, codexSent, everyFactoryField, factoryFields, factoryTexts, POOL_OPTIONS, reportedModels, type AgentChoice, type CodexTexts, type FactoryField, type FactoryGroup, type FactoryTexts } from "./factoryFields";
-import { CODEX_OPEN, EFFORTS } from "./generated/limits";
+import { EFFORTS } from "./generated/limits";
 import type { AgentHeldModel } from "./generated/wire";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
@@ -190,13 +190,13 @@ function Form({ saved, access, models, now: live }: { saved: FactorySettings; ac
       max_gates: numberIn(values.max_gates),
       poll_seconds: numberIn(values.poll_seconds),
       feedback_seconds: numberIn(values.feedback_seconds),
-      ...codexSent(CODEX_OPEN.builds, values, "agent" in draft.edits),
+      ...codexSent(values, "agent" in draft.edits),
     };
     const refuse = (found: Refusal[]) => {
       setRefusals(found);
       return found;
     };
-    const missing = CODEX_OPEN.builds ? codexMissing(values) : undefined;
+    const missing = codexMissing(values);
     if (missing) return refuse([{ key: missing, message: "Choose a Codex model and an effort for builds." }]);
     const sent = Object.keys(draft.edits) as (keyof FactoryTexts)[];
     const settle = draft.send(sent);

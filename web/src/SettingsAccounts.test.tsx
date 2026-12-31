@@ -13,11 +13,6 @@ import { settingsToFind } from "./settingSpots";
 import { session, settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  ANTIGRAVITY_OPEN: false,
-  GROK_OPEN: false,
-}));
 vi.mock("@xterm/xterm", async () => (await import("./test-xterm")).xtermMock(1));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} dispose() {} } }));
@@ -837,7 +832,7 @@ describe("SettingsAccounts defaults and notes", () => {
     await page([account("w4", "a@x.dev")]);
     expect(screen.getByRole("button", { name: "Add account" })).toBeDefined();
     expect(screen.getByText("Each account is its own Claude Code home. Your CLAUDE.md, MCP servers and commands in ~/.claude do not follow into it.")).toBeDefined();
-    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude", "Codex"]);
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Manual sessions and schedules start with", "Claude", "Codex", "Antigravity", "Grok"]);
   });
 });
 

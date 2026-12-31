@@ -10,15 +10,10 @@ import { settingsToFind } from "./settingSpots";
 import { ME, OTHER, settings } from "./test-fixtures";
 import { fakeDaemon, json, pageProps, renderApp, type Reply } from "./test-utils";
 
-const open = vi.hoisted(() => ({ builds: false, seats: false, sessions: false }));
-const seatsOn = vi.hoisted(() => ({ grok: false, antigravity: false }));
+const seatsOn = vi.hoisted(() => ({ antigravity: false }));
 
 vi.mock("./generated/limits", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./generated/limits")>()),
-  CODEX_OPEN: open,
-  get GROK_SEATS_OPEN() {
-    return seatsOn.grok;
-  },
   get ANTIGRAVITY_SEATS_OPEN() {
     return seatsOn.antigravity;
   },
@@ -26,8 +21,7 @@ vi.mock("./generated/limits", async (importOriginal) => ({
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  Object.assign(open, { builds: false, seats: false, sessions: false });
-  Object.assign(seatsOn, { grok: false, antigravity: false });
+  seatsOn.antigravity = false;
 });
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "sonnet", effort: "medium" };
@@ -252,7 +246,6 @@ describe("council", () => {
     });
 
     it("marks an edited Codex model that changed elsewhere, and asks for a look before it posts", async () => {
-      open.seats = true;
       const calls = await hold({ intent: { codex: { model: "gpt-5.6-sol", effort: "high" } } });
       const codexModel = () => within(seat("Intent")).getByLabelText("Codex model") as HTMLInputElement;
       fireEvent.change(codexModel(), { target: { value: "gpt-mine" } });
@@ -309,7 +302,6 @@ describe("council", () => {
     });
 
     it("disables a seat's Codex controls too, and a change to one keeps no draft", async () => {
-      open.seats = true;
       const calls = await behind(COUNCIL_SETTINGS_SINCE - 1, { intent: { codex: { model: "gpt-5.6-sol", effort: "high" } } });
       for (const [label, value] of [["Codex model", "gpt-other"], ["Codex effort", "low"], ["Agent", "claude"]]) {
         const control = within(seat("Intent")).getByLabelText(label!);
@@ -409,10 +401,13 @@ describe("council", () => {
     }
 
     const controlFor: Record<string, () => HTMLElement> = {
+      correctness_agent: () => within(seat("Correctness")).getByLabelText("Agent"),
       correctness_model: () => model("Correctness"),
       correctness_effort: () => effort("Correctness"),
+      shipping_risk_agent: () => within(seat("Shipping risk")).getByLabelText("Agent"),
       shipping_risk_model: () => model("Shipping risk"),
       shipping_risk_effort: () => effort("Shipping risk"),
+      intent_agent: () => within(seat("Intent")).getByLabelText("Agent"),
       intent_model: () => model("Intent"),
       intent_effort: () => effort("Intent"),
     };
@@ -463,30 +458,12 @@ describe("a council seat on Codex", () => {
     return daemon.calls;
   }
 
-  describe("while seats are shut", () => {
-    it("offers no agent, always shows the note, and posts no codex, whether or not builds are open", async () => {
-      open.builds = true;
-      const calls = await showSeats({ correctness: { model: "opus", codex } }, [json(200, { settings: {} })], reported);
-      expect(screen.queryByLabelText("Agent")).toBeNull();
-      expect(screen.queryByLabelText("Codex model")).toBeNull();
-      expect(model("Correctness").textContent).toBe("opus");
-      expect(screen.getByText(NOTE)).toBeDefined();
-      fireEvent.change(effort("Intent"), { target: { value: "low" } });
-      await save();
-      expect(posted(calls)[0]!.body).toEqual({ correctness: { model: "opus" }, shipping_risk: {}, intent: { effort: "low" } });
-    });
-  });
-
   describe("while seats are open", () => {
-    beforeEach(() => {
-      open.seats = true;
-    });
-
     it("starts every seat on Claude, with its Claude rows and no Codex ones", async () => {
       await showSeats(undefined);
       for (const lens of LENSES) {
         expect(chosen(field(lens, "Agent"))).toBe("Claude");
-        expect([...field(lens, "Agent").options].map((o) => o.textContent)).toEqual(["Claude", "Codex"]);
+        expect([...field(lens, "Agent").options].map((o) => o.textContent)).toEqual(["Claude", "Codex", "Grok"]);
         expect(maybe(lens, "Model")).not.toBeNull();
         expect(maybe(lens, "Codex model")).toBeNull();
         expect(maybe(lens, "Codex effort")).toBeNull();
@@ -669,23 +646,11 @@ describe("a council seat on any open agent", () => {
     return calls;
   }
 
-  it("offers no agent and posts no agent while every switch is shut, whatever the fleet holds", async () => {
-    const calls = await showSeats({ intent: { model: "opus", agent: grok } }, json(200, { settings: {} }));
-    for (const lens of LENSES) expect(labels(lens)).toEqual(["Lens", "Model", "Effort"]);
-    expect(screen.getByText(NOTE)).toBeDefined();
-    fireEvent.change(effort("Intent"), { target: { value: "low" } });
-    await save();
-    expect(body(calls)).toEqual({ correctness: {}, shipping_risk: {}, intent: { model: "opus", effort: "low" } });
-  });
-
   it.each([
-    ["Codex", { seats: true }, {}, ["Claude", "Codex"]],
-    ["Grok", {}, { grok: true }, ["Claude", "Grok"]],
-    ["Antigravity", {}, { antigravity: true }, ["Claude", "Antigravity"]],
-    ["all three", { seats: true }, { grok: true, antigravity: true }, ["Claude", "Codex", "Grok", "Antigravity"]],
-  ])("offers Claude and only what is open with %s open, and starts every seat on Claude", async (_, codexOpen, others, names) => {
-    Object.assign(open, codexOpen);
-    Object.assign(seatsOn, others);
+    ["Codex and Grok", false, ["Claude", "Codex", "Grok"]],
+    ["all three", true, ["Claude", "Codex", "Grok", "Antigravity"]],
+  ])("offers Claude and only what is open with %s open, and starts every seat on Claude", async (_, antigravityOpen, names) => {
+    seatsOn.antigravity = antigravityOpen;
     await showSeats();
     for (const lens of LENSES) {
       expect(agents(lens)).toEqual(names);
@@ -696,8 +661,7 @@ describe("a council seat on any open agent", () => {
 
   describe("while all are open", () => {
     beforeEach(() => {
-      open.seats = true;
-      Object.assign(seatsOn, { grok: true, antigravity: true });
+      seatsOn.antigravity = true;
     });
 
     it("asks a Grok seat for a model and an effort, and posts both in agent beside the Claude ones", async () => {
@@ -895,7 +859,6 @@ describe("a council of any number of seats", () => {
   const nobody = (lens: string) => screen.queryByText(`No seat checks ${lens}. The factory will not merge on its own.`);
 
   it("lists every seat in order, numbers the ones that share a lens, and gives each its own rows", async () => {
-    Object.assign(open, { seats: true });
     await show(FIVE, loading);
     expect(names()).toEqual(["Correctness 1", "Correctness 2", "Shipping risk", "Intent 1", "Intent 2"]);
     for (const name of names()) expect([...screen.getByRole("region", { name: name! }).querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Lens", "Agent", "Model", "Effort"]);
@@ -973,7 +936,6 @@ describe("a council of any number of seats", () => {
   });
 
   it("has nothing to save when a seat is added and removed before a save", async () => {
-    Object.assign(open, { seats: true });
     await show(undefined, loading);
     add();
     fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "codex" } });
@@ -1010,7 +972,6 @@ describe("a council of any number of seats", () => {
   });
 
   it("warns of one vendor from two seats up, and not for one seat alone or for mixed agents", async () => {
-    Object.assign(open, { seats: true });
     await show({ seats: [{ lens: "correctness" }, { lens: "correctness" }] }, loading);
     expect(screen.queryByText(NOTE)).not.toBeNull();
     fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "codex" } });
@@ -1031,7 +992,6 @@ describe("a council of any number of seats", () => {
   });
 
   it("asks for each half-chosen seat's own value, and posts nothing", async () => {
-    Object.assign(open, { seats: true });
     const { calls } = await show(FIVE, loading);
     fireEvent.change(select("Correctness 2", "Agent"), { target: { value: "codex" } });
     await save();
@@ -1043,10 +1003,11 @@ describe("a council of any number of seats", () => {
   it("sends an agent the page does not offer back as it was stored", async () => {
     const codex = { model: "gpt-5.6-sol", effort: "high" };
     const agent = { provider: "grok", model: "grok-4.5", effort: "high" } as const;
-    const { calls } = await show({ seats: [{ lens: "correctness", codex }, { lens: "correctness", agent }, { lens: "intent" }] }, loading, json(200, { settings: {} }));
+    const antigravity = { provider: "antigravity", model: "gemini-3.6-flash-high" } as const;
+    const { calls } = await show({ seats: [{ lens: "correctness", codex }, { lens: "correctness", agent }, { lens: "shipping_risk", agent: antigravity }, { lens: "intent" }] }, loading, json(200, { settings: {} }));
     fireEvent.change(select("Intent", "Effort"), { target: { value: "low" } });
     await save();
-    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", codex }, { lens: "correctness", agent }, { lens: "intent", effort: "low" }] });
+    expect(body(calls)).toEqual({ seats: [{ lens: "correctness", codex }, { lens: "correctness", agent }, { lens: "shipping_risk", agent: antigravity }, { lens: "intent", effort: "low" }] });
   });
 
   it("locks Add seat, Remove seat and Lens with the rest when the acting coordinator is too old", async () => {

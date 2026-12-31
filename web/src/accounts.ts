@@ -1,5 +1,5 @@
 import { post, refused, type MachineHeld } from "./api";
-import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OLDEST_VERSION, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
+import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_SINCE, EFFORTS, GROK_OLDEST_VERSION, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -38,7 +38,7 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
   const by = new Map<string, Identity>();
   for (const record of records ?? []) {
     if (record.provider !== provider || record.removed || removed.has(record.identity)) continue;
-    const identity = by.get(record.identity) ?? { identity: record.identity, kind: CODEX_OPEN.sessions ? (record.kind ?? "subscription") : "subscription", email: record.email, plan: capitalised(record.plan?.subscription), signins: [] };
+    const identity = by.get(record.identity) ?? { identity: record.identity, kind: record.kind ?? "subscription", email: record.email, plan: capitalised(record.plan?.subscription), signins: [] };
     identity.plan ??= capitalised(record.plan?.subscription);
     identity.signins.push({ machine: record.owner, name: nameOf(record.owner), record });
     by.set(record.identity, identity);
@@ -49,7 +49,7 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
     const at = order.indexOf(key);
     return at === -1 ? order.length : at;
   };
-  const all = [...by.values()].sort((a, b) => rank(a.identity) - rank(b.identity) || (CODEX_OPEN.sessions ? outsideOrder(a, b) : 0));
+  const all = [...by.values()].sort((a, b) => rank(a.identity) - rank(b.identity) || outsideOrder(a, b));
   return { enabled: all.filter((i) => !disabled.has(i.identity)), disabled: all.filter((i) => disabled.has(i.identity)) };
 }
 
@@ -58,10 +58,10 @@ const heldGrok = (record: AccountRecord) => record.provider === "grok" && !recor
 const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join());
 
 export function accountsSummary(records: AccountRecord[] | undefined, settings: AccountSettings | undefined): string {
-  const providers: Provider[] = CODEX_OPEN.sessions ? ["claude", "codex"] : ["claude"];
+  const providers: Provider[] = ["claude", "codex"];
   const used = providers.map((provider) => ({ provider, enabled: groupAccounts(records, settings, undefined, provider).enabled })).filter((p) => p.enabled.length > 0);
   const enabled = used.flatMap((p) => p.enabled);
-  const grok = GROK_OPEN ? (records ?? []).filter(heldGrok).length : 0;
+  const grok = (records ?? []).filter(heldGrok).length;
   const names = [...used.map((p) => providerLabel(p.provider)), ...(grok > 0 ? [providerLabel("grok")] : [])];
   if (names.length === 0) return "None";
   const atLimit = enabled.filter((i) => i.signins.some((s) => s.record.status === "at_limit")).length;
@@ -100,7 +100,7 @@ const protocolOf = (fleet: AgentFleet | undefined, here: string | undefined, mac
 const UNREAD_CODEX: AgentHeld = { provider: "codex" };
 
 export function codexOn(fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): AgentHeld | "missing" | undefined {
-  if (!CODEX_OPEN.sessions || !fleet?.synced || machine === undefined) return undefined;
+  if (!fleet?.synced || machine === undefined) return undefined;
   const held = fleet.held[machine];
   const speaks = protocolOf(fleet, here, machine);
   if (held === undefined || speaks === undefined || speaks < AGENT_PROVIDERS_SINCE) return undefined;
@@ -123,10 +123,10 @@ function agentSince(provider: Provider, since: number, unread: AgentHeld | undef
 const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
 
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
-  ANTIGRAVITY_OPEN ? agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine) : undefined;
+  agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine);
 
 export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
-  GROK_OPEN ? agentSince("grok", GROK_SINCE, undefined, fleet, here, machine) : undefined;
+  agentSince("grok", GROK_SINCE, undefined, fleet, here, machine);
 
 function speaksSince(since: number, fleet: AgentFleet | undefined, here: string | undefined, machine: string): boolean {
   const speaks = protocolOf(fleet, here, machine);

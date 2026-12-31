@@ -8,13 +8,6 @@ import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
-const opened = vi.hoisted(() => ({ grok: true }));
-vi.mock("./generated/limits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("./generated/limits")>()),
-  get GROK_OPEN() {
-    return opened.grok;
-  },
-}));
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
     <button type="button" onClick={onEnded}>{`terminal ${id} on ${machine}`}</button>
@@ -24,7 +17,6 @@ vi.mock("./TerminalPane", () => ({
 beforeEach(() => FakeSocket.install());
 afterEach(async () => {
   await endTest();
-  opened.grok = true;
 });
 
 const HELP = "A Grok plan runs the sessions you start on this machine, and council seats set to Grok, which start on their own. Use your own plan: xAI does not allow an account to be shared.";
@@ -74,17 +66,6 @@ async function adding() {
   fireEvent.click(add.getByRole("radio", { name: "Grok" }));
   return add;
 }
-
-describe("Settings, AI accounts, before Grok opens", () => {
-  it("shows nothing of it, on the page or in Add account", async () => {
-    opened.grok = false;
-    await page();
-    await screen.findByRole("heading", { level: 3, name: "Codex" });
-    fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    await modal();
-    expect(document.body.textContent).not.toMatch(/grok/i);
-  });
-});
 
 describe("Settings, AI accounts, Grok", () => {
   it("has one row for each account and machine, by label, with its status", async () => {

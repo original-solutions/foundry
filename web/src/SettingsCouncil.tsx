@@ -5,7 +5,6 @@ import { factoryOverview, post, refused, refusedField } from "./api";
 import { factoryKey } from "./factory";
 import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
 import type { CouncilSaved } from "./generated/rest";
-import { CODEX_OPEN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, CouncilLens, CouncilSeat, CouncilSettings, SeatAgent } from "./generated/wire";
 import { useLanding } from "./landing";
 import { button } from "./Modal";
@@ -28,7 +27,6 @@ import {
   seatAgents,
   seatFields,
   seatLabels,
-  seatsChooseAgent,
   spotOn,
   type CouncilPart,
   type CouncilTexts,
@@ -128,7 +126,7 @@ const agentOf = (values: CouncilTexts, edits: CouncilTexts, id: string, held: Co
     return { agent: { provider: agent, model, ...(effort && { effort }) } };
   }
   if (agent === "claude" && chosen && named && named.provider !== "codex") return { agent: null };
-  return codexSent(CODEX_OPEN.seats, seatCodex(values, id), chosen);
+  return codexSent(seatCodex(values, id), chosen);
 };
 
 const seatOf = (values: CouncilTexts, edits: CouncilTexts, id: string, held: CouncilSeat | undefined): SeatSent => {
@@ -324,10 +322,9 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
                   <SettingSelect id={`${id}-${lensKey}`} value={lens} onChange={(e) => set(lensKey, e.target.value)} options={lensChoices(lens).map((l) => ({ value: l.lens, label: l.label }))} />
                 </Locked>
               </Row>
-              {seatsChooseAgent() &&
-                agentRow(seat, "agent", "Agent", "The agent this seat reviews on.", (control) => (
-                  <SettingSelect id={control} value={agent} onChange={(e) => setAgent(seat, { agent: e.target.value })} options={seatAgents().map((a) => ({ value: a, label: providerLabel(a) }))} />
-                ))}
+              {agentRow(seat, "agent", "Agent", "The agent this seat reviews on.", (control) => (
+                <SettingSelect id={control} value={agent} onChange={(e) => setAgent(seat, { agent: e.target.value })} options={seatAgents().map((a) => ({ value: a, label: providerLabel(a) }))} />
+              ))}
               {agent === "codex" && (
                 <>
                   {codexRow(seat, "codex_model", "Codex model", "The model this seat reviews with on Codex.")}

@@ -1,7 +1,7 @@
 import type { FactorySettings, PoolMode } from "./api";
 import { inUnits } from "./dial";
 import type { MachineView } from "./fleet";
-import { CODEX_OPEN, EFFORTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
+import { EFFORTS, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { AgentHeldModel, AgentModel, MachineHeld, Provider } from "./generated/wire";
 import type { Field } from "./reviewDiff";
 
@@ -34,8 +34,7 @@ export function codexMissing(texts: CodexTexts): "codex_model" | "codex_effort" 
   return texts.codex_effort.trim() ? undefined : "codex_effort";
 }
 
-export function codexSent(open: boolean, texts: CodexTexts, chosen: boolean): { codex?: AgentModel | null } {
-  if (!open) return {};
+export function codexSent(texts: CodexTexts, chosen: boolean): { codex?: AgentModel | null } {
   if (texts.agent === "codex") return { codex: { model: texts.codex_model.trim(), effort: texts.codex_effort.trim() } };
   return chosen ? { codex: null } : {};
 }
@@ -123,11 +122,10 @@ const codexHelp: Partial<Record<keyof FactoryTexts, string>> = {
   effort: "The effort review and gate sessions start with. A build starts with the Codex effort.",
 };
 
-export const factorySpots = () => everyFactoryField.map((f) => f.key).filter((key) => CODEX_OPEN.builds || !(CODEX_KEYS as readonly string[]).includes(key));
+export const factorySpots = () => everyFactoryField.map((f) => f.key);
 
 export function factoryFields(saved: FactoryTexts | undefined, shown = saved): FactoryField[] {
-  const spots = factorySpots();
   return everyFactoryField
-    .filter((f) => spots.includes(f.key) && (!f.required || shown?.agent === "codex"))
+    .filter((f) => !f.required || shown?.agent === "codex")
     .map((f) => ({ ...f, help: (saved?.agent === "codex" && codexHelp[f.key]) || f.help }));
 }
