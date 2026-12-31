@@ -1476,6 +1476,23 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn an_accepting_end_has_raised_and_opened_the_link_once_its_hello_is_said() {
+            let (_data, me, store, peers) = node();
+            let peer = MachineId::random();
+            let (ours, mut theirs) = Conn::pair();
+            let accepting = peers.clone();
+            let accept = tokio::spawn(async move { accepting.accept(ours).await });
+            let hello = hello_holding(peer, PROTOCOL, me, HIGHER);
+            theirs.send.send(hello).await.unwrap();
+            let said = timeout(WAIT, theirs.recv.recv()).await.unwrap().unwrap();
+            let linked = peers.linked();
+            assert!(said.contains(r#""type":"hello""#), "{said}");
+            assert!(linked.contains(&peer), "not linked after the hello");
+            assert_eq!(next_versions(&store), (501, 701));
+            accept.abort();
+        }
+
+        #[tokio::test]
         async fn a_record_written_after_a_lost_store_reaches_a_peer_that_holds_higher_versions() {
             let (_data, me, store, peers) = node();
             let (ours, mut theirs) = Conn::pair();
