@@ -3757,6 +3757,7 @@ mod typed_launch_step {
                 seen.launch_resumed_from =
                     Some(rest.strip_prefix("resumed-from ").unwrap().to_owned());
             }
+            "Builder" => seen.builder = rest,
             "LaunchBase" => seen.launch_base = Some(rest),
             "LaunchModel" => seen.launch_model = Some(rest),
             "LaunchProvider" => {

@@ -3152,6 +3152,7 @@ mod overflow;
 
 mod allowed_machines;
 
+mod a_projects_builder;
 mod a_projects_own_model;
 
 mod not_heard_from_the_coordinator;

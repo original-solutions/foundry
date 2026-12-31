@@ -251,6 +251,15 @@ pub fn claim(
             &Cause::new(CauseStep::Start, "director-answered"),
         )?;
     }
+    if !ctx.settings.project.builder.is_empty() {
+        ctx.write_step(
+            &run,
+            &Step::Builder {
+                skill: ctx.settings.project.builder.clone(),
+            },
+            &Cause::new(CauseStep::Start, "builder"),
+        )?;
+    }
     ctx.record(
         &run,
         Event::Claimed {
@@ -1454,6 +1463,7 @@ fn launch_message(
         named,
         BODY_PATH,
     );
+    let first = messages::built_by(first, &read_progress(&events).builder);
     Ok(messages::reviewed(first, ctx.config.review_gate))
 }
 
@@ -1916,8 +1926,9 @@ fn cannot_start(
     if on.is_claude() {
         return placing::cannot_run_claude_code(ctx.view, shared, machine);
     }
-    let who =
-        placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id).run_on(shared, on);
+    let who = placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id)
+        .run_on(shared, on)
+        .built_by(&seen.builder);
     placing::cannot_run(ctx.view, shared, &who, machine)
 }
 

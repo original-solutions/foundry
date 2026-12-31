@@ -11,6 +11,7 @@ const KEEPS_THE_REST: KeptFactory = KeptFactory {
     logins: false,
     model: true,
     effort: true,
+    builder: true,
     follows: Follows::ALL,
 };
 
@@ -21,6 +22,7 @@ const KEEPS_LOGINS: KeptFactory = KeptFactory {
     logins: true,
     model: false,
     effort: false,
+    builder: false,
     follows: Follows {
         login: false,
         on: false,
@@ -331,6 +333,7 @@ async fn an_edit_with_no_id_from_an_older_peer_keeps_the_settings_that_peer_does
         director: true,
         model: true,
         effort: true,
+        builder: true,
         follows: Follows::ALL,
         ..KeptFactory::default()
     };

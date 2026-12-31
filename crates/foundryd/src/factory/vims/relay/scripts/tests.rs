@@ -330,6 +330,7 @@ fn factory(extra: &[&str]) -> Kind {
     Kind::Factory {
         effort: "high".into(),
         extra: extra.iter().map(|arg| (*arg).to_owned()).collect(),
+        builder: String::new(),
     }
 }
 
@@ -614,6 +615,48 @@ mod hub_trust {
         passed(&rig.launch(me, factory(&[])));
         assert!(!claude_json(&rig).exists());
         assert_eq!(rig.calls_of("new-session").len(), 1);
+    }
+
+    mod project_builder {
+        use super::*;
+
+        fn launched_with(held: &str) -> (Rig, Output) {
+            let rig = Rig::new();
+            let me = fenced(&rig);
+            let folder = rig.dir().join("skills/.claude/skills").join(held);
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("SKILL.md"), "---\n---\n").unwrap();
+            let kind = Kind::Factory {
+                effort: "high".into(),
+                extra: vec![
+                    "--add-dir".into(),
+                    format!("{}/skills", rig.dir().display()),
+                ],
+                builder: "acme-build".into(),
+            };
+            let out = rig.launch(me, kind);
+            (rig, out)
+        }
+
+        #[test]
+        fn a_launch_passes_on_a_hub_that_holds_the_builder_alone() {
+            let (rig, out) = launched_with("acme-build");
+            passed(&out);
+            assert_eq!(rig.calls_of("new-session").len(), 1);
+        }
+
+        #[test]
+        fn a_launch_is_refused_by_the_builders_name_on_a_hub_that_lacks_it() {
+            let (rig, out) = launched_with("factory-build");
+            refused(&out, 1);
+            assert!(
+                text(&out).contains("the skill acme-build"),
+                "{}",
+                text(&out)
+            );
+            assert!(!text(&out).contains("factory-build"), "{}", text(&out));
+            assert!(rig.calls_of("new-session").is_empty());
+        }
     }
 
     #[test]

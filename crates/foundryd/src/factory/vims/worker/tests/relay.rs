@@ -35,6 +35,7 @@ fn stopped(message: &str) -> String {
 
 fn start() -> FactoryStart {
     FactoryStart {
+        builder: String::new(),
         project: project(),
         login: "tomkaczocha".into(),
         model: "opus".into(),
@@ -889,6 +890,63 @@ mod hub_in_launch {
         says_not_reached(&why);
         assert_eq!(relayed.relay_execs("launch"), 0);
         assert!(relayed.rig.entry().attempts.contains_key("skills"));
+    }
+
+    mod project_builder {
+        use super::*;
+
+        fn built_by(builder: &str) -> FactoryStart {
+            FactoryStart {
+                builder: builder.into(),
+                ..start()
+            }
+        }
+
+        #[test]
+        fn the_launch_checks_for_the_builder_in_a_hub_that_has_no_factory_build() {
+            let relayed = Relayed::new();
+            let skills = &relayed.rig.skills;
+            std::fs::remove_dir_all(skills.join("factory-build")).unwrap();
+            write_hub_skill(skills, "acme-build", "---\nname: acme-build\n---\nbody\n");
+            let started = (0..8).any(|_| {
+                let made =
+                    relayed
+                        .worker()
+                        .start_session(build_id(), built_by("acme-build"), first());
+                relayed.ticks(1);
+                made.is_ok()
+            });
+            assert!(started, "the session never started");
+            relayed.ticks(4);
+            let args = launch_args(&relayed).join(" ");
+            assert!(args.contains("skills/acme-build/SKILL.md"), "{args}");
+            assert!(!args.contains("skills/factory-build/SKILL.md"), "{args}");
+        }
+
+        #[test]
+        fn a_hub_without_the_builder_fails_the_start_and_names_it() {
+            let relayed = failing(DELIVERED);
+            let why = (0..8)
+                .find_map(|_| {
+                    match relayed.worker().start_session(
+                        build_id(),
+                        built_by("acme-build"),
+                        first(),
+                    ) {
+                        Err(WorkerError::Failed(why)) => Some(why),
+                        Err(_) => {
+                            relayed.ticks(1);
+                            None
+                        }
+                        Ok(_) => panic!("the session started without the builder"),
+                    }
+                })
+                .expect("the start fails");
+            assert!(why.starts_with(REASON), "{why}");
+            assert!(why.contains("acme-build"), "{why}");
+            assert!(!why.contains("factory-build"), "{why}");
+            assert_eq!(relayed.relay_execs("launch"), 0);
+        }
     }
 
     #[test]

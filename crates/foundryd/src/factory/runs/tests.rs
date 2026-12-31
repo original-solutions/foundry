@@ -553,6 +553,7 @@ fn a_lost_lease_stops_every_change_on_github_and_every_call_to_a_worker() {
         login: None,
     };
     let start = crate::sessions::factory::FactoryStart {
+        builder: String::new(),
         project: project_id(),
         login: LOGIN.into(),
         model: "m".into(),

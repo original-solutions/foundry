@@ -130,7 +130,8 @@ pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
 pub const TRACKERS_SINCE: u16 = 84;
-pub const ISSUE_KEYS_SINCE: u16 = 85;
+pub const BUILDER_SINCE: u16 = 85;
+pub const ISSUE_KEYS_SINCE: u16 = 86;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -259,6 +260,13 @@ impl Capabilities {
     }
 }
 
+fn as_plain<S: serde::Serializer>(
+    settings: &SharedSettings,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    settings.plain().serialize(serializer)
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -266,6 +274,7 @@ pub enum UiMessage {
     State {
         protocol: u16,
         records: Vec<AnyRecord>,
+        #[serde(serialize_with = "as_plain")]
         settings: SharedSettings,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(any(test, feature = "ts"), ts(optional))]
@@ -313,6 +322,7 @@ pub enum UiMessage {
     },
     Settings {
         protocol: u16,
+        #[serde(serialize_with = "as_plain")]
         settings: SharedSettings,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[cfg_attr(any(test, feature = "ts"), ts(optional))]
@@ -2382,7 +2392,86 @@ mod issue_keys {
 
     #[test]
     fn an_issues_key_with_a_prefix_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(ISSUE_KEYS_SINCE, TRACKERS_SINCE + 1);
+        assert_eq!(ISSUE_KEYS_SINCE, BUILDER_SINCE + 1);
         assert_eq!(PROTOCOL, ISSUE_KEYS_SINCE);
+    }
+}
+
+#[cfg(test)]
+mod project_builder {
+    use super::*;
+    use crate::factory::{Follows, ProjectFactory};
+    use crate::ids::ProjectId;
+    use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
+
+    #[test]
+    fn a_projects_builder_is_newer_than_a_projects_tracker() {
+        assert_eq!(BUILDER_SINCE, TRACKERS_SINCE + 1);
+    }
+
+    #[test]
+    fn the_page_is_shown_a_project_with_a_builder_as_it_is_and_a_peer_reads_it_as_off() {
+        let project = ProjectId::random();
+        let factory = ProjectFactory {
+            on: true,
+            builder: "house-build".into(),
+            follows: Follows::ALL,
+            ..ProjectFactory::default()
+        };
+        let mut settings = SharedSettings::default();
+        settings.project_factory.insert(project, factory.clone());
+        settings.overwritten.insert(
+            SettingKey::ProjectFactory(project),
+            Overwritten {
+                kept: Some(SettingValue::ProjectFactory(factory.clone())),
+                lost: Some(SettingValue::ProjectFactory(factory)),
+                lost_stamp: Stamp::NONE,
+            },
+        );
+        let state = UiMessage::State {
+            protocol: PROTOCOL,
+            records: Vec::new(),
+            settings: settings.clone(),
+            online: None,
+            held: BTreeMap::new(),
+            protocols: BTreeMap::new(),
+            status: BTreeMap::new(),
+            acting: None,
+            capabilities: BTreeMap::new(),
+            accounts: Vec::new(),
+            hosts_withheld: false,
+        };
+        let told = UiMessage::Settings {
+            protocol: PROTOCOL,
+            settings: settings.clone(),
+            acting: None,
+        };
+        let peer = PeerMessage::Settings {
+            protocol: PROTOCOL,
+            settings: Box::new(settings),
+        };
+        let factories = |json: serde_json::Value| {
+            let settings = &json["settings"];
+            let entry = settings["overwritten"].as_object().unwrap();
+            let entry = entry.values().next().unwrap().clone();
+            [
+                settings["project_factory"][project.to_string()].clone(),
+                entry["kept"]["value"].clone(),
+                entry["lost"]["value"].clone(),
+            ]
+        };
+        for message in [state, told] {
+            for shown in factories(serde_json::to_value(&message).unwrap()) {
+                assert_eq!(shown["on"], true, "{shown}");
+                assert_eq!(shown["follows"]["on"], true, "{shown}");
+                assert_eq!(shown["builder"], "house-build", "{shown}");
+                assert!(shown.get("needs").is_none(), "{shown}");
+                assert!(shown.get("login").is_none(), "{shown}");
+            }
+        }
+        for sent in factories(serde_json::to_value(&peer).unwrap()) {
+            assert_eq!(sent["on"], false, "{sent}");
+            assert_eq!(sent["follows"]["on"], false, "{sent}");
+        }
     }
 }
