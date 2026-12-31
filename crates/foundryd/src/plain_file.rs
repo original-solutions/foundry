@@ -105,6 +105,15 @@ pub(crate) fn open_plain_after(
     Ok(file)
 }
 
+pub(crate) fn open_no_link(path: &Path) -> io::Result<(File, Metadata)> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let opened = file.metadata()?;
+    Ok((file, opened))
+}
+
 fn must_be_plain(metadata: &Metadata) -> io::Result<()> {
     if metadata.is_file() && metadata.nlink() == 1 {
         return Ok(());

@@ -1,17 +1,16 @@
-use std::ffi::OsString;
 use std::fs::{File, OpenOptions, Permissions};
 use std::io::{self, Read as _, Write};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use nix::fcntl::OFlag;
+use foundry_proto::hex;
 use ring::digest::{Context, SHA256};
 
 use crate::file_stamp::FileStamp;
-use crate::private_folder;
+use crate::link_walk::{self, Step, walk};
+use crate::{plain_file, private_folder};
 
-const LINKS_FOLLOWED: usize = 40;
 const FILE_MODE: u32 = 0o7777;
 const FOLDER_MODE: u32 = 0o777;
 
@@ -69,12 +68,7 @@ pub(super) fn digest_of(folder: &Path, entries: &[Entry]) -> Result<String, Stri
             }
         }
     }
-    Ok(hash
-        .finish()
-        .as_ref()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect())
+    Ok(hex::encode(hash.finish().as_ref()))
 }
 
 pub(super) fn copy(from: &Path, to: &Path) -> Result<(), String> {
@@ -151,15 +145,8 @@ fn mode_of(folder: &Path, entry: &Entry) -> Result<u32, String> {
 }
 
 fn open(folder: &Path, entry: &Entry) -> Result<(File, u32), String> {
-    let opened = || {
-        let file = OpenOptions::new()
-            .read(true)
-            .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
-            .open(folder.join(&entry.path))?;
-        let meta = file.metadata()?;
-        Ok((file, meta))
-    };
-    let (file, meta) = opened().map_err(|error| unread(&entry.path, &error))?;
+    let (file, meta) = plain_file::open_no_link(&folder.join(&entry.path))
+        .map_err(|error| unread(&entry.path, &error))?;
     if !meta.is_file() {
         return Err(other(&entry.path));
     }
@@ -183,7 +170,7 @@ pub(super) fn entries(folder: &Path) -> Result<Vec<Entry>, String> {
                 unlisted.push(path.clone());
                 Kind::Folder
             } else if meta.is_symlink() {
-                let to = std::fs::read_link(&full).map_err(|e| unread(&path, &e))?;
+                let to = link_walk::target(&full).map_err(|e| unread(&path, &e))?;
                 if leaves(folder, &path) {
                     return Err(format!("{path:?} is a link that leaves the folder"));
                 }
@@ -209,48 +196,18 @@ pub(super) fn entries(folder: &Path) -> Result<Vec<Entry>, String> {
     Ok(found)
 }
 
-enum Step {
-    Up,
-    Into(OsString),
-}
-
 fn leaves(folder: &Path, link: &Path) -> bool {
-    let mut at = PathBuf::new();
-    let mut steps: Vec<Step> = link
-        .components()
-        .rev()
-        .map(|part| Step::Into(part.as_os_str().to_owned()))
-        .collect();
-    let mut followed = 0;
-    while let Some(step) = steps.pop() {
-        match step {
-            Step::Up => {
-                if !at.pop() {
-                    return true;
-                }
+    let mut at = folder.to_path_buf();
+    let walked = walk(folder, link, |step| match step {
+        Step::Up => at != folder && at.pop(),
+        Step::Into(next, found) => {
+            if !found.as_ref().is_ok_and(|found| found.is_symlink()) {
+                at = next.to_path_buf();
             }
-            Step::Into(name) => {
-                at.push(name);
-                let Ok(to) = std::fs::read_link(folder.join(&at)) else {
-                    continue;
-                };
-                followed += 1;
-                if followed > LINKS_FOLLOWED {
-                    return true;
-                }
-                at.pop();
-                for part in to.components().rev() {
-                    match part {
-                        Component::CurDir => {}
-                        Component::ParentDir => steps.push(Step::Up),
-                        Component::Normal(name) => steps.push(Step::Into(name.to_owned())),
-                        Component::RootDir | Component::Prefix(_) => return true,
-                    }
-                }
-            }
+            next.starts_with(folder)
         }
-    }
-    false
+    });
+    !walked.is_ok_and(|walked| walked.end.is_some())
 }
 
 #[cfg(test)]

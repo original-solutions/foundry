@@ -24,7 +24,6 @@ use foundry_proto::factory::HostKind;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
-use crate::checks::package::{is_name, is_secret_name};
 use crate::file_stamp::FileStamp;
 use crate::lock::lock;
 
@@ -239,7 +238,30 @@ pub fn plugin_secret(plugin: &str, secret: &str) -> String {
 
 fn is_plugin_secret(rest: &str) -> bool {
     rest.split_once(':')
-        .is_some_and(|(plugin, secret)| is_name(plugin) && is_secret_name(secret))
+        .is_some_and(|(plugin, secret)| is_plugin_name(plugin) && is_plugin_secret_name(secret))
+}
+
+const PLUGIN_NAME_MAX: usize = 40;
+const PLUGIN_SECRET_NAME_MAX: usize = 64;
+const PLUGIN_NAMES_TAKEN: [&str; 2] = ["review-gate", "council"];
+
+pub fn is_plugin_name(name: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.len() <= PLUGIN_NAME_MAX
+        && name.bytes().next().is_some_and(plain)
+        && name.bytes().all(|byte| plain(byte) || byte == b'-')
+        && !PLUGIN_NAMES_TAKEN.contains(&name)
+}
+
+pub fn is_plugin_secret_name(name: &str) -> bool {
+    name.len() <= PLUGIN_SECRET_NAME_MAX
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.

@@ -6,9 +6,10 @@ use std::path::{Path, PathBuf};
 use nix::fcntl::{Flock, FlockArg};
 
 use super::folder;
-use super::package::{Package, is_name};
+use super::package::Package;
 use crate::private_folder;
 use crate::removal::gone;
+use crate::secrets::is_plugin_name;
 
 const FOLDER: &str = "plugins";
 const LOCK: &str = ".lock";
@@ -47,7 +48,7 @@ impl Copy {
 
 pub fn copies(home: &Path) -> io::Result<Vec<Copy>> {
     let mut found = Vec::new();
-    for (name, folder) in inside(&home.join(FOLDER), is_name)? {
+    for (name, folder) in inside(&home.join(FOLDER), is_plugin_name)? {
         for (digest, folder) in inside(&folder, is_digest)? {
             found.push(Copy {
                 name: name.clone(),
@@ -85,7 +86,7 @@ pub fn add(
 }
 
 pub fn remove(home: &Path, name: &str) -> io::Result<()> {
-    if !is_name(name) {
+    if !is_plugin_name(name) {
         return Ok(());
     }
     let _held = lock(home)?;

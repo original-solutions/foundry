@@ -2,15 +2,14 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use crate::secrets::{is_plugin_name, is_plugin_secret_name};
+
 pub const FILE: &str = "plugin.json";
 
 const CONTRACT: u32 = 1;
 const STAGE: &str = "review";
 const MINUTES_MAX: u32 = 30;
-const NAME_MAX: usize = 40;
 const VERSION_MAX: usize = 64;
-const SECRET_NAME_MAX: usize = 64;
-const TAKEN: [&str; 2] = ["review-gate", "council"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {
@@ -22,25 +21,6 @@ pub struct Package {
     pub minutes: u32,
     pub network: bool,
     pub secrets: Vec<String>,
-}
-
-pub fn is_name(name: &str) -> bool {
-    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    name.len() <= NAME_MAX
-        && name.bytes().next().is_some_and(plain)
-        && name.bytes().all(|byte| plain(byte) || byte == b'-')
-        && !TAKEN.contains(&name)
-}
-
-pub fn is_secret_name(name: &str) -> bool {
-    name.len() <= SECRET_NAME_MAX
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 impl Package {
@@ -67,7 +47,7 @@ impl Package {
                     40 characters, and not review-gate or council";
         let name = field("name", rule)?
             .as_str()
-            .filter(|name| is_name(name))
+            .filter(|name| is_plugin_name(name))
             .ok_or_else(|| wrong("name", rule))?;
 
         let rule = "1 to 64 visible ASCII characters with no space";
@@ -118,7 +98,7 @@ impl Package {
                 secrets
                     .iter()
                     .enumerate()
-                    .all(|(at, name)| is_secret_name(name) && !secrets[..at].contains(name))
+                    .all(|(at, name)| is_plugin_secret_name(name) && !secrets[..at].contains(name))
             })
             .ok_or_else(|| wrong("secrets", rule))?;
 
