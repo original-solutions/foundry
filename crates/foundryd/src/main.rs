@@ -6,6 +6,7 @@ use std::process::ExitCode;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
+use foundryd::checks::start;
 use foundryd::factory::config;
 use foundryd::sessions::antigravity_events;
 use foundryd::{daemon, dashboard, factory, join, secrets, service, session_keys, status};
@@ -80,6 +81,13 @@ enum Command {
     },
     #[command(hide = true)]
     AgyStarted { pid: u32 },
+    #[command(hide = true)]
+    CheckStart {
+        #[arg(long)]
+        proxy: Option<PathBuf>,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -307,5 +315,6 @@ fn main() -> ExitCode {
             source,
         } => antigravity_events::command(&session_dir, &curl, source),
         Command::AgyStarted { pid } => antigravity_events::started_command(pid),
+        Command::CheckStart { proxy, command } => start::command(proxy.as_deref(), &command),
     }
 }

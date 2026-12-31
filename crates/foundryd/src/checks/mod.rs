@@ -1,10 +1,16 @@
 use std::collections::BTreeMap;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::Serialize;
 
 use crate::clock::Clock;
+use crate::git_auth::with_only_path;
+use crate::process::{Ran, run_bounded};
+use crate::removal::gone;
+use crate::secrets::Hider;
 
 pub mod answer;
 mod cage;
@@ -16,9 +22,16 @@ pub mod start;
 mod tests;
 
 use answer::Finding;
+use cage::Cage;
 use package::Package;
+use proxy::{Proxy, Reach};
 
 pub const CONTRACT: u32 = 1;
+
+const STAGE: &str = "review";
+const MINUTES_AT_MOST: u32 = 30;
+const ANSWER_AT_MOST: usize = 1 << 20;
+const KEPT_AT_MOST: usize = 64 * 1024;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Issue {
@@ -97,6 +110,43 @@ pub struct Runner {
     clock: Arc<dyn Clock>,
 }
 
+#[derive(Serialize)]
+struct Asked<'a> {
+    contract: u32,
+    stage: &'static str,
+    repo: &'a str,
+    issue: &'a Issue,
+    pull_request: &'a PullRequest,
+    base: &'a str,
+    head: &'a str,
+    checkout: &'static str,
+    diff: &'static str,
+    earlier: &'a [Earlier],
+}
+
+struct Failed {
+    reason: Reason,
+    detail: String,
+    printed: String,
+}
+
+impl Failed {
+    fn new(reason: Reason, detail: impl Into<String>) -> Self {
+        Self {
+            reason,
+            detail: detail.into(),
+            printed: String::new(),
+        }
+    }
+
+    fn unavailable(error: &io::Error) -> Self {
+        Self::new(
+            Reason::SandboxUnavailable,
+            format!("the sandbox did not start: {error}"),
+        )
+    }
+}
+
 impl Runner {
     pub fn new(
         bwrap: Option<PathBuf>,
@@ -104,6 +154,9 @@ impl Runner {
         scratch: PathBuf,
         clock: Arc<dyn Clock>,
     ) -> Self {
+        if let Err(error) = emptied(&scratch) {
+            tracing::warn!("what an earlier check left could not be removed: {error}");
+        }
         Self {
             bwrap,
             starter,
@@ -112,12 +165,224 @@ impl Runner {
         }
     }
 
-    pub fn run(&self, _check: &Check<'_>) -> Outcome {
-        let _ = (&self.bwrap, &self.starter, &self.scratch, &self.clock);
-        Outcome {
-            verdict: Verdict::Pass,
+    pub fn run(&self, check: &Check<'_>) -> Outcome {
+        let secrets = match named(check) {
+            Ok(secrets) => secrets,
+            Err(failed) => return outcome(Err(failed), &Hidden::of(&BTreeMap::new())),
+        };
+        let hidden = Hidden::of(&secrets);
+        outcome(self.answered(check, &secrets, &hidden), &hidden)
+    }
+
+    fn answered(
+        &self,
+        check: &Check<'_>,
+        secrets: &BTreeMap<&str, &str>,
+        hidden: &Hidden,
+    ) -> Result<(Vec<Finding>, String), Failed> {
+        let Some(bwrap) = &self.bwrap else {
+            return Err(Failed::new(
+                Reason::SandboxUnavailable,
+                "this machine has no sandbox for a check",
+            ));
+        };
+        let proxy = check
+            .package
+            .network
+            .then(|| Proxy::start(&self.scratch, Reach::of_this_machine()))
+            .transpose()
+            .map_err(|error| Failed::unavailable(&error))?;
+        let socket = proxy.as_ref().map(Proxy::socket);
+        let handed = asked(check.input)
+            .and_then(|input| start::handed(secrets, &input))
+            .map_err(|error| Failed::unavailable(&error))?;
+        let mut command = with_only_path(bwrap);
+        command.args(cage::arguments(
+            &Cage {
+                folder: check.folder,
+                checkout: check.checkout,
+                diff: check.diff,
+                starter: &self.starter,
+                proxy: socket.as_deref(),
+                run: &check.package.run,
+            },
+            Path::new("/"),
+        ));
+        let minutes = check.package.minutes.clamp(1, MINUTES_AT_MOST);
+        let ran = run_bounded(
+            &mut command,
+            Duration::from_secs(60) * minutes,
+            start::STARTED.len() + ANSWER_AT_MOST,
+            &*self.clock,
+            Some(handed),
+        );
+        drop(proxy);
+        judged(ran, minutes, &check.input.head, hidden)
+    }
+}
+
+fn emptied(scratch: &Path) -> io::Result<()> {
+    let entries = match std::fs::read_dir(scratch) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        gone(std::fs::remove_dir_all(entry?.path()))?;
+    }
+    Ok(())
+}
+
+fn named<'a>(check: &Check<'a>) -> Result<BTreeMap<&'a str, &'a str>, Failed> {
+    let mut held = BTreeMap::new();
+    let mut missing = Vec::new();
+    for name in &check.package.secrets {
+        match check.secrets.get(name).filter(|value| !value.is_empty()) {
+            Some(value) => {
+                held.insert(name.as_str(), value.as_str());
+            }
+            None => missing.push(name.as_str()),
+        }
+    }
+    if missing.is_empty() {
+        return Ok(held);
+    }
+    Err(Failed::new(
+        Reason::SecretMissing,
+        format!("this machine holds no value for {}", missing.join(", ")),
+    ))
+}
+
+fn asked(input: &Input) -> io::Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&Asked {
+        contract: CONTRACT,
+        stage: STAGE,
+        repo: &input.repo,
+        issue: &input.issue,
+        pull_request: &input.pull_request,
+        base: &input.base,
+        head: &input.head,
+        checkout: cage::CHECKOUT,
+        diff: cage::DIFF,
+        earlier: &input.earlier,
+    })?)
+}
+
+fn judged(
+    ran: Ran,
+    minutes: u32,
+    head: &str,
+    hidden: &Hidden,
+) -> Result<(Vec<Finding>, String), Failed> {
+    let (code, stdout, stderr, truncated) = match ran {
+        Ran::NotStarted(error) => return Err(Failed::unavailable(&error)),
+        Ran::TimedOut | Ran::Exit { held: true, .. } => {
+            return Err(Failed::new(
+                Reason::TimedOut,
+                format!("no answer in {minutes} min"),
+            ));
+        }
+        Ran::Exit {
+            code,
+            stdout,
+            stderr,
+            truncated,
+            ..
+        } => (code, stdout, stderr, truncated),
+    };
+    let said = hidden.text(&stderr);
+    let Some(answer) = stdout.strip_prefix(start::STARTED) else {
+        return Err(Failed {
+            printed: said,
+            ..Failed::new(Reason::SandboxUnavailable, "the sandbox did not start")
+        });
+    };
+    let failed = |reason, detail: String| Failed {
+        printed: format!("{said}{}", hidden.text(answer)),
+        ..Failed::new(reason, detail)
+    };
+    if truncated || answer.len() > ANSWER_AT_MOST {
+        return Err(failed(
+            Reason::OutputTooLarge,
+            "the output is over 1 MiB".into(),
+        ));
+    }
+    if code != Some(0) {
+        let detail = code.map_or_else(
+            || "the sandbox was killed".to_owned(),
+            |code| format!("the check ended with {code}"),
+        );
+        return Err(failed(Reason::ExitStatus, detail));
+    }
+    match answer::read(answer, head) {
+        Ok(findings) => Ok((findings, said)),
+        Err(reason) => Err(failed(reason, "the answer breaks the contract".into())),
+    }
+}
+
+fn outcome(answered: Result<(Vec<Finding>, String), Failed>, hidden: &Hidden) -> Outcome {
+    match answered {
+        Ok((findings, printed)) => Outcome {
+            verdict: if findings.is_empty() {
+                Verdict::Pass
+            } else {
+                Verdict::Findings(findings.iter().map(|one| hidden.finding(one)).collect())
+            },
             detail: String::new(),
-            output: String::new(),
+            output: cut(printed),
+        },
+        Err(failed) => Outcome {
+            verdict: Verdict::CouldNotRun(failed.reason),
+            detail: failed.detail,
+            output: cut(failed.printed),
+        },
+    }
+}
+
+fn cut(mut text: String) -> String {
+    text.truncate(text.floor_char_boundary(KEPT_AT_MOST));
+    text
+}
+
+struct Hidden {
+    values: Vec<String>,
+    hider: Hider,
+}
+
+impl Hidden {
+    fn of(secrets: &BTreeMap<&str, &str>) -> Self {
+        let values: Vec<String> = secrets
+            .values()
+            .flat_map(|value| {
+                let quoted = serde_json::Value::from(*value).to_string();
+                [(*value).to_owned(), quoted[1..quoted.len() - 1].to_owned()]
+            })
+            .collect();
+        Self {
+            hider: Hider::from_values(&values),
+            values,
+        }
+    }
+
+    fn text(&self, printed: &[u8]) -> String {
+        let partial = self
+            .values
+            .iter()
+            .flat_map(|value| {
+                (1..value.len()).filter(|at| printed.ends_with(&value.as_bytes()[..*at]))
+            })
+            .max()
+            .unwrap_or_default();
+        let whole = &printed[..printed.len() - partial];
+        self.hider.hide(&String::from_utf8_lossy(whole))
+    }
+
+    fn finding(&self, finding: &Finding) -> Finding {
+        Finding {
+            id: self.hider.hide(&finding.id),
+            path: finding.path.as_deref().map(|path| self.hider.hide(path)),
+            line: finding.line,
+            title: self.hider.hide(&finding.title),
+            fix: finding.fix.as_deref().map(|fix| self.hider.hide(fix)),
         }
     }
 }
