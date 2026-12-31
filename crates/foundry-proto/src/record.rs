@@ -393,6 +393,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_session_fixture_is_empty() {
+        let fixture = Session::fixture();
+        assert_eq!(fixture.id, SessionId(uuid::Uuid::nil()));
+        assert_eq!(fixture.workspace, WorkspaceId(uuid::Uuid::nil()));
+        assert_eq!(fixture.terminal, TerminalId(uuid::Uuid::nil()));
+        assert_eq!(fixture.model, "");
+        assert_eq!(fixture.ran_model, None);
+        assert_eq!(fixture.state, SessionState::Starting);
+        assert_eq!(fixture.name, None);
+        assert_eq!(fixture.since, None);
+        assert_eq!(fixture.folder, None);
+        assert_eq!(fixture.conversation, None);
+        assert_eq!(fixture.transcript, None);
+        assert_eq!(fixture.resumed_from, None);
+        assert_eq!(fixture.account, None);
+        assert_eq!(fixture.run, None);
+        assert_eq!(fixture.origin, None);
+        assert_eq!(fixture.provider, Provider::Claude);
+        assert!(!fixture.director_thread);
+        assert!(!fixture.cut_off);
+    }
+
+    #[test]
     fn a_session_is_live_unless_it_is_deleted_finished_or_failed() {
         let with = |state, deleted| {
             let mut record = session();
