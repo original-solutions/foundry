@@ -1,0 +1,722 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use foundry_proto::factory::{FactoryStatus, HeldUp, HeldUpKind, MergeQueue, RunId, Target};
+use foundry_proto::ids::{MachineId, ProjectId, SessionId};
+use foundry_proto::record::{AnyRecord, Record, Session};
+use foundry_proto::settings::SharedSettings;
+use serde_json::{Value, json};
+
+use super::conversation::{Issues, LEFT_OUT_NAMES_BYTES, NOTE_BYTES, cut_with_note, json};
+use super::sessions::ThreadSessions;
+use crate::factory::github::{Commenting, FactoryIdentity, SnapshotIssue, TrackerError};
+use crate::factory::ledger::Hide;
+use crate::factory::ledger::list::{cap_reason, whole_reason};
+use crate::factory::ledger::read;
+use crate::factory::lifecycle::approval::Approval;
+use crate::factory::pass::read_blockers;
+use crate::factory::{Watched, config, status, watched};
+use crate::lock::lock;
+use crate::store::{Store, StoreError};
+use crate::sync::as_seen;
+
+pub(super) const HELD_UP_FILE: &str = "held-up.jsonl";
+pub(super) const ISSUES_FILE: &str = "issues.jsonl";
+pub(super) const SESSIONS_FILE: &str = "sessions.jsonl";
+pub(super) const QUEUES_FILE: &str = "merge-queues.jsonl";
+
+const TEXT_BYTES: usize = 64 * 1024;
+const COMMENTS_BYTES: usize = 64 * 1024;
+const READERS: usize = 8;
+const READ_FOR: Duration = Duration::from_secs(20);
+const KEEP: Duration = Duration::from_secs(5 * 60);
+const KEEP_FAILED: Duration = Duration::from_secs(30);
+
+pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
+pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> Option<Account> + Send + Sync>;
+type Reading = (Arc<dyn Commenting>, FactoryIdentity, Vec<String>);
+type Instructors = HashMap<String, (Instant, Result<Vec<String>, String>)>;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub held: usize,
+    pub issues: usize,
+    pub not_approved: usize,
+    pub not_read: usize,
+    pub sessions: usize,
+    pub queues: usize,
+}
+
+pub(super) struct Sight {
+    pub files: Vec<(&'static str, String)>,
+    pub counts: Counts,
+    pub held: HashMap<ProjectId, Vec<(RunId, HeldUpKind)>>,
+    pub untitled: HashSet<(String, u64)>,
+}
+
+pub(super) struct Eyes {
+    me: MachineId,
+    store: Arc<Mutex<Store>>,
+    hide: Hide,
+    github: GitHub,
+    issues: Mutex<HashMap<(String, u64), Kept>>,
+    instructors: Mutex<Instructors>,
+}
+
+struct Kept {
+    updated_at: String,
+    instructors: Vec<String>,
+    identity: FactoryIdentity,
+    at: Instant,
+    seen: Seen,
+}
+
+#[derive(Clone)]
+enum Seen {
+    Approved {
+        blockers: Vec<Value>,
+        comments: Vec<Value>,
+        comments_left_out: usize,
+    },
+    NotApproved,
+    NotRead(String),
+}
+
+struct Wanted {
+    project: String,
+    watched: Watched,
+    issue: SnapshotIssue,
+}
+
+struct Believed {
+    id: ProjectId,
+    name: String,
+    mode: MergeQueue,
+    status: Option<FactoryStatus>,
+}
+
+struct Lines {
+    named: Vec<(String, String)>,
+}
+
+impl Lines {
+    fn new() -> Self {
+        Self { named: Vec::new() }
+    }
+
+    fn push(&mut self, name: String, value: &Value) {
+        self.named.extend(json(value).map(|line| (name, line)));
+    }
+
+    fn text(self) -> String {
+        let (names, lines): (Vec<String>, Vec<String>) = self.named.into_iter().unzip();
+        cut_with_note(&[lines], NOTE_BYTES + LEFT_OUT_NAMES_BYTES, |left_out| {
+            let count = left_out.iter().sum::<usize>();
+            let mut room = LEFT_OUT_NAMES_BYTES;
+            let named: Vec<&String> = names[..count]
+                .iter()
+                .take_while(|name| {
+                    let size = name.len() + 4;
+                    let fits = size <= room;
+                    room = room.saturating_sub(size);
+                    fits
+                })
+                .collect();
+            json!({
+                "left_out": count,
+                "why": "these are left out so that this file stays under 256 KB",
+                "which": named,
+                "and_more": count - named.len(),
+            })
+        })
+    }
+}
+
+impl Eyes {
+    pub(super) fn new(me: MachineId, store: Arc<Mutex<Store>>, hide: Hide, github: GitHub) -> Self {
+        Self {
+            me,
+            store,
+            hide,
+            github,
+            issues: Mutex::default(),
+            instructors: Mutex::default(),
+        }
+    }
+
+    pub(super) fn look(
+        &self,
+        settings: &SharedSettings,
+        snapshots: &Issues,
+        online: &BTreeSet<MachineId>,
+        sessions: &dyn ThreadSessions,
+    ) -> Result<Sight, StoreError> {
+        let believed = self.believed(settings, online)?;
+        let live = self.live()?;
+        let said = self.said(&believed, &live, online, sessions)?;
+        let mut counts = Counts::default();
+        let held_up = self.held_up(settings, &believed, &said, &mut counts)?;
+        let (queues, live_sessions) = (
+            self.queues(&believed, &mut counts)?,
+            self.sessions(settings, &live, online, &said, &mut counts)?,
+        );
+        let stuck: HashSet<(String, u64)> = believed
+            .iter()
+            .filter_map(|one| one.status.as_ref())
+            .flat_map(|status| &status.held_up)
+            .map(|held| (held.run.repo().to_owned(), held.run.issue()))
+            .collect();
+        let (issues, untitled) = self.open_issues(settings, snapshots, &stuck, &mut counts);
+        Ok(Sight {
+            files: vec![
+                (HELD_UP_FILE, held_up),
+                (ISSUES_FILE, issues),
+                (SESSIONS_FILE, live_sessions),
+                (QUEUES_FILE, queues),
+            ],
+            counts,
+            held: believed
+                .into_iter()
+                .filter_map(|one| {
+                    let held = one.status?.held_up;
+                    let runs = held.into_iter().map(|held| (held.run, held.kind));
+                    Some((one.id, runs.collect()))
+                })
+                .collect(),
+            untitled,
+        })
+    }
+
+    fn believed(
+        &self,
+        settings: &SharedSettings,
+        online: &BTreeSet<MachineId>,
+    ) -> Result<Vec<Believed>, StoreError> {
+        let store = lock(&self.store);
+        settings
+            .projects
+            .iter()
+            .map(|project| {
+                let statuses = store.statuses(project.id)?;
+                Ok(Believed {
+                    id: project.id,
+                    name: project.name.clone(),
+                    mode: settings
+                        .project_factory
+                        .get(&project.id)
+                        .map(|factory| factory.merge_queue)
+                        .unwrap_or_default(),
+                    status: status::believed(&statuses, online, self.me)
+                        .map(|(_, status)| status.clone()),
+                })
+            })
+            .collect()
+    }
+
+    fn live(&self) -> Result<Vec<Record<Session>>, StoreError> {
+        let store = lock(&self.store);
+        let mut live = Vec::new();
+        for owner in store.versions()?.into_keys() {
+            live.extend(
+                store
+                    .sessions_of(owner)?
+                    .into_iter()
+                    .filter(|record| record.is_live()),
+            );
+        }
+        Ok(live)
+    }
+
+    fn said(
+        &self,
+        believed: &[Believed],
+        live: &[Record<Session>],
+        online: &BTreeSet<MachineId>,
+        sessions: &dyn ThreadSessions,
+    ) -> Result<HashMap<SessionId, Result<String, String>>, StoreError> {
+        let mut asks: BTreeMap<MachineId, BTreeSet<SessionId>> = BTreeMap::new();
+        for record in live {
+            asks.entry(record.owner).or_default().insert(record.body.id);
+        }
+        {
+            let store = lock(&self.store);
+            for held in believed
+                .iter()
+                .filter_map(|one| one.status.as_ref())
+                .flat_map(|status| &status.held_up)
+            {
+                let Some(session) = held.session else {
+                    continue;
+                };
+                let owner = match (store.session(session)?, &held.machine) {
+                    (Some(record), _) => record.owner,
+                    (None, Some(Target::Machine(machine))) => *machine,
+                    (None, _) => continue,
+                };
+                asks.entry(owner).or_default().insert(session);
+            }
+        }
+        let answers = std::thread::scope(|scope| {
+            let asked: Vec<_> = asks
+                .into_iter()
+                .map(|(machine, asked)| {
+                    let asked: Vec<SessionId> = asked.into_iter().collect();
+                    scope.spawn(move || {
+                        let answer = if machine == self.me || online.contains(&machine) {
+                            sessions
+                                .last_messages(machine, &asked)
+                                .map(|answer| answer.messages)
+                                .map_err(|error| error.to_string())
+                        } else {
+                            Err("its machine is offline".to_owned())
+                        };
+                        (asked, answer)
+                    })
+                })
+                .collect();
+            asked
+                .into_iter()
+                .filter_map(|one| one.join().ok())
+                .collect::<Vec<_>>()
+        });
+        let mut said = HashMap::new();
+        for (asked, answer) in answers {
+            match answer {
+                Ok(mut messages) => said.extend(
+                    asked
+                        .into_iter()
+                        .filter_map(|session| Some((session, Ok(messages.remove(&session)?)))),
+                ),
+                Err(why) => {
+                    said.extend(asked.into_iter().map(|session| (session, Err(why.clone()))));
+                }
+            }
+        }
+        Ok(said)
+    }
+
+    fn last_message(
+        &self,
+        line: &mut Value,
+        said: &HashMap<SessionId, Result<String, String>>,
+        session: Option<SessionId>,
+    ) {
+        match session.and_then(|session| said.get(&session)) {
+            Some(Ok(text)) => line["last_message"] = json!(self.shown(text)),
+            Some(Err(why)) => line["last_message_not_read"] = json!(self.shown(why)),
+            None => line["last_message"] = Value::Null,
+        }
+    }
+
+    fn shown(&self, text: &str) -> String {
+        capped(&(self.hide)(text), TEXT_BYTES)
+    }
+
+    fn held_up(
+        &self,
+        settings: &SharedSettings,
+        believed: &[Believed],
+        said: &HashMap<SessionId, Result<String, String>>,
+        counts: &mut Counts,
+    ) -> Result<String, StoreError> {
+        let mut lines = Lines::new();
+        for one in believed {
+            for held in one.status.iter().flat_map(|status| &status.held_up) {
+                counts.held += 1;
+                let whole = whole_reason(&read::events(&lock(&self.store), &held.run)?);
+                let (reason, now) = reasons(held, whole);
+                let mut line = json!({
+                    "project": one.name,
+                    "run": held.run,
+                    "issue": issue_name(held.run.repo(), held.run.issue()),
+                    "held_up": held.kind,
+                    "code": held.code,
+                    "reason": self.shown(&reason),
+                    "pull_request": held.pr_url,
+                    "machine": held.machine.as_ref().map(|target| target_name(settings, target)),
+                    "session": held.session,
+                });
+                if let Some(now) = now {
+                    line["now"] = json!(self.shown(&now));
+                }
+                self.last_message(&mut line, said, held.session);
+                lines.push(run_name(&held.run), &line);
+            }
+        }
+        Ok(lines.text())
+    }
+
+    fn sessions(
+        &self,
+        settings: &SharedSettings,
+        live: &[Record<Session>],
+        online: &BTreeSet<MachineId>,
+        said: &HashMap<SessionId, Result<String, String>>,
+        counts: &mut Counts,
+    ) -> Result<String, StoreError> {
+        let mut lines = Lines::new();
+        for record in live {
+            counts.sessions += 1;
+            let session = &record.body;
+            let workspace = lock(&self.store).workspace(session.workspace)?;
+            let project = workspace.and_then(|workspace| {
+                let id = workspace.body.project;
+                settings.projects.iter().find(|project| project.id == id)
+            });
+            let reached = record.owner == self.me || online.contains(&record.owner);
+            let state = match as_seen(AnyRecord::Session(record.clone()), online) {
+                _ if reached => json!(session.state),
+                AnyRecord::Session(seen) => json!(seen.body.state),
+                _ => json!("unreachable"),
+            };
+            let task = match &session.run {
+                Some(run) => json!(run_name(run)),
+                None => json!(session.name.as_deref().map(|name| self.shown(name))),
+            };
+            let mut line = json!({
+                "session": session.id,
+                "project": project.map(|project| &project.name),
+                "machine": machine_name(settings, record.owner),
+                "task": task,
+                "state": state,
+            });
+            self.last_message(&mut line, said, Some(session.id));
+            lines.push(session.id.to_string(), &line);
+        }
+        Ok(lines.text())
+    }
+
+    fn queues(&self, believed: &[Believed], counts: &mut Counts) -> Result<String, StoreError> {
+        let mut lines = Lines::new();
+        for one in believed.iter().filter(|one| !one.mode.is_off()) {
+            counts.queues += 1;
+            let record = lock(&self.store)
+                .queue_record(one.id)?
+                .map(|held| held.record);
+            let runs: Vec<Value> = one
+                .status
+                .iter()
+                .flat_map(|status| &status.runs)
+                .filter_map(|run| {
+                    let queue = run.queue.as_ref()?;
+                    Some(json!({
+                        "run": run.run,
+                        "pull_request": run.pr_url,
+                        "state": queue.state,
+                        "place": queue.place,
+                        "next": queue.next,
+                        "why": queue.why.as_deref().map(|why| self.shown(why)),
+                        "held_by": queue
+                            .holds
+                            .iter()
+                            .map(|hold| self.shown(&hold.text))
+                            .collect::<Vec<_>>(),
+                    }))
+                })
+                .collect();
+            let line = json!({
+                "project": one.name,
+                "mode": one.mode,
+                "queue": one.status.as_ref().and_then(|status| status.queue.as_ref()),
+                "order": record.as_ref().map(|record| &record.order),
+                "stops": record.as_ref().map(|record| &record.stops),
+                "runs": runs,
+            });
+            lines.push(one.name.clone(), &line);
+        }
+        Ok(lines.text())
+    }
+
+    fn open_issues(
+        &self,
+        settings: &SharedSettings,
+        snapshots: &Issues,
+        stuck: &HashSet<(String, u64)>,
+        counts: &mut Counts,
+    ) -> (String, HashSet<(String, u64)>) {
+        let mut notes = Vec::new();
+        let mut wanted = Vec::new();
+        for one in watched(settings) {
+            let project = settings
+                .projects
+                .iter()
+                .find(|project| project.id == one.project)
+                .map_or_else(|| one.repo.clone(), |project| project.name.clone());
+            let Some(snapshot) = snapshots(&one.repo) else {
+                notes.push((
+                    one.repo.clone(),
+                    json!({"project": project, "not_read": "Foundry has not read this project's issues from GitHub"}),
+                ));
+                continue;
+            };
+            if snapshot.cut {
+                notes.push((
+                    one.repo.clone(),
+                    json!({"project": project, "left_out": "GitHub has more open issues than Foundry reads, so some are missing here"}),
+                ));
+            }
+            wanted.extend(
+                snapshot
+                    .issues
+                    .iter()
+                    .filter(|issue| {
+                        issue
+                            .labels
+                            .iter()
+                            .any(|label| label.starts_with("factory:"))
+                    })
+                    .map(|issue| Wanted {
+                        project: project.clone(),
+                        watched: one.clone(),
+                        issue: issue.clone(),
+                    }),
+            );
+        }
+        wanted.sort_by_key(|one| !stuck.contains(&(one.watched.repo.clone(), one.issue.number)));
+        self.forget(&wanted);
+        let seen = self.seen(settings, &wanted);
+        let mut lines = Lines::new();
+        let mut untitled = HashSet::new();
+        for (one, seen) in wanted.iter().zip(&seen).rev() {
+            let (repo, issue) = (&one.watched.repo, &one.issue);
+            counts.issues += 1;
+            let mut line = json!({
+                "project": one.project,
+                "issue": issue_name(repo, issue.number),
+                "author": issue.author,
+            });
+            match seen {
+                Seen::Approved {
+                    blockers,
+                    comments,
+                    comments_left_out,
+                } => {
+                    line["title"] = json!(self.shown(&issue.title));
+                    line["labels"] = json!(issue.labels);
+                    line["blocked_by"] = json!(blockers);
+                    line["body"] = json!(self.shown(&issue.body));
+                    line["comments"] = json!(comments);
+                    if *comments_left_out > 0 {
+                        line["older_comments_left_out"] = json!(comments_left_out);
+                    }
+                }
+                Seen::NotApproved => {
+                    counts.not_approved += 1;
+                    line["approval"] = json!("not approved");
+                }
+                Seen::NotRead(why) => {
+                    counts.not_read += 1;
+                    line["not_read"] = json!(self.shown(why));
+                }
+            }
+            if !matches!(seen, Seen::Approved { .. }) {
+                untitled.insert((repo.clone(), issue.number));
+            }
+            lines.push(issue_name(repo, issue.number), &line);
+        }
+        for (name, note) in notes {
+            lines.push(name, &note);
+        }
+        (lines.text(), untitled)
+    }
+
+    fn forget(&self, wanted: &[Wanted]) {
+        let open: HashSet<(&str, u64)> = wanted
+            .iter()
+            .map(|one| (one.watched.repo.as_str(), one.issue.number))
+            .collect();
+        lock(&self.issues).retain(|(repo, number), _| open.contains(&(repo.as_str(), *number)));
+    }
+
+    fn seen(&self, settings: &SharedSettings, wanted: &[Wanted]) -> Vec<Seen> {
+        let until = Instant::now() + READ_FOR;
+        let mut trackers = HashMap::new();
+        for one in wanted {
+            trackers
+                .entry(one.watched.repo.as_str())
+                .or_insert_with(|| self.tracker(settings, &one.watched));
+        }
+        let next = AtomicUsize::new(0);
+        let found: Mutex<HashMap<usize, Seen>> = Mutex::default();
+        std::thread::scope(|scope| {
+            for _ in 0..READERS.min(wanted.len()) {
+                scope.spawn(|| {
+                    loop {
+                        let at = next.fetch_add(1, Ordering::Relaxed);
+                        let Some(one) = wanted.get(at) else {
+                            return;
+                        };
+                        let seen = match &trackers[one.watched.repo.as_str()] {
+                            Ok((tracker, identity, instructors)) => {
+                                self.issue(&**tracker, identity, instructors, one, until)
+                            }
+                            Err(why) => Seen::NotRead(why.clone()),
+                        };
+                        lock(&found).insert(at, seen);
+                    }
+                });
+            }
+        });
+        let mut found = lock(&found);
+        (0..wanted.len())
+            .map(|at| {
+                found
+                    .remove(&at)
+                    .unwrap_or_else(|| Seen::NotRead("the read did not finish".to_owned()))
+            })
+            .collect()
+    }
+
+    fn tracker(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
+        let (tracker, identity) = (self.github)(watched, settings)
+            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())?;
+        let kept = lock(&self.instructors).get(&watched.repo).cloned();
+        let instructors = match kept {
+            Some((at, kept)) if at.elapsed() < keep_for(kept.is_ok()) => kept,
+            _ => {
+                let read = config::instructors(&*tracker, &watched.repo)
+                    .unwrap_or_else(|error| Err(error.to_string()));
+                lock(&self.instructors)
+                    .insert(watched.repo.clone(), (Instant::now(), read.clone()));
+                read
+            }
+        };
+        let instructors =
+            instructors.map_err(|why| format!("the project's instructors were not read: {why}"))?;
+        Ok((tracker, identity, instructors))
+    }
+
+    fn issue(
+        &self,
+        tracker: &dyn Commenting,
+        identity: &FactoryIdentity,
+        instructors: &[String],
+        one: &Wanted,
+        until: Instant,
+    ) -> Seen {
+        let key = (one.watched.repo.clone(), one.issue.number);
+        if let Some(kept) = lock(&self.issues).get(&key)
+            && kept.updated_at == one.issue.updated_at
+            && kept.instructors == instructors
+            && kept.identity == *identity
+            && kept.at.elapsed() < keep_for(!matches!(kept.seen, Seen::NotRead(_)))
+        {
+            return kept.seen.clone();
+        }
+        if Instant::now() >= until {
+            return Seen::NotRead(
+                "there was no time to read it for this message; ask again".to_owned(),
+            );
+        }
+        let seen = self
+            .read(tracker, identity, instructors, one)
+            .unwrap_or_else(|error| Seen::NotRead(error.to_string()));
+        lock(&self.issues).insert(
+            key,
+            Kept {
+                updated_at: one.issue.updated_at.clone(),
+                instructors: instructors.to_vec(),
+                identity: identity.clone(),
+                at: Instant::now(),
+                seen: seen.clone(),
+            },
+        );
+        seen
+    }
+
+    fn read(
+        &self,
+        tracker: &dyn Commenting,
+        identity: &FactoryIdentity,
+        instructors: &[String],
+        one: &Wanted,
+    ) -> Result<Seen, TrackerError> {
+        let (repo, issue) = (one.watched.repo.as_str(), &one.issue);
+        match tracker.claimed_approval(repo, issue.number, identity, instructors)? {
+            Approval::Approved { labeled_at, .. } if labeled_at <= issue.updated_at => {}
+            Approval::Approved { .. } => {
+                return Ok(Seen::NotRead(
+                    "it was approved after Foundry last read its text; ask again".to_owned(),
+                ));
+            }
+            Approval::Refused(_) => return Ok(Seen::NotApproved),
+        }
+        let blockers = read_blockers(tracker, repo, issue.number, &issue.body)?
+            .blockers
+            .iter()
+            .map(|blocker| json!(issue_name(&blocker.repo, blocker.number)))
+            .collect();
+        let trusted = tracker.trusted_comments(repo, issue.number, instructors, identity)?;
+        let mut room = COMMENTS_BYTES;
+        let mut comments: Vec<Value> = trusted
+            .iter()
+            .rev()
+            .map_while(|comment| {
+                let body = self.shown(&comment.body);
+                room = room.checked_sub(body.len())?;
+                Some(json!({
+                    "author": comment.author,
+                    "written_at": comment.written_at,
+                    "edited_at": comment.edited_at,
+                    "body": body,
+                }))
+            })
+            .collect();
+        comments.reverse();
+        Ok(Seen::Approved {
+            blockers,
+            comments_left_out: trusted.len() - comments.len(),
+            comments,
+        })
+    }
+}
+
+fn keep_for(read: bool) -> Duration {
+    if read { KEEP } else { KEEP_FAILED }
+}
+
+fn reasons(held: &HeldUp, whole: Option<String>) -> (String, Option<String>) {
+    match whole {
+        Some(whole) if held.reason == whole || held.reason == cap_reason(&whole) => (whole, None),
+        Some(whole) => (whole, Some(held.reason.clone())),
+        None => (held.reason.clone(), None),
+    }
+}
+
+fn capped(text: &str, most: usize) -> String {
+    if text.len() <= most {
+        return text.to_owned();
+    }
+    let kept = &text[..text.floor_char_boundary(most)];
+    let left_out = text.len() - kept.len();
+    format!("{kept}\n[the last {left_out} bytes are left out]")
+}
+
+fn issue_name(repo: &str, number: u64) -> String {
+    format!("{repo}#{number}")
+}
+
+fn run_name(run: &RunId) -> String {
+    format!(
+        "{}, attempt {}",
+        issue_name(run.repo(), run.issue()),
+        run.attempt()
+    )
+}
+
+fn machine_name(settings: &SharedSettings, id: MachineId) -> String {
+    settings
+        .machines
+        .iter()
+        .find(|machine| machine.id == id)
+        .map_or_else(|| id.to_string(), |machine| machine.name.clone())
+}
+
+fn target_name(settings: &SharedSettings, target: &Target) -> String {
+    match target {
+        Target::Machine(id) => machine_name(settings, *id),
+        other => other.to_string(),
+    }
+}

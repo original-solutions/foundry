@@ -1062,7 +1062,16 @@ mod the_issues_the_director_is_told {
             .unwrap();
         let sessions = FakeThreads::default();
         let online = Arc::new(|| BTreeSet::from([me()]));
-        Conversation::new(store.clone(), me(), shown(), wall, issues, online).tick(&sessions);
+        Conversation::new(
+            store.clone(),
+            me(),
+            shown(),
+            wall,
+            issues,
+            online,
+            Arc::new(|_, _| None),
+        )
+        .tick(&sessions);
         sessions
             .calls()
             .into_iter()

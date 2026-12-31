@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -81,6 +81,11 @@ pub struct ThreadRead {
     pub transcript: Option<ThreadTranscript>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastMessages {
+    pub messages: BTreeMap<SessionId, String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotPlaced {
     pub reason: String,
@@ -102,6 +107,12 @@ pub trait ThreadSessions: Send + Sync {
     fn read(&self, session: &ThreadSession) -> Result<ThreadRead, WorkerError>;
 
     fn end(&self, session: &ThreadSession) -> Result<(), WorkerError>;
+
+    fn last_messages(
+        &self,
+        machine: MachineId,
+        sessions: &[SessionId],
+    ) -> Result<LastMessages, WorkerError>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +139,8 @@ struct FakeState {
     send: VecDeque<Result<(), WorkerError>>,
     read: VecDeque<Result<ThreadRead, WorkerError>>,
     end: VecDeque<Result<(), WorkerError>>,
+    asked: Vec<(MachineId, Vec<SessionId>)>,
+    said: BTreeMap<MachineId, Result<LastMessages, WorkerError>>,
 }
 
 impl Default for FakeThreads {
@@ -178,6 +191,15 @@ impl FakeThreads {
     pub fn on_end(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().end.push_back(answer);
         self
+    }
+
+    pub fn says(&self, machine: MachineId, answer: Result<LastMessages, WorkerError>) -> &Self {
+        self.lock().said.insert(machine, answer);
+        self
+    }
+
+    pub fn asked_for_messages(&self) -> Vec<(MachineId, Vec<SessionId>)> {
+        self.lock().asked.clone()
     }
 }
 
@@ -235,6 +257,20 @@ impl ThreadSessions for FakeThreads {
             .end
             .pop_front();
         scripted.unwrap_or(Ok(()))
+    }
+
+    fn last_messages(
+        &self,
+        machine: MachineId,
+        sessions: &[SessionId],
+    ) -> Result<LastMessages, WorkerError> {
+        let mut state = self.lock();
+        state.asked.push((machine, sessions.to_vec()));
+        state
+            .said
+            .get(&machine)
+            .cloned()
+            .unwrap_or(Ok(LastMessages::default()))
     }
 }
 

@@ -31,6 +31,7 @@ use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
 use crate::factory::director_thread::sessions::ThreadSessions;
+use crate::factory::director_thread::sight::GitHub;
 use crate::factory::fleet::FleetThreads;
 use crate::factory::ledger::Hide;
 use crate::factory::status::Freshness;
@@ -857,6 +858,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         leases.book(),
     ));
     let hide: Hide = secrets::hiding(secrets.clone());
+    let director_github = director_github(trackers.clone(), hide.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone())
         .merge(api::director_save::router(
             coordinator.clone(),
@@ -1075,6 +1077,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 wall: Arc::new(crate::wall::system_ms),
                 issues: director_issues,
                 online: director_online,
+                github: director_github,
                 clock: clock.clone(),
                 acts: coordinator.clone(),
                 sessions: director_threads,
@@ -1142,6 +1145,16 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         services,
         #[cfg(test)]
         sign_ins: held_sign_ins,
+    })
+}
+
+fn director_github(trackers: crate::factory::Trackers, hide: Hide) -> GitHub {
+    Arc::new(move |watched, settings| {
+        let (gh, _) = trackers.tracker(&watched.repo, &watched.logins)?;
+        let bot = trackers.bot(crate::factory::repo_owner(&watched.repo));
+        let identity = crate::factory::project_of(watched, settings, bot).identity();
+        let tracker = crate::factory::github::Hiding::new(Arc::new(gh), hide.clone());
+        Some((Arc::new(tracker), identity))
     })
 }
 

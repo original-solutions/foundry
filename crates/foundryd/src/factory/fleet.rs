@@ -27,8 +27,8 @@ use serde_json::Value;
 
 use super::Answering;
 use super::director_thread::sessions::{
-    NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart,
-    ThreadState,
+    LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
+    ThreadStart, ThreadState,
 };
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
@@ -872,6 +872,15 @@ impl ThreadSessions for FleetThreads {
         let ended = self.ask(session.machine, "end", body).map(drop);
         self.book.thread_ended(session.session);
         ended
+    }
+
+    fn last_messages(
+        &self,
+        machine: MachineId,
+        sessions: &[SessionId],
+    ) -> Result<LastMessages, WorkerError> {
+        let body = serde_json::json!({ "sessions": sessions });
+        thread_answer(&self.ask(machine, "last-messages", body)?)
     }
 }
 
@@ -3065,8 +3074,8 @@ mod tests {
         use super::*;
         use crate::api::Api;
         use crate::factory::director_thread::sessions::{
-            NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
-            ThreadStart, ThreadState, ThreadTranscript,
+            LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
+            ThreadSessions, ThreadStart, ThreadState, ThreadTranscript,
         };
         use crate::factory::pass::Book;
         use crate::sessions::{self, Sessions};
@@ -3552,6 +3561,27 @@ mod tests {
             f.answers(Ok(says(200, &json!(ended))));
             assert_eq!(f.threads.read(&session), Ok(ended));
             assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn the_last_messages_of_a_machine_s_sessions_are_asked_of_it_in_one_call() {
+            let f = Fx::new();
+            let session = f.started();
+            let said = LastMessages {
+                messages: [(session.session, "done".to_owned())].into(),
+            };
+            let ask = || f.threads.last_messages(session.machine, &[session.session]);
+            f.answers(Ok(says(200, &json!(said))));
+            assert_eq!(ask(), Ok(said));
+            assert_eq!(
+                f.asked(),
+                [(
+                    f.path("last-messages"),
+                    json!({"sessions": [session.session]})
+                )]
+            );
+            f.answers(Err(CallError::Older("mac".into())));
+            assert!(matches!(ask(), Err(WorkerError::Failed(said)) if said.contains("mac")));
         }
 
         #[test]

@@ -494,8 +494,8 @@ pub struct Memo {
 }
 
 #[derive(Clone, Debug)]
-struct BlockerRead {
-    blockers: Vec<Blocker>,
+pub(crate) struct BlockerRead {
+    pub(crate) blockers: Vec<Blocker>,
     from_text: bool,
 }
 
@@ -3643,7 +3643,7 @@ pub(crate) fn postponed(labels: &[String]) -> bool {
 
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
 /// the open issues its `## Depends on` text names; no blockers when nothing open blocks it.
-fn read_blockers(
+pub(crate) fn read_blockers(
     tracker: &dyn Commenting,
     repo: &str,
     issue: u64,

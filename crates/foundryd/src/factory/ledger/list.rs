@@ -362,18 +362,7 @@ impl RunSummary {
             }) => (pr_url, pr_end, Some(total_ms)),
             _ => (None, None, None),
         };
-        let reason = match facts.state {
-            Some(State::Stuck) => match last(names::STUCK) {
-                Some(Event::Stuck { reason, .. }) => Some(reason),
-                _ => None,
-            },
-            Some(State::NeedsInfo) => match last(names::QUESTIONS_POSTED) {
-                Some(Event::QuestionsPosted { questions }) => Some(questions),
-                _ => None,
-            },
-            _ => None,
-        }
-        .map(|reason| cap_reason(&reason));
+        let reason = whole_reason_of(facts.state, events).map(|reason| cap_reason(&reason));
         let last_pr = || {
             events
                 .iter()
@@ -435,8 +424,33 @@ impl RunSummary {
     }
 }
 
+pub(crate) fn whole_reason(events: &[RunEvent]) -> Option<String> {
+    whole_reason_of(Facts::of(events).state, events)
+}
+
+fn whole_reason_of(state: Option<State>, events: &[RunEvent]) -> Option<String> {
+    let last = |name: &str| {
+        events
+            .iter()
+            .rev()
+            .find(|event| event.event == name)
+            .and_then(|event| Event::from_parts(&event.event, &event.data))
+    };
+    match state? {
+        State::Stuck => match last(names::STUCK)? {
+            Event::Stuck { reason, .. } => Some(reason),
+            _ => None,
+        },
+        State::NeedsInfo => match last(names::QUESTIONS_POSTED)? {
+            Event::QuestionsPosted { questions } => Some(questions),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// `reason` cut to [`REASON_MAX_CHARS`] characters, ending in an ellipsis when cut.
-fn cap_reason(reason: &str) -> String {
+pub(crate) fn cap_reason(reason: &str) -> String {
     if reason.chars().count() <= REASON_MAX_CHARS {
         return reason.to_owned();
     }
@@ -1480,6 +1494,35 @@ mod tests {
             assert_eq!(*reason, capped);
         }
         assert_eq!(reasons[1], "short?");
+    }
+
+    #[test]
+    fn a_long_reason_is_whole_where_the_board_s_copy_is_cut() {
+        let (_dir, store) = open_store();
+        let long = "a reason in full. ".repeat(60);
+        let held = [
+            (softfac(1), stuck(&long), State::Stuck, Outcome::Stuck),
+            (
+                softfac(2),
+                asked(&long),
+                State::NeedsInfo,
+                Outcome::NeedsInfo,
+            ),
+        ];
+        for (run, event, state, outcome) in held {
+            finished_run(
+                &store,
+                &run,
+                &[event, moved(State::Building, state)],
+                outcome,
+            );
+            let events = crate::factory::ledger::read::events(&lock(&store), &run).unwrap();
+            assert_eq!(whole_reason(&events), Some(long.clone()), "{run}");
+        }
+        for run in summaries_of(&store, "rawphp/softfac") {
+            assert_eq!(run.reason, Some(cap_reason(&long)));
+        }
+        assert_eq!(whole_reason(&[]), None);
     }
 
     #[test]

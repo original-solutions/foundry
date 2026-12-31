@@ -56,7 +56,7 @@ fn worker() -> Router<Api> {
     for path in carry::WORKER_ROUTES
         .into_iter()
         .chain(carry::RELEASE_MANAGER_ROUTES)
-        .chain([carry::BASE_MERGE_ROUTE])
+        .chain([carry::BASE_MERGE_ROUTE, carry::LAST_MESSAGES_ROUTE])
     {
         router = router.route(path, post(serve).fallback(no_route));
     }
@@ -99,6 +99,9 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ThreadSend(machine) => director_job::send(api, machine, &body).await,
         Worker::ThreadRead(machine) => director_job::read(api, machine, &body).await,
         Worker::ThreadEnd(machine) => director_job::end(api, machine, &body).await,
+        Worker::ThreadLastMessages(machine) => {
+            director_job::last_messages(api, machine, &body).await
+        }
     };
     answered.unwrap_or_else(|error| refused(worker, error))
 }
