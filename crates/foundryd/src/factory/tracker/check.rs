@@ -1051,7 +1051,7 @@ impl Suite<'_> {
                 self.plan.address.clone(),
                 self.plan.token.clone(),
                 self.connections[by].connection(),
-                share().clamp(Duration::from_millis(1), CALL_TIMEOUT),
+                last_call(end.saturating_duration_since(Instant::now()), steps),
             );
             call(&client)
         })
@@ -1089,6 +1089,10 @@ impl Suite<'_> {
                 .position(|client| client.connection() == claim.connection)
         })
     }
+}
+
+pub fn last_call(left: Duration, steps: u32) -> Duration {
+    (left / steps).clamp(Duration::from_millis(1), CALL_TIMEOUT)
 }
 
 fn persist<T>(

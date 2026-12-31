@@ -298,14 +298,27 @@ fn a_second_signal_ends_a_release_that_hangs_and_says_what_may_be_left() {
 }
 
 #[test]
-fn a_repeated_hangup_does_not_end_the_release() {
+fn a_hangup_does_not_end_the_release() {
+    let orders = [
+        [Signal::SIGHUP, Signal::SIGHUP, Signal::SIGINT],
+        [Signal::SIGINT, Signal::SIGHUP, Signal::SIGHUP],
+        [Signal::SIGTERM, Signal::SIGHUP, Signal::SIGHUP],
+    ];
+    std::thread::scope(|scope| {
+        for signals in orders {
+            scope.spawn(move || a_release_outlasts(signals));
+        }
+    });
+}
+
+fn a_release_outlasts(signals: [Signal; 3]) {
     let board = Board::start().unwrap();
 
     let ran = run(&board, &NAMED, TOKEN, |act, child| {
         if matches!(act, Act::PressThenComment { .. }) {
             board.fail_next(usize::MAX);
             let pid = Pid::from_raw(i32::try_from(child.id()).unwrap());
-            for signal in [Signal::SIGHUP, Signal::SIGHUP, Signal::SIGINT] {
+            for signal in signals {
                 kill(pid, signal).unwrap();
                 std::thread::sleep(std::time::Duration::from_millis(300));
             }
@@ -313,8 +326,9 @@ fn a_repeated_hangup_does_not_end_the_release() {
         }
     });
 
-    assert_eq!(ran.code, Some(1), "{}{}", ran.out, ran.err);
-    assert!(!ran.out.contains("Stopped at once."), "{}", ran.out);
-    assert_eq!(board.ticket(FIRST).unwrap().claim, None, "{}", ran.out);
-    assert!(board.connections().is_empty(), "{}", ran.out);
+    let said = format!("{signals:?} {}{}", ran.out, ran.err);
+    assert_eq!(ran.code, Some(1), "{said}");
+    assert!(!said.contains("Stopped at once."), "{said}");
+    assert_eq!(board.ticket(FIRST).unwrap().claim, None, "{said}");
+    assert!(board.connections().is_empty(), "{said}");
 }

@@ -286,6 +286,7 @@ struct Inner {
     limit: Option<(usize, u64)>,
     press_refusal: Option<StatusCode>,
     press_outage: usize,
+    only_the_assigned_press: bool,
     keeps_released_claim: bool,
     disconnect_fails: bool,
     loses_answers: bool,
@@ -492,6 +493,10 @@ impl Board {
         self.lock().hides_holder = true;
     }
 
+    pub fn let_only_the_assigned_person_press(&self) {
+        self.lock().only_the_assigned_press = true;
+    }
+
     pub fn hang(&self) {
         self.lock().hangs = true;
     }
@@ -540,6 +545,7 @@ impl Inner {
             limit: None,
             press_refusal: None,
             press_outage: 0,
+            only_the_assigned_press: false,
             keeps_released_claim: false,
             disconnect_fails: false,
             loses_answers: false,
@@ -575,7 +581,11 @@ impl Inner {
     }
 
     fn may_press(&mut self, person: &str, key: &str) -> Result<bool, Refusal> {
-        let assigned = self.issue(key)?.assignee.as_deref() == Some(person);
+        let assignee = self.issue(key)?.assignee.clone();
+        let assigned = assignee.as_deref() == Some(person);
+        if self.only_the_assigned_press {
+            return Ok(assigned || assignee.is_none());
+        }
         let member = self.people.iter().find(|member| member.person.id == person);
         Ok(member.is_some_and(|member| member.admin || assigned))
     }

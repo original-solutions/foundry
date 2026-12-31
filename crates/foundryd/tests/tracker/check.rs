@@ -3,10 +3,10 @@ use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
 use foundryd::factory::tracker::acts::{Act, Hands, NOBODY};
-use foundryd::factory::tracker::check::{Pace, Plan, check};
+use foundryd::factory::tracker::check::{Pace, Plan, check, last_call};
 use foundryd::factory::tracker::client::{Address, Token};
 use foundryd::factory::tracker::contract::{Connection, Person as Someone, Take};
-use foundryd::factory::tracker::fake::{Board, FIRST, Fault, SAM, SCOPE, SECOND, TOKEN};
+use foundryd::factory::tracker::fake::{ADA, Board, FIRST, Fault, SAM, SCOPE, SECOND, TOKEN};
 use foundryd::factory::tracker::report::Report;
 
 use crate::{act_on, client};
@@ -537,6 +537,50 @@ mod review_findings {
     }
 
     #[test]
+    fn two_people_are_enough_where_only_the_assigned_person_may_press_ready() {
+        let board = Board::start().unwrap();
+        board.let_only_the_assigned_person_press();
+        let assigned = |ticket: &str| {
+            let person = board.ticket(ticket).unwrap().assignee;
+            person.map_or(SAM.to_owned(), |person| person.id)
+        };
+
+        let (report, _) = run_at(
+            pace(Duration::from_secs(1)),
+            &board,
+            &plan(&board),
+            &AtomicBool::new(false),
+            |act, board| {
+                match act {
+                    Act::Press { ticket } => {
+                        board.press(&assigned(ticket), ticket).unwrap();
+                    }
+                    Act::PressThenComment { ticket } => {
+                        let by = assigned(ticket);
+                        assert!(board.press(&by, ticket).is_err());
+                        board.comment(&by, ticket, "I may press it.").unwrap();
+                    }
+                    Act::CommentAsAnother { ticket } => {
+                        let by = [SAM, ADA].into_iter().find(|by| *by != assigned(ticket));
+                        board.comment(by.unwrap(), ticket, "I may not.").unwrap();
+                    }
+                    Act::Release { ticket } => {
+                        board.release(&assigned(ticket), ticket).unwrap();
+                    }
+                    _ => return true,
+                }
+                false
+            },
+        );
+
+        assert!(report.passed(), "{:#?}", report.lines());
+        let lines = report.lines().join("\n");
+        let verdict = "the comment of a person who may not press Ready does not instruct";
+        assert!(lines.contains(verdict), "{lines}");
+        assert!(!lines.contains("Not checked: "), "{lines}");
+    }
+
+    #[test]
     fn where_everybody_may_press_ready_the_report_says_what_was_not_checked() {
         let board = Board::start().unwrap();
 
@@ -728,6 +772,47 @@ mod time_limits {
         assert_eq!(report.stopped(), Some("it was interrupted"));
         assert!(report.left().is_empty(), "{:?}", report.left());
         nothing_is_left(&board, "a short outage at the end");
+    }
+
+    #[test]
+    fn the_end_waits_out_an_outage_of_more_than_a_quarter_of_its_time() {
+        let board = Board::start().unwrap();
+        let stop = AtomicBool::new(false);
+        let pace = Pace {
+            leave: Duration::from_secs(4),
+            ..pace(Duration::from_secs(5))
+        };
+
+        std::thread::scope(|scope| {
+            let (report, _) = run_at(pace, &board, &plan(&board), &stop, |act, _| {
+                if at_the_claim(act) {
+                    board.fail_next(usize::MAX);
+                    stop.store(true, Ordering::SeqCst);
+                    scope.spawn(|| {
+                        std::thread::sleep(Duration::from_millis(1800));
+                        board.fail_next(0);
+                    });
+                }
+                true
+            });
+            assert!(report.left().is_empty(), "{:?}", report.left());
+        });
+
+        nothing_is_left(&board, "an outage in the first half of the end");
+    }
+
+    #[test]
+    fn a_call_at_the_end_has_as_long_as_a_slow_tracker_may_take() {
+        let whole = Pace::default().leave;
+        assert_eq!(last_call(whole, 4), Duration::from_secs(30));
+        assert_eq!(last_call(whole, 1), Duration::from_secs(30));
+        for left in [1, 7, 29, 60].map(Duration::from_secs) {
+            for steps in 1..=4 {
+                assert!(last_call(left, steps) <= left);
+            }
+            assert_eq!(last_call(left, 1), left.min(Duration::from_secs(30)));
+        }
+        assert!(!last_call(Duration::ZERO, 4).is_zero());
     }
 
     #[test]
