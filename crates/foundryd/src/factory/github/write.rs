@@ -18,7 +18,7 @@ use super::read::{
     FactoryIdentity, encode_segment, gh_json, gh_pages, held_pull_label, is_branch_path,
     is_plain_file_path, is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
 };
-use super::{Commenting, Gh, OtherKind, TextCheck, Tracker, TrackerError};
+use super::{CodeHost, Commenting, Gh, IssueHost, OtherKind, TextCheck, TrackerError};
 use crate::factory::decision;
 use crate::factory::lifecycle::State;
 use crate::factory::text;
@@ -180,7 +180,7 @@ pub enum Retried {
 /// its default branch), makes the one edit [`set_state`] makes to ready. Writes nothing
 /// otherwise. GitHub has no conditional label edit, so an edit landing between the check and
 /// the label edit is not seen, as when a person reads an issue and labels it by hand.
-pub fn retry_stuck<G: Gh + ?Sized, T: Tracker + ?Sized>(
+pub fn retry_stuck<G: Gh + ?Sized, T: IssueHost + CodeHost + ?Sized>(
     gh: &G,
     tracker: &T,
     repo: &str,
@@ -305,7 +305,7 @@ pub fn as_posted_body(body: &str) -> String {
     body.replace("\r\n", "\n").trim_end().to_owned()
 }
 
-pub fn own_comments<G: Tracker + ?Sized>(
+pub fn own_comments<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
     issue: u64,
@@ -343,7 +343,7 @@ pub fn newest_opening(
         .max_by_key(|comment| comment.id)
 }
 
-pub fn newest_own<G: Tracker + ?Sized>(
+pub fn newest_own<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
     issue: u64,
@@ -825,7 +825,7 @@ pub fn create_label<G: Gh + ?Sized>(
 
 /// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
 /// Stops at the first that fails.
-pub fn ensure_labels<G: Tracker + ?Sized>(
+pub fn ensure_labels<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
 ) -> Result<Vec<State>, TrackerError> {
@@ -847,7 +847,7 @@ pub fn ensure_labels<G: Tracker + ?Sized>(
     Ok(created)
 }
 
-pub fn create_label_if_missing<G: Tracker + ?Sized>(
+pub fn create_label_if_missing<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
     known: &[String],
@@ -1411,7 +1411,7 @@ mod tests {
     use super::*;
     use crate::factory::github::fake::TextChecked;
     use crate::factory::github::{
-        Answer, Commenting, FakeTracker, Hider, Hiding, OtherKind, Tracker,
+        Answer, CodeHost, Commenting, FakeTracker, Hider, Hiding, IssueHost, OtherKind,
     };
     use crate::factory::lifecycle::State;
     use crate::factory::text::for_comment;
@@ -3427,7 +3427,7 @@ mod as_posted_body_form {
 mod proposing_a_file {
     use std::sync::Arc;
 
-    use crate::factory::github::{Answer, FakeTracker, Hiding, OtherKind, Tracker, TrackerError};
+    use crate::factory::github::{Answer, CodeHost, FakeTracker, Hiding, OtherKind, TrackerError};
 
     const REPO: &str = "rawphp/softfac";
     const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -3717,7 +3717,7 @@ mod proposing_a_file {
 mod merge_from_the_board {
     use serde_json::json;
 
-    use crate::factory::github::{Answer, FakeTracker, OtherKind, Tracker, TrackerError};
+    use crate::factory::github::{Answer, CodeHost, FakeTracker, OtherKind, TrackerError};
 
     const REPO: &str = "rawphp/softfac";
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";

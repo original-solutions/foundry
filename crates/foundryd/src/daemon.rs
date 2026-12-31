@@ -900,8 +900,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             let trackers = trackers.clone();
             Arc::new(move |repo: &str, logins: &[String]| {
                 let (gh, _) = trackers.tracker(repo, logins)?;
-                let tracker: Arc<dyn crate::factory::github::Tracker> = Arc::new(gh);
-                Some(tracker)
+                Some(Arc::new(gh).into())
             })
         }),
         bot: Some({
@@ -1226,9 +1225,9 @@ struct FactoryRetrier {
 }
 
 impl Retrier for FactoryRetrier {
-    fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
+    fn tracker(&self, login: &str) -> Option<crate::factory::github::Hosts> {
         let gh = self.trackers.gh(login)?;
-        Some(Arc::new(gh))
+        Some(Arc::new(gh).into())
     }
 
     fn hide(&self, text: &str) -> String {

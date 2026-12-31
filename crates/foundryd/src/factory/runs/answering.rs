@@ -15,7 +15,7 @@ use super::question::{self, Told};
 use super::ruling::NO_SETTLES_READER;
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
-use crate::factory::github::{Commenting, DirectorPoster, NoPoster, Tracker};
+use crate::factory::github::{Commenting, DirectorPoster, IssueHost, NoPoster};
 use crate::factory::ledger::{Hide, Ledger};
 use crate::factory::lifecycle::State;
 use crate::factory::placing;
@@ -569,7 +569,7 @@ impl Desk {
     }
 }
 
-fn going(tracker: &dyn Tracker, repo: &str, issue: u64) -> Result<bool, String> {
+fn going(tracker: &dyn IssueHost, repo: &str, issue: u64) -> Result<bool, String> {
     let labels = tracker
         .issue_labels(repo, &[issue])
         .map_err(|error| error.to_string())?;

@@ -1,7 +1,7 @@
 //! The tracker behind a trait: GitHub through `gh`, or a fake in tests.
 //!
 //! [`Gh`] has one required call, [`Gh::gh`], which runs `gh` once with the arguments given, and
-//! every [`Gh`] is a [`Tracker`] whose reads are in [`read`] and whose writes are in
+//! every [`Gh`] is an [`IssueHost`] and a [`CodeHost`] whose reads are in [`read`] and whose writes are in
 //! [`write`](mod@write), so the real [`GhCli`] and the [`FakeTracker`] read and write GitHub by the same code,
 //! and a test scripts the fake by the `gh` arguments as the runner's tests script `gh`. Ported
 //! from the runner's `src/tracker/github.ts` and `src/tracker/approvalHistory.ts`.
@@ -58,7 +58,7 @@ pub type Hider = Arc<dyn Fn(&str) -> String + Send + Sync>;
 /// A tracker built with a hider: `gh` as the tracker it wraps, and every comment body through
 /// the hider.
 pub struct Hiding {
-    tracker: Arc<dyn Tracker>,
+    hosts: Hosts,
     hider: Hider,
     poster: Option<Posting>,
     arbiter: Option<ArbiterPosting>,
@@ -199,11 +199,26 @@ pub trait DirectorPostings: Send + Sync {
     ) -> DirectorPosting;
 }
 
-impl Hiding {
-    /// `tracker` with every comment body it posts also through `hider`.
-    pub fn new(tracker: Arc<dyn Tracker>, hider: Hider) -> Self {
+#[derive(Clone)]
+pub struct Hosts {
+    pub issues: Arc<dyn IssueHost>,
+    pub code: Arc<dyn CodeHost>,
+}
+
+impl<T: IssueHost + CodeHost + 'static> From<Arc<T>> for Hosts {
+    fn from(both: Arc<T>) -> Self {
         Self {
-            tracker,
+            issues: both.clone(),
+            code: both,
+        }
+    }
+}
+
+impl Hiding {
+    /// `hosts` with every comment body it posts also through `hider`.
+    pub fn new(hosts: impl Into<Hosts>, hider: Hider) -> Self {
+        Self {
+            hosts: hosts.into(),
             hider,
             poster: None,
             arbiter: None,
@@ -238,8 +253,12 @@ impl Hiding {
         self
     }
 
-    fn target(&self) -> &dyn Tracker {
-        self.tracker.as_ref()
+    fn issues(&self) -> &dyn IssueHost {
+        self.hosts.issues.as_ref()
+    }
+
+    fn code(&self) -> &dyn CodeHost {
+        self.hosts.code.as_ref()
     }
 }
 
@@ -249,8 +268,8 @@ impl std::fmt::Debug for Hiding {
     }
 }
 
-impl Tracker for Hiding {
-    forward_tracker!(target => ALL);
+impl IssueHost for Hiding {
+    forward_tracker!(issues => ISSUES);
 
     fn retry_stuck(
         &self,
@@ -258,8 +277,12 @@ impl Tracker for Hiding {
         issue: u64,
         approved_at: &str,
     ) -> Result<Retried, TrackerError> {
-        self.tracker.retry_stuck(repo, issue, approved_at)
+        self.hosts.issues.retry_stuck(repo, issue, approved_at)
     }
+}
+
+impl CodeHost for Hiding {
+    forward_tracker!(code => CODE);
 }
 
 impl Commenting for Hiding {
@@ -321,17 +344,26 @@ const NO_COUNCIL_POSTER: &str = "this tracker names no one to post a council rev
 const NO_DIRECTOR: &str = "this tracker names no director to post as";
 
 macro_rules! forward_tracker {
-    ($to:ident => ALL) => {
-        $crate::factory::github::forward_tracker!(@all $to []);
+    ($to:ident => ISSUES) => {
+        $crate::factory::github::forward_tracker!(@issues $to []);
     };
-    ($to:ident => ALL except $($skip:ident),+ $(,)?) => {
-        $crate::factory::github::forward_tracker!(@all $to [$($skip)+]);
+    ($to:ident => ISSUES except $($skip:ident),+ $(,)?) => {
+        $crate::factory::github::forward_tracker!(@issues $to [$($skip)+]);
+    };
+    ($to:ident => CODE) => {
+        $crate::factory::github::forward_tracker!(@code $to []);
+    };
+    ($to:ident => CODE except $($skip:ident),+ $(,)?) => {
+        $crate::factory::github::forward_tracker!(@code $to [$($skip)+]);
     };
     ($to:ident => $($method:ident),+ $(,)?) => {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
     };
-    (@all $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, trusted_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+    (@issues $to:ident $skips:tt) => {
+        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, set_state, set_issue_label, assign, unassign, issue_comments, instructor_comments, trusted_comments, create_issue_comment, edit_issue_comment, label_names, create_label, ensure_labels);
+    };
+    (@code $to:ident $skips:tt) => {
+        $crate::factory::github::forward_tracker!(@each $to $skips pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, typed_comments, create_pr_comment, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
     };
     (@each $to:ident $skips:tt $($method:ident),+) => {
         $($crate::factory::github::forward_tracker!(@unless $to $method $skips);)+
@@ -410,192 +442,192 @@ macro_rules! forward_tracker {
     };
     (@ $to:ident label_writes) => {
         fn label_writes(&self, repo: &str) -> u64 {
-            $crate::factory::github::Tracker::label_writes(self.$to(), repo)
+            $crate::factory::github::IssueHost::label_writes(self.$to(), repo)
         }
     };
     (@ $to:ident snapshot) => {
         fn snapshot(&self, repo: &str, read_at: ::std::time::Duration) -> ::std::result::Result<$crate::factory::github::IssueSnapshot, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::snapshot(self.$to(), repo, read_at)
+            $crate::factory::github::IssueHost::snapshot(self.$to(), repo, read_at)
         }
     };
     (@ $to:ident list_issues) => {
         fn list_issues(&self, repo: &str, state: $crate::factory::lifecycle::State) -> ::std::result::Result<$crate::factory::github::Listing<$crate::factory::github::IssueSummary>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::list_issues(self.$to(), repo, state)
+            $crate::factory::github::IssueHost::list_issues(self.$to(), repo, state)
         }
     };
     (@ $to:ident issue) => {
         fn issue(&self, repo: &str, number: u64) -> ::std::result::Result<$crate::factory::github::IssueDetail, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::issue(self.$to(), repo, number)
+            $crate::factory::github::IssueHost::issue(self.$to(), repo, number)
         }
     };
     (@ $to:ident issue_labels) => {
         fn issue_labels(&self, repo: &str, numbers: &[u64]) -> ::std::result::Result<::std::collections::BTreeMap<u64, $crate::factory::github::IssueLabels>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::issue_labels(self.$to(), repo, numbers)
+            $crate::factory::github::IssueHost::issue_labels(self.$to(), repo, numbers)
         }
     };
     (@ $to:ident approval) => {
         fn approval(&self, repo: &str, issue: u64, instructors: &[String], bots: &[String]) -> ::std::result::Result<$crate::factory::lifecycle::approval::Approval, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::approval(self.$to(), repo, issue, instructors, bots)
+            $crate::factory::github::IssueHost::approval(self.$to(), repo, issue, instructors, bots)
         }
     };
     (@ $to:ident claimed_approval) => {
         fn claimed_approval(&self, repo: &str, issue: u64, identity: &$crate::factory::github::FactoryIdentity, instructors: &[String]) -> ::std::result::Result<$crate::factory::lifecycle::approval::Approval, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::claimed_approval(self.$to(), repo, issue, identity, instructors)
+            $crate::factory::github::IssueHost::claimed_approval(self.$to(), repo, issue, identity, instructors)
         }
     };
     (@ $to:ident text_check) => {
         fn text_check(&self, repo: &str, issue: u64, since: &str, instructors: &[String], bots: &[String]) -> ::std::result::Result<$crate::factory::lifecycle::approval::TextCheck, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::text_check(self.$to(), repo, issue, since, instructors, bots)
+            $crate::factory::github::IssueHost::text_check(self.$to(), repo, issue, since, instructors, bots)
         }
     };
     (@ $to:ident text_edited_since) => {
         fn text_edited_since(&self, repo: &str, issue: u64, since: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::text_edited_since(self.$to(), repo, issue, since)
+            $crate::factory::github::IssueHost::text_edited_since(self.$to(), repo, issue, since)
         }
     };
     (@ $to:ident merged_hold) => {
         fn merged_hold(&self, repo: &str, issue: u64, prs: &::std::collections::BTreeSet<u64>, branches: &::std::collections::BTreeSet<String>, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::MergedHold, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::merged_hold(self.$to(), repo, issue, prs, branches, instructors)
+            $crate::factory::github::IssueHost::merged_hold(self.$to(), repo, issue, prs, branches, instructors)
         }
     };
     (@ $to:ident open_blockers) => {
         fn open_blockers(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::Blocker>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::open_blockers(self.$to(), repo, issue)
+            $crate::factory::github::IssueHost::open_blockers(self.$to(), repo, issue)
         }
     };
     (@ $to:ident text_blockers) => {
         fn text_blockers(&self, repo: &str, issue: u64, body: &str) -> ::std::result::Result<Vec<$crate::factory::github::Blocker>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::text_blockers(self.$to(), repo, issue, body)
+            $crate::factory::github::IssueHost::text_blockers(self.$to(), repo, issue, body)
         }
     };
     (@ $to:ident activity_since) => {
         fn activity_since(&self, repo: &str, issue: u64, since: &str, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::Activity, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::activity_since(self.$to(), repo, issue, since, instructors)
+            $crate::factory::github::IssueHost::activity_since(self.$to(), repo, issue, since, instructors)
         }
     };
     (@ $to:ident pr_feedback) => {
         fn pr_feedback(&self, repo: &str, pr: u64, since: &str, floor: &str, instructors: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::Feedback>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pr_feedback(self.$to(), repo, pr, since, floor, instructors)
+            $crate::factory::github::CodeHost::pr_feedback(self.$to(), repo, pr, since, floor, instructors)
         }
     };
     (@ $to:ident pull_request) => {
         fn pull_request(&self, repo: &str, number: u64) -> ::std::result::Result<Option<$crate::factory::github::PullRequest>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_request(self.$to(), repo, number)
+            $crate::factory::github::CodeHost::pull_request(self.$to(), repo, number)
         }
     };
     (@ $to:ident pull_request_text) => {
         fn pull_request_text(&self, repo: &str, number: u64) -> ::std::result::Result<(String, String), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_request_text(self.$to(), repo, number)
+            $crate::factory::github::CodeHost::pull_request_text(self.$to(), repo, number)
         }
     };
     (@ $to:ident pull_request_summary) => {
         fn pull_request_summary(&self, repo: &str, number: u64) -> ::std::result::Result<$crate::factory::github::PullSummary, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_request_summary(self.$to(), repo, number)
+            $crate::factory::github::CodeHost::pull_request_summary(self.$to(), repo, number)
         }
     };
     (@ $to:ident open_pull_requests_on_head) => {
         fn open_pull_requests_on_head(&self, repo: &str, head: &str) -> ::std::result::Result<Vec<$crate::factory::github::OpenPullRequest>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::open_pull_requests_on_head(self.$to(), repo, head)
+            $crate::factory::github::CodeHost::open_pull_requests_on_head(self.$to(), repo, head)
         }
     };
     (@ $to:ident branch_merged) => {
         fn branch_merged(&self, repo: &str, branch: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::branch_merged(self.$to(), repo, branch)
+            $crate::factory::github::CodeHost::branch_merged(self.$to(), repo, branch)
         }
     };
     (@ $to:ident open_pull_requests_closing) => {
         fn open_pull_requests_closing(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::OpenPullRequest>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::open_pull_requests_closing(self.$to(), repo, issue)
+            $crate::factory::github::CodeHost::open_pull_requests_closing(self.$to(), repo, issue)
         }
     };
     (@ $to:ident checks) => {
         fn checks(&self, repo: &str, sha: &str, names: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::CheckStatus>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::checks(self.$to(), repo, sha, names)
+            $crate::factory::github::CodeHost::checks(self.$to(), repo, sha, names)
         }
     };
     (@ $to:ident pull_request_files) => {
         fn pull_request_files(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::ChangedFiles, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_request_files(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::pull_request_files(self.$to(), repo, pr)
         }
     };
     (@ $to:ident pull_request_change) => {
         fn pull_request_change(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::PullChange, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_request_change(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::pull_request_change(self.$to(), repo, pr)
         }
     };
     (@ $to:ident actions_checks) => {
         fn actions_checks(&self, repo: &str, sha: &str, names: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::CheckStatus>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::actions_checks(self.$to(), repo, sha, names)
+            $crate::factory::github::CodeHost::actions_checks(self.$to(), repo, sha, names)
         }
     };
     (@ $to:ident branch_rules) => {
         fn branch_rules(&self, repo: &str, branch: &str) -> ::std::result::Result<$crate::factory::github::BranchRules, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::branch_rules(self.$to(), repo, branch)
+            $crate::factory::github::CodeHost::branch_rules(self.$to(), repo, branch)
         }
     };
     (@ $to:ident ruleset) => {
         fn ruleset(&self, repo: &str, id: u64) -> ::std::result::Result<$crate::factory::github::RulesetView, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::ruleset(self.$to(), repo, id)
+            $crate::factory::github::CodeHost::ruleset(self.$to(), repo, id)
         }
     };
     (@ $to:ident pull_to_merge) => {
         fn pull_to_merge(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::PullToMerge, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_to_merge(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::pull_to_merge(self.$to(), repo, pr)
         }
     };
     (@ $to:ident workflow_run) => {
         fn workflow_run(&self, repo: &str, check_url: &str) -> ::std::result::Result<$crate::factory::github::WorkflowRun, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::workflow_run(self.$to(), repo, check_url)
+            $crate::factory::github::CodeHost::workflow_run(self.$to(), repo, check_url)
         }
     };
     (@ $to:ident pull_head) => {
         fn pull_head(&self, repo: &str, pr: u64) -> ::std::result::Result<$crate::factory::github::PullHead, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::pull_head(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::pull_head(self.$to(), repo, pr)
         }
     };
     (@ $to:ident review_state) => {
         fn review_state(&self, repo: &str, pr: u64, bots: &[String]) -> ::std::result::Result<$crate::factory::github::ReviewState, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::review_state(self.$to(), repo, pr, bots)
+            $crate::factory::github::CodeHost::review_state(self.$to(), repo, pr, bots)
         }
     };
     (@ $to:ident instructor_wrote) => {
         fn instructor_wrote(&self, repo: &str, issue: u64, pr: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::InstructorWords, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::instructor_wrote(self.$to(), repo, issue, pr, instructors)
+            $crate::factory::github::CodeHost::instructor_wrote(self.$to(), repo, issue, pr, instructors)
         }
     };
     (@ $to:ident squash_message) => {
         fn squash_message(&self, repo: &str, pr: u64) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::squash_message(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::squash_message(self.$to(), repo, pr)
         }
     };
     (@ $to:ident squash_merge) => {
         fn squash_merge(&self, repo: &str, pr: u64, sha: &str, message: &str) -> ::std::result::Result<$crate::factory::github::SquashMerge, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::squash_merge(self.$to(), repo, pr, sha, message)
+            $crate::factory::github::CodeHost::squash_merge(self.$to(), repo, pr, sha, message)
         }
     };
     (@ $to:ident default_branch) => {
         fn default_branch(&self, repo: &str) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::default_branch(self.$to(), repo)
+            $crate::factory::github::CodeHost::default_branch(self.$to(), repo)
         }
     };
     (@ $to:ident branch_tip) => {
         fn branch_tip(&self, repo: &str, branch: &str) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::branch_tip(self.$to(), repo, branch)
+            $crate::factory::github::CodeHost::branch_tip(self.$to(), repo, branch)
         }
     };
     (@ $to:ident file_at) => {
         fn file_at(&self, repo: &str, path: &str, sha: &str) -> ::std::result::Result<String, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::file_at(self.$to(), repo, path, sha)
+            $crate::factory::github::CodeHost::file_at(self.$to(), repo, path, sha)
         }
     };
     (@ $to:ident set_state) => {
         fn set_state(&self, repo: &str, issue: u64, state: $crate::factory::lifecycle::State) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::set_state(self.$to(), repo, issue, state)
+            $crate::factory::github::IssueHost::set_state(self.$to(), repo, issue, state)
         }
     };
     (@ $to:ident set_issue_label) => {
         fn set_issue_label(&self, repo: &str, issue: u64, label: &str, on: bool) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::set_issue_label(self.$to(), repo, issue, label, on)
+            $crate::factory::github::IssueHost::set_issue_label(self.$to(), repo, issue, label, on)
         }
     };
     (@ $to:ident retry_stuck) => {
@@ -605,57 +637,57 @@ macro_rules! forward_tracker {
     };
     (@ $to:ident assign) => {
         fn assign(&self, repo: &str, issue: u64, login: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::assign(self.$to(), repo, issue, login)
+            $crate::factory::github::IssueHost::assign(self.$to(), repo, issue, login)
         }
     };
     (@ $to:ident unassign) => {
         fn unassign(&self, repo: &str, issue: u64, login: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::unassign(self.$to(), repo, issue, login)
+            $crate::factory::github::IssueHost::unassign(self.$to(), repo, issue, login)
         }
     };
     (@ $to:ident typed_comments) => {
         fn typed_comments(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::council::Comment>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::typed_comments(self.$to(), repo, issue)
+            $crate::factory::github::CodeHost::typed_comments(self.$to(), repo, issue)
         }
     };
     (@ $to:ident instructor_comments) => {
         fn instructor_comments(&self, repo: &str, issue: u64, instructors: &[String]) -> ::std::result::Result<$crate::factory::github::InstructorComments, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::instructor_comments(self.$to(), repo, issue, instructors)
+            $crate::factory::github::IssueHost::instructor_comments(self.$to(), repo, issue, instructors)
         }
     };
     (@ $to:ident trusted_comments) => {
         fn trusted_comments(&self, repo: &str, issue: u64, instructors: &[String], factory: &$crate::factory::github::FactoryIdentity) -> ::std::result::Result<Vec<$crate::factory::github::InstructorComment>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::trusted_comments(self.$to(), repo, issue, instructors, factory)
+            $crate::factory::github::IssueHost::trusted_comments(self.$to(), repo, issue, instructors, factory)
         }
     };
     (@ $to:ident issue_comments) => {
         fn issue_comments(&self, repo: &str, issue: u64) -> ::std::result::Result<Vec<$crate::factory::github::IssueComment>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::issue_comments(self.$to(), repo, issue)
+            $crate::factory::github::IssueHost::issue_comments(self.$to(), repo, issue)
         }
     };
     (@ $to:ident create_issue_comment) => {
         fn create_issue_comment(&self, repo: &str, issue: u64, body: &$crate::factory::github::CommentBody) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::create_issue_comment(self.$to(), repo, issue, body)
+            $crate::factory::github::IssueHost::create_issue_comment(self.$to(), repo, issue, body)
         }
     };
     (@ $to:ident create_pr_comment) => {
         fn create_pr_comment(&self, repo: &str, pr: u64, body: &$crate::factory::github::CommentBody) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::create_pr_comment(self.$to(), repo, pr, body)
+            $crate::factory::github::CodeHost::create_pr_comment(self.$to(), repo, pr, body)
         }
     };
     (@ $to:ident edit_issue_comment) => {
         fn edit_issue_comment(&self, repo: &str, id: u64, body: &$crate::factory::github::CommentBody) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::edit_issue_comment(self.$to(), repo, id, body)
+            $crate::factory::github::IssueHost::edit_issue_comment(self.$to(), repo, id, body)
         }
     };
     (@ $to:ident label_names) => {
         fn label_names(&self, repo: &str) -> ::std::result::Result<Vec<String>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::label_names(self.$to(), repo)
+            $crate::factory::github::IssueHost::label_names(self.$to(), repo)
         }
     };
     (@ $to:ident create_label) => {
         fn create_label(&self, repo: &str, name: &str, color: &str, description: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::create_label(self.$to(), repo, name, color, description)
+            $crate::factory::github::IssueHost::create_label(self.$to(), repo, name, color, description)
         }
     };
     (@ $to:ident ensure_labels) => {
@@ -665,82 +697,82 @@ macro_rules! forward_tracker {
     };
     (@ $to:ident mark_pr_ready) => {
         fn mark_pr_ready(&self, repo: &str, pr: u64) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::mark_pr_ready(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::mark_pr_ready(self.$to(), repo, pr)
         }
     };
     (@ $to:ident mark_pr_draft) => {
         fn mark_pr_draft(&self, repo: &str, pr: u64) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::mark_pr_draft(self.$to(), repo, pr)
+            $crate::factory::github::CodeHost::mark_pr_draft(self.$to(), repo, pr)
         }
     };
     (@ $to:ident merge_pull_request) => {
         fn merge_pull_request(&self, repo: &str, pr: u64, sha: &str, may_send: &mut dyn FnMut() -> bool) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::merge_pull_request(self.$to(), repo, pr, sha, may_send)
+            $crate::factory::github::CodeHost::merge_pull_request(self.$to(), repo, pr, sha, may_send)
         }
     };
     (@ $to:ident put_file) => {
         fn put_file(&self, repo: &str, from_sha: &str, branch: &str, path: &str, text: &str, message: &str) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::put_file(self.$to(), repo, from_sha, branch, path, text, message)
+            $crate::factory::github::CodeHost::put_file(self.$to(), repo, from_sha, branch, path, text, message)
         }
     };
     (@ $to:ident open_pull_request) => {
         fn open_pull_request(&self, repo: &str, head: &str, base: &str, title: &str, body: &str) -> ::std::result::Result<(u64, String), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::open_pull_request(self.$to(), repo, head, base, title, body)
+            $crate::factory::github::CodeHost::open_pull_request(self.$to(), repo, head, base, title, body)
         }
     };
     (@ $to:ident delete_queue_ref) => {
         fn delete_queue_ref(&self, repo: &str, branch: &str) -> ::std::result::Result<$crate::factory::github::QueueRefGone, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::delete_queue_ref(self.$to(), repo, branch)
+            $crate::factory::github::CodeHost::delete_queue_ref(self.$to(), repo, branch)
         }
     };
     (@ $to:ident set_pull_label) => {
         fn set_pull_label(&self, repo: &str, pr: u64, label: &str, on: bool) -> ::std::result::Result<(), $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::set_pull_label(self.$to(), repo, pr, label, on)
+            $crate::factory::github::CodeHost::set_pull_label(self.$to(), repo, pr, label, on)
         }
     };
     (@ $to:ident commit_shape) => {
         fn commit_shape(&self, repo: &str, sha: &str) -> ::std::result::Result<$crate::factory::github::CommitShape, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::commit_shape(self.$to(), repo, sha)
+            $crate::factory::github::CodeHost::commit_shape(self.$to(), repo, sha)
         }
     };
     (@ $to:ident tree_links) => {
         fn tree_links(&self, repo: &str, sha: &str) -> ::std::result::Result<::std::option::Option<::std::collections::BTreeSet<::std::string::String>>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::tree_links(self.$to(), repo, sha)
+            $crate::factory::github::CodeHost::tree_links(self.$to(), repo, sha)
         }
     };
     (@ $to:ident compare_commits) => {
         fn compare_commits(&self, repo: &str, base: &str, head: &str) -> ::std::result::Result<$crate::factory::github::Comparison, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::compare_commits(self.$to(), repo, base, head)
+            $crate::factory::github::CodeHost::compare_commits(self.$to(), repo, base, head)
         }
     };
     (@ $to:ident has_pull_label) => {
         fn has_pull_label(&self, repo: &str, pr: u64, label: &str) -> ::std::result::Result<bool, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::has_pull_label(self.$to(), repo, pr, label)
+            $crate::factory::github::CodeHost::has_pull_label(self.$to(), repo, pr, label)
         }
     };
     (@ $to:ident queue_refs) => {
         fn queue_refs(&self, repo: &str) -> ::std::result::Result<Vec<String>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::queue_refs(self.$to(), repo)
+            $crate::factory::github::CodeHost::queue_refs(self.$to(), repo)
         }
     };
     (@ $to:ident ref_checks) => {
         fn ref_checks(&self, repo: &str, sha: &str, event: &str, branch: &str, names: &[String]) -> ::std::result::Result<Vec<$crate::factory::github::RefCheck>, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::ref_checks(self.$to(), repo, sha, event, branch, names)
+            $crate::factory::github::CodeHost::ref_checks(self.$to(), repo, sha, event, branch, names)
         }
     };
     (@ $to:ident cancel_pull_runs) => {
         fn cancel_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::cancel_pull_runs(self.$to(), repo, sha)
+            $crate::factory::github::CodeHost::cancel_pull_runs(self.$to(), repo, sha)
         }
     };
     (@ $to:ident cancel_queue_runs) => {
         fn cancel_queue_runs(&self, repo: &str, branch: &str) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::cancel_queue_runs(self.$to(), repo, branch)
+            $crate::factory::github::CodeHost::cancel_queue_runs(self.$to(), repo, branch)
         }
     };
     (@ $to:ident rerun_cancelled_pull_runs) => {
         fn rerun_cancelled_pull_runs(&self, repo: &str, sha: &str) -> ::std::result::Result<usize, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::rerun_cancelled_pull_runs(self.$to(), repo, sha)
+            $crate::factory::github::CodeHost::rerun_cancelled_pull_runs(self.$to(), repo, sha)
         }
     };
 }
@@ -820,7 +852,7 @@ pub trait Gh: Send + Sync {
     /// How many label writes of `repo` succeeded through this `gh` seam: an `issue edit` that
     /// adds or removes a label, an `issue close`, an `issue reopen`. It only grows, so a snapshot
     /// that kept it can tell a write came after it. A seam that does not count answers 0. A
-    /// tracker that wraps another must forward [`Tracker::label_writes`] to it (as [`Hiding`]
+    /// tracker that wraps another must forward [`IssueHost::label_writes`] to it (as [`Hiding`]
     /// does): 0 would keep the pass on a snapshot up to [`SNAPSHOT_EVERY`] old after its own
     /// label writes, and nothing would say so.
     ///
@@ -833,7 +865,7 @@ pub trait Gh: Send + Sync {
 
 /// GitHub read and written by typed calls. Each call names the repo (`owner/name`) it reads,
 /// so one tracker serves every repo of a login.
-pub trait Tracker: Send + Sync {
+pub trait IssueHost: Send + Sync {
     fn label_writes(&self, repo: &str) -> u64;
 
     /// The project's open issues with any `factory:*` label, read by one GraphQL search, and
@@ -917,6 +949,83 @@ pub trait Tracker: Send + Sync {
         instructors: &[String],
     ) -> Result<Activity, TrackerError>;
 
+    /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
+    /// touches nothing else. Makes no edit when the labels are already so.
+    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError>;
+
+    fn set_issue_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError>;
+
+    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
+    /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
+    /// that swaps it for `factory:ready`. Writes nothing otherwise.
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: u64,
+        approved_at: &str,
+    ) -> Result<Retried, TrackerError>;
+
+    /// Assigns `login` to the issue.
+    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError>;
+
+    /// Takes `login` off the issue's assignees.
+    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError>;
+
+    /// Every comment on the issue, in the order GitHub lists them, for [`newest_claim`].
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError>;
+
+    fn instructor_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+    ) -> Result<InstructorComments, TrackerError>;
+
+    fn trusted_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+        factory: &FactoryIdentity,
+    ) -> Result<Vec<InstructorComment>, TrackerError>;
+
+    /// The names of every label the repo has.
+    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
+
+    /// Creates a label. `color` is six hex digits without the `#`. One that exists is an error.
+    fn create_label(
+        &self,
+        repo: &str,
+        name: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), TrackerError>;
+
+    /// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
+    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError>;
+
+    fn create_issue_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError>;
+
+    fn edit_issue_comment(
+        &self,
+        repo: &str,
+        id: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError>;
+}
+
+pub trait CodeHost: Send + Sync {
     /// The instructors' reviews and comments on pull request `pr` after `since`, oldest first,
     /// reading back no further than `floor`.
     fn pr_feedback(
@@ -1010,72 +1119,11 @@ pub trait Tracker: Send + Sync {
     /// The text of the file at `path` in the commit `sha`.
     fn file_at(&self, repo: &str, path: &str, sha: &str) -> Result<String, TrackerError>;
 
-    /// Moves the issue to `state`: adds its label, removes every other `factory:*` label, and
-    /// touches nothing else. Makes no edit when the labels are already so.
-    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError>;
-
-    fn set_issue_label(
-        &self,
-        repo: &str,
-        issue: u64,
-        label: &str,
-        on: bool,
-    ) -> Result<(), TrackerError>;
-
-    /// Moves a stuck issue to ready: reads its labels and, only when it carries `factory:stuck`
-    /// and its text is still as an instructor approved it at `approved_at`, makes the one edit
-    /// that swaps it for `factory:ready`. Writes nothing otherwise.
-    fn retry_stuck(
-        &self,
-        repo: &str,
-        issue: u64,
-        approved_at: &str,
-    ) -> Result<Retried, TrackerError>;
-
-    /// Assigns `login` to the issue.
-    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError>;
-
-    /// Takes `login` off the issue's assignees.
-    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError>;
-
-    /// Every comment on the issue, in the order GitHub lists them, for [`newest_claim`].
-    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError>;
-
     fn typed_comments(
         &self,
         repo: &str,
         issue: u64,
     ) -> Result<Vec<crate::factory::council::Comment>, TrackerError>;
-
-    fn instructor_comments(
-        &self,
-        repo: &str,
-        issue: u64,
-        instructors: &[String],
-    ) -> Result<InstructorComments, TrackerError>;
-
-    fn trusted_comments(
-        &self,
-        repo: &str,
-        issue: u64,
-        instructors: &[String],
-        factory: &FactoryIdentity,
-    ) -> Result<Vec<InstructorComment>, TrackerError>;
-
-    /// The names of every label the repo has.
-    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError>;
-
-    /// Creates a label. `color` is six hex digits without the `#`. One that exists is an error.
-    fn create_label(
-        &self,
-        repo: &str,
-        name: &str,
-        color: &str,
-        description: &str,
-    ) -> Result<(), TrackerError>;
-
-    /// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
-    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError>;
 
     /// Takes pull request `pr` out of draft. One already ready counts as done.
     fn mark_pr_ready(&self, repo: &str, pr: u64) -> Result<(), TrackerError>;
@@ -1117,24 +1165,10 @@ pub trait Tracker: Send + Sync {
         issue: u64,
     ) -> Result<Vec<OpenPullRequest>, TrackerError>;
 
-    fn create_issue_comment(
-        &self,
-        repo: &str,
-        issue: u64,
-        body: &CommentBody,
-    ) -> Result<(), TrackerError>;
-
     fn create_pr_comment(
         &self,
         repo: &str,
         pr: u64,
-        body: &CommentBody,
-    ) -> Result<(), TrackerError>;
-
-    fn edit_issue_comment(
-        &self,
-        repo: &str,
-        id: u64,
         body: &CommentBody,
     ) -> Result<(), TrackerError>;
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError>;
@@ -1177,7 +1211,7 @@ pub trait Tracker: Send + Sync {
     }
 }
 
-impl<T: Gh> Tracker for T {
+impl<T: Gh> IssueHost for T {
     fn label_writes(&self, repo: &str) -> u64 {
         Gh::label_writes(self, repo)
     }
@@ -1271,6 +1305,98 @@ impl<T: Gh> Tracker for T {
         read::activity_since(self, repo, issue, since, instructors)
     }
 
+    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
+        write::set_state(self, repo, issue, state)
+    }
+
+    fn set_issue_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError> {
+        write::set_issue_label(self, repo, issue, label, on)
+    }
+
+    fn retry_stuck(
+        &self,
+        repo: &str,
+        issue: u64,
+        approved_at: &str,
+    ) -> Result<Retried, TrackerError> {
+        write::retry_stuck(self, self, repo, issue, approved_at)
+    }
+
+    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
+        write::assign(self, repo, issue, login)
+    }
+
+    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
+        write::unassign(self, repo, issue, login)
+    }
+
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        write::issue_comments(self, repo, issue)
+    }
+
+    fn instructor_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+    ) -> Result<InstructorComments, TrackerError> {
+        read::instructor_comments(self, repo, issue, instructors)
+    }
+
+    fn trusted_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+        factory: &FactoryIdentity,
+    ) -> Result<Vec<InstructorComment>, TrackerError> {
+        read::trusted_comments(self, repo, issue, instructors, factory)
+    }
+
+    fn create_issue_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        write::create_issue_comment(self, repo, issue, body)
+    }
+
+    fn edit_issue_comment(
+        &self,
+        repo: &str,
+        id: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        write::edit_issue_comment(self, repo, id, body)
+    }
+
+    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
+        write::label_names(self, repo)
+    }
+
+    fn create_label(
+        &self,
+        repo: &str,
+        name: &str,
+        color: &str,
+        description: &str,
+    ) -> Result<(), TrackerError> {
+        write::create_label(self, repo, name, color, description)
+    }
+
+    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError> {
+        write::ensure_labels(self, repo)
+    }
+}
+
+impl<T: Gh> CodeHost for T {
     fn pr_feedback(
         &self,
         repo: &str,
@@ -1405,75 +1531,12 @@ impl<T: Gh> Tracker for T {
         read::file_at(self, repo, path, sha)
     }
 
-    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
-        write::set_state(self, repo, issue, state)
-    }
-
-    fn set_issue_label(
-        &self,
-        repo: &str,
-        issue: u64,
-        label: &str,
-        on: bool,
-    ) -> Result<(), TrackerError> {
-        write::set_issue_label(self, repo, issue, label, on)
-    }
-
-    fn retry_stuck(
-        &self,
-        repo: &str,
-        issue: u64,
-        approved_at: &str,
-    ) -> Result<Retried, TrackerError> {
-        write::retry_stuck(self, self, repo, issue, approved_at)
-    }
-
-    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
-        write::assign(self, repo, issue, login)
-    }
-
-    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
-        write::unassign(self, repo, issue, login)
-    }
-
-    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
-        write::issue_comments(self, repo, issue)
-    }
-
     fn typed_comments(
         &self,
         repo: &str,
         issue: u64,
     ) -> Result<Vec<crate::factory::council::Comment>, TrackerError> {
         read::typed_comments(self, repo, issue)
-    }
-
-    fn instructor_comments(
-        &self,
-        repo: &str,
-        issue: u64,
-        instructors: &[String],
-    ) -> Result<InstructorComments, TrackerError> {
-        read::instructor_comments(self, repo, issue, instructors)
-    }
-
-    fn trusted_comments(
-        &self,
-        repo: &str,
-        issue: u64,
-        instructors: &[String],
-        factory: &FactoryIdentity,
-    ) -> Result<Vec<InstructorComment>, TrackerError> {
-        read::trusted_comments(self, repo, issue, instructors, factory)
-    }
-
-    fn create_issue_comment(
-        &self,
-        repo: &str,
-        issue: u64,
-        body: &CommentBody,
-    ) -> Result<(), TrackerError> {
-        write::create_issue_comment(self, repo, issue, body)
     }
 
     fn create_pr_comment(
@@ -1483,33 +1546,6 @@ impl<T: Gh> Tracker for T {
         body: &CommentBody,
     ) -> Result<(), TrackerError> {
         write::create_pr_comment(self, repo, pr, body)
-    }
-
-    fn edit_issue_comment(
-        &self,
-        repo: &str,
-        id: u64,
-        body: &CommentBody,
-    ) -> Result<(), TrackerError> {
-        write::edit_issue_comment(self, repo, id, body)
-    }
-
-    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
-        write::label_names(self, repo)
-    }
-
-    fn create_label(
-        &self,
-        repo: &str,
-        name: &str,
-        color: &str,
-        description: &str,
-    ) -> Result<(), TrackerError> {
-        write::create_label(self, repo, name, color, description)
-    }
-
-    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError> {
-        write::ensure_labels(self, repo)
     }
 
     fn mark_pr_ready(&self, repo: &str, pr: u64) -> Result<(), TrackerError> {
@@ -1613,7 +1649,7 @@ impl<T: Gh> Tracker for T {
 ///
 /// A post is not idempotent. An error once `gh` has run, a [`TrackerError::Timeout`] above all,
 /// does not say whether GitHub made the comment, so posting again can post it twice. A caller
-/// that must not double a comment reads [`Tracker::issue_comments`] before it posts again: for a
+/// that must not double a comment reads [`IssueHost::issue_comments`] before it posts again: for a
 /// claim, [`newest_claim`] says whether its marker is already there.
 ///
 /// Outside the test fakes only [`Hiding`] implements it, so a tracker with no hider cannot post:
@@ -1634,7 +1670,7 @@ impl<T: Gh> Tracker for T {
 /// let tracker = Hiding::new(Arc::new(FakeTracker::new()), Arc::new(|text: &str| text.to_string()));
 /// tracker.post_comment("o/r", 1, "x").unwrap_err();
 /// ```
-pub trait Commenting: Tracker {
+pub trait Commenting: IssueHost + CodeHost {
     /// `text` with the secrets this tracker's hider knows hidden, before it goes into a comment.
     fn hide(&self, text: &str) -> String;
 
@@ -1723,7 +1759,7 @@ pub trait Commenting: Tracker {
 mod forwards_all_but {
     use std::sync::Arc;
 
-    use super::{FakeGitHub, FakeTracker, Tracker, TrackerError};
+    use super::{CodeHost, FakeGitHub, FakeTracker, IssueHost, TrackerError};
 
     struct OwnBranch {
         hub: FakeGitHub,
@@ -1740,9 +1776,13 @@ mod forwards_all_but {
         }
     }
 
-    impl Tracker for OwnBranch {
-        super::forward_tracker!(hub => ALL except default_branch, branch_tip);
+    impl IssueHost for OwnBranch {
+        super::forward_tracker!(hub => ISSUES);
         super::forward_tracker!(gh => retry_stuck);
+    }
+
+    impl CodeHost for OwnBranch {
+        super::forward_tracker!(hub => CODE except default_branch, branch_tip);
 
         fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
             Ok("the wrapper's branch".into())

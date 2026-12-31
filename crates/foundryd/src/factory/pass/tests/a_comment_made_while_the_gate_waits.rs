@@ -27,30 +27,9 @@ impl Honouring {
     }
 }
 
-impl crate::factory::github::Tracker for Honouring {
-    crate::factory::github::forward_tracker!(hub => ALL except activity_since, pr_feedback, mark_pr_ready, mark_pr_draft);
+impl crate::factory::github::IssueHost for Honouring {
+    crate::factory::github::forward_tracker!(hub => ISSUES except activity_since);
     crate::factory::github::forward_tracker!(hub => retry_stuck);
-
-    fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), crate::factory::github::TrackerError> {
-        Ok(())
-    }
-
-    fn mark_pr_draft(&self, _: &str, _: u64) -> Result<(), crate::factory::github::TrackerError> {
-        Ok(())
-    }
-
-    fn pr_feedback(
-        &self,
-        _: &str,
-        _: u64,
-        since: &str,
-        floor: &str,
-        _: &[String],
-    ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
-    {
-        assert!(!since.is_empty() && !floor.is_empty());
-        Ok(vec![])
-    }
 
     fn activity_since(
         &self,
@@ -78,6 +57,31 @@ impl crate::factory::github::Tracker for Honouring {
                 .filter(|edit| edit.edited_at.as_str() > since),
             dropped: vec![],
         })
+    }
+}
+
+impl crate::factory::github::CodeHost for Honouring {
+    crate::factory::github::forward_tracker!(hub => CODE except pr_feedback, mark_pr_ready, mark_pr_draft);
+
+    fn mark_pr_ready(&self, _: &str, _: u64) -> Result<(), crate::factory::github::TrackerError> {
+        Ok(())
+    }
+
+    fn mark_pr_draft(&self, _: &str, _: u64) -> Result<(), crate::factory::github::TrackerError> {
+        Ok(())
+    }
+
+    fn pr_feedback(
+        &self,
+        _: &str,
+        _: u64,
+        since: &str,
+        floor: &str,
+        _: &[String],
+    ) -> Result<Vec<crate::factory::github::read::Feedback>, crate::factory::github::TrackerError>
+    {
+        assert!(!since.is_empty() && !floor.is_empty());
+        Ok(vec![])
     }
 }
 
