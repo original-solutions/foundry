@@ -336,7 +336,6 @@ use std::time::Duration;
 
 use foundry_proto::factory::{Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
 use foundry_proto::state::{SessionState, TerminalState};
 
@@ -372,7 +371,6 @@ use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{CouncilSeatStart, CreateWorkspace, FileRead, Target, WorkerError};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -4168,24 +4166,13 @@ impl Gate<'_, '_> {
         let id = match found {
             Some(id) => id,
             None => {
-                let request = CreateWorkspace {
-                    project: ctx.project.id,
+                let request = ctx.project.read_only_workspace(
+                    ctx.view,
+                    target,
                     name,
-                    checkout: Checkout::Commit {
-                        sha: req.sha.clone(),
-                    },
-                    setup: Setup::None,
-                    tag: FactoryTag {
-                        project: ctx.project.id,
-                        run: self.run.to_string(),
-                    },
-                    turn_mode: Default::default(),
-                    login: ctx
-                        .view
-                        .protocol(target)
-                        .is_some_and(|speaks| speaks >= CREATE_LOGIN_SINCE)
-                        .then(|| ctx.project.fleet_login.clone()),
-                };
+                    &req.sha,
+                    self.run.to_string(),
+                );
                 match ctx.create(target, request) {
                     Ok(id) => id,
                     Err(RunError::Worker(error)) => return Ok(Err(error)),

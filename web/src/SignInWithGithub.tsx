@@ -2,7 +2,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
 import { Result, scrim, settled, Signing, type Running } from "./AddAccount";
-import { cancelAt } from "./accounts";
+import { cancelAt, type SignInStarted } from "./accounts";
 import { get, post, refused } from "./api";
 import type { MachineView } from "./fleet";
 import { primaryButton } from "./Modal";
@@ -24,7 +24,8 @@ const keyOf = ({ machine, sign_in }: Running) => ["github-sign-in", machine, sig
 async function start(machine: string): Promise<Running> {
   const { status, json } = await post(signIns(machine));
   if (status !== 200) throw refused(status, json);
-  return { machine, sign_in: String(json.sign_in), terminal: String(json.terminal) };
+  const { sign_in, terminal } = json as Partial<SignInStarted>;
+  return { machine, sign_in: String(sign_in), terminal: String(terminal) };
 }
 
 const ask = async (running: Running) => (await get(one(running))) as unknown as Outcome;

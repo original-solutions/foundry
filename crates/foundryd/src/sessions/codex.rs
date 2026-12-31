@@ -414,20 +414,40 @@ pub(super) struct BuildPlaces<'a> {
 pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
     let files = named_files(places)?;
     if !cfg!(target_os = "linux") {
-        return closed_beside_the_granted(files).map_err(SessionError::Refused);
+        return closed_with_no_open_neighbour(files, places.walk);
     }
-    match places.walk {
-        Some(walk) => walk
-            .run(move || Ok(around_the_denied(files)))
-            .map_err(|why| SessionError::Sandbox(format!("{LISTING_REASON}: {why}")))?,
-        None => around_the_denied(files),
-    }
-    .map_err(SessionError::Refused)
+    listed_in_time(places.walk, move || Ok(around_the_denied(files)))?
+        .map_err(SessionError::Refused)
 }
 
-pub fn closed_beside_the_granted(
-    mut files: BTreeMap<String, &'static str>,
-) -> Result<BTreeMap<String, &'static str>, String> {
+fn listed_in_time<T: Send + 'static>(
+    walk: Option<&super::Walk>,
+    look: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, SessionError> {
+    match walk {
+        Some(walk) => walk.run(look),
+        None => look(),
+    }
+    .map_err(|why| SessionError::Sandbox(format!("{LISTING_REASON}: {why}")))
+}
+
+fn closed_with_no_open_neighbour(
+    files: Files,
+    walk: Option<&super::Walk>,
+) -> Result<Files, SessionError> {
+    let look = move || {
+        let alone = no_neighbour_is_open(&files)?;
+        Ok(alone.and_then(|()| closed_beside_the_granted(files)))
+    };
+    listed_in_time(walk, look)?.map_err(SessionError::Refused)
+}
+
+struct Ways {
+    kept: BTreeMap<PathBuf, BTreeSet<String>>,
+    split: Vec<PathBuf>,
+}
+
+fn ways_to_the_granted(files: &Files) -> Ways {
     let of = |denied: bool| {
         let named = files
             .iter()
@@ -455,6 +475,13 @@ pub fn closed_beside_the_granted(
             split.push(shut);
         }
     }
+    Ways { kept, split }
+}
+
+pub fn closed_beside_the_granted(
+    mut files: BTreeMap<String, &'static str>,
+) -> Result<BTreeMap<String, &'static str>, String> {
+    let Ways { kept, split } = ways_to_the_granted(&files);
     for shut in split {
         if shut.to_string_lossy().contains(PATTERN_LETTERS) {
             return Err(cannot_close_beside(&shut.to_string_lossy()));
@@ -462,13 +489,57 @@ pub fn closed_beside_the_granted(
         files.remove(shut.to_string_lossy().as_ref());
     }
     for (folder, names) in kept {
-        for pattern in beside(&names)? {
-            let pattern = folder.join(pattern).to_string_lossy().into_owned();
-            files.insert(format!("{pattern}/**"), "deny");
-            files.insert(pattern, "deny");
+        for name in beside(&names)? {
+            files.insert(folder.join(name).to_string_lossy().into_owned(), "deny");
         }
     }
     Ok(files)
+}
+
+const UUID_LETTERS: usize = 36;
+const LETTERS_SPELLED: usize = 8;
+
+fn spelled_start(name: &str) -> Option<&str> {
+    let id = name.get(..UUID_LETTERS)?;
+    uuid::Uuid::try_parse(id).ok()?;
+    id.get(..LETTERS_SPELLED)
+}
+
+fn no_neighbour_is_open(files: &Files) -> Result<Result<(), String>, String> {
+    for (folder, names) in ways_to_the_granted(files).kept {
+        let starts: BTreeSet<&str> = names
+            .iter()
+            .filter_map(|name| spelled_start(name))
+            .collect();
+        if starts.is_empty() {
+            continue;
+        }
+        let unlisted = |error: std::io::Error| {
+            format!(
+                "{} cannot be listed, so what a Codex build could read there is not known: {error}",
+                folder.display()
+            )
+        };
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(unlisted(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(unlisted)?.file_name();
+            let entry = entry.to_string_lossy();
+            let shares_a_start = starts.iter().any(|start| entry.starts_with(start));
+            let is_kept_or_closed = names.iter().any(|name| entry.starts_with(name.as_str()));
+            if shares_a_start && !is_kept_or_closed {
+                return Ok(Err(format!(
+                    "{} holds an entry whose name starts with the same {LETTERS_SPELLED} letters \
+                     as a folder of this Codex build, and the build's profile would leave it open.",
+                    folder.display()
+                )));
+            }
+        }
+    }
+    Ok(Ok(()))
 }
 
 const PATTERN_LETTERS: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
@@ -481,23 +552,50 @@ fn cannot_close_beside(name: &str) -> String {
 }
 
 fn beside(names: &BTreeSet<String>) -> Result<Vec<String>, String> {
-    let mut follow: BTreeMap<&str, BTreeSet<char>> = BTreeMap::new();
+    let mut starts: BTreeSet<&str> = BTreeSet::new();
+    let mut spelled: BTreeSet<&str> = BTreeSet::new();
     for name in names {
         let held = |letter: char| letter == ' ' || letter.is_ascii_graphic();
         if name.contains(PATTERN_LETTERS) || !name.chars().all(held) {
             return Err(cannot_close_beside(name));
         }
-        for (at, letter) in name.char_indices() {
-            follow.entry(&name[..at]).or_default().insert(letter);
-        }
-        follow.entry(name).or_default();
+        let unspelled = spelled_start(name).map_or(0..0, |start| {
+            spelled.insert(start);
+            let added_to = names
+                .iter()
+                .filter(|other| *other != name && name.starts_with(other.as_str()))
+                .filter(|other| spelled_start(other).is_some())
+                .map(String::len)
+                .min();
+            start.len()..added_to.unwrap_or(name.len())
+        });
+        let ends = (0..name.len()).filter(|at| !unspelled.contains(at));
+        starts.extend(ends.map(|at| &name[..at]));
+        starts.insert(name);
     }
-    let mut patterns = Vec::new();
-    for (start, mut letters) in follow {
-        let granted = names.contains(start);
-        if !granted && !["", ".", ".."].contains(&start) {
-            patterns.push(start.to_owned());
+    let of_uuids_alone = |start: &str| {
+        let mut started = names.iter().filter(|name| name.starts_with(start));
+        start.len() <= LETTERS_SPELLED && started.all(|name| spelled_start(name).is_some())
+    };
+    let mut plain: Vec<String> = Vec::new();
+    let mut patterns: Vec<String> = Vec::new();
+    for start in starts.union(&spelled) {
+        if names.contains(*start) || ["", ".", ".."].contains(start) {
+            continue;
         }
+        let closed = if of_uuids_alone(start) {
+            &mut plain
+        } else {
+            &mut patterns
+        };
+        closed.push((*start).to_owned());
+    }
+    for start in starts {
+        let granted = names.contains(start);
+        let mut letters: BTreeSet<char> = names
+            .iter()
+            .filter_map(|name| name.strip_prefix(start)?.chars().next())
+            .collect();
         if letters.is_empty() {
             patterns.push(format!("{start}?*"));
             continue;
@@ -509,7 +607,10 @@ fn beside(names: &BTreeSet<String>) -> Result<Vec<String>, String> {
         let letters: String = letters.into_iter().collect();
         patterns.push(format!("{start}[!{letters}{dash}]*"));
     }
-    Ok(patterns)
+    let within = patterns.iter().map(|pattern| format!("{pattern}/**"));
+    plain.extend(within);
+    plain.extend(patterns);
+    Ok(plain)
 }
 
 fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
@@ -673,6 +774,31 @@ pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<Check, String>
     )
 }
 
+const CHECK_PROJECT: &str = "7d1f60b8-25ce-4e93-b4a7-90c3f8126ad5";
+const CHECK_WORKTREE: &str = "e84b2c97-f06d-4a15-8b3e-5d72a1c960f4";
+const CHECK_SESSIONS: &str = "m";
+const CHECK_SESSION_END: &str = "3a9e-4c70-96d8-1fb5e2740c8a";
+
+struct CheckPlaces {
+    clone: PathBuf,
+    own: PathBuf,
+    worktree: PathBuf,
+    folder: PathBuf,
+}
+
+impl CheckPlaces {
+    fn under(place: &Path) -> Self {
+        let clone = place.join(format!("c/{CHECK_PROJECT}.git"));
+        let session = format!("{:08x}-{CHECK_SESSION_END}", std::process::id());
+        Self {
+            own: clone.join("worktrees").join(CHECK_WORKTREE),
+            clone,
+            worktree: place.join("w").join(CHECK_PROJECT).join(CHECK_WORKTREE),
+            folder: place.join(CHECK_SESSIONS).join(session),
+        }
+    }
+}
+
 pub(crate) fn build_check(
     codex: &[String],
     home: &Path,
@@ -684,14 +810,15 @@ pub(crate) fn build_check(
         .ok_or("the Codex home has no folder above it")?;
     let data = made(data)?;
     let place = made(&home.join(BUILD_CHECK))?;
-    let clone = place.join("clone.git");
-    let own = made(&clone.join("worktrees/tree"))?;
-    let worktree = made(&place.join("worktree"))?;
-    let checks = made(&place.join("messages"))?;
+    let places = CheckPlaces::under(&place);
+    let clone = places.clone;
+    let own = made(&places.own)?;
+    let worktree = made(&places.worktree)?;
+    let checks = made(&place.join(CHECK_SESSIONS))?;
     for left in std::fs::read_dir(&checks).into_iter().flatten().flatten() {
         drop(CheckFolder(left.path()));
     }
-    let folder = made(&checks.join(std::process::id().to_string()))?;
+    let folder = made(&places.folder)?;
     let kept = CheckFolder(folder.clone());
     let messages = made(&folder.join("messages"))?;
     for (file, text) in [
@@ -714,7 +841,7 @@ pub(crate) fn build_check(
             folder: &folder,
             data: &data,
             clone: &clone,
-            given: &folder.with_file_name("s.given"),
+            given: &folder.with_extension("given"),
             skills_folder: &folder.join("skills"),
             command: codex,
             listed: None,
@@ -724,7 +851,7 @@ pub(crate) fn build_check(
         .map_err(|error| error.to_string())?;
     let profile = Profile {
         worktree: as_text(&worktree)?,
-        curl_config: &folder.with_file_name("s.curl"),
+        curl_config: &folder.with_extension("curl"),
         effort: Some(CHECK_EFFORT),
         bounds: listed.bounds(as_text(&messages)?),
         key: Some(&NO_KEY),
@@ -1146,9 +1273,12 @@ pub(crate) mod tests {
         use super::super::turns::Hider;
         use foundry_proto::ids::{ProjectId, WorkspaceId};
 
-        let place = home.join(BUILD_CHECK);
-        let (worktree, clone) = (place.join("worktree"), place.join("clone.git"));
-        let folder = place.join(format!("messages/{}", std::process::id()));
+        let CheckPlaces {
+            clone,
+            worktree,
+            folder,
+            ..
+        } = CheckPlaces::under(&home.join(BUILD_CHECK));
         std::fs::create_dir_all(&folder).unwrap();
         let _made = CheckFolder(folder.clone());
         let placed = BuildFiles {
@@ -1163,7 +1293,7 @@ pub(crate) mod tests {
                 },
             },
             data: home.parent().unwrap().to_path_buf(),
-            given: folder.with_file_name("s.given"),
+            given: folder.with_extension("given"),
             comment: None,
             listed: None,
             sources,
@@ -1174,7 +1304,7 @@ pub(crate) mod tests {
         .write_in(&worktree, &clone)?;
         let text = Profile {
             worktree: worktree.to_str().unwrap(),
-            curl_config: &folder.with_file_name("s.curl"),
+            curl_config: &folder.with_extension("curl"),
             effort: Some("high"),
             bounds: placed.listed.bounds(placed.own.messages.to_str().unwrap()),
             key: Some(&Key {
@@ -1256,18 +1386,34 @@ pub(crate) mod tests {
             folder: PathBuf,
             stage: PathBuf,
             program: PathBuf,
+            tree: String,
         }
 
         fn machinery() -> Machinery {
             let dir = tempfile::tempdir().unwrap();
+            let id = dir.path().file_name().unwrap().to_str().unwrap().to_owned();
+            machinery_in(dir, "p", ("w", "tree"), &id)
+        }
+
+        fn named_by_uuids() -> Machinery {
+            let [project, worktree, session] = [(); 3].map(|()| uuid::Uuid::new_v4().to_string());
+            let dir = tempfile::tempdir().unwrap();
+            machinery_in(dir, &project, (&worktree, &worktree), &session)
+        }
+
+        fn machinery_in(
+            dir: tempfile::TempDir,
+            project: &str,
+            (worktree, tree): (&str, &str),
+            session: &str,
+        ) -> Machinery {
             let root = dir.path().canonicalize().unwrap();
             let home = root.join("home");
             let data = root.join("data");
-            let clone = data.join("clones/p.git");
-            let own = clone.join("worktrees/tree");
-            let worktree = data.join("worktrees/p/w");
-            let id = dir.path().file_name().unwrap().to_str().unwrap();
-            let folder = data.join("sessions").join(id);
+            let clone = data.join(format!("clones/{project}.git"));
+            let own = clone.join("worktrees").join(tree);
+            let worktree = data.join("worktrees").join(project).join(worktree);
+            let folder = data.join("sessions").join(session);
             let stage = data.join("hub-stage");
             let program = root.join("usr/@openai");
             for made in [
@@ -1298,6 +1444,7 @@ pub(crate) mod tests {
                 folder,
                 stage,
                 program,
+                tree: tree.to_owned(),
             }
         }
 
@@ -1400,9 +1547,9 @@ pub(crate) mod tests {
             }
         }
 
-        fn fixture(machinery: &Machinery, base_url: &str) -> toml::Table {
+        fn before_the_rules(machinery: &Machinery, base_url: &str, mac: bool) -> toml::Table {
             let mut shown = BUILD.to_owned();
-            if !cfg!(target_os = "macos") {
+            if !mac {
                 shown = shown
                     .lines()
                     .filter(|line| !line.starts_with("\"@HOME@/Library/"))
@@ -1413,7 +1560,7 @@ pub(crate) mod tests {
             for (name, value) in [
                 ("EFFORT", "high"),
                 ("WORKTREE", text(&machinery.worktree)),
-                ("WORKTREE_NAME", "tree"),
+                ("WORKTREE_NAME", &machinery.tree),
                 ("SESSION", text(&machinery.folder)),
                 ("CODEX_PROGRAM", text(&machinery.program)),
                 ("HOME", text(&machinery.home)),
@@ -1428,8 +1575,11 @@ pub(crate) mod tests {
             }
             let mut table = filled(shown.parse().unwrap());
             table["hooks"]["Interrupt"][0]["hooks"][0]["command"] = one_try(Path::new(CURL)).into();
-            let files = &mut table["permissions"][BUILD_PERMISSIONS]["filesystem"];
-            let named = files
+            table
+        }
+
+        fn named_in(table: &toml::Table) -> Files {
+            table["permissions"][BUILD_PERMISSIONS]["filesystem"]
                 .as_table()
                 .unwrap()
                 .iter()
@@ -1441,12 +1591,17 @@ pub(crate) mod tests {
                     };
                     (path.clone(), access)
                 })
-                .collect();
+                .collect()
+        }
+
+        fn fixture(machinery: &Machinery, base_url: &str) -> toml::Table {
+            let mut table = before_the_rules(machinery, base_url, cfg!(target_os = "macos"));
+            let named = named_in(&table);
             let ruled = match cfg!(target_os = "linux") {
                 true => around_the_denied(named),
                 false => closed_beside_the_granted(named),
             };
-            *files = ruled
+            table["permissions"][BUILD_PERMISSIONS]["filesystem"] = ruled
                 .unwrap()
                 .into_iter()
                 .map(|(path, access)| (path, Value::from(access)))
@@ -1882,14 +2037,284 @@ pub(crate) mod tests {
                     &["5e36a729-1197-4cbf-8ace-8bb5c52ce44f"],
                     &[
                         "5e36a729-1197-4cbf-8ace-8bb5c52ce44f.given",
-                        "5e36a729-1197-4cbf-8ace-8bb5c52ce44",
-                        "5e36a729-1197-4cbf-8ace-8bb5c52ce440",
                         "5E36A729-1197-4CBF-8ACE-8BB5C52CE44F",
                         "5e36a729",
-                        "5e36a72901197-4cbf-8ace-8bb5c52ce44f",
                         "0d13a729-1197-4cbf-8ace-8bb5c52ce44f",
                     ],
                 );
+                let files = beside(&["5e36a729-1197-4cbf-8ace-8bb5c52ce44f"]);
+                for open in [
+                    "5e36a729-1197-4cbf-8ace-8bb5c52ce44",
+                    "5e36a729-1197-4cbf-8ace-8bb5c52ce440",
+                    "5e36a72901197-4cbf-8ace-8bb5c52ce44f",
+                ] {
+                    assert!(!shut(&files, open), "{open} is closed");
+                }
+            }
+
+            const UUID: &str = "5e36a729-1197-4cbf-8ace-8bb5c52ce44f";
+            const OTHER_UUID: &str = "c7e25f08-93b1-4e6a-8d04-2fa96b7c10e5";
+
+            fn denials(files: &Files) -> usize {
+                files.values().filter(|access| **access == "deny").count()
+            }
+
+            #[test]
+            fn only_the_first_8_letters_of_a_uuid_are_spelled_out() {
+                for ending in ["", ".git"] {
+                    let name = format!("{UUID}{ending}");
+                    let files = beside(&[&name]);
+
+                    let class =
+                        |at: usize| format!("{FOUNDRY}/{}[!{}]*", &UUID[..at], &UUID[at..=at]);
+                    let wanted: BTreeSet<String> = (0..8)
+                        .map(class)
+                        .chain([format!("{FOUNDRY}/{name}?*")])
+                        .flat_map(|pattern| [format!("{pattern}/**"), pattern])
+                        .chain((1..=8).map(|at| format!("{FOUNDRY}/{}", &UUID[..at])))
+                        .collect();
+                    let denied = files.iter().filter(|(_, access)| **access == "deny");
+                    assert_eq!(
+                        denied
+                            .map(|(path, _)| path.clone())
+                            .collect::<BTreeSet<_>>(),
+                        wanted
+                    );
+                }
+            }
+
+            #[test]
+            fn a_name_that_only_looks_like_a_uuid_is_spelled_out_whole() {
+                for name in [
+                    "5e36a729-1197-4cbf-8ace-8bb5c52ce44",
+                    "5e36a729-1197-4cbf-8ace-8bb5c52ce44g",
+                    "5e36a729011970-4cbf-8ace-8bb5c52ce44",
+                    "5e36a72911974cbf8ace8bb5c52ce44f",
+                    "x5e36a729-1197-4cbf-8ace-8bb5c52ce44f",
+                ] {
+                    assert_eq!(denials(&beside(&[name])), 4 * name.len(), "{name}");
+                }
+            }
+
+            #[test]
+            fn what_differs_in_the_first_8_letters_of_a_uuid_or_adds_to_it_is_closed() {
+                for ending in ["", ".git"] {
+                    let name = format!("{UUID}{ending}");
+                    let mut others = vec![name.to_uppercase()];
+                    for at in 0..8 {
+                        for letter in ["0", "f", "-", "Z", "."] {
+                            if UUID[at..=at] != *letter {
+                                others.push(format!("{}{letter}{}", &name[..at], &name[at + 1..]));
+                            }
+                        }
+                    }
+                    others.extend((1..=8).map(|at| UUID[..at].to_owned()));
+                    others.extend([".given", ".curl", "2"].map(|end| format!("{name}{end}")));
+
+                    splits(
+                        &[&name],
+                        &others.iter().map(String::as_str).collect::<Vec<_>>(),
+                    );
+                }
+            }
+
+            #[test]
+            fn a_name_with_the_first_8_letters_of_a_uuid_and_a_difference_after_them_is_open() {
+                let files = beside(&[UUID]);
+
+                for at in 8..UUID.len() {
+                    let other = format!("{}x{}", &UUID[..at], &UUID[at + 1..]);
+                    assert!(!shut(&files, &other), "{other} is closed");
+                }
+            }
+
+            #[test]
+            fn names_that_share_the_first_8_letters_of_a_uuid_are_each_kept() {
+                let near = "5e36a729-0000-4cbf-8ace-8bb5c52ce44f";
+                let nearer = "5e36a729-1197-4cbf-8ace-8bb5c52ce440";
+                let closed_ones = ["5e36a72", "5e36a729", "5e36a728-1197", "secrets.json"];
+                splits(&[UUID, near, nearer, OTHER_UUID], &closed_ones);
+                for ending in [".given", "2"] {
+                    let others = [UUID, near, nearer].map(|name| format!("{name}{ending}"));
+                    splits(
+                        &[UUID, near, nearer],
+                        &others.each_ref().map(String::as_str),
+                    );
+                }
+
+                let git = format!("{UUID}.git");
+                let added =
+                    [".", ".g", ".gi", ".given", ".git2", "2"].map(|end| format!("{UUID}{end}"));
+                splits(&[UUID, &git], &added.each_ref().map(String::as_str));
+
+                splits(
+                    &[UUID, "5e36a729-notes"],
+                    &["5e36a729", "5e36a7290", "5e36a729-notes2"],
+                );
+                splits(&[UUID, "5e36a729"], &["5e36a72", "5e36a7290", "5e36a728"]);
+            }
+
+            fn denials_on_a_mac(machinery: &Machinery) -> usize {
+                let table = before_the_rules(machinery, "https://own.example/v1", true);
+                denials(&closed_beside_the_granted(named_in(&table)).unwrap())
+            }
+
+            #[test]
+            fn a_build_named_by_uuids_has_at_most_340_denials() {
+                let denied = denials_on_a_mac(&named_by_uuids());
+
+                assert!(denied <= 340, "{denied} denials");
+            }
+
+            #[test]
+            fn the_machines_check_has_as_many_denials_as_a_build_and_at_most_340() {
+                let mut machinery = machinery();
+                let home = machinery.data.join(crate::codex_models::CODEX_READ_HOME);
+                let places = CheckPlaces::under(&home.join(BUILD_CHECK));
+                machinery.tree = CHECK_WORKTREE.to_owned();
+                machinery.worktree = places.worktree;
+                machinery.clone = places.clone;
+                machinery.folder = places.folder;
+
+                let denied = denials_on_a_mac(&machinery);
+
+                let of_a_build = denials_on_a_mac(&named_by_uuids());
+                assert!(
+                    (of_a_build..=340).contains(&denied),
+                    "{denied} denials, and a build has {of_a_build}"
+                );
+            }
+
+            fn on_the_way(folder: &Path, granted: &[&str]) -> Files {
+                let grants = granted
+                    .iter()
+                    .map(|name| (text(&folder.join(name)).to_owned(), "write"));
+                let shut = text(folder.parent().unwrap()).to_owned();
+                [(shut, "deny")].into_iter().chain(grants).collect()
+            }
+
+            #[test]
+            fn a_start_is_refused_when_a_folder_on_the_way_holds_an_open_neighbour() {
+                let dir = tempfile::tempdir().unwrap();
+                let folder = dir.path().join("shut/sessions");
+                let git = format!("{OTHER_UUID}.git");
+                let files = on_the_way(&folder, &[&format!("{UUID}/messages"), &git, "cache"]);
+                for granted in [UUID, &git] {
+                    std::fs::create_dir_all(folder.join(granted)).unwrap();
+                }
+                for closed in [
+                    format!("{UUID}.given"),
+                    format!("{UUID}.curl"),
+                    format!("{git}.lock"),
+                    "cache-2".to_owned(),
+                    "5e36a728-1197-4cbf-8ace-8bb5c52ce44f".to_owned(),
+                    "5E36A729-1111-4cbf-8ace-8bb5c52ce44f".to_owned(),
+                ] {
+                    std::fs::write(folder.join(closed), "").unwrap();
+                }
+                assert_eq!(no_neighbour_is_open(&files), Ok(Ok(())));
+
+                for neighbour in [
+                    "5e36a729-0000-4cbf-8ace-8bb5c52ce44f",
+                    "5e36a729-1197-4cbf-8ace-8bb5c52ce44",
+                    "5e36a729",
+                    "c7e25f08-0000-4e6a-8d04-2fa96b7c10e5.git",
+                    OTHER_UUID,
+                ] {
+                    let entry = folder.join(neighbour);
+                    std::fs::create_dir(&entry).unwrap();
+
+                    let why = no_neighbour_is_open(&files).unwrap().unwrap_err();
+
+                    assert!(why.contains(text(&folder)), "{why}");
+                    let start = &neighbour[..8];
+                    assert!(!why.contains(start), "{why}");
+                    std::fs::remove_dir(&entry).unwrap();
+                }
+                assert_eq!(no_neighbour_is_open(&files), Ok(Ok(())));
+            }
+
+            #[test]
+            fn a_folder_that_does_not_exist_yet_stops_no_start() {
+                let dir = tempfile::tempdir().unwrap();
+                let files = on_the_way(&dir.path().join("shut/sessions"), &[UUID]);
+
+                assert_eq!(no_neighbour_is_open(&files), Ok(Ok(())));
+            }
+
+            #[test]
+            fn a_folder_that_cannot_be_listed_stops_the_start_and_is_named() {
+                let dir = tempfile::tempdir().unwrap();
+                let folder = dir.path().join("shut/sessions");
+                std::fs::create_dir_all(dir.path().join("shut")).unwrap();
+                std::fs::write(&folder, "").unwrap();
+
+                let why = no_neighbour_is_open(&on_the_way(&folder, &[UUID])).unwrap_err();
+
+                assert!(why.contains(text(&folder)), "{why}");
+            }
+
+            fn held(refused: &SessionError, why: &str) -> bool {
+                matches!(refused, SessionError::Sandbox(said) if said.starts_with(LISTING_REASON) && said.contains(why))
+            }
+
+            #[test]
+            fn a_mac_holds_a_start_whose_folders_it_cannot_list_and_refuses_one_beside_a_neighbour()
+            {
+                let dir = tempfile::tempdir().unwrap();
+                let folder = dir.path().join("shut/sessions");
+                std::fs::create_dir_all(dir.path().join("shut")).unwrap();
+                std::fs::write(&folder, "").unwrap();
+                let walk = crate::sessions::Walk::within(std::time::Duration::from_secs(20));
+                let starts = |walk: Option<&crate::sessions::Walk>| {
+                    closed_with_no_open_neighbour(on_the_way(&folder, &[UUID]), walk)
+                };
+
+                for walk in [None, Some(&walk)] {
+                    let refused = starts(walk).unwrap_err();
+                    assert!(held(&refused, text(&folder)), "{refused}");
+                }
+
+                std::fs::remove_file(&folder).unwrap();
+                std::fs::create_dir(&folder).unwrap();
+                for walk in [None, Some(&walk)] {
+                    assert!(starts(walk).is_ok());
+                }
+
+                std::fs::create_dir(folder.join(&UUID[..8])).unwrap();
+                for walk in [None, Some(&walk)] {
+                    let refused = starts(walk).unwrap_err();
+                    assert!(matches!(refused, SessionError::Refused(_)), "{refused}");
+                }
+            }
+
+            #[test]
+            fn a_mac_holds_a_start_whose_folders_are_not_listed_in_time() {
+                let dir = tempfile::tempdir().unwrap();
+                let files = on_the_way(&dir.path().join("shut/sessions"), &[UUID]);
+                let walk = crate::sessions::Walk::within(std::time::Duration::from_millis(50));
+                let _other = walk.hold();
+
+                let refused = closed_with_no_open_neighbour(files, Some(&walk)).unwrap_err();
+
+                assert!(held(&refused, "were not listed in"), "{refused}");
+            }
+
+            #[test]
+            fn a_build_on_a_mac_does_not_start_beside_an_open_neighbour() {
+                let machinery = named_by_uuids();
+                let name = text(Path::new(machinery.worktree.file_name().unwrap())).to_owned();
+                let neighbour = format!("{}-0000-4000-8000-000000000000", &name[..8]);
+                let project = machinery.worktree.parent().unwrap();
+                let (reach, given) = (machinery.reach(), machinery.given());
+                let starts = || build_files(&machinery.places(&reach, &given));
+                assert!(starts().is_ok());
+
+                std::fs::create_dir(project.join(neighbour)).unwrap();
+
+                let refused = starts().err().map(|why| why.to_string());
+                assert_eq!(refused.is_some(), !cfg!(target_os = "linux"), "{refused:?}");
+                assert!(refused.iter().all(|why| why.contains(text(project))));
             }
 
             #[test]
@@ -2311,7 +2736,9 @@ pub(crate) mod tests {
             let check = build_check(&codex, &home, &sources).unwrap();
 
             let place = home.join("build-check");
-            let folder = place.join(format!("messages/{}", std::process::id()));
+            let at = check.command.get_current_dir().unwrap().to_path_buf();
+            let folder = at.parent().unwrap().to_path_buf();
+            assert_eq!(folder.parent(), Some(place.join("m").as_path()));
             let messages = folder.join("messages");
             let args: Vec<_> = check.command.get_args().collect();
             assert_eq!(
@@ -2333,7 +2760,30 @@ pub(crate) mod tests {
             let files = shown["permissions"]["foundry-build"]["filesystem"]
                 .as_table()
                 .unwrap();
-            assert_eq!(files[text(&place.join("worktree"))].as_str(), Some("write"));
+            let only = |folder: &Path| {
+                let mut entries = std::fs::read_dir(folder).unwrap();
+                let entry = entries.next().unwrap().unwrap().path();
+                assert!(entries.next().is_none(), "{}", folder.display());
+                entry
+            };
+            let is_a_uuid = |path: &Path| {
+                let name = path.file_name().unwrap().to_str().unwrap();
+                name.len() == 36 && uuid::Uuid::try_parse(name).is_ok()
+            };
+            let clone = only(&place.join("c"));
+            let project = only(&place.join("w"));
+            let worktree = only(&project);
+            assert_eq!(clone.extension(), Some("git".as_ref()));
+            assert_eq!(clone.file_stem(), project.file_name());
+            for named in [
+                &project,
+                &worktree,
+                &folder,
+                &only(&clone.join("worktrees")),
+            ] {
+                assert!(is_a_uuid(named), "{}", named.display());
+            }
+            assert_eq!(files[text(&worktree)].as_str(), Some("write"));
             assert_eq!(
                 files[text(&machinery.data.join("secrets.json"))].as_str(),
                 Some("deny")
@@ -2347,13 +2797,16 @@ pub(crate) mod tests {
             assert!(!folder.exists());
             assert!(short.iter().all(|short| !short.is_symlink()));
             assert!(build_check(&codex, &home, &sources).is_ok());
+            assert_eq!(only(&place.join("c")), clone);
+            assert_eq!(only(&place.join("w")), project);
+            assert_eq!(only(&project), worktree);
         }
 
         #[test]
         fn a_check_removes_what_an_interrupted_one_left() {
             let machinery = machinery();
             let home = machinery.data.join("codex-home");
-            let left = home.join("build-check/messages").join(format!(
+            let left = home.join("build-check/m").join(format!(
                 "left-{}-{}",
                 machinery.folder.file_name().unwrap().to_str().unwrap(),
                 "x".repeat(80)

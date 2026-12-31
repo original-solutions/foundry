@@ -3667,7 +3667,6 @@ mod rules_still_copied_after_164 {
 
     const OTHER_LISTS: &[(&str, usize, &str)] = &[
         ("factory/github/fake.rs", 3, "a fake issue's labels"),
-        ("factory/github/write.rs", 1, "a commit's parents"),
         ("factory/pass.rs", 2, "an issue's labels"),
         ("factory/vims/answer.rs", 1, "the repos of a sign-in"),
         ("sessions/hooks.rs", 1, "folder names macOS keeps"),
@@ -4228,5 +4227,18 @@ mod cause_words {
                 "{word}: name it through ledger::events::causes"
             );
         }
+    }
+}
+
+mod read_only_workspace_owner {
+    use super::*;
+
+    #[test]
+    fn the_login_a_create_may_carry_is_decided_where_it_is_placed_and_where_it_is_built() {
+        assert_eq!(
+            files_that_name("CREATE_LOGIN_SINCE"),
+            set(&["factory/placing.rs", "factory/runs/mod.rs"]),
+            "build a read-only session's workspace with RunProject::read_only_workspace"
+        );
     }
 }

@@ -45,10 +45,9 @@ pub use read::{
     RulesetView, RunPull, SnapshotIssue, WorkflowRun,
 };
 pub use write::{
-    Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueMerge,
-    QueueRef, QueueRefGone, Retried, STATUS_MARKER, SquashMerge, TreeCommit, as_posted_body,
-    claim_comment, claim_comment_in, claim_marker, marked, newest_claim, newest_opening, own_among,
-    own_comments,
+    Claim, CommentBody, GhCouncil, GhDirector, IssueComment, MARKER, OwnComment, QueueRefGone,
+    Retried, STATUS_MARKER, SquashMerge, as_posted_body, claim_comment, claim_comment_in,
+    claim_marker, marked, newest_claim, newest_opening, own_among, own_comments,
 };
 
 /// Hides the secrets it knows in text that is about to leave the machine. The factory's is to
@@ -332,7 +331,7 @@ macro_rules! forward_tracker {
         $($crate::factory::github::forward_tracker!(@ $to $method);)+
     };
     (@all $to:ident $skips:tt) => {
-        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, create_queue_ref, delete_queue_ref, merge_into_queue_ref, commit_tree, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
+        $crate::factory::github::forward_tracker!(@each $to $skips label_writes, snapshot, list_issues, issue, issue_labels, approval, claimed_approval, text_check, text_edited_since, merged_hold, open_blockers, text_blockers, activity_since, pr_feedback, pull_request, pull_request_text, pull_request_summary, open_pull_requests_on_head, branch_merged, open_pull_requests_closing, checks, pull_request_files, pull_request_change, actions_checks, branch_rules, ruleset, pull_to_merge, pull_head, workflow_run, review_state, instructor_wrote, squash_message, squash_merge, default_branch, branch_tip, file_at, set_state, set_issue_label, assign, unassign, issue_comments, typed_comments, instructor_comments, create_issue_comment, create_pr_comment, edit_issue_comment, label_names, create_label, ensure_labels, mark_pr_ready, mark_pr_draft, merge_pull_request, put_file, open_pull_request, delete_queue_ref, set_pull_label, commit_shape, tree_links, compare_commits, has_pull_label, queue_refs, ref_checks, cancel_pull_runs, rerun_cancelled_pull_runs, cancel_queue_runs);
     };
     (@each $to:ident $skips:tt $($method:ident),+) => {
         $($crate::factory::github::forward_tracker!(@unless $to $method $skips);)+
@@ -391,10 +390,7 @@ macro_rules! forward_tracker {
     (@unless $to:ident merge_pull_request [merge_pull_request $($rest:ident)*]) => {};
     (@unless $to:ident put_file [put_file $($rest:ident)*]) => {};
     (@unless $to:ident open_pull_request [open_pull_request $($rest:ident)*]) => {};
-    (@unless $to:ident create_queue_ref [create_queue_ref $($rest:ident)*]) => {};
     (@unless $to:ident delete_queue_ref [delete_queue_ref $($rest:ident)*]) => {};
-    (@unless $to:ident merge_into_queue_ref [merge_into_queue_ref $($rest:ident)*]) => {};
-    (@unless $to:ident commit_tree [commit_tree $($rest:ident)*]) => {};
     (@unless $to:ident set_pull_label [set_pull_label $($rest:ident)*]) => {};
     (@unless $to:ident commit_shape [commit_shape $($rest:ident)*]) => {};
     (@unless $to:ident tree_links [tree_links $($rest:ident)*]) => {};
@@ -686,24 +682,9 @@ macro_rules! forward_tracker {
             $crate::factory::github::Tracker::open_pull_request(self.$to(), repo, head, base, title, body)
         }
     };
-    (@ $to:ident create_queue_ref) => {
-        fn create_queue_ref(&self, repo: &str, branch: &str, sha: &str) -> ::std::result::Result<$crate::factory::github::QueueRef, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::create_queue_ref(self.$to(), repo, branch, sha)
-        }
-    };
     (@ $to:ident delete_queue_ref) => {
         fn delete_queue_ref(&self, repo: &str, branch: &str) -> ::std::result::Result<$crate::factory::github::QueueRefGone, $crate::factory::github::TrackerError> {
             $crate::factory::github::Tracker::delete_queue_ref(self.$to(), repo, branch)
-        }
-    };
-    (@ $to:ident merge_into_queue_ref) => {
-        fn merge_into_queue_ref(&self, repo: &str, branch: &str, base: &str, head: &str) -> ::std::result::Result<$crate::factory::github::QueueMerge, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::merge_into_queue_ref(self.$to(), repo, branch, base, head)
-        }
-    };
-    (@ $to:ident commit_tree) => {
-        fn commit_tree(&self, repo: &str, tree: &str, parent: &str, message: &str) -> ::std::result::Result<$crate::factory::github::TreeCommit, $crate::factory::github::TrackerError> {
-            $crate::factory::github::Tracker::commit_tree(self.$to(), repo, tree, parent, message)
         }
     };
     (@ $to:ident set_pull_label) => {
@@ -1142,27 +1123,7 @@ pub trait Tracker: Send + Sync {
         id: u64,
         body: &CommentBody,
     ) -> Result<(), TrackerError>;
-    fn create_queue_ref(
-        &self,
-        repo: &str,
-        branch: &str,
-        sha: &str,
-    ) -> Result<QueueRef, TrackerError>;
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError>;
-    fn merge_into_queue_ref(
-        &self,
-        repo: &str,
-        branch: &str,
-        base: &str,
-        head: &str,
-    ) -> Result<QueueMerge, TrackerError>;
-    fn commit_tree(
-        &self,
-        repo: &str,
-        tree: &str,
-        parent: &str,
-        message: &str,
-    ) -> Result<TreeCommit, TrackerError>;
     fn set_pull_label(
         &self,
         repo: &str,
@@ -1567,34 +1528,8 @@ impl<T: Gh> Tracker for T {
     ) -> Result<(u64, String), TrackerError> {
         write::open_pull_request(self, repo, head, base, title, body)
     }
-    fn create_queue_ref(
-        &self,
-        repo: &str,
-        branch: &str,
-        sha: &str,
-    ) -> Result<QueueRef, TrackerError> {
-        write::create_queue_ref(self, repo, branch, sha)
-    }
     fn delete_queue_ref(&self, repo: &str, branch: &str) -> Result<QueueRefGone, TrackerError> {
         write::delete_queue_ref(self, repo, branch)
-    }
-    fn merge_into_queue_ref(
-        &self,
-        repo: &str,
-        branch: &str,
-        base: &str,
-        head: &str,
-    ) -> Result<QueueMerge, TrackerError> {
-        write::merge_into_queue_ref(self, repo, branch, base, head)
-    }
-    fn commit_tree(
-        &self,
-        repo: &str,
-        tree: &str,
-        parent: &str,
-        message: &str,
-    ) -> Result<TreeCommit, TrackerError> {
-        write::commit_tree(self, repo, tree, parent, message)
     }
     fn set_pull_label(
         &self,

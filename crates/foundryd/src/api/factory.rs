@@ -144,7 +144,7 @@ use foundry_proto::factory::{
     HostSettings, MergeQueue, POLL_SECONDS_MAX, POLL_SECONDS_MIN, PoolMode, Priority,
     ProjectFactory, ProjectHost, Provider, RunId, VimsOptions, VimsSettings,
 };
-use foundry_proto::factory::{Follows, GivenAnswer, ProjectDefaults, ResumeAsker};
+use foundry_proto::factory::{Follows, GivenAnswer, ProjectDefaults, ResumeAsker, RunEvent};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{COUNCIL_SETTLE_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
@@ -1834,6 +1834,13 @@ fn run_named(id: &str) -> Result<RunId, ApiError> {
         .map_err(|_| ApiError::NotFound(format!("no run {id:?} here")))
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct RunEvents {
+    run: RunId,
+    events: Vec<RunEvent>,
+}
+
 async fn run_events(
     State(view): State<Arc<View>>,
     Path(id): Path<String>,
@@ -1844,8 +1851,7 @@ async fn run_events(
     if events.is_empty() {
         return Err(ApiError::NotFound(format!("no run {run} here")));
     }
-    view.answer(serde_json::json!({ "run": run.to_string(), "events": to_json(&events)? }))
-        .await
+    view.answer(to_json(&RunEvents { run, events })?).await
 }
 
 const TAKE_OVER_TRIES: u32 = 240;
@@ -3278,6 +3284,14 @@ async fn resolve_conflicts_here(
     }
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct StopRecorded {
+    stopped: bool,
+    already: bool,
+    message: String,
+}
+
 /// Records a stop of `run` on this machine, which holds its project's lease under `guard` at
 /// `generation`.
 async fn stop_here(
@@ -3292,11 +3306,11 @@ async fn stop_here(
     match asked {
         Ok(request) => match request.answer(&id) {
             StopAnswer::Stopped { already, message } => {
-                view.answer_made(serde_json::json!({
-                    "stopped": true,
-                    "already": already,
-                    "message": message,
-                }))
+                view.answer_made(to_json(&StopRecorded {
+                    stopped: true,
+                    already,
+                    message,
+                })?)
                 .await
             }
             StopAnswer::Refused { message } => Err(conflict(view.hide(message).await)),
@@ -3400,6 +3414,12 @@ fn fleet_field_refused(key: &str) -> ApiError {
     )
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct FleetSettingsSaved {
+    settings: FactorySettings,
+}
+
 async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let mut sent: Map<String, Value> = read(&body)?;
     let Value::Object(mut fields) = to_json(&FactorySettings::default())? else {
@@ -3485,7 +3505,7 @@ async fn fleet_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Re
         project_defaults: settings.project_defaults.or(held.project_defaults),
         ..settings
     };
-    view.answer_made(serde_json::json!({ "settings": to_json(&settings)? }))
+    view.answer_made(to_json(&FleetSettingsSaved { settings })?)
         .await
 }
 
@@ -3987,6 +4007,12 @@ struct VimsEdit {
     relay: Option<bool>,
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct HostSettingsSaved {
+    settings: HostSettings,
+}
+
 async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Response, ApiError> {
     let sent: VimsEdit = read_fields(&body, "login, vcpu_limit and an optional relay")?;
     // The login is never echoed: it may be a token pasted in its place.
@@ -4022,8 +4048,10 @@ async fn vims_settings(State(view): State<Arc<View>>, body: Bytes) -> Result<Res
         settings: HostSettings::Vims(settings.clone()),
     })
     .await?;
-    view.answer_made(serde_json::json!({ "settings": to_json(&HostSettings::Vims(settings))? }))
-        .await
+    view.answer_made(to_json(&HostSettingsSaved {
+        settings: HostSettings::Vims(settings),
+    })?)
+    .await
 }
 
 /// A project's host setting as an edit sends it: whole, but for a login it may leave out.
@@ -4040,6 +4068,12 @@ pub(crate) struct ProjectHostEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     login: Option<String>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct ProjectHostSaved {
+    host: ProjectHost,
 }
 
 async fn project_host(
@@ -4101,8 +4135,7 @@ async fn project_host(
     {
         host = stored;
     }
-    view.answer_made(serde_json::json!({ "host": to_json(&host)? }))
-        .await
+    view.answer_made(to_json(&ProjectHostSaved { host })?).await
 }
 
 #[cfg(test)]
@@ -8374,6 +8407,31 @@ mod view_tests {
             .await;
         assert_eq!(status, 200, "{answer}");
         assert_eq!(answer["factory"]["priority"], "high");
+    }
+
+    mod declared_answers {
+        use super::*;
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn a_recorded_stop_answers_with_exactly_its_declared_keys() {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+            let holder = &fleet[0];
+            holder.hold(LeaseState::Held { generation: 1 }, Arc::new(AlwaysHeld(1)));
+            building_run(holder, 1);
+
+            let (status, answer) = holder.post(&stop_path(), None).await;
+
+            assert_eq!(status, 200, "{answer}");
+            assert_eq!(
+                answer,
+                json!({
+                    "already": false,
+                    "message": requested_message(&run_id().to_string()),
+                    "stopped": true,
+                    "unreadable": false,
+                })
+            );
+        }
     }
 
     mod the_arbiter_login {
