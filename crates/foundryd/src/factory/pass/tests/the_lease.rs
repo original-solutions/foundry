@@ -190,7 +190,7 @@ mod the_council_a_project_uses {
         let mut rig = Rig::new();
         rig.hub.lock().config = format!("{CONFIG}  review: council\n");
         rig.guard = Box::new(Lost);
-        rig.lease = LeaseState::Unknown { reason: "x" };
+        rig.lease = LeaseState::Unknown { reason: "x".into() };
         rig.pass();
         assert_eq!(rig.status().council, None);
     }
