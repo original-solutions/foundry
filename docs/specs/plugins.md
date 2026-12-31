@@ -2,7 +2,7 @@
 
 Product: Foundry. A person can add tools to the factory without changing Foundry: a service that hears what the factory does, a check that runs at a stage of a run, or a tracker other than GitHub that issues come from. tc-roadmap is the first such tracker.
 
-Status: draft 2026-12-31, version 1. Written from Tom's decisions in chat on 2026-12-31, against `main` at `b1df93818`. See [docs/specs/README.md](README.md) for build status.
+Status: draft 2026-12-31, version 1. Written from Tom's decisions in chat on 2026-12-31, against `main` at `b1df93818`. Reviewed by the council over three rounds that day (claude, gemini, grok, codex and glmu). In the last, claude, grok and glmu were ready, and gemini and codex asked for four more points in the tracker contract: finding a lost claim, no Ready while claimed, removing the repo's tracker ref safely, and a true promise in criterion 13. All four are written in, and no seat has read them since. Awaiting Tom's approval. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -316,9 +316,10 @@ Connecting makes a connection id in Foundry, a UUID kept in the project's settin
 | `GET /` | The contract version, the tracker's name, and the connected person's id and name |
 | `GET /scopes` | What a project can be tied to, such as a board or a roadmap, each with an id, a name and its key prefix |
 | `GET /people?scope=` | The people a ticket can be assigned to |
-| `PUT /connection` | Tells the tracker the scope and whose tickets this Foundry takes. Sent again each day |
+| `PUT /connection` | Tells the tracker the scope and whose tickets this Foundry takes. Sent when either changes, and again each day |
 | `DELETE /connection` | This Foundry has gone. The tracker also stops counting one it has not heard from for 7 days when it decides on notices. Its claims stay until a person releases them |
 | `GET /issues?scope=&ready=true` | The ready tickets, in the tracker's own order |
+| `GET /issues?scope=&claimed=true` | The tickets this connection has claimed, so a claim whose answer was lost is found again |
 | `GET /issues/{key}` | One ticket, whole |
 | `POST /issues/{key}/claim` | Takes the ticket, or is refused |
 | `POST /issues/{key}/release` | Gives it back |
@@ -349,7 +350,7 @@ A ticket:
 What a tracker promises:
 
 1. **Ready is a person's.** Only a signed-in person sets it, and no API token can, this one included. It names who and which revision, and each press has a new id.
-2. **Ready is for one text and one person.** An edit of the title or the body clears it, and so does a change of the assigned person.
+2. **Ready is for one text and one person.** An edit of the title or the body clears it, and so does a change of the assigned person. It cannot be set while the ticket is claimed, so a press made before a run got stuck never starts the next one.
 3. **A claim is one step.** It is sent with the Ready id, the revision and the assigned person that Foundry read, or nobody. The tracker takes it only when all three are still so, nothing it waits for is open, it is open itself, and no one has claimed it. Otherwise it answers `409` and changes nothing. Of two claims, one is taken.
 4. **A claim uses up its Ready**, gives the ticket's next attempt number, keeps the title and the body as they were claimed for as long as the claim stands, and under Everyone assigns the connected person when nobody was. All of it happens or none does.
 5. **A write names its claim and the assigned person** that Foundry last read. The tracker refuses it once that claim has ended, and answers `409` when the ticket has changed hands. Only `release` needs no assigned person. A `409` makes Foundry read the ticket again and judge it by the setting before it writes.
@@ -369,22 +370,22 @@ A project on a tracker has **Take tickets from**:
 | **Everyone** | Every ready ticket, assigned or not | The same person, or the connected person when nobody was |
 
 - Foundry never replaces an assigned person.
-- If Foundry gives a ticket back before a build session starts, the tracker clears the assignment the claim made, unless a person has changed it since.
+- If Foundry gives a ticket back before it has reported `building`, the tracker clears the assignment the claim made, unless a person has changed it since.
 - A ticket the choice leaves out is not touched (PL9). Foundry judges this itself on the ticket it just read, and does not rely on the tracker's list.
 - A person can be assigned with no sign-in to the tracker. Their tickets are taken under People or Everyone.
 - A ticket that changes hands before its claim loses its Ready, so a click by one person never spends another's accounts.
 - A ticket that changes hands after its claim stays claimed when the setting takes the new person too. The run goes on, and its questions go to them.
-- When the setting does not take the new person, Foundry stops the run, releases the claim and leaves the pull request open for them. The same holds when a person narrows the setting.
+- When the setting does not take the new person, or nobody is assigned any more and the setting is not Everyone, Foundry stops the run, releases the claim and leaves the pull request open for them. The same holds when a person narrows the setting.
 
 ### A ticket's run
 
-1. A pass reads the ready tickets and every one it has claimed. One is taken when it is ready at its revision, the setting takes it, nothing it waits for is open, and placement has room. The order is the tracker's.
+1. A pass reads the ready tickets and the ones this connection has claimed. One is taken when it is ready at its revision, the setting takes it, nothing it waits for is open, and placement has room. The order is the tracker's.
 2. The claim is sent. The run id is made from the attempt in the answer, and written to the ledger. A coordinator that finds a claim of its own connection with no run in the ledger, because the one before it stopped in between, carries on from that claim, with the text the claim kept.
 3. The brief carries the ticket's text at the claimed revision and its `instructs` comments. The build, the receipt and the reviewers read them from there. The `factory-build` skill reads its issue with `gh` today, so it changes to take the text from the brief when it is there.
 4. The run goes as any other. `state` is sent on each change: `building`, `needs_info`, `stuck`, `in_review` with the pull request's address, `done`. The tracker shows them as it likes, in its own columns.
 5. Questions, the status comment and the stuck comment go to the ticket. The gate's and the reviewers' comments go to the pull request, where `factory.instructors` says whose words count, as today.
 6. `needs_info` keeps the claim. A new `instructs` comment answers it and resumes the run.
-7. `stuck` releases the claim. Trying again takes a person's new press of Ready. The board's **Retry** opens the ticket. The Director drafts no answer and no retry for a ticket in this version, since neither can press Ready or write a comment that instructs.
+7. `stuck` sends its state and its comment and then releases the claim. Trying again takes a person's new press of Ready. The board's **Retry** opens the ticket. The Director drafts no answer and no retry for a ticket in this version, since neither can press Ready or write a comment that instructs.
 8. An edit of the ticket after the claim does not reach the session. What changes the work is a comment that instructs.
 9. The pull request's body names the key and links to the ticket. It has no `Closes`, which GitHub would not understand. When the pull request merges, whoever merged it, the coordinator sends `done`, and the tracker closes the ticket. A run that no longer holds its claim sends nothing: when a person merges a pull request that was left open by a stuck run, a person closes the ticket too.
 10. A ticket that closes while its run is going ends the run, as a closed issue does.
@@ -409,9 +410,10 @@ A project on a tracker has its lease at `refs/factory/leases/<connection id>`, f
 - Each acts only on the pull requests of its own runs. Its gate, reviews, merge queue and clean-up of branches start from its own ledger.
 - Two merge queues on one repo can both merge. GitHub refuses one that conflicts, and that run gets its Resolve conflicts round. A queue already merges a passed head without testing the combination ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)), so a second queue adds no new kind of risk.
 - A GitHub project keeps `refs/factory/lease`, since a label is no exclusive claim.
-- **One kind of issue for a repo** (PL14) is kept by one ref, `refs/factory/issues`. Connecting a tracker creates it, with the tracker's address and scope, in a push that succeeds only when it is not there. One that is there and says the same is joined, and one that says another tracker is refused. The project then starts once `refs/factory/lease` is gone or has gone a full take-over time with no renewal. A GitHub project looks for the ref each time it renews its lease, in the same read, and stops when it is there. Disconnecting the last Foundry removes it.
+- **One kind of issue for a repo** (PL14) is kept by one ref, `refs/factory/issues`. Connecting a tracker creates it, with the tracker's address and scope, in a push that succeeds only when it is not there. One that is there and says the same is joined, and one that says another tracker is refused. The project then starts once `refs/factory/lease` is gone or has gone a full take-over time with no renewal. A GitHub project looks for the ref each time it takes or renews its lease, in the same read, and stops when it is there. A project on a tracker looks the same way and stops when it is gone or says something else.
+- Disconnecting leaves `refs/factory/issues` in place. A person who moves the repo back to GitHub issues removes it in Settings, which refuses while any lease under `refs/factory/leases/` is fresh. A GitHub project then starts only once each of those has gone a full take-over time with no renewal, so one that was joining at that moment has seen the ref go and stopped.
 - A Foundry from before this change does not look for that ref. Moving a repo to a tracker therefore means turning its factory off in every Foundry that has it, and the page says so.
-- A repo whose rules allow a push to `refs/factory/lease` needs the same for `refs/factory/leases/*`. A push that is refused shows as it does today.
+- A repo whose rules allow a push to `refs/factory/lease` needs the same for `refs/factory/leases/*` and `refs/factory/issues`. A push that is refused shows as it does today.
 - A project's issue host changes only while its factory is off and its runs have ended.
 
 ## tc-roadmap, the first tracker
@@ -534,7 +536,7 @@ Each part ships by itself and is useful without the next. The file splits alread
 | | H | `IssueKey` in `RunId`, with every old id unchanged |
 | | I | The contract's fake tracker and `foundryd tracker check` |
 | | J | The HTTP issue host: the connection, its lease, claims, states and owning the claim |
-| | K | The brief carries the ticket, and `factory-build` reads it from there |
+| | K | The brief carries the ticket, and `factory-build`, the receipt, review-gate and the council read it from there |
 | | L | Take tickets from, waiting tickets, and the settings page |
 | 4. Build workflow | M | `builder`, the held skills, and the guide page |
 
@@ -543,7 +545,7 @@ Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc
 ## Testing
 
 - Every contract has a fake: a listener that records and fails on demand, a check that answers what it is told to, and a tracker in memory. No test calls a real one.
-- The tracker's promises are one suite that runs against any address, `foundryd tracker check <address>`. The fake passes it in CI, and tc-roadmap runs it in its own. It covers a reassignment followed by a new Ready between the read and the claim, a claim whose answer was lost, a release while a run is going, a write after the ticket changed hands, the claimed text after an edit, and a second connection. It shows that its own token cannot press Ready. That no other token can is the tracker's word.
+- The tracker's promises are one suite that runs against any address, `foundryd tracker check <address>`. The fake passes it in CI, and tc-roadmap runs it in its own. It covers a reassignment followed by a new Ready between the read and the claim, a claim whose answer was lost and is found again with an empty ledger, Ready pressed while the ticket is claimed, a release while a run is going, a write after the ticket changed hands, the claimed text after an edit, and a second connection. It shows that its own token cannot press Ready. That no other token can is the tracker's word.
 - Events: each public event once, from a recorded run; no issue title, body, question or finding text in any payload.
 - Checks: a crash, a hang, too much output, a wrong head and a missing secret are each a could-not-run, and none holds up the run. An escape test for the network, the daemon's own port, the user's home, `$FOUNDRY_HOME`, the environment and a write to its own folder.
 - Keys: every run id in the fixtures reads and writes unchanged.
@@ -563,7 +565,7 @@ Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc
 10. A ticket whose text or assigned person changed after Foundry read it is not claimed, even when it was made ready again in between.
 11. A ready ticket that waits on one Foundry leaves alone shows as Waiting with the blocker's key and person, and is claimed after the blocker closes.
 12. A merged pull request closes its ticket while its run holds the claim, whoever merged it.
-13. Two Foundries on one repo, both on Everyone, never build the same ticket at once, and a ticket that goes from one to the other has a new branch.
+13. Two Foundries on one repo, both on Everyone, never hold a claim on the same ticket at once. A ticket that a person releases and another Foundry takes has a new branch, and the first Foundry starts nothing more for it and does not merge it.
 14. A run never merges after Foundry has read that its claim is gone, and none merges while the tracker does not answer.
 15. A ticket reassigned to someone the setting leaves out ends its run, and gets one last write, the release.
 16. A run that ended stuck starts again only after a new press of Ready.
