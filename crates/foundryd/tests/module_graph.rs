@@ -2475,7 +2475,7 @@ mod session_wrote_owner {
     const OWNER: &str = "factory/receipt.rs";
 
     const CALLERS: &[(&str, &str)] = &[
-        ("factory/runs/directing.rs", "the director session"),
+        ("factory/runs/directing/drafter.rs", "the director session"),
         ("factory/runs/gating.rs", "the gate and review sessions"),
         (
             "factory/runs/release_managing.rs",
