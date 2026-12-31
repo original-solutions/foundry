@@ -10,6 +10,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
 
+use super::gating::failure::Kind;
 use super::gating::read_required_checks;
 use super::progress::Seen;
 use super::{QUESTIONS_HEADER, RunProject, STUCK_HEADER, StuckCode, StuckStop};
@@ -32,8 +33,6 @@ mod drafter;
 
 pub use desk::*;
 pub use drafter::*;
-
-pub const REVIEW_KIND: &str = "review";
 
 pub const UNAPPROVED: &str = "This run has no recorded approval.";
 pub const NO_CRITERIA: &str =
@@ -142,7 +141,7 @@ pub fn classify<T: Tracker + ?Sized>(
             default_commit: None,
         }));
     }
-    let reviewed = seen.sent_back_kind.as_deref() == Some(REVIEW_KIND);
+    let reviewed = seen.sent_back_kind.as_deref() == Some(Kind::Review.name());
     if reviewed || checks.required.is_empty() {
         return Ok(None);
     }
@@ -233,7 +232,7 @@ pub fn left_for_person(stopped: &Stopped<'_>) -> Option<String> {
     if seen.questions_cause.as_deref() == Some(causes::NO_ACCEPTANCE_CRITERIA) {
         return Some(NO_CRITERIA.into());
     }
-    if seen.sent_back_kind.as_deref() == Some(REVIEW_KIND) {
+    if seen.sent_back_kind.as_deref() == Some(Kind::Review.name()) {
         return Some(REVIEWED.into());
     }
     if let Some(held) = &stopped.held {
