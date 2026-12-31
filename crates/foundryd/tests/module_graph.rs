@@ -2475,7 +2475,7 @@ mod session_wrote_owner {
     const OWNER: &str = "factory/receipt.rs";
 
     const CALLERS: &[(&str, &str)] = &[
-        ("factory/runs/directing.rs", "the director session"),
+        ("factory/runs/directing/drafter.rs", "the director session"),
         ("factory/runs/gating.rs", "the gate and review sessions"),
         (
             "factory/runs/release_managing.rs",
@@ -3667,7 +3667,6 @@ mod rules_still_copied_after_164 {
 
     const OTHER_LISTS: &[(&str, usize, &str)] = &[
         ("factory/github/fake.rs", 3, "a fake issue's labels"),
-        ("factory/github/write.rs", 1, "a commit's parents"),
         ("factory/pass.rs", 2, "an issue's labels"),
         ("factory/vims/answer.rs", 1, "the repos of a sign-in"),
         ("sessions/hooks.rs", 1, "folder names macOS keeps"),

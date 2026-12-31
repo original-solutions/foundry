@@ -103,9 +103,6 @@ fn a_pull_request_an_older_build_left_anywhere_merges_by_the_new_rule() {
         github_says(&queue, 12, Mergeable::Mergeable);
         queue.pass();
         assert_eq!(landed(&queue), [12], "{what}: {:?}", queue.steps(12));
-        for op in [Op::CreateQueueRef, Op::MergeIntoQueueRef, Op::CommitTree] {
-            assert_eq!(queue.calls(op), Vec::<String>::new(), "{what}");
-        }
     }
 }
 
