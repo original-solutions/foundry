@@ -1,4 +1,5 @@
 import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
+import { inRepo } from "../factory";
 import { LucideChevronLeft, LucideChevronRight, LucideLock } from "./icons";
 import type { FlowCard } from "./place";
 
@@ -13,7 +14,7 @@ export function groupsOf(blocked: FlowCard[]): Group[] {
       other.push(card);
       continue;
     }
-    const id = first.repo ? `${first.repo}#${first.number}` : `#${first.number}`;
+    const id = inRepo(first.repo, first.number);
     const key = first.repo ? id : `${card.project ?? ""} ${id}`;
     const group = groups.get(key);
     if (group) {

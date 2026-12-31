@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
 import { factoryOverview, type LiveRun, runEvents } from "../api";
-import { factoryKey } from "../factory";
+import { factoryKey, issueShown } from "../factory";
 import { offlineNamed, type MachineView } from "../fleet";
 import { couldNot, listed, plural } from "../labels";
 import { useRereadOnChange } from "../poll";
@@ -123,7 +123,7 @@ function Room({ card, machines, now }: { card: FlowCard; machines: MachineView[]
                   onClick={() => showCard(one.key)}
                   className="group/holder flex w-full cursor-pointer items-baseline gap-2 py-0.5 text-left max-md:min-h-10 max-md:items-center"
                 >
-                  <span className={`min-w-10 shrink-0 text-(--flow-muted) ${MONO}`}>#{one.issue}</span>
+                  <span className={`min-w-10 shrink-0 text-(--flow-muted) ${MONO}`}>{one.issue !== undefined && issueShown(one.issue)}</span>
                   <span className="min-w-0 flex-1 truncate text-(--flow-text) group-hover/holder:underline">{titleOf(one)}</span>
                   {said && <span className={`shrink-0 text-(--flow-muted) ${MONO}`}>{said}</span>}
                 </button>

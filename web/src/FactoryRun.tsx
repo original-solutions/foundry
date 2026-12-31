@@ -1,15 +1,16 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
-import type { LiveRun, RunHost } from "./api";
-import { issueUrl, type Repo } from "./factory";
+import type { IssueKey, LiveRun, RunHost } from "./api";
+import { issueShown, issueUrl, type Repo } from "./factory";
 import { rows, type MachineView, type WorkspaceView } from "./fleet";
 import { integrationOf } from "./integrations";
 
-export function Issue({ number, repo }: { number: number; repo?: Repo }) {
-  if (!repo) return <span>#{number}</span>;
+export function Issue({ number, repo }: { number: IssueKey; repo?: Repo }) {
+  const url = repo && issueUrl({ ...repo, issue: number });
+  if (!url) return <span>{issueShown(number)}</span>;
   return (
-    <a href={issueUrl({ ...repo, issue: number })} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
-      #{number}
+    <a href={url} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
+      {issueShown(number)}
     </a>
   );
 }

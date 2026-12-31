@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { Limits } from "./api";
-import { runParts } from "./factory";
+import { issueShown, runParts } from "./factory";
 import type { FleetState, MachineView } from "./fleet";
 import { ProjectFace } from "./ProjectFace";
 import { NO_MAX_SESSIONS } from "./generated/limits";
@@ -25,7 +25,7 @@ export function workOn(state: FleetState, machine: MachineView): Work[] {
   const nameOf = (project: string) => state.settings.projects.find((p) => p.id === project)?.name ?? project;
   const issueOf = (item: Parameters<typeof runParts>[0]) => {
     const parts = runParts(item);
-    return parts ? `#${parts.issue}` : "";
+    return parts ? issueShown(parts.issue) : "";
   };
   const runs: Work[] = Object.entries(state.factory ?? {}).flatMap(([project, status]) => [
     ...status.runs

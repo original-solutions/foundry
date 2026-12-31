@@ -1,5 +1,6 @@
 import type { MouseEvent } from "react";
 import type { FactoryStatus } from "../api";
+import { issueShown } from "../factory";
 import { titleOf } from "./cardText";
 import { idOf } from "./changes";
 import { LucideX } from "./icons";
@@ -33,7 +34,7 @@ function Name({ name, title }: { name: string | undefined; title: string }) {
   );
 }
 
-const nameOf = (card: FlowCard) => (card.issue !== undefined ? `#${card.issue}` : card.workspaces[0]?.workspace.name);
+const nameOf = (card: FlowCard) => (card.issue !== undefined ? issueShown(card.issue) : card.workspaces[0]?.workspace.name);
 
 export function RecentStrip({
   board,
@@ -91,7 +92,7 @@ export function RecentStrip({
           return (
             <li key={entry.id} data-ended title={entry.title} className={`${PILL} shrink-0 border-(--flow-border) pr-1 text-(--flow-dim) max-md:pr-0`}>
               <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-(--flow-dim)" />
-              <Name name={entry.issue === undefined ? undefined : `#${entry.issue}`} title={entry.title} />
+              <Name name={entry.issue === undefined ? undefined : issueShown(entry.issue)} title={entry.title} />
               <span className="shrink-0">{ENDED[recent.ended]}</span>
               <button
                 type="button"

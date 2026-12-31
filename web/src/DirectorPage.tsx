@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
-import { parseRun } from "./factory";
+import { issueShown, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT } from "./generated/limits";
 import type { DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { RulingEnd } from "./generated/wire";
@@ -203,7 +203,7 @@ function About({ entry }: { entry: DirectorEventEntry }) {
   return (
     <>
       {entry.project !== undefined && <span>{entry.project_name ?? "a removed project"}</span>}
-      {entry.issue !== undefined && <span className="tabular-nums">{`#${entry.issue}`}</span>}
+      {entry.issue !== undefined && <span className="tabular-nums">{issueShown(entry.issue)}</span>}
       {entry.run !== undefined && <span className="tabular-nums">{`run ${parseRun(entry.run)?.attempt ?? entry.run}`}</span>}
     </>
   );

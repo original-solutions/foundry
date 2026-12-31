@@ -1,4 +1,4 @@
-import type { FactoryStatus, LiveRun } from "../api";
+import type { FactoryStatus, IssueKey, LiveRun } from "../api";
 import { runParts } from "../factory";
 import { COLUMNS, type FlowBoard, type FlowCard, liveOf } from "./place";
 
@@ -8,7 +8,7 @@ export interface Lane {
   machine: string;
   vims: boolean;
   title: string;
-  issue?: number;
+  issue?: IssueKey;
   item: LiveRun;
   card?: FlowCard;
   used: number;
