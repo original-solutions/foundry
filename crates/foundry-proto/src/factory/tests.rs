@@ -692,6 +692,7 @@ pub(crate) fn held() -> MachineHeld {
         cli_updates: Vec::new(),
         checks: Vec::new(),
         checks_unable: None,
+        scripts: Vec::new(),
     }
 }
 
@@ -1512,6 +1513,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             cli_updates: Vec::new(),
             checks: Vec::new(),
             checks_unable: None,
+            scripts: Vec::new(),
         }
     );
 }
@@ -1826,6 +1828,86 @@ mod held_cli_updates {
         let json = serde_json::to_value(&held).unwrap();
         assert_eq!(json["cli_updates"][0]["running"], true);
         assert_eq!(json["cli_updates"][1]["failed"], "exit 1");
+    }
+}
+
+mod held_scripts {
+    use super::*;
+    use crate::script::{HeldScript, ScriptControl, ScriptManifest};
+
+    #[test]
+    fn a_held_record_from_before_scripts_parses_and_is_written_as_it_was() {
+        let json = r#"{"logins":[],"skill":true}"#;
+        let held: MachineHeld = serde_json::from_str(json).unwrap();
+        assert!(held.scripts.is_empty());
+        let written = serde_json::to_value(&held).unwrap();
+        assert!(written.get("scripts").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_script_a_machine_holds_round_trips_with_its_manifest_and_secrets() {
+        let manifest: ScriptManifest = serde_json::from_value(serde_json::json!({
+            "kind": "script", "contract": 1, "name": "preview", "version": "1.2.0",
+            "run": ["python3", "main.py"], "minutes": 2, "events": ["build.pull_request"],
+            "settings": [{"id": "days", "label": "Days", "type": "number", "min": 1, "max": 9, "default": 7}],
+            "secrets": ["KEY"]
+        }))
+        .unwrap();
+        let held = MachineHeld {
+            scripts: vec![HeldScript {
+                digest: "ab".repeat(32),
+                manifest,
+                secrets: vec![CheckSecret {
+                    name: "KEY".into(),
+                    set: true,
+                }],
+            }],
+            ..MachineHeld::default()
+        };
+        assert_round_trip(&held);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(json["scripts"][0]["manifest"]["settings"][0]["default"], 7);
+        assert_eq!(
+            json["scripts"][0]["secrets"],
+            serde_json::json!([{"name": "KEY", "set": true}])
+        );
+    }
+
+    #[test]
+    fn a_setting_of_a_later_kind_leaves_the_rest_of_the_record_as_it_was() {
+        let script = |name: &str, settings: serde_json::Value| {
+            serde_json::json!({
+                "digest": "ab".repeat(32),
+                "manifest": {
+                    "kind": "script", "contract": 1, "name": name, "version": "1",
+                    "run": ["./main"], "settings": settings
+                }
+            })
+        };
+        let held: MachineHeld = serde_json::from_value(serde_json::json!({
+            "logins": ["octo"],
+            "skill": true,
+            "scripts": [
+                script("later", serde_json::json!([
+                    {"id": "c", "label": "C", "type": "color", "default": "red", "shade": 1},
+                    {"id": "on", "label": "On", "type": "switch", "default": true}
+                ])),
+                script("other", serde_json::json!([]))
+            ]
+        }))
+        .unwrap();
+        assert!(held.skill);
+        assert_eq!(held.logins.len(), 1);
+        let names: Vec<&str> = held
+            .scripts
+            .iter()
+            .map(|script| script.manifest.name.as_str())
+            .collect();
+        assert_eq!(names, ["later", "other"]);
+        let settings = &held.scripts[0].manifest.settings;
+        assert_eq!((&*settings[0].id, &*settings[0].label), ("c", "C"));
+        assert_eq!(settings[0].control, ScriptControl::Unknown);
+        assert_eq!(settings[1].control, ScriptControl::Switch { default: true });
     }
 }
 

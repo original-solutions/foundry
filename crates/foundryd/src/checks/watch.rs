@@ -2,10 +2,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use foundry_proto::factory::{CheckSecret, HeldCheck};
+use foundry_proto::factory::CheckSecret;
 
-use super::folder::{self, Entry};
-use super::kept::{self, Copy};
+use super::folder::{self, Entry, Modes};
+use super::kept::{self, Copy, Packaged};
 use super::package::Package;
 use crate::lock::lock;
 use crate::sandbox::SANDBOX_REASON;
@@ -14,35 +14,50 @@ use crate::secrets::{SecretsError, plugin_secret};
 pub(crate) const NOT_LINUX: &str = "checks run on Linux only";
 pub(crate) const NOT_READ: &str = "the checks this machine keeps cannot be read";
 
-#[derive(Default)]
-pub(crate) struct CheckWatch {
-    seen: Mutex<Seen>,
+pub(crate) type CheckWatch = ShelfWatch<Package>;
+
+pub(crate) struct ShelfWatch<P> {
+    seen: Mutex<Seen<P>>,
 }
 
-#[derive(Default)]
-struct Seen {
-    copies: HashMap<PathBuf, Known>,
+impl<P> Default for ShelfWatch<P> {
+    fn default() -> Self {
+        Self {
+            seen: Mutex::new(Seen {
+                copies: HashMap::new(),
+                problems: BTreeSet::new(),
+                failing: None,
+            }),
+        }
+    }
+}
+
+struct Seen<P> {
+    copies: HashMap<PathBuf, Known<P>>,
     problems: BTreeSet<String>,
     failing: Option<String>,
 }
 
-struct Known {
+struct Known<P> {
     entries: Vec<Entry>,
-    package: Result<Package, String>,
+    package: Result<P, String>,
 }
 
-impl CheckWatch {
+impl<P: Packaged> ShelfWatch<P> {
     pub(crate) fn held(
         &self,
         home: &Path,
         secrets: Result<&[String], &SecretsError>,
-    ) -> Option<Vec<HeldCheck>> {
+    ) -> Option<Vec<P::Held>> {
         let read = self.read(home, secrets);
         let failing = &mut lock(&self.seen).failing;
         match read {
             Ok(held) => {
                 if failing.take().is_some() {
-                    tracing::info!("the checks kept on this machine can be read again");
+                    tracing::info!(
+                        "the {}s kept on this machine can be read again",
+                        P::SHELF.noun
+                    );
                 }
                 Some(held)
             }
@@ -60,9 +75,10 @@ impl CheckWatch {
         &self,
         home: &Path,
         secrets: Result<&[String], &SecretsError>,
-    ) -> Result<Vec<HeldCheck>, String> {
-        let kept =
-            kept::kept(home).map_err(|error| format!("the kept checks cannot be read: {error}"))?;
+    ) -> Result<Vec<P::Held>, String> {
+        let noun = P::SHELF.noun;
+        let kept = kept::kept_on(home, &P::SHELF)
+            .map_err(|error| format!("the kept {noun}s cannot be read: {error}"))?;
         let mut seen = lock(&self.seen);
         let mut problems: BTreeSet<String> = kept
             .unread
@@ -84,7 +100,7 @@ impl CheckWatch {
             }
         }
         for problem in problems.difference(&seen.problems) {
-            tracing::warn!("a check kept on this machine: {problem}");
+            tracing::warn!("a {noun} kept on this machine: {problem}");
         }
         seen.copies = copies;
         seen.problems = problems;
@@ -93,10 +109,10 @@ impl CheckWatch {
             Err(error)
                 if packages
                     .iter()
-                    .any(|(_, package)| !package.secrets.is_empty()) =>
+                    .any(|(_, package)| !package.secrets().is_empty()) =>
             {
                 return Err(format!(
-                    "whether the secrets of the kept checks are set cannot be read: {error}"
+                    "whether the secrets of the kept {noun}s are set cannot be read: {error}"
                 ));
             }
             Err(_) => &[],
@@ -108,7 +124,10 @@ impl CheckWatch {
     }
 }
 
-fn checked(copy: &Copy, known: Option<Known>) -> (Result<Package, String>, Option<Known>) {
+fn checked<P: Packaged>(
+    copy: &Copy,
+    known: Option<Known<P>>,
+) -> (Result<P, String>, Option<Known<P>>) {
     let entries = match folder::entries(&copy.folder) {
         Ok(entries) => entries,
         Err(why) => return (Err(why), None),
@@ -118,8 +137,8 @@ fn checked(copy: &Copy, known: Option<Known>) -> (Result<Package, String>, Optio
     {
         return (known.package.clone(), Some(known));
     }
-    let package =
-        folder::digest_of(&copy.folder, &entries).and_then(|digest| copy.verified_as(&digest));
+    let package = folder::digest_of(&copy.folder, &entries, Modes::AsTheyAre)
+        .and_then(|digest| copy.verified_as(&digest));
     let known = entries.iter().all(Entry::settled).then(|| Known {
         entries,
         package: package.clone(),
@@ -127,22 +146,16 @@ fn checked(copy: &Copy, known: Option<Known>) -> (Result<Package, String>, Optio
     (package, known)
 }
 
-fn reported(digest: String, package: Package, secrets: &[String]) -> HeldCheck {
-    HeldCheck {
-        secrets: package
-            .secrets
-            .into_iter()
-            .map(|name| CheckSecret {
-                set: secrets.contains(&plugin_secret(&package.name, &name)),
-                name,
-            })
-            .collect(),
-        name: package.name,
-        version: package.version,
-        digest,
-        minutes: package.minutes,
-        network: package.network,
-    }
+fn reported<P: Packaged>(digest: String, package: P, secrets: &[String]) -> P::Held {
+    let named = package
+        .secrets()
+        .iter()
+        .map(|name| CheckSecret {
+            set: secrets.contains(&plugin_secret(package.name(), name)),
+            name: name.clone(),
+        })
+        .collect();
+    package.held(digest, named)
 }
 
 pub(crate) fn unable(linux: bool, sandbox: bool) -> Option<String> {
@@ -157,6 +170,8 @@ pub(crate) fn unable(linux: bool, sandbox: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use foundry_proto::factory::HeldCheck;
+
     use super::super::kept::tests::add_package;
     use super::*;
     use crate::test_log::Logged;

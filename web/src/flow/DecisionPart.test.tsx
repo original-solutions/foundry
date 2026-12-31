@@ -18,6 +18,7 @@ const NOW = 1_800_000_000_000;
 
 const shell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

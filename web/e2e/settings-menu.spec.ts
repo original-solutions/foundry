@@ -9,7 +9,7 @@ const pages = [
   { group: "Operations", path: "/settings/schedules", name: "Schedules" },
   { group: "Intelligence", path: "/settings/accounts", name: "AI accounts" },
   { group: "Integrations", path: "/settings/integrations/vims", name: "Vims" },
-  { group: "Personal", path: "/settings/appearance", name: "Appearance" },
+  { group: "Personal", path: "/settings/browser", name: "This browser" },
 ] as const;
 
 const looks = {
@@ -90,7 +90,7 @@ for (const theme of ["light", "dark"] as const) {
 
         const links = nav.locator(`[data-group="${group}"] a:not(li a)`);
         const others = await links.evaluateAll((all) => all.map((link, at) => (link.getAttribute("aria-current") ? -1 : at)).filter((at) => at >= 0));
-        expect(others.length).toBeGreaterThan(0);
+        if (group !== "Personal") expect(others.length).toBeGreaterThan(0);
         for (const at of others) {
           const other = await read(links.nth(at));
           expect(other).toMatchObject({ wash: CLEAR, bar: "none", radius: "6px", height: 47, x: marked.x + 2, textX: marked.textX });

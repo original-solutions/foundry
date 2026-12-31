@@ -114,16 +114,17 @@ describe("settingsToFind", () => {
 
   it("lists this browser's notifications and theme as they are here", () => {
     const all = settingsToFind(base);
-    expect(all.filter((s) => s.where === "Notifications").map((s) => [s.label, s.value, s.href])).toEqual([
-      ["Cards in the page", "On", "/settings/notifications#cards"],
-      ["Desktop alerts", "On", "/settings/notifications#desktop"],
-      ["Catch-up when you come back", "Off", "/settings/notifications#away"],
+    expect(all.filter((s) => s.where === "This browser").map((s) => [s.label, s.value, s.href])).toEqual([
+      ["Cards in the page", "On", "/settings/browser#cards"],
+      ["Desktop alerts", "On", "/settings/browser#desktop"],
+      ["Catch-up when you come back", "Off", "/settings/browser#away"],
+      ["Theme", "Dark", "/settings/browser#theme"],
     ]);
     expect(named(settingsToFind({ ...base, desktop: "blocked" }), "Desktop alerts")?.value).toBe("Blocked");
     expect(named(settingsToFind({ ...base, desktop: "ask" }), "Desktop alerts")?.value).toBe("Off");
     expect(named(settingsToFind({ ...base, desktop: "unsupported" }), "Desktop alerts")?.value).toBe("Not supported");
     expect(named(settingsToFind({ ...base, desktop: "allowed", notify: { ...base.notify, desktop: false } }), "Desktop alerts")?.value).toBe("Off");
-    expect(named(all, "Theme")).toMatchObject({ where: "Appearance", value: "Dark", href: "/settings/appearance" });
+    expect(named(all, "Theme")).toMatchObject({ where: "This browser", value: "Dark", href: "/settings/browser#theme" });
     expect(named(settingsToFind({ ...base, theme: "light" }), "Theme")?.value).toBe("Light");
     expect(named(settingsToFind({ ...base, theme: "system" }), "Theme")?.value).toBe("System");
   });
@@ -152,13 +153,13 @@ describe("settingsToFind", () => {
 describe("spotOn", () => {
   it("reads a field of that page, with or without the leading #, as a shared spot", () => {
     expect(spotOn("factory")("#poll_seconds")).toEqual({ mark: "poll_seconds", kept: false });
-    expect(spotOn("notifications")("desktop")).toEqual({ mark: "desktop", kept: false });
+    expect(spotOn("browser")("desktop")).toEqual({ mark: "desktop", kept: false });
     expect(spotOn("vims")("relay")).toEqual({ mark: "relay", kept: false });
   });
 
   it("reads nothing from another page's field, an unknown name or no hash", () => {
     expect(spotOn("factory")("relay")).toBeUndefined();
-    expect(spotOn("notifications")("poll_seconds")).toBeUndefined();
+    expect(spotOn("browser")("poll_seconds")).toBeUndefined();
     expect(spotOn("factory")("")).toBeUndefined();
   });
 });

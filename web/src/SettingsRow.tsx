@@ -10,6 +10,7 @@ export interface PageProps {
   here: string | undefined;
   notify: { notify: Notify; desktop: DesktopStatus; onChoose: (change: Partial<Notify>) => void };
   onSchedule?: (when: When) => void;
+  onKeys?: () => void;
 }
 
 export const pageAction = "flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-[12px] font-semibold whitespace-nowrap text-(--set-on-accent) hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100";
@@ -29,7 +30,7 @@ export function Page({ title, intro, action, children }: { title: string; intro?
             </p>
           )}
         </div>
-        {action && <div className="flex shrink-0 items-center gap-3">{action}</div>}
+        {action && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-3">{action}</div>}
       </header>
       <div className="mt-6">{children}</div>
     </section>

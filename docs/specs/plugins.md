@@ -317,7 +317,7 @@ A project then has a code host, always GitHub, and an issue host, GitHub unless 
 
 ### Keys
 
-`RunId` holds a repo, an issue's key and an attempt. The key is an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number ([ADR 0200](../adr/0200-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)). A key with no prefix is written as a bare number, so every run id on disk, every record and every GitHub project's branch names stay byte for byte as they were. A key with one is `ISS-123`, and its branches are `fac/ISS-123-1`.
+`RunId` holds a repo, an issue's key and an attempt. The key is an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number ([ADR 0201](../adr/0201-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)). A key with no prefix is written as a bare number, so every run id on disk, every record and every GitHub project's branch names stay byte for byte as they were. A key with one is `ISS-123`, and its branches are `fac/ISS-123-1`.
 
 `TRACKERS_SINCE` covers only the stored connection: a build that speaks it may still be unable to read a prefixed key. `ISSUE_KEYS_SINCE`, a later constant, says a build reads one. So a tracker can be connected only when every machine of the fleet speaks `ISSUE_KEYS_SINCE`, and Settings names the ones that do not. From then on the fleet links to no machine below `ISSUE_KEYS_SINCE`, as it refuses one below the floor today ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)), and an attention item names it. Run records are an old kind, so one with a prefixed key would otherwise stop the sync of every factory record on that link. The floor holds while the fleet keeps any such record.
 
@@ -499,7 +499,7 @@ This spec adds one thing that one does not have: checks from outside, which only
   | Intelligence | AI accounts, Skills, Director, Council |
   | Review Gates | Review Gate, Council Review Gate |
   | Integrations | Plugins, Vims, then each script |
-  | Personal | Notifications, Appearance, Keyboard, Labs |
+  | Personal | This browser, Labs |
 
   The pages keep their addresses, so a saved link still opens. `/settings/integrations`, which listed only Vims, opens the Plugins page.
 - **Integrations → Plugins** lists the built-in plugins first, then checks, scripts and trackers. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A script has its version, its projects and its state, and opens its page. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.

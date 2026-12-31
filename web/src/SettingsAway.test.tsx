@@ -40,8 +40,8 @@ describe("away", () => {
   describe("the section", () => {
     it("shows 07:30 in the browser's zone and all six kinds checked while it was never saved, with no bar", async () => {
       await show(undefined);
-      expect(screen.getByRole("region", { name: "When nobody is watching" })).toBeDefined();
-      expect(screen.getByText("For every machine and browser.")).toBeDefined();
+      expect(screen.getByText("These choices apply to every machine and browser.")).toBeDefined();
+      expect(screen.getByRole("link", { name: "This browser →" }).getAttribute("href")).toBe("/settings/browser");
       expect(time().type).toBe("time");
       expect(time().value).toBe("07:30");
       expect(zone().value).toBe(browserZone());
@@ -276,6 +276,20 @@ describe("away", () => {
       expect(time().value).toBe("08:15");
     });
 
+    it("asks before leaving by This browser with an unsaved edit, and goes once the edit is let go", async () => {
+      const confirm = await withWayOut();
+      const here = path();
+      fireEvent.change(time(), { target: { value: "08:15" } });
+      const back = () => fireEvent.click(screen.getByRole("link", { name: "This browser →" }));
+      back();
+      await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
+      expect(path()).toBe(here);
+      expect(time().value).toBe("08:15");
+      confirm.mockReturnValue(true);
+      back();
+      await waitFor(() => expect(path()).toBe("/settings/browser"));
+    });
+
     it("leaves without asking when nothing was edited", async () => {
       const confirm = await withWayOut();
       leave();
@@ -312,7 +326,7 @@ describe("away", () => {
       fireEvent.change(time(), { target: { value: "08:15" } });
       expect(bar()).toBeNull();
       expect(posted(calls)).toEqual([]);
-      expect(screen.getAllByRole("link")).toHaveLength(2);
+      expect(screen.getAllByRole("link")).toHaveLength(3);
     });
 
     describe("unattended work", () => {

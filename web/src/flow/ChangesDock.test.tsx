@@ -15,6 +15,7 @@ import { FlowBoardContext, useFlowBoard } from "./useFlowBoard";
 
 const shell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

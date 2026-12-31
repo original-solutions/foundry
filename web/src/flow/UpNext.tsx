@@ -193,7 +193,7 @@ const askOf = (card: FlowCard, change: LabelChange): LabelAsk | undefined => (ca
 
 function Check({ card, shared }: { card: FlowCard; shared: Shared }) {
   if (shared.picked === undefined) return null;
-  return <input type="checkbox" aria-label={`Select ${titleOf(card)}`} checked={shared.picked.has(card.key)} onChange={() => shared.onCheck(card)} className="size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)" />;
+  return <input type="checkbox" aria-label={`Select ${titleOf(card)}`} checked={shared.picked.has(card.key)} onChange={() => shared.onCheck(card)} onKeyDown={(event) => event.key === "Escape" && event.preventDefault()} className="size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)" />;
 }
 
 function SelectBar({ count, busy, onBulk, onDone }: { count: number; busy: boolean; onBulk: (bulk: Bulk) => void; onDone: () => void }) {
