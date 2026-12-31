@@ -4822,6 +4822,32 @@ mod tests {
         }
     }
 
+    mod provider_readiness {
+        use super::*;
+
+        #[tokio::test]
+        async fn each_provider_is_asked_its_own_question() {
+            let refusal = |provider: &str| Refused::Other(format!("{provider} is not ready"));
+            let host = Scripted::of(
+                &repo(),
+                Vec::new(),
+                FACTS_LIMIT,
+                Some(refusal("codex")),
+                Some(refusal("grok")),
+                Some(refusal("antigravity")),
+            );
+
+            for (provider, answer) in [
+                (Provider::Codex, Err(refusal("codex"))),
+                (Provider::Grok, Err(refusal("grok"))),
+                (Provider::Antigravity, Err(refusal("antigravity"))),
+                (Provider::Claude, Ok(())),
+            ] {
+                assert_eq!(host.provider_ready(provider).await, answer, "{provider:?}");
+            }
+        }
+    }
+
     mod server_error_retries {
         use super::*;
         use crate::test_log::Logged;
