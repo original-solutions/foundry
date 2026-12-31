@@ -148,16 +148,12 @@ impl DirectorRecords {
     }
 
     pub fn comments_on(&self, repo: &str, issue: IssueKey) -> Result<Vec<Said>, StoreError> {
-        let results = Results::of(self.lock().director_actions()?);
+        let results = Results::of(self.lock().director_actions_on(repo, issue)?);
         Ok(results
             .records()
             .filter(|action| action.state == DirectorActionState::Done)
             .filter_map(|action| match &action.act {
-                DirectorAct::Comment {
-                    repo: on,
-                    issue: of,
-                    text,
-                } if on.eq_ignore_ascii_case(repo) && *of == issue => Some(Said {
+                DirectorAct::Comment { text, .. } => Some(Said {
                     id: format!(
                         "{SAID_ID}{}-{}-{}",
                         action.reply.seq, action.reply.by, action.index

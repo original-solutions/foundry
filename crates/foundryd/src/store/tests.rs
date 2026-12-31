@@ -5194,6 +5194,22 @@ mod perf_indexes {
     }
 
     #[test]
+    fn the_directors_actions_on_an_issue_are_found_by_seeking_their_index() {
+        let (_dir, store) = open();
+        let plan = plan(&store, factory::DIRECTOR_ACTIONS_ON);
+        assert!(
+            plan.contains("SEARCH")
+                && plan.contains("factory_records_director_act_issue (<expr>=? AND <expr>=?)"),
+            "DIRECTOR_ACTIONS_ON plan: {plan}"
+        );
+        let ended = self::plan(&store, factory::RUN_ENDED_BY_A_CLOSE);
+        assert!(
+            ended.contains("factory_records_run_event_name (<expr>=? AND id>? AND id<?)"),
+            "RUN_ENDED_BY_A_CLOSE plan: {ended}"
+        );
+    }
+
+    #[test]
     fn the_changed_runs_are_found_by_seeking_their_index() {
         let (_dir, store) = open();
         let plan = plan(&store, factory::RUNS_CHANGED);
