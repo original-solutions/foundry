@@ -1,8 +1,10 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directorDefaults } from "./directorApi";
+import { FactoryContext } from "./factory";
 import { emptyState } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
+import type { MachineView } from "./fleet";
 import type { FactoryConfig } from "./generated/rest";
 import type { ProjectFactory, SharedSettings } from "./generated/wire";
 import { SettingsPage } from "./SettingsPage";
@@ -29,8 +31,14 @@ async function open(given: { read?: Partial<FactoryConfig>; settings?: Partial<S
     [CONFIG]: () => json(200, { ...config, ...given.read }),
     ...given.routes,
   });
-  const state = { ...emptyState, synced: given.synced ?? true, settings: settings({ projects, project_factory: { p2: own }, director: on, ...given.settings }) };
-  const view = await renderApp(<SettingsPage {...pageProps({ state })} />, given.path ?? "/settings/projects/p2/workflow");
+  const state = { ...emptyState, synced: given.synced ?? true, settings: settings({ projects, project_factory: { p2: own }, director: on, ...given.settings }), held: { m0: { logins: ["bot"], skill: true, default: "bot", gateway: { key: true, management: false }, vims: null } } };
+  const keeper: MachineView = { id: "m0", name: "keeper", listed: true, status: "online", sample: null, workspaces: [] };
+  const view = await renderApp(
+    <FactoryContext.Provider value={state.settings.project_factory}>
+      <SettingsPage {...pageProps({ state, machines: [keeper] })} />
+    </FactoryContext.Provider>,
+    given.path ?? "/settings/projects/p2/workflow",
+  );
   return { ...view, daemon };
 }
 
