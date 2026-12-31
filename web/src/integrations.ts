@@ -57,9 +57,11 @@ const entries = [
 
 export type IntegrationId = (typeof entries)[number]["id"];
 
-export const integrations: readonly Integration[] = entries;
+type Registered = Integration & { id: IntegrationId };
 
-export const integrationOf = (id: string | undefined): Integration | undefined => integrations.find((i) => i.id === id);
+export const integrations: readonly Registered[] = entries;
+
+export const integrationOf = (id: string | undefined): Registered | undefined => integrations.find((i) => i.id === id);
 
 const plain = (part: string): boolean => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(part);
 

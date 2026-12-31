@@ -36,7 +36,16 @@ const vimsProjects = (settings: SharedSettings) =>
     .filter(([, host]) => host?.on)
     .map(([id]) => id);
 
-function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
+export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings) {
+  const switchedOn = vimsProjects(settings);
+  return {
+    unheard: switchedOn.filter((id) => !statuses[id]),
+    unheld: switchedOn.filter((id) => statuses[id] && !statuses[id].holds),
+    unlisted: switchedOn.filter((id) => statuses[id]?.holds && statuses[id].runs_unlisted),
+  };
+}
+
+export function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
   const workspaces: Pooled[] = [];
   const waits: Wait[] = [];
   const seen = new Set<string>();
@@ -95,9 +104,11 @@ export function VimsPool({
   const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(heard, kept, hostSessions);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
-  const unheard = statuses ? switchedOn.filter((id) => !statuses[id]).map(projectName) : [];
-  const unheld = statuses ? switchedOn.filter((id) => statuses[id] && !statuses[id].holds).map(projectName) : [];
-  const partial = unheard.length > 0 || unheld.length > 0 || unsized.length > 0 || unreachable;
+  const missing = statuses ? uncounted(statuses, settings) : { unheard: [], unheld: [], unlisted: [] };
+  const unheard = missing.unheard.map(projectName);
+  const unheld = missing.unheld.map(projectName);
+  const unlisted = missing.unlisted.map(projectName);
+  const partial = unheard.length > 0 || unheld.length > 0 || unlisted.length > 0 || unsized.length > 0 || unreachable;
   return (
     <article aria-label="Vims" className="relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3.5">
@@ -115,6 +126,9 @@ export function VimsPool({
         )}
         {unheld.length > 0 && (
           <span className="text-neutral-400">{`No lease holder heard from for ${unheld.join(", ")}, so ${unheld.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
+        )}
+        {unlisted.length > 0 && (
+          <span className="text-neutral-400">{`Runs not listed yet for ${unlisted.join(", ")}, so some of ${unlisted.length === 1 ? "its" : "their"} workspaces may not be counted`}</span>
         )}
         {unsized.length > 0 && (
           <span className="text-neutral-400">{`No vCPU known for ${unsized.join(", ")}, so ${unsized.length === 1 ? "it is" : "they are"} not counted`}</span>

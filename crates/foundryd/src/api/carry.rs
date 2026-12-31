@@ -389,7 +389,7 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
-        ["projects", id, "issues", issue, "labels"] => {
+        ["projects", id, "issues", issue, "labels" | "state-label"] => {
             id.parse::<uuid::Uuid>().ok()?;
             issue.parse::<foundry_proto::factory::IssueKey>().ok()?;
             Some(Target::View)
@@ -3448,6 +3448,23 @@ mod tests {
                 "/api/projects/not-an-id/issues/12/labels".to_owned(),
                 format!("/api/projects/{project}/issues/twelve/labels"),
                 format!("/api/projects/{project}/issues/12/labels/more"),
+            ] {
+                assert!(!carries(&path), "{path}");
+            }
+        }
+    }
+    mod director_acts {
+        use super::*;
+
+        #[test]
+        fn a_state_label_call_is_a_view_target_and_a_longer_path_is_not() {
+            let project = uuid::Uuid::new_v4();
+            let path = format!("/api/projects/{project}/issues/12/state-label");
+            assert!(carries(&path), "{path}");
+            assert!(matches!(target(&path), Some(Target::View)), "{path}");
+            for path in [
+                format!("/api/projects/{project}/issues/twelve/state-label"),
+                format!("/api/projects/{project}/issues/12/state-label/more"),
             ] {
                 assert!(!carries(&path), "{path}");
             }

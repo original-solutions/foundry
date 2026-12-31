@@ -1,8 +1,6 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use foundry_proto::factory::{
-    AnswerFailure, AnswerPart, FactoryBody, GivenAnswer, RunAnswerRecord, RunId,
-};
+use foundry_proto::factory::{AnswerFailure, FactoryBody, GivenAnswer, RunAnswerRecord, RunId};
 use foundry_proto::ids::MachineId;
 
 use crate::factory::ledger::Hide;
@@ -110,14 +108,13 @@ impl RunAnswers {
     pub fn failed(
         &self,
         run: &RunId,
-        part: AnswerPart,
-        reason: &str,
+        failure: AnswerFailure,
     ) -> Result<RunAnswerRecord, RunAnswerError> {
         let reason = self
-            .hidden(reason)
+            .hidden(&failure.reason)
             .unwrap_or_else(|| SECRETS_UNREADABLE.to_owned());
         self.change(run, |held| RunAnswerRecord {
-            failed: Some(AnswerFailure { part, reason }),
+            failed: Some(AnswerFailure { reason, ..failure }),
             ..held
         })
     }
@@ -181,7 +178,7 @@ pub fn tried_under(record: &RunAnswerRecord, login: &str) -> bool {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod the_run_answers {
-    use foundry_proto::factory::AnswerKind;
+    use foundry_proto::factory::{AnswerKind, AnswerPart};
 
     use super::*;
 
@@ -227,24 +224,31 @@ mod the_run_answers {
         assert_eq!(answers.read(&run()).unwrap(), Some(stored));
     }
 
+    fn failure(part: AnswerPart, reason: &str) -> AnswerFailure {
+        AnswerFailure {
+            part,
+            reason: reason.into(),
+            unanswered: false,
+        }
+    }
+
     #[test]
     fn a_failure_names_its_part_and_the_next_success_clears_it() {
         let (_dir, answers) = opened(1);
         answers.answer(&run(), settle("keep it")).unwrap();
         let failed = answers
-            .failed(&run(), AnswerPart::Post, "SECRET was refused")
+            .failed(&run(), failure(AnswerPart::Post, "SECRET was refused"))
             .unwrap();
         assert_eq!(
             failed.failed,
-            Some(AnswerFailure {
-                part: AnswerPart::Post,
-                reason: "[hidden] was refused".into()
-            })
+            Some(failure(AnswerPart::Post, "[hidden] was refused"))
         );
         let posted = answers.posted(&run(), "https://x/pull/9#1").unwrap();
         assert_eq!(posted.posted.as_deref(), Some("https://x/pull/9#1"));
         assert_eq!(posted.failed, None);
-        let failed = answers.failed(&run(), AnswerPart::Resume, "down").unwrap();
+        let failed = answers
+            .failed(&run(), failure(AnswerPart::Resume, "down"))
+            .unwrap();
         assert_eq!(failed.posted, posted.posted);
         let resumed = answers.resumed(&run()).unwrap();
         assert!(resumed.resumed);
@@ -257,7 +261,9 @@ mod the_run_answers {
     fn each_login_a_post_is_tried_under_is_kept_once_and_changes_nothing_else() {
         let (_dir, answers) = opened(1);
         answers.answer(&run(), settle("keep it")).unwrap();
-        let failed = answers.failed(&run(), AnswerPart::Post, "down").unwrap();
+        let failed = answers
+            .failed(&run(), failure(AnswerPart::Post, "down"))
+            .unwrap();
         for login in ["para-director", "Para-Director", "next-director"] {
             answers.posting(&run(), login).unwrap();
         }

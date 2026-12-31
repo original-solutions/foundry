@@ -26,7 +26,8 @@ use super::read::{
     judge_merged_hold, plain_label, text_changes_since, timeline_reaches,
 };
 use super::write::{
-    CANDIDATES, IssueComment, OwnComment, QueueRefGone, Retried, SquashMerge, queue_branch,
+    ApprovedText, CANDIDATES, IssueComment, OwnComment, QueueRefGone, Retried, SquashMerge,
+    approved_text, queue_branch,
 };
 use super::{
     CodeHost, CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider,
@@ -1130,7 +1131,7 @@ impl FakeDirector {
         let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
-            Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+            Some(Fault::Lose) => run().and_then(|_| Err(unanswered(op))),
         };
         self.stops(op, true);
         answer
@@ -1366,6 +1367,13 @@ fn take(faults: &mut [(Op, usize)], op: Op) -> bool {
             true
         }
         None => false,
+    }
+}
+
+fn unanswered(op: Op) -> TrackerError {
+    TrackerError::Other {
+        kind: OtherKind::NoAnswer,
+        message: format!("`{op:?}` failed: answer lost"),
     }
 }
 
@@ -1980,7 +1988,7 @@ impl FakeGitHub {
         let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
-            Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+            Some(Fault::Lose) => run().and_then(|_| Err(unanswered(op))),
         };
         self.hooked(op, true);
         answer
@@ -2083,12 +2091,10 @@ impl FakeGitHub {
         if !stuck {
             return Ok(Retried::NotStuck);
         }
-        let instructors = match crate::factory::config::instructors(self, repo)? {
-            Ok(instructors) => instructors,
-            Err(why) => return Ok(Retried::NoInstructors(why)),
-        };
-        if self.text_check(repo, issue, since, &instructors, &[])? != TextCheck::Unchanged {
-            return Ok(Retried::TextNotApproved);
+        match approved_text(self, self, repo, issue, since)? {
+            ApprovedText::Same => {}
+            ApprovedText::Changed => return Ok(Retried::TextNotApproved),
+            ApprovedText::NoInstructors(why) => return Ok(Retried::NoInstructors(why)),
         }
         self.lock().repo_mut(repo)?.move_to(issue, State::Ready)?;
         Ok(Retried::Ready)

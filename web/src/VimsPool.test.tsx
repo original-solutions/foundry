@@ -205,6 +205,15 @@ describe("VimsPool", () => {
     expect(meter().getAttribute("aria-valuenow")).toBe("4");
   });
 
+  it("says nothing of room while no pass has listed a project's runs, and names it", () => {
+    const both = vimsOn(8, { project_host: { p1: projectHost, p2: projectHost } });
+    const unread = { ...factoryStatus("p2", {}).p2, runs_unlisted: true };
+    render(<VimsPool statuses={{ ...status("p1", [vimsRun("r1", [onHost("r1-build", "running")])]), p2: unread }} settings={both} now={NOW} />);
+    expect(within(pool()).getByText("Runs not listed yet for shop, so some of its workspaces may not be counted")).toBeDefined();
+    expect(within(pool()).queryByText("Vims has room")).toBeNull();
+    expect(meter().getAttribute("aria-valuenow")).toBe("4");
+  });
+
   it("says nothing of room while Vims cannot be reached, as its counts may be out of date", () => {
     const runs = [vimsRun("r1", [onHost("r1-build", "running")]), vimsRun("r2", [onHost("r2-build", "asleep")], { host: { kind: "vims", workspace: "r2-build", unreachable: true, workspaces: [onHost("r2-build", "asleep")] } })];
     render(<VimsPool statuses={status("p1", runs)} settings={vimsOn(8)} now={NOW} />);

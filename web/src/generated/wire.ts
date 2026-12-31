@@ -20,7 +20,7 @@ export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
 export type AgentModel = { model: string, effort: string, };
 
-export type AnswerFailure = { part: AnswerPart, reason: string, };
+export type AnswerFailure = { part: AnswerPart, reason: string, unanswered?: boolean, };
 
 export type AnswerKind = "settle" | "fix";
 
@@ -56,6 +56,8 @@ export type CouncilGate = "advises" | "decides" | "off";
 
 export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown" | `${string}-${string}`;
 
+export type CouncilRole = "advises" | "decides" | "unknown";
+
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, members?: Array<CouncilSeat>, lenses?: Array<AddedLens>, gate?: CouncilGate, };
@@ -63,6 +65,10 @@ export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: Counc
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
+
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+
+export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
 
@@ -76,7 +82,7 @@ export type DirectorMessageId = string;
 
 export type DirectorQuote = { event: Stamp, text: string, };
 
-export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorSaved = { summary: Stamp, proposal: number, };
 
@@ -94,7 +100,7 @@ export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, codex?: AgentModel, project_defaults?: ProjectDefaults, };
 
-export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, app_to_install?: string, };
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, app_to_install?: string, council?: CouncilRole, config_unread?: boolean, runs_unlisted?: boolean, };
 
 export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
 

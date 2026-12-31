@@ -90,7 +90,7 @@ fn pull() -> String {
     format!("https://github.com/{REPO}/pull/{PR}")
 }
 
-fn the_issue(machine: &Served, label: &str, edits: &[(&str, &str)]) {
+pub(super) fn the_issue(machine: &Served, label: &str, edits: &[(&str, &str)]) {
     machine.hub.put_issue(
         REPO,
         ISSUE,
@@ -217,7 +217,7 @@ fn reviews_as(machine: &Served, owner: MachineId) {
     store.apply_factory(&held, owner).unwrap();
 }
 
-async fn waiting() -> Vec<Served> {
+pub(super) async fn waiting() -> Vec<Served> {
     waiting_with(DIRECTOR).await
 }
 
@@ -240,7 +240,7 @@ async fn retry(machine: &Served) -> (u16, Value) {
     machine.post(&path("answer"), Some(json!({}))).await
 }
 
-fn posts(machine: &Served) -> Vec<String> {
+pub(super) fn posts(machine: &Served) -> Vec<String> {
     machine
         .hub
         .director_calls()
@@ -263,7 +263,7 @@ fn posts(machine: &Served) -> Vec<String> {
         .collect()
 }
 
-fn resumes(machine: &Served) -> usize {
+pub(super) fn resumes(machine: &Served) -> usize {
     machine
         .hub
         .calls()
@@ -272,11 +272,11 @@ fn resumes(machine: &Served) -> usize {
         .count()
 }
 
-fn is_ready(machine: &Served) -> bool {
+pub(super) fn is_ready(machine: &Served) -> bool {
     machine.hub.labels(REPO, ISSUE) == ["factory:ready"]
 }
 
-fn stored(machine: &Served) -> bool {
+pub(super) fn stored(machine: &Served) -> bool {
     machine
         .store
         .lock()
@@ -486,6 +486,7 @@ async fn a_failed_post_says_so_and_a_retry_goes_on_without_the_answers() {
     let (status, shown) = go_on(&fleet[0]).await;
     assert_eq!(status, 200, "{shown}");
     assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+    assert_eq!(shown["given"]["failed"].get("unanswered"), None, "{shown}");
     assert!(!is_ready(&fleet[0]), "nothing resumes before the post");
     assert_eq!(resumes(&fleet[0]), 0);
     let (_, again) = show(&fleet[0]).await;
@@ -503,6 +504,7 @@ async fn a_post_whose_answer_was_lost_is_found_and_not_made_twice() {
     fleet[0].hub.lose(Op::DirectorPost, 1);
     let (_, shown) = go_on(&fleet[0]).await;
     assert_eq!(shown["given"]["failed"]["part"], "post", "{shown}");
+    assert_eq!(shown["given"]["failed"]["unanswered"], true, "{shown}");
     assert_eq!(posts(&fleet[0]).len(), 1);
     let (_, shown) = retry(&fleet[0]).await;
     assert_eq!(shown["given"]["resumed"], true, "{shown}");
@@ -534,6 +536,7 @@ async fn a_resume_whose_answer_was_lost_counts_as_done_on_a_retry() {
     fleet[0].hub.lose(Op::RetryStuck, 1);
     let (_, shown) = go_on(&fleet[0]).await;
     assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+    assert_eq!(shown["given"]["failed"]["unanswered"], true, "{shown}");
     let (_, shown) = retry(&fleet[0]).await;
     assert_eq!(shown["given"]["resumed"], true, "{shown}");
     assert_eq!(posts(&fleet[0]).len(), 1);

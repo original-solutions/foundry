@@ -881,6 +881,8 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
+            results.config_unread = true;
+            results.runs_unlisted = true;
             results.to_remove = world
                 .worker
                 .host()
@@ -895,6 +897,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     results.pass = pass;
     results.generation = generation;
     results.owner_ignored = config.owner_set;
+    results.council = config.review.council_role();
     let ledger = world.ledger.at(generation);
     let settings = run_settings(world);
     let mut one = Pass {
@@ -1095,14 +1098,35 @@ fn failed(
     let mut results = memo
         .last
         .clone()
-        .unwrap_or_else(|| PassResults::new(world.project.id));
+        .filter(|last| last.generation == generation)
+        .unwrap_or_else(|| PassResults {
+            runs_unlisted: true,
+            ..PassResults::new(world.project.id)
+        });
     results.pass = pass;
     results.generation = generation;
+    if let Some((_, Ok(config))) = &memo.config {
+        if results.config_unread {
+            results.idle = None;
+        }
+        results.config_unread = false;
+        results.owner_ignored = config.owner_set;
+        results.council = config.review.council_role();
+    } else {
+        results.config_unread = true;
+        results.council = None;
+    }
     // The host's workspaces as the worker's records hold them now, which needs no read of
     // GitHub or the host; only a worker that read no records leaves the last good list.
     if let Some(listed) = world.worker.host().and_then(|host| host.to_remove()) {
         results.to_remove = listed;
+        for run in &mut results.runs {
+            if let Some(host) = &mut run.host {
+                *host = run_on_host(world, host.kind, &run.run);
+            }
+        }
     }
+    results.runs_unlisted |= lists_too_few(world, &results.runs);
     if failure.paused {
         results.idle = Some(error.clone());
     } else if memo.failures >= IDLE_AFTER_FAILURES {
@@ -1113,6 +1137,45 @@ fn failed(
     }
     write(world, &mut report, status::build(results));
     report
+}
+
+fn lists_too_few(world: &World<'_>, listed: &[LiveRun]) -> bool {
+    world
+        .ledger
+        .runs(&world.project.repo)
+        .map_or(true, |unfinished| {
+            unfinished
+                .iter()
+                .any(|info| is_live(info) && !listed.iter().any(|run| run.run == info.id))
+        })
+}
+
+fn is_live(info: &RunInfo) -> bool {
+    let held_up = matches!(info.state, Some(State::Stuck | State::NeedsInfo));
+    info.confirmed && !info.unreadable && !held_up
+}
+
+fn run_on_host(world: &World<'_>, kind: HostKind, run: &RunId) -> RunOnHost {
+    let place = world.worker.host().and_then(|host| host.host_place(run));
+    let unreachable = !world.view.online(Target::Host(kind));
+    match place {
+        Some(place) => RunOnHost {
+            kind,
+            workspace: place.workspace,
+            unreachable,
+            power: place.power,
+            workspaces: place.workspaces,
+            waits_on: place.waits_on,
+        },
+        None => RunOnHost {
+            kind,
+            workspace: super::runs::progress::build_name(run),
+            unreachable,
+            power: None,
+            workspaces: Vec::new(),
+            waits_on: None,
+        },
+    }
 }
 
 /// A status of `project` that does not hold the lease and says only why it is idle: `reason`.
@@ -3007,30 +3070,13 @@ impl<'a, 'w> Pass<'a, 'w> {
                         self.results.director_token_missing.push(run.clone());
                     }
                     let machine = live_machine_of(&k.seen).unwrap_or(world.me);
-                    let kind = k.host();
                     let place = k.place(world.worker);
                     let mut excused = place
                         .as_ref()
                         .map(|place| place.excused.clone())
                         .unwrap_or_default();
                     excused.extend(building::excused_waits(&k.events, now_ms));
-                    let host = kind.map(|kind| {
-                        let place = place.clone();
-                        RunOnHost {
-                            kind,
-                            workspace: place.as_ref().map_or_else(
-                                || super::runs::progress::build_name(&run),
-                                |place| place.workspace.clone(),
-                            ),
-                            unreachable: !world.view.online(Target::Host(kind)),
-                            power: place.as_ref().and_then(|place| place.power),
-                            workspaces: place
-                                .as_ref()
-                                .map(|place| place.workspaces.clone())
-                                .unwrap_or_default(),
-                            waits_on: place.and_then(|place| place.waits_on),
-                        }
-                    });
+                    let host = k.host().map(|kind| run_on_host(world, kind, &run));
                     let (activity, activity_since) =
                         super::runs::activity::live_activity(&k.events);
                     let ruling = super::runs::activity::ruling_now(&k.events);

@@ -191,17 +191,39 @@ pub fn retry_stuck<G: Gh + ?Sized, T: IssueHost + CodeHost + ?Sized>(
     if !current.iter().any(|name| name == State::Stuck.label()) {
         return Ok(Retried::NotStuck);
     }
-    let instructors = match crate::factory::config::instructors(tracker, repo)? {
-        Ok(instructors) => instructors,
-        Err(why) => return Ok(Retried::NoInstructors(why)),
-    };
-    if tracker.text_check(repo, issue.into(), approved_at, &instructors, &[])?
-        != TextCheck::Unchanged
-    {
-        return Ok(Retried::TextNotApproved);
+    match approved_text(tracker, tracker, repo, issue.into(), approved_at)? {
+        ApprovedText::Same => {}
+        ApprovedText::Changed => return Ok(Retried::TextNotApproved),
+        ApprovedText::NoInstructors(why) => return Ok(Retried::NoInstructors(why)),
     }
     move_to(gh, repo, issue, &current, State::Ready)?;
     Ok(Retried::Ready)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovedText {
+    Same,
+    Changed,
+    NoInstructors(String),
+}
+
+pub fn approved_text<I: IssueHost + ?Sized, C: CodeHost + ?Sized>(
+    issues: &I,
+    code: &C,
+    repo: &str,
+    issue: IssueKey,
+    approved_at: &str,
+) -> Result<ApprovedText, TrackerError> {
+    let instructors = match crate::factory::config::instructors(code, repo)? {
+        Ok(instructors) => instructors,
+        Err(why) => return Ok(ApprovedText::NoInstructors(why)),
+    };
+    Ok(
+        match issues.text_check(repo, issue, approved_at, &instructors, &[])? {
+            TextCheck::Unchanged => ApprovedText::Same,
+            _ => ApprovedText::Changed,
+        },
+    )
 }
 
 /// Assigns `login` to the issue.

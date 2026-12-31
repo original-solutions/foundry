@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type FC } from "react";
 import { ApiError, saveVimsHost, type VimsHost } from "./api";
 import type { MachineView } from "./fleet";
-import { integrationOf, integrations, vimsFields, vimsSettings, vimsTexts, type IntegrationId, type VimsTexts } from "./integrations";
+import { integrationOf, vimsFields, vimsSettings, vimsTexts, type IntegrationId, type VimsTexts } from "./integrations";
 import { useLanding } from "./landing";
 import { field } from "./Modal";
 import { diff, type Refusal } from "./reviewDiff";
@@ -22,29 +22,13 @@ export function refusalKey(field: string | undefined): keyof VimsTexts | undefin
   return field === "login" || field === "vcpu_limit" || field === "relay" ? field : undefined;
 }
 
-export const SettingsIntegrations: FC<PageProps & { integration?: string }> = ({ state, machines, here, integration }) => {
-  if (integration === undefined) {
-    return (
-      <Page title="Integrations" intro="The hosts runs can build on besides the fleet.">
-        <ul aria-label="Integrations" className="flex flex-col divide-y divide-neutral-800 border-y border-neutral-800">
-          {integrations.map((i) => (
-            <li key={i.id}>
-              <Link to="/settings/integrations/$integration" params={{ integration: i.id }} className="block py-2.5 text-sm hover:bg-neutral-900">
-                <span className="font-medium text-neutral-100">{i.label}</span>
-                <span className="mt-0.5 block truncate text-xs text-neutral-500">{i.summary(state.settings.host)}</span>
-              </Link>
-            </li>
-          ))}
-        </ul>
-      </Page>
-    );
-  }
+export const SettingsIntegrations: FC<PageProps & { integration: string }> = ({ state, machines, here, integration }) => {
   const found = integrationOf(integration);
   if (!found)
     return (
       <Page title={integration} intro={`No integration ${integration}`}>
-        <Link to="/settings/$category" params={{ category: "integrations" }} className="inline-block text-sm text-sky-300 hover:underline">
-          Settings → Integrations
+        <Link to="/settings/$category" params={{ category: "plugins" }} className="inline-block text-sm text-sky-300 hover:underline">
+          Settings → Plugins
         </Link>
       </Page>
     );

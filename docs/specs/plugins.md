@@ -317,7 +317,7 @@ A project then has a code host, always GitHub, and an issue host, GitHub unless 
 
 ### Keys
 
-`RunId` holds a repo, an issue's key and an attempt. The key is an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number ([ADR 0199](../adr/0199-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)). A key with no prefix is written as a bare number, so every run id on disk, every record and every GitHub project's branch names stay byte for byte as they were. A key with one is `ISS-123`, and its branches are `fac/ISS-123-1`.
+`RunId` holds a repo, an issue's key and an attempt. The key is an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number ([ADR 0200](../adr/0200-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)). A key with no prefix is written as a bare number, so every run id on disk, every record and every GitHub project's branch names stay byte for byte as they were. A key with one is `ISS-123`, and its branches are `fac/ISS-123-1`.
 
 `TRACKERS_SINCE` covers only the stored connection: a build that speaks it may still be unable to read a prefixed key. `ISSUE_KEYS_SINCE`, a later constant, says a build reads one. So a tracker can be connected only when every machine of the fleet speaks `ISSUE_KEYS_SINCE`, and Settings names the ones that do not. From then on the fleet links to no machine below `ISSUE_KEYS_SINCE`, as it refuses one below the floor today ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)), and an attention item names it. Run records are an old kind, so one with a prefixed key would otherwise stop the sync of every factory record on that link. The floor holds while the fleet keeps any such record.
 

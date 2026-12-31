@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
-import { Answer, appUrl, diff, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
+import { Answer, appUrl, diff, fromApi, lines, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
 
 type Snapshot = { protocol: number; records: unknown[] } & Record<string, unknown>;
 
@@ -39,7 +39,6 @@ const MAX_DIFF_PIXELS = 100;
 
 const TARGETS: Target[] = [
   { layer: "Settings Main", testId: "settings-main" },
-  { layer: "AI accounts Nav Item", testId: "ai-accounts-nav-item" },
 ];
 
 const MAIN = TARGETS[0];
@@ -128,23 +127,6 @@ test.use({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1, tim
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(fixture.now);
 });
-
-function lines(locator: Locator): Promise<string[]> {
-  return locator.evaluate((element) => {
-    const swaps = [...element.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>("textarea, input, select")].map((area) => {
-      const stand = document.createElement("div");
-      stand.textContent = area instanceof HTMLSelectElement ? (area.selectedOptions[0]?.text ?? "") : area.value || area.placeholder;
-      area.replaceWith(stand);
-      return () => stand.replaceWith(area);
-    });
-    const text = (element as HTMLElement).innerText;
-    for (const restore of swaps) restore();
-    return text
-      .split("\n")
-      .map((line) => line.replace(/\s+/g, " ").trim())
-      .filter((line) => line !== "");
-  });
-}
 
 async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Board = "accounts", targets: Target[] = TARGETS): Promise<Map<Target, Shot>> {
   await page.goto(`${REFERENCE}/${board}-${theme}.html`);
@@ -301,7 +283,7 @@ test("a request or socket the fixture does not answer fails the test with its UR
 });
 
 for (const theme of ["dark", "light"] as const) {
-  test(`${theme}: the AI accounts page and its nav item match the reference`, async ({ page, guard }) => {
+  test(`${theme}: the AI accounts page matches the reference`, async ({ page, guard }) => {
     const shots = await referenceShots(page, guard, theme);
     await openAccounts(page, guard, theme);
     for (const target of TARGETS) await compare(page, theme, target, shots.get(target)!);

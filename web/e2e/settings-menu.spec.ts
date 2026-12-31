@@ -1,0 +1,158 @@
+import { expect, test, type Locator, type Page } from "@playwright/test";
+
+const url = (path: string) => `${process.env.FOUNDRY_E2E_URL}${path}`;
+const menu = (page: Page) => page.getByRole("navigation", { name: "Settings" });
+const entry = (scope: Locator, name: string) => scope.getByRole("link", { name: new RegExp(`^${name}`) });
+const heading = (scope: Locator, title: string) => scope.locator("p", { hasText: new RegExp(`^${title}$`) });
+
+const pages = [
+  { group: "Operations", path: "/settings/schedules", name: "Schedules" },
+  { group: "Intelligence", path: "/settings/accounts", name: "AI accounts" },
+  { group: "Integrations", path: "/settings/integrations/vims", name: "Vims" },
+  { group: "Personal", path: "/settings/appearance", name: "Appearance" },
+] as const;
+
+const looks = {
+  light: {
+    menu: "#ffffffff",
+    name: "#151b23ff",
+    summary: "#505c6cff",
+    wash: "19",
+    colours: { Operations: "#145b8e", Intelligence: "#6543a1", Integrations: "#006955", Personal: "#914066" },
+  },
+  dark: {
+    menu: "#14171cff",
+    name: "#f5f7faff",
+    summary: "#b9c2cdff",
+    wash: "22",
+    colours: { Operations: "#82c8ff", Intelligence: "#c5acff", Integrations: "#6fe0bf", Personal: "#ffa9cb" },
+  },
+} as const;
+const LINE = "62";
+const CLEAR = "#00000000";
+
+const read = (target: Locator) =>
+  target.evaluate((element) => {
+    const hex = (colour: string) => {
+      const [r = 0, g = 0, b = 0, a = 1] = colour.match(/[\d.]+(?:e-?\d+)?/g)!.map(Number);
+      const unit = colour.startsWith("color(") ? 255 : 1;
+      return `#${[r * unit, g * unit, b * unit, a * 255].map((part) => Math.round(part).toString(16).padStart(2, "0")).join("")}`;
+    };
+    const style = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    return {
+      colour: hex(style.color),
+      wash: hex(style.backgroundColor),
+      bar: style.borderLeftWidth === "0px" ? "none" : `${style.borderLeftWidth} ${style.borderLeftStyle} ${hex(style.borderLeftColor)}`,
+      radius: style.borderTopLeftRadius,
+      size: style.fontSize,
+      weight: style.fontWeight,
+      spacing: style.letterSpacing,
+      capitals: style.textTransform,
+      ruled: Number.parseFloat(style.borderTopWidth) > 0,
+      x: box.x,
+      y: box.y,
+      width: box.width,
+      height: box.height,
+      bottom: box.bottom,
+      textX: box.x + Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.paddingLeft),
+    };
+  });
+
+for (const theme of ["light", "dark"] as const) {
+  const look = looks[theme];
+
+  test.describe(theme, () => {
+    test.use({ colorScheme: theme });
+
+    for (const { group, path, name } of pages) {
+      test(`${group} heads its entries and marks ${name}, the open one, in its own colour`, async ({ page }) => {
+        await page.goto(url(path));
+        const nav = menu(page);
+        const open = entry(nav, name);
+        await expect(open).toHaveAttribute("aria-current", "page");
+        expect((await read(nav)).wash).toBe(look.menu);
+
+        const colour = look.colours[group];
+        const title = await read(heading(nav, group));
+        expect(title).toMatchObject({ colour: `${colour}ff`, size: "13px", weight: "700", spacing: "0.7px", capitals: "uppercase", height: group === "Operations" ? 23 : 35 });
+        const parts = heading(nav, group).locator("> *");
+        const [icon, word, line] = [await read(parts.nth(0)), await read(parts.nth(1)), await read(parts.nth(2))];
+        expect(icon).toMatchObject({ colour: `${colour}ff`, width: 17, height: 17, x: title.x + 8 });
+        expect(word.x - icon.x - icon.width).toBeCloseTo(8, 1);
+        expect(line).toMatchObject({ wash: `${colour}${LINE}`, height: 1 });
+        expect(line.x - word.x - word.width).toBeCloseTo(8, 1);
+        expect(line.x + line.width).toBeCloseTo(title.x + title.width - 8, 1);
+
+        const marked = await read(open);
+        expect(marked).toMatchObject({ wash: `${colour}${look.wash}`, bar: `4px solid ${colour}ff`, radius: "5px", height: 47 });
+        expect(await read(open.locator("> span").first())).toMatchObject({ colour: `${colour}ff`, size: "14px", weight: "700" });
+
+        const links = nav.locator(`[data-group="${group}"] a:not(li a)`);
+        const others = await links.evaluateAll((all) => all.map((link, at) => (link.getAttribute("aria-current") ? -1 : at)).filter((at) => at >= 0));
+        expect(others.length).toBeGreaterThan(0);
+        for (const at of others) {
+          const other = await read(links.nth(at));
+          expect(other).toMatchObject({ wash: CLEAR, bar: "none", radius: "6px", height: 47, x: marked.x + 2, textX: marked.textX });
+          expect(await read(links.nth(at).locator("> span").first())).toMatchObject({ colour: look.name, size: "14px", weight: "500" });
+        }
+        for (const summary of await links.locator("> span[title]").all()) {
+          expect(await read(summary)).toMatchObject({ colour: look.summary, size: "12px", weight: "400" });
+        }
+      });
+    }
+
+    test("entries are 2px apart", async ({ page }) => {
+      await page.goto(url("/settings/appearance"));
+      const [first, second] = [await read(entry(menu(page), "Director")), await read(entry(menu(page), "Council"))];
+      expect(second.y - first.bottom).toBeCloseTo(2, 1);
+    });
+
+    test("a machine's page marks that machine's row, not the Machines entry", async ({ page }) => {
+      await page.goto(url("/settings/machines"));
+      const row = menu(page).locator("li a").first();
+      await row.click();
+      await expect(row).toHaveAttribute("aria-current", "page");
+      await page.mouse.move(700, 5);
+      expect((await read(row)).wash).toBe(`${look.colours.Operations}${look.wash}`);
+      expect(await read(row.locator("> span").first())).toMatchObject({ colour: `${look.colours.Operations}ff`, weight: "700" });
+      const machines = entry(menu(page), "Machines");
+      expect(await read(machines)).toMatchObject({ wash: CLEAR, bar: "none" });
+      expect(await read(machines.locator("> span").first())).toMatchObject({ colour: look.name, weight: "500" });
+    });
+
+    test.describe("on a phone", () => {
+      test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+      for (const { group, path, name } of pages) {
+        test(`${name} keeps ${group}'s colour in the row of categories, with no bar, and in All settings`, async ({ page }) => {
+          await page.goto(url(path));
+          const colour = look.colours[group];
+          const open = entry(menu(page), name);
+          await expect(open).toHaveAttribute("aria-current", "page");
+          expect(await read(open)).toMatchObject({ wash: `${colour}${look.wash}`, bar: "none" });
+          expect(await read(open.locator("> span").first())).toMatchObject({ colour: `${colour}ff` });
+          await expect(heading(menu(page), group)).toBeHidden();
+
+          await page.getByRole("button", { name: "All settings" }).click();
+          const dialog = page.getByRole("dialog", { name: "All settings" });
+          expect(await read(heading(dialog, group))).toMatchObject({ colour: `${colour}ff`, size: "14px", weight: "700" });
+          expect(await read(heading(dialog, group).locator("svg"))).toMatchObject({ width: 19, height: 19 });
+          const here = entry(dialog, name);
+          expect(await read(here)).toMatchObject({ wash: `${colour}${look.wash}`, bar: `4px solid ${colour}ff` });
+          expect(await read(here.locator("> span").first())).toMatchObject({ colour: `${colour}ff`, size: "16px", weight: "700" });
+
+          const links = dialog.locator(`[data-group="${group}"] a:not(li a)`);
+          for (const [at, link] of (await links.all()).entries()) {
+            expect((await read(link.locator(".."))).ruled).toBe(at > 0);
+            expect(await read(link.locator("> span").last())).toMatchObject({ colour: look.summary });
+            await expect(link.locator("> span").last()).toHaveText("›");
+            if ((await link.getAttribute("aria-current")) === null) {
+              expect(await read(link.locator("> span").first())).toMatchObject({ colour: look.name, size: "16px", weight: "500" });
+            }
+          }
+        });
+      }
+    });
+  });
+}

@@ -96,7 +96,7 @@ use foundry_proto::units::EpochMs;
 use crate::claude_auth::LoggedOut;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
-use crate::factory::github::{Hosts, OtherKind, Retried, TrackerError};
+use crate::factory::github::{Hosts, Retried, TrackerError};
 use crate::factory::messages::{
     MODEL_REQUEST_FAILED, TIME_LIMIT, director_token_waiting, target_name,
 };
@@ -2049,14 +2049,7 @@ pub trait Retrier: Send + Sync {
 }
 
 pub fn no_answer(e: &TrackerError) -> bool {
-    matches!(
-        e,
-        TrackerError::Timeout { .. }
-            | TrackerError::Other {
-                kind: OtherKind::NoAnswer,
-                ..
-            }
-    )
+    e.gave_no_answer()
 }
 
 #[derive(Debug, PartialEq, Eq)]

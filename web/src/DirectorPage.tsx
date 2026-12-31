@@ -3,10 +3,10 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
-import { issueShown, parseRun } from "./factory";
-import { DIRECTOR_MESSAGE_LIMIT } from "./generated/limits";
-import type { DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
-import type { RulingEnd } from "./generated/wire";
+import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
+import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
+import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
+import type { DirectorAct, RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
 import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
@@ -33,7 +33,7 @@ export function DirectorPage({ machines, connected }: Props) {
     queryKey: threadKey,
     queryFn: directorThread,
     retry: false,
-    refetchInterval: (query) => pollEvery(waitingIn(query.state.data?.entries).size > 0 ? WAITING_EVERY : BOARD_BUSY_EVERY, connected)(query),
+    refetchInterval: (query) => pollEvery(moves(query.state.data?.entries) ? WAITING_EVERY : BOARD_BUSY_EVERY, connected)(query),
   });
   const [open, setOpen] = useState<string>();
   const entries = thread.data?.entries;
@@ -85,6 +85,13 @@ function waitingIn(entries: Entry[] | undefined): Set<string> {
   for (const entry of entries ?? []) if (entry.kind === "message") waiting.add(entry.id);
   for (const entry of entries ?? []) if (entry.kind === "reply") waiting.delete(entry.message);
   return waiting;
+}
+
+function moves(entries: Entry[] | undefined): boolean {
+  if (waitingIn(entries).size > 0) return true;
+  const replies = (entries ?? []).filter((entry) => entry.kind === "reply");
+  const told = new Set(replies.filter((reply) => reply.follow_up).map((reply) => reply.message));
+  return replies.some(({ message, follow_up, actions = [] }) => actions.some(({ state }) => state === "asked" || (state !== "done" && !follow_up && !told.has(message))));
 }
 
 function Waiting({ list, id }: { list: DirectorThreadList | undefined; id: string }) {
@@ -149,7 +156,7 @@ function MessageBox() {
       />
       <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
         <p id={`${id}-line`} className="text-xs text-neutral-400">
-          The Director answers here. To act, use the card.
+          The Director answers and acts here. It never merges or changes settings.
         </p>
         <button type="submit" disabled={!ready} className={primaryButton}>
           Send
@@ -221,8 +228,86 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
         </>
       )}
       {entry.state === "unknown" && <p className={prose}>A newer Foundry wrote this reply, and this one cannot read it.</p>}
+      {!!entry.actions?.length && (
+        <ul aria-label="Actions" className="flex flex-col gap-2 border-l-2 border-neutral-800 pl-3 text-xs">
+          {entry.actions.map((line, at) => (
+            <Action key={at} line={line} />
+          ))}
+        </ul>
+      )}
+      {!!entry.left && <p className="text-xs text-amber-300">{leftOf(entry.left)}</p>}
     </>
   );
+}
+
+const leftOf = (left: number) => `The Director does the first ${DIRECTOR_MOST_ACTIONS} actions of a message. ${left === 1 ? "1 action is" : `${count.format(left)} actions are`} left.`;
+
+function Action({ line }: { line: DirectorActionLine }) {
+  const { act } = line;
+  const says = wordsOf(act);
+  return (
+    <li className="flex flex-col gap-0.5">
+      <p className="flex flex-wrap items-baseline gap-x-2 break-words text-neutral-300">
+        <span className="min-w-0 break-words">{deedOf(act)}</span>
+        <Target act={act} />
+        <span className={`min-w-0 break-words ${stateLook[line.state]}`}>{stateOf(line)}</span>
+      </p>
+      {says && <p className="line-clamp-3 whitespace-pre-line break-words text-neutral-400">{says}</p>}
+    </li>
+  );
+}
+
+const linkLook = "min-w-0 break-all text-sky-300 hover:underline";
+
+function Target({ act }: { act: DirectorAct }) {
+  if (act.do === "label") {
+    const [owner, repo] = act.repo.split("/");
+    const href = issueUrl({ owner, repo, issue: act.issue });
+    const named = inRepo(act.repo, act.issue);
+    if (!href) return <span className="min-w-0 break-all">{named}</span>;
+    return (
+      <a href={href} target="_blank" rel="noreferrer" className={linkLook}>
+        {named}
+      </a>
+    );
+  }
+  if (!("run" in act)) return null;
+  const run = parseRun(act.run);
+  return (
+    <Link to="/" search={{ card: act.run }} className={linkLook}>
+      {run ? `${inRepo(`${run.owner}/${run.repo}`, run.issue)}, run ${run.attempt}` : act.run}
+    </Link>
+  );
+}
+
+const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop" };
+
+function deedOf(act: DirectorAct): string {
+  if (act.do === "label") return `Label ${act.label}`;
+  if (act.do === "not_taken") return act.name;
+  if (act.do === "unknown") return "An action a newer Foundry wrote";
+  return deeds[act.do];
+}
+
+function wordsOf(act: DirectorAct): string | undefined {
+  if (act.do === "resume") return act.message;
+  if (act.do === "answer") return [act.text, ...(act.answers ?? []).map(({ id, text }) => `${id}: ${text}`)].filter(Boolean).join("\n");
+  return undefined;
+}
+
+const stateLook: Record<DirectorActionLine["state"], string> = {
+  asked: "text-neutral-400",
+  done: "text-emerald-300",
+  refused: "text-amber-300",
+  unknown: "text-amber-300",
+  later: "text-amber-300",
+};
+
+function stateOf(line: DirectorActionLine): string {
+  if (line.state === "asked") return "Doing";
+  if (line.state === "done") return "Done";
+  if (line.state === "refused") return `Refused: ${line.reason}`;
+  return `Not known: ${line.state === "unknown" ? line.reason : "a newer Foundry wrote the result"}`;
 }
 
 function Work({ entry, machine, machines, open, onToggle }: { entry: Entry; machine: string; machines: Props["machines"]; open: boolean; onToggle: () => void }) {
@@ -294,7 +379,7 @@ const ends: Record<RulingEnd, string> = {
 
 function titleOf(entry: Entry): string {
   if (entry.kind === "message") return "Message to the Director";
-  if (entry.kind === "reply") return "The Director's reply";
+  if (entry.kind === "reply") return entry.follow_up ? "What the Director's actions did" : "The Director's reply";
   if (entry.kind === "summary") return "Summary";
   const { event } = entry;
   if (event.kind === "ruling_ended") return ends[event.answer ?? "unknown"];

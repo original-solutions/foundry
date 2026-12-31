@@ -3407,10 +3407,12 @@ mod sending {
     const TIMED_OUT: &str = "`gh api` timed out after 30 s";
     const POST_UNKNOWN: &str =
         "The post's result is not known yet; a pass will look for it on the issue.";
+    const POST_UNSEEN: &str = "The post got no answer, and its comment was not on the issue yet. Look at the issue before you send again.";
     const BEING_SENT: &str = "The answer is being sent.";
 
     #[derive(Clone, Copy, PartialEq)]
     enum Fault {
+        Refuse,
         Fail,
         Lose,
     }
@@ -3444,6 +3446,13 @@ mod sending {
         TrackerError::Timeout {
             command: "gh api".into(),
             seconds: 30,
+        }
+    }
+
+    fn denied() -> TrackerError {
+        TrackerError::Other {
+            kind: crate::factory::github::OtherKind::Failed,
+            message: "HTTP 403".into(),
         }
     }
 
@@ -3495,8 +3504,10 @@ mod sending {
             if let Some(during) = during {
                 during();
             }
-            if fault == Some(Fault::Fail) {
-                return Err(timeout());
+            match fault {
+                Some(Fault::Fail) => return Err(timeout()),
+                Some(Fault::Refuse) => return Err(denied()),
+                _ => {}
             }
             let id = self.hub.lock().next_comment;
             self.hub.comment_as(issue.number(), self.login(), text);
@@ -3790,14 +3801,25 @@ mod sending {
         }
     }
 
+    pub(super) fn said(
+        sent: Result<(), crate::factory::runs::directing::NotSent>,
+    ) -> Result<(), String> {
+        sent.map_err(|not_sent| match not_sent {
+            crate::factory::runs::directing::NotSent::Refused(reason)
+            | crate::factory::runs::directing::NotSent::Unanswered(reason) => reason,
+        })
+    }
+
     pub(super) fn send(rig: &Rig, run: &RunId) -> Result<(), String> {
         send_from(rig, run, me(), "studio")
     }
 
     fn send_from(rig: &Rig, run: &RunId, machine: MachineId, name: &str) -> Result<(), String> {
         at_desk(rig, |desk, events| {
-            desk.send(run, events, machine, name)
-                .expect("the lease is held")
+            said(
+                desk.send(run, events, machine, name)
+                    .expect("the lease is held"),
+            )
         })
     }
 
@@ -3843,8 +3865,10 @@ mod sending {
         let inner = run.clone();
         hand.faults().during_post = Some(Box::new(move || {
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             told.send(sent).unwrap();
         }));
@@ -3868,8 +3892,10 @@ mod sending {
         let inner = run.clone();
         hand.faults().during_post = Some(Box::new(move || {
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             told.send(sent).unwrap();
         }));
@@ -3896,8 +3922,10 @@ mod sending {
             let stored = || reopened.lock().unwrap().director_record(&inner).unwrap();
             let before = stored();
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             beside.at(|desk, events| desk.carry_on(&inner, events).expect("the lease is held"));
             told.send((sent, before.clone(), stored())).unwrap();
@@ -3926,8 +3954,10 @@ mod sending {
             let stored = || store.lock().unwrap().director_record(&inner).unwrap();
             let before = stored();
             let sent = beside.at(|desk, events| {
-                desk.send(&inner, events, me(), "studio")
-                    .expect("the lease is held")
+                said(
+                    desk.send(&inner, events, me(), "studio")
+                        .expect("the lease is held"),
+                )
             });
             beside.at(|desk, events| desk.carry_on(&inner, events).expect("the lease is held"));
             told.send((sent, before.clone(), stored())).unwrap();
@@ -4083,7 +4113,7 @@ mod sending {
             let before = held(&rig);
 
             let refused = at_desk(&rig, |desk, events| {
-                desk.send(&run, events, me(), "studio").unwrap()
+                said(desk.send(&run, events, me(), "studio").unwrap())
             });
 
             assert_eq!(refused, Err(reason.into()), "{name}");
@@ -4183,6 +4213,13 @@ mod sending {
         assert_eq!(hand.posts(), 0);
     }
 
+    fn posted_only(reason: &str) -> String {
+        format!(
+            "The Director's comment was posted on the issue, but the issue was not set to \
+             factory:ready. {reason}"
+        )
+    }
+
     #[test]
     fn each_failed_read_before_the_label_move_kills_the_record_after_the_post() {
         for (name, change, reason) in changes() {
@@ -4190,7 +4227,7 @@ mod sending {
             let (run, hand) = sendable(&mut rig);
             hand.faults().after_post = Some(Box::new(change));
 
-            assert_eq!(send(&rig, &run), Err(reason.into()), "{name}");
+            assert_eq!(send(&rig, &run), Err(posted_only(reason)), "{name}");
 
             let dead = record(&rig, &run).unwrap();
             assert_eq!(
@@ -4213,7 +4250,7 @@ mod sending {
         });
         let (run, hand) = sendable_with(&mut rig, gh);
 
-        assert_eq!(send(&rig, &run), Err(APPROVAL_GONE.into()));
+        assert_eq!(send(&rig, &run), Err(posted_only(APPROVAL_GONE)));
 
         assert_eq!(
             state_of(&rig, &run),
@@ -4347,7 +4384,7 @@ mod sending {
         let (run, hand) = sendable(&mut rig);
         hand.faults().posts.push_back(Fault::Fail);
 
-        assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+        assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
 
         let back = record(&rig, &run).unwrap();
         assert_eq!(
@@ -4374,10 +4411,10 @@ mod sending {
         hand.faults().posts.push_back(Fault::Fail);
         hand.faults().posts.push_back(Fault::Fail);
 
-        assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+        assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
         directed(&mut rig, DIRECTOR);
         let first = shown_draft(&rig, &run).expect("the draft is shown");
-        assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+        assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
         directed(&mut rig, DIRECTOR);
         let second = shown_draft(&rig, &run).expect("the draft is shown");
 
@@ -5603,7 +5640,7 @@ mod sending {
             let (run, hand) = as_the_project(&mut rig);
             hand.posts_as(APP_BOT);
             hand.faults().posts.push_back(Fault::Fail);
-            assert_eq!(send(&rig, &run), Err(NOT_REACHED.into()));
+            assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
             let back = record(&rig, &run).unwrap();
             assert_eq!(back.state, DirectorState::Drafted);
             assert_eq!(
@@ -6076,6 +6113,147 @@ mod sending {
         }
 
         #[test]
+        fn a_send_whose_post_got_no_answer_is_unanswered_and_stays_sending() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            hand.faults().posts.push_back(Fault::Lose);
+            hand.faults().reads = 1;
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+            assert_eq!(
+                sent,
+                Err(Refused::Unanswered(format!("{POST_UNKNOWN} {TIMED_OUT}")))
+            );
+            assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Sending);
+            assert_eq!(hand.posts(), 1);
+        }
+
+        #[test]
+        fn a_send_whose_post_got_no_answer_and_is_not_on_the_issue_is_unanswered() {
+            for asked in [
+                Asked::Send { name: "laptop" },
+                Asked::Edited {
+                    name: "laptop",
+                    text: "Use the second one.",
+                },
+            ] {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                hand.faults().posts.push_back(Fault::Fail);
+
+                let sent = act(&rig, &hand, asked, At::default());
+
+                assert_eq!(
+                    sent,
+                    Err(Refused::Unanswered(format!("{POST_UNSEEN} {TIMED_OUT}")))
+                );
+                assert_eq!(
+                    super::state_of(&rig, &run),
+                    Some(("drafted", Some(NOT_REACHED.into())))
+                );
+                assert_eq!(hand.posts(), 1);
+            }
+        }
+
+        #[test]
+        fn a_send_github_refused_is_refused_and_can_be_sent_again() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            hand.faults().posts.push_back(Fault::Refuse);
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+            let Err(Refused::Conflict(reason)) = sent else {
+                panic!("not a refusal: {sent:?}");
+            };
+            assert_eq!(reason, NOT_REACHED);
+            assert_eq!(
+                super::state_of(&rig, &run),
+                Some(("drafted", Some(NOT_REACHED.into())))
+            );
+        }
+
+        struct LostAfterPost {
+            hand: Hand,
+            more: AtomicUsize,
+        }
+
+        impl Guard for LostAfterPost {
+            fn check(&self) -> Result<u64, LeaseLost> {
+                if self.hand.posts() == 0 {
+                    return Ok(1);
+                }
+                if self.more.load(Ordering::SeqCst) > 0 {
+                    self.more.fetch_sub(1, Ordering::SeqCst);
+                    return Ok(1);
+                }
+                Err(LeaseLost {
+                    reason: "taken".into(),
+                })
+            }
+        }
+
+        #[test]
+        fn a_lease_lost_once_the_comment_is_posted_is_unanswered_and_never_says_to_try_again() {
+            for (more, state) in [
+                (0, DirectorState::Sending),
+                (1, DirectorState::Posted),
+                (2, readied()),
+            ] {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                let guard = Arc::new(LostAfterPost {
+                    hand: hand.clone(),
+                    more: AtomicUsize::new(more),
+                });
+
+                let sent = act(
+                    &rig,
+                    &hand,
+                    Asked::Send { name: "laptop" },
+                    At {
+                        guard,
+                        ..At::default()
+                    },
+                );
+
+                assert_eq!(
+                    sent,
+                    Err(Refused::Unanswered(format!(
+                        "{POST_UNKNOWN} This machine lost the lease of rawphp/softfac."
+                    ))),
+                    "{more}"
+                );
+                assert_eq!(hand.posts(), 1, "{more}");
+                assert_eq!(record(&rig, &run).unwrap().state, state, "{more}");
+            }
+        }
+
+        #[test]
+        fn a_draft_that_dies_once_its_comment_is_posted_is_unanswered_and_says_it_was_posted() {
+            for (name, change, reason) in super::changes() {
+                let mut rig = Rig::new();
+                let (run, hand) = counted(&mut rig);
+                hand.faults().after_post = Some(Box::new(change));
+
+                let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+                assert_eq!(
+                    sent,
+                    Err(Refused::Unanswered(super::posted_only(reason))),
+                    "{name}"
+                );
+                assert_eq!(
+                    super::state_of(&rig, &run),
+                    Some(("dead", Some(reason.into()))),
+                    "{name}"
+                );
+                assert_eq!((hand.posts(), hand.moves()), (1, 0), "{name}");
+            }
+        }
+
+        #[test]
         fn a_leave_at_the_counter_stores_the_decision_of_the_machine_that_asked() {
             let mut rig = Rig::new();
             let (run, hand) = counted(&mut rig);
@@ -6247,8 +6425,10 @@ mod sending {
 
             fn send_edited(rig: &Rig, run: &RunId, text: &str) -> Result<(), String> {
                 at_desk(rig, |desk, events| {
-                    desk.send_edited(run, events, me(), "studio", text)
-                        .expect("the lease is held")
+                    said(
+                        desk.send_edited(run, events, me(), "studio", text)
+                            .expect("the lease is held"),
+                    )
                 })
             }
 

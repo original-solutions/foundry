@@ -16,8 +16,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::away::{AwayPost, Posted, ScheduleEvent};
 use foundry_proto::director_thread::{
-    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorReply,
-    DirectorSaved, DirectorSummary, in_thread_order, place_key,
+    DirectorAct, DirectorAction, DirectorActionState, DirectorAnswer, DirectorEvent,
+    DirectorEventKind, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
+    in_thread_order, place_key,
 };
 use foundry_proto::factory::{
     AccountRecord, CouncilSettleRecord, DirectorRecord, FactoryBody, FactoryRecord, FactoryStatus,
@@ -894,6 +895,36 @@ impl Store {
              WHERE kind = 'director_saved' AND id > ?1 AND id < ?2",
         )?;
         Ok(query.exists(params![format!("{of}/"), format!("{of}0")])?)
+    }
+
+    pub fn director_actions(&self) -> Result<Vec<DirectorAction>, StoreError> {
+        let mut query = self.db.read(
+            "SELECT id, version, record FROM factory_records
+             WHERE kind = 'director_action' ORDER BY version, owner",
+        )?;
+        let rows = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut all = Vec::new();
+        for (id, version, json) in rows {
+            match decode_row("director_action", &id, &json) {
+                Ok(body) if is_emptied(&body) => {}
+                Ok(FactoryBody::DirectorAction(action)) => all.push(action),
+                Ok(other) => return Err(wrong_kind_of("director_action", &id, &other)),
+                Err(error) => {
+                    if first_warning(&self.db, "director_action", &id, version) {
+                        tracing::warn!(%id, %error, "a Director action this build cannot read is left out");
+                    }
+                }
+            }
+        }
+        Ok(all)
     }
 
     pub fn director_saved(&self) -> Result<Vec<DirectorSaved>, StoreError> {
@@ -2471,7 +2502,7 @@ pub(super) fn raise_own_factory_version(
 fn touched_by<'a>(bodies: impl Iterator<Item = &'a FactoryBody>) -> Touched {
     let mut touched = Touched::RunEvents;
     for body in bodies {
-        if body.place().is_some() {
+        if body.place().is_some() || matches!(body, FactoryBody::DirectorAction(_)) {
             return Touched::Thread;
         }
         if !matches!(body, FactoryBody::RunEvent(_)) {
@@ -2542,6 +2573,7 @@ impl Covered {
             FactoryBody::DirectorEvent(event) => (&event.place, None),
             FactoryBody::DirectorMessage(message) => (&message.place, None),
             FactoryBody::DirectorReply(reply) => (&reply.place, Some(reply.message)),
+            FactoryBody::DirectorAction(action) => (&action.reply, Some(action.message)),
             _ => return Ok(false),
         };
         self.read_unread(tx)?;
@@ -2653,7 +2685,16 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             at: String::new(),
             answer: DirectorAnswer::Unknown,
             work: None,
+            actions: Vec::new(),
+            left: 0,
             ..reply
+        }),
+        FactoryBody::DirectorAction(action) => FactoryBody::DirectorAction(DirectorAction {
+            at: String::new(),
+            act: DirectorAct::Unknown,
+            before: None,
+            state: DirectorActionState::Later,
+            ..action
         }),
         other => other,
     }
@@ -2663,7 +2704,8 @@ fn is_emptied(body: &FactoryBody) -> bool {
     match body {
         FactoryBody::DirectorEvent(DirectorEvent { at, .. })
         | FactoryBody::DirectorMessage(DirectorMessage { at, .. })
-        | FactoryBody::DirectorReply(DirectorReply { at, .. }) => at.is_empty(),
+        | FactoryBody::DirectorReply(DirectorReply { at, .. })
+        | FactoryBody::DirectorAction(DirectorAction { at, .. }) => at.is_empty(),
         _ => false,
     }
 }
@@ -2675,8 +2717,9 @@ fn discard_covered(tx: &Transaction<'_>) -> Result<(), StoreError> {
                     version = (SELECT MAX(version) FROM factory_records AS every
                                WHERE every.owner = held.owner)
              FROM factory_records AS held
-             WHERE kind IN ('director_event', 'director_message', 'director_reply')
-               AND (kind = 'director_reply' OR EXISTS (
+             WHERE kind IN ('director_event', 'director_message', 'director_reply',
+                            'director_action')
+               AND (kind IN ('director_reply', 'director_action') OR EXISTS (
                    SELECT 1 FROM director_covered WHERE entry = held.id))",
         )?
         .query_map([], |row| {
@@ -2699,6 +2742,12 @@ fn discard_covered(tx: &Transaction<'_>) -> Result<(), StoreError> {
             FactoryBody::DirectorMessage(message) => cover(tx, &message.id.0.to_string())?,
             FactoryBody::DirectorReply(reply)
                 if !is_covered(tx, &id)? && !is_covered(tx, &reply.message.0.to_string())? =>
+            {
+                continue;
+            }
+            FactoryBody::DirectorAction(action)
+                if !is_covered(tx, &place_key(&action.reply))?
+                    && !is_covered(tx, &action.message.0.to_string())? =>
             {
                 continue;
             }
@@ -2794,7 +2843,8 @@ fn apply_factory_in_tx(
         | FactoryBody::DirectorMessage(DirectorMessage { place, .. })
         | FactoryBody::DirectorReply(DirectorReply { place, .. })
         | FactoryBody::DirectorSummary(DirectorSummary { place, .. })
-        | FactoryBody::DirectorSaved(DirectorSaved { summary: place, .. }) => {
+        | FactoryBody::DirectorSaved(DirectorSaved { summary: place, .. })
+        | FactoryBody::DirectorAction(DirectorAction { reply: place, .. }) => {
             to_sql("place", place.seq)?;
         }
         FactoryBody::Held(_)
@@ -5544,6 +5594,9 @@ mod arrived_as_sent {
             gate_infra_detail: vec![],
             director_token_missing: vec![],
             app_to_install: None,
+            council: None,
+            config_unread: false,
+            runs_unlisted: false,
             queue: None,
         })
     }
@@ -5675,6 +5728,9 @@ mod arrived_as_sent {
                         text: "It cannot be clicked twice.".into(),
                     },
                     work: None,
+                    actions: Vec::new(),
+                    left: 0,
+                    follow_up: false,
                 }),
                 "/body/later",
                 json!("kept"),
@@ -6468,8 +6524,9 @@ mod settle_from_foundry {
 #[cfg(test)]
 mod hand_off {
     use foundry_proto::director_thread::{
-        DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-        DirectorReply, DirectorSaved, DirectorSummary, DirectorWork,
+        DirectorAct, DirectorAction, DirectorActionState, DirectorAnswer, DirectorEvent,
+        DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorReply, DirectorSaved,
+        DirectorSummary, DirectorWork,
     };
     use foundry_proto::factory::{FactoryBody, FactoryRecord};
     use foundry_proto::ids::MachineId;
@@ -6541,7 +6598,151 @@ mod hand_off {
                 transcript: "/transcripts/the secret of a reply.jsonl".into(),
                 turn: Some(asked(id)),
             }),
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
         })
+    }
+
+    fn action(reply: Stamp, id: u128, state: DirectorActionState) -> FactoryBody {
+        FactoryBody::DirectorAction(DirectorAction {
+            message: asked(id),
+            reply,
+            index: 0,
+            at: AT.into(),
+            act: DirectorAct::NotTaken {
+                name: "merge".into(),
+                reason: "the secret of an action".into(),
+            },
+            before: Some("the secret before an action".into()),
+            state,
+        })
+    }
+
+    mod director_acts {
+        use super::*;
+
+        #[test]
+        fn an_action_is_replaced_by_its_result_and_kept_apart_from_another_machines_copy() {
+            let (_dir, mut store) = open();
+            let at = place(3, 1);
+            put(&mut store, 1, 1, action(at, 7, DirectorActionState::Asked));
+            put(&mut store, 2, 1, action(at, 7, DirectorActionState::Asked));
+            put(&mut store, 1, 2, action(at, 7, DirectorActionState::Done));
+            let states: Vec<_> = store
+                .director_actions()
+                .unwrap()
+                .into_iter()
+                .map(|action| action.state)
+                .collect();
+            assert_eq!(
+                states,
+                [DirectorActionState::Asked, DirectorActionState::Done]
+            );
+        }
+
+        #[test]
+        fn an_action_goes_with_the_message_a_summary_lists_and_leaves_none_of_its_text() {
+            let (_dir, mut store) = open();
+            put(&mut store, 1, 1, message(place(1, 1), 7));
+            put(&mut store, 1, 2, reply(place(2, 1), 7));
+            put(
+                &mut store,
+                1,
+                3,
+                action(place(2, 1), 7, DirectorActionState::Done),
+            );
+            put(
+                &mut store,
+                1,
+                4,
+                action(place(9, 1), 8, DirectorActionState::Done),
+            );
+            put(
+                &mut store,
+                3,
+                1,
+                action(place(2, 1), 7, DirectorActionState::Asked),
+            );
+            put(
+                &mut store,
+                2,
+                1,
+                summary(place(3, 2), vec![place(1, 1), place(2, 1)]),
+            );
+            let kept: Vec<_> = store
+                .director_actions()
+                .unwrap()
+                .into_iter()
+                .map(|action| action.message)
+                .collect();
+            assert_eq!(kept, [asked(8)]);
+
+            put(
+                &mut store,
+                3,
+                2,
+                action(place(2, 1), 7, DirectorActionState::Done),
+            );
+            assert_eq!(store.director_actions().unwrap().len(), 1);
+        }
+
+        #[test]
+        fn the_install_guides_command_takes_the_actions_out_and_keeps_the_replies() {
+            let guide = include_str!("../../../../docs/install.md");
+            let command = guide
+                .lines()
+                .find(|line| line.contains("json_remove"))
+                .and_then(|line| line.split('"').nth(1))
+                .unwrap();
+            let (_dir, mut store) = open();
+            put(&mut store, 1, 1, message(place(1, 1), 7));
+            let FactoryBody::DirectorReply(plain) = reply(place(2, 1), 7) else {
+                unreachable!()
+            };
+            let acted = DirectorReply {
+                actions: vec![DirectorAct::Unknown],
+                left: 2,
+                ..plain.clone()
+            };
+            put(&mut store, 1, 2, FactoryBody::DirectorReply(acted));
+            put(
+                &mut store,
+                1,
+                3,
+                action(place(2, 1), 7, DirectorActionState::Done),
+            );
+            store.db.conn().execute_batch(command).unwrap();
+            assert_eq!(store.director_actions().unwrap(), []);
+            assert_eq!(
+                store.director_thread().unwrap(),
+                [message(place(1, 1), 7), FactoryBody::DirectorReply(plain)]
+            );
+        }
+
+        #[test]
+        fn a_covered_actions_text_is_not_stored() {
+            let (_dir, mut store) = open();
+            put(&mut store, 1, 1, message(place(1, 1), 7));
+            put(
+                &mut store,
+                3,
+                1,
+                action(place(2, 1), 7, DirectorActionState::Asked),
+            );
+            put(&mut store, 2, 1, summary(place(3, 2), vec![place(1, 1)]));
+            put(
+                &mut store,
+                3,
+                2,
+                action(place(2, 1), 7, DirectorActionState::Done),
+            );
+            assert!(
+                !stored_text(&store).contains("the secret"),
+                "{}",
+                stored_text(&store)
+            );
+        }
     }
 
     fn summary(place: Stamp, covers: Vec<Stamp>) -> FactoryBody {

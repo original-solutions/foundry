@@ -12,7 +12,7 @@ GitHub's `closedByPullRequestsReferences` links a closing pull request only when
 
 ## Decision
 
-- `retry_stuck` passes no App bot to `text_check`. Only the instructors' approval keeps the text unchanged for a Retry. This is stricter than a run's text checks. Being stricter can only refuse a retry; it never approves text.
+- `retry_stuck` passes no App bot to `text_check`: it checks with `approved_text`, which the label route also uses. Only the instructors' approval keeps the text unchanged for a Retry. This is stricter than a run's text checks. Being stricter can only refuse a retry; it never approves text.
 - `open_pull_requests_closing` reads the open pull requests that close an issue with `CLOSING_PRS_QUERY`, in one call. It finds pull requests onto the default branch only. A pull request onto another base is found only through the ledger: `existing_pull_request` first reads, by number, the newest pull request each earlier run of the issue recorded with `pr_opened`, then that run's newest `pr_left`, before it asks this query. A bot author's login is written `app/<login>`, as `gh pr list` writes it.
 
 ## Consequences
@@ -23,6 +23,6 @@ GitHub's `closedByPullRequestsReferences` links a closing pull request only when
 
 ## Code
 
-- `crates/foundryd/src/factory/github/write.rs`: `retry_stuck`
+- `crates/foundryd/src/factory/github/write.rs`: `retry_stuck`, `approved_text`
 - `crates/foundryd/src/factory/github/read.rs`: `CLOSING_PRS_QUERY`, `open_pull_requests_closing`
 - `crates/foundryd/src/factory/runs/start.rs`: `existing_pull_request`

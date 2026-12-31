@@ -6,8 +6,10 @@ const EDITED: &str = "Use the staging bucket.";
 
 fn edit(rig: &Rig, run: &RunId) -> Result<(), String> {
     at_desk(rig, |desk, events| {
-        desk.send_edited(run, events, me(), "studio", EDITED)
-            .expect("the lease is held")
+        said(
+            desk.send_edited(run, events, me(), "studio", EDITED)
+                .expect("the lease is held"),
+        )
     })
 }
 
