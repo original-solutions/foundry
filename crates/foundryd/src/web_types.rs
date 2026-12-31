@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use ts_rs::{Config, TS, TypeVisitor};
 
+use crate::api::accounts::SignInStarted;
 use crate::api::away_settings::AwaySaved;
 use crate::api::council_settings::CouncilSaved;
 use crate::api::director_save::DirectorProposalSaved;
@@ -12,8 +13,9 @@ use crate::api::director_settings::{
 };
 use crate::api::director_thread::{DirectorMessageSent, DirectorThreadList, DirectorWorkShown};
 use crate::api::factory::{
-    FactoryOverview, MergeQueueGate, ProjectEdit, ProjectFactorySaved, ProjectHostEdit, ReadyPull,
-    RunFindings, Written,
+    FactoryOverview, FleetSettingsSaved, HostSettingsSaved, MergeQueueGate, ProjectEdit,
+    ProjectFactorySaved, ProjectHostEdit, ProjectHostSaved, ReadyPull, RunEvents, RunFindings,
+    StopRecorded, Written,
 };
 use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
@@ -86,6 +88,12 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<ProjectFactorySaved>();
     collect.visit::<Written<ProjectFactorySaved>>();
     collect.visit::<MergeQueueGate>();
+    collect.visit::<RunEvents>();
+    collect.visit::<StopRecorded>();
+    collect.visit::<FleetSettingsSaved>();
+    collect.visit::<HostSettingsSaved>();
+    collect.visit::<ProjectHostSaved>();
+    collect.visit::<SignInStarted>();
     collect.visit::<RunFindings>();
     collect.visit::<OpenDecision>();
     collect.visit::<ReadyPull>();

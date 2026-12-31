@@ -1,4 +1,4 @@
-import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, IdentityKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectId, Provider, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -94,6 +94,8 @@ export type FileChange = { path: string, from: string | null, status: FileStatus
 
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "untracked";
 
+export type FleetSettingsSaved = { settings: FactorySettings, };
+
 export type FollowsAsk = { login?: boolean, on?: boolean, priority?: boolean, };
 
 export type FoundIssue = { project: string, number: number, title: string, url: string, kind: FoundKind, state: FoundState, draft?: boolean, };
@@ -105,6 +107,8 @@ export type FoundState = "open" | "closed" | "merged";
 export type GivenDecision = { answers: Array<GivenAnswer>, lines: Array<string>, posted?: string, resumed: boolean, working: boolean, failed?: AnswerFailure, };
 
 export type HeldLesson = { project_name: string | null, id: LessonId, skill: string, text: string, session: SessionId, project: ProjectId | null, at: number, exported: boolean, };
+
+export type HostSettingsSaved = { settings: HostSettings, };
 
 export type IssueSearch = { items: Array<FoundIssue>, skipped: Array<SkippedProject>, };
 
@@ -150,6 +154,8 @@ export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: str
 
 export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, template: string, gate_template: string, login?: string, };
 
+export type ProjectHostSaved = { host: ProjectHost, };
+
 export type PullFile = { path: string, added: number, removed: number, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
@@ -161,6 +167,8 @@ export type Resumed = { terminal: TerminalId, };
 export type Review = "none" | "required" | "approved" | "changes_requested";
 
 export type Room = { "kind": "pick" } | { "kind": "room" } | { "kind": "full", over: Array<string>, } | { "kind": "offline" } | { "kind": "paused" } | { "kind": "unknown" };
+
+export type RunEvents = { run: RunId, events: Array<RunEvent>, };
 
 export type RunFinding = { id: string, text: string, path?: string, line?: number, state: CouncilFindingState, };
 
@@ -182,6 +190,8 @@ export type SharedFile = { name: string, type: string, size: number, };
 
 export type Shipping = { branch: string, pushed: boolean, unpushed: number, pr: PullRequest | null, unreachable: boolean, at_head?: boolean, };
 
+export type SignInStarted = { sign_in: string, terminal: TerminalId, };
+
 export type SkippedProject = { project: string, reason: string, };
 
 export type SlotEnd = "not_started" | "place_failed" | "running" | "ended" | "archived";
@@ -195,6 +205,8 @@ export type SlotWedged = "stuck" | "failed" | "over_limit";
 export type Step = { kind: StepKind, text: string, tool?: string, };
 
 export type StepKind = "prompt" | "tool" | "ask" | "done";
+
+export type StopRecorded = { stopped: boolean, already: boolean, message: string, };
 
 export type StorageAnswer = { measured: Measured | null, workspaces: Array<StoredWorkspace>, unclaimed: Array<NamedSize>, outside: Array<NamedSize>, };
 

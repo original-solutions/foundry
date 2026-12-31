@@ -1,5 +1,6 @@
 import { post, refused, type MachineHeld } from "./api";
 import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_OPEN, ANTIGRAVITY_SINCE, CODEX_OPEN, EFFORTS, GROK_OLDEST_VERSION, GROK_OPEN, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
+import type { SignInStarted } from "./generated/rest";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
@@ -293,10 +294,7 @@ export const sendAction = (action: AccountAction, identity: IdentityKey, provide
 
 export const saveDefaults = (defaults: SessionDefaults) => send("/api/accounts/defaults", defaults);
 
-export interface SignInStarted {
-  sign_in: string;
-  terminal: string;
-}
+export type { SignInStarted };
 
 export type SignInOutcome = { state: "pending" } | { state: "machine_signed_in" } | { state: "signed_in"; email: string; plan?: Plan } | { state: "duplicate"; email: string } | { state: "failed"; reason: string };
 
