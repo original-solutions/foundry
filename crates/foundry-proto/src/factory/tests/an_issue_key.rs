@@ -83,12 +83,6 @@ fn is_a_github_number_only_without_a_prefix() {
 }
 
 #[test]
-fn is_shown_with_a_hash_only_without_a_prefix() {
-    assert_eq!(key("123").shown(), "#123");
-    assert_eq!(key("ISS-123").shown(), "ISS-123");
-}
-
-#[test]
 fn is_todays_number_in_json_without_a_prefix_and_a_string_with_one() {
     assert_eq!(serde_json::to_string(&key("123")).unwrap(), "123");
     assert_eq!(

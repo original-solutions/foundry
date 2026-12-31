@@ -77,7 +77,7 @@ fn played() -> Value {
 #[test]
 fn a_github_run_played_whole_writes_the_ledger_branches_and_comments_recorded() {
     let played = format!("{}\n", serde_json::to_string_pretty(&played()).unwrap());
-    if std::env::var_os("FOUNDRY_BLESS").is_some() {
+    if std::env::var_os("FOUNDRY_BLESS").is_some_and(|bless| bless == "1") {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/runner/played_run.json");
         std::fs::write(path, &played).unwrap();

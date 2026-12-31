@@ -2529,6 +2529,55 @@ mod webhook {
         );
     }
 
+    fn only_issues_without_a_page(
+        _: &Store,
+        _: &[Item],
+        _: &BTreeMap<ProjectId, (MachineId, FactoryStatus)>,
+        from: EpochMs,
+    ) -> Result<Digest, StoreError> {
+        let issue: foundry_proto::factory::IssueKey = "ISS-7".parse().unwrap();
+        Ok(Digest {
+            wedged_runs: vec![DigestRun {
+                run: RunId::new("acme/site", issue, 1).unwrap(),
+                issue,
+                issue_url: None,
+                ..run_of("acme/site", 7, None)
+            }],
+            held: vec![DigestHeld {
+                project: held_project(),
+                project_name: "Site".to_owned(),
+                issue,
+                title: String::new(),
+                reason: String::new(),
+            }],
+            ..empty(from)
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_issue_with_no_page_has_the_board_as_its_link() {
+        let stub = Stub::ok().await;
+        let world =
+            World::answered(&stub, FakeWall::at(noon())).digesting(only_issues_without_a_page);
+        world.settings(|held| {
+            held.projects.push(Project {
+                id: held_project(),
+                name: "Site".to_owned(),
+                repo: "https://github.com/acme/site".to_owned(),
+            });
+        });
+        world.poster.tick().await;
+        let text = &digests(&stub)[0].1;
+        let lines: Vec<&str> = text.lines().filter(|line| line.contains("ISS-7")).collect();
+        assert_eq!(
+            lines,
+            [
+                "Wedged: acme/site ISS-7, Site work http://100.64.0.7:7420/",
+                "Held: acme/site ISS-7, Site http://100.64.0.7:7420/",
+            ]
+        );
+    }
+
     fn long_digest(
         _: &Store,
         _: &[Item],

@@ -234,6 +234,13 @@ describe("answering_the_director", () => {
       expect(screen.getByText(paragraph(NOT_EDITED))).toBeDefined();
       expect(screen.getByRole("link", { name: "issue #2098" }).getAttribute("href")).toBe(ROLLBACK.told.issue_url);
     });
+
+    it("names an issue with no page as text, with no link", async () => {
+      await show({ ...ROLLBACK, told: { ...ROLLBACK.told, issue: "ISS-7", issue_url: undefined } });
+      await question();
+      expect(screen.getByText(/edit issue ISS-7/)).toBeDefined();
+      expect(screen.queryByRole("link", { name: /ISS-7/ })).toBeNull();
+    });
   });
 
   describe("the choices", () => {
