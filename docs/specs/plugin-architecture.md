@@ -2,7 +2,7 @@
 
 Product: Foundry. A person can add a script of their own that hears what the factory does, shows a result on a run and gives it a button. Director, Council, Council Review Gate, Vims and Roadmap become plugins in fact: each sits behind a boundary of its own, and the factory's core stops naming them.
 
-Status: draft 2026-12-31, version 4. Written from Tom's decisions in chat on 2026-12-31, against `main` at `8cb382a92`. Version 1 gave every plugin one shared API. Four of the council's five seats refused that, version 2 took their design, and all five then backed it. Version 3 answers what they found in it. In the third round all five (claude, gemini, grok, codex and glmu) said nothing blocks it. The clauses that round asked for are written in, and no seat has read them since. Version 4 adds "Settings pages", which Tom asked for on 2026-12-31 from the pages drawn in `~/Documents/foundry-board.pen`. The council has not read it. Awaiting Tom's approval. It replaces parts of [plugins.md](plugins.md), which is approved and being built: "What this replaces" names them. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom, by merging #2845, version 5. Written from Tom's decisions in chat on 2026-12-31, against `main` at `8cb382a92`. Version 1 gave every plugin one shared API. Four of the council's five seats refused that, version 2 took their design, and all five then backed it. Version 3 answers what they found in it. In the third round all five (claude, gemini, grok, codex and glmu) said nothing blocks it. The clauses that round asked for are written in, and no seat has read them since. Version 4 adds "Settings pages", which Tom asked for on 2026-12-31 from the pages drawn in `~/Documents/foundry-board.pen`. The council has not read it. Version 5 answers review-gate's first round on #2845: a script's event has an id that never changes, a press that a restart cut off ends, and a dropped event stays in sight until a person dismisses it. It replaces parts of [plugins.md](plugins.md), which is approved and being built: "What this replaces" names them. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -97,7 +97,7 @@ On its standard input, for an event:
 }
 ```
 
-For a press, the run as it is now. `pull_request` and `head` are `null` when there is none:
+For a press, the run as it is now:
 
 ```json
 {
@@ -108,7 +108,7 @@ For a press, the run as it is now. `pull_request` and `head` are `null` when the
 }
 ```
 
-`settings` has every setting in the manifest, with its value for that project.
+`settings` has every setting in the manifest, with its value for that project. In both, `head`, `pull_request` and an event's `code` are left out when there is none. They are never `null`.
 
 On its standard output, and it exits 0:
 
@@ -132,13 +132,14 @@ On its standard output, and it exits 0:
 - **A failure** is another exit, output over 64 KiB or past a limit, output that does not parse, or no answer within `minutes`. Foundry then stops the whole process group.
 - A script that waits for something, such as a preview that takes a minute, waits. `minutes` is for that.
 
-**One run at a time, in order.** For one script and one run, events go one at a time in the order of `seq`, and a later one waits until the earlier one is settled: answered, or dropped. Over all runs, at most 2 starts of one script go at once. A script shares no lock, thread pool or queue with the factory's pass. The pass only writes its ledger, as today, and deliveries are read from there.
+**One run at a time, in order.** For one script and one run, events go one at a time in the ledger's order, and a later one waits until the earlier one is settled: answered, or dropped. An event that syncs late from a machine that coordinated before is sent when it arrives, though later ones have gone. Over all runs, at most 2 starts of one script go at once. A script shares no lock, thread pool or queue with the factory's pass. The pass only writes its ledger, as today, and deliveries are read from there.
 
 **Events.**
 
 - A failed start is tried again by the webhook's rule ([unattended-work.md](unattended-work.md), "The webhook"): at most five tries, 1, 2, 4 and 8 minutes apart, and then the event is dropped.
 - An event waits while the script cannot run: the coordinator does not hold it or lacks one of its secrets, or safe mode is on. It is dropped once its `at` is 24 hours old.
-- After three failures in a row, and for events that were dropped, one attention item names the script and the reason. The next good answer clears it.
+- After three failures in a row, one attention item names the script and the reason. The next good answer clears it.
+- Dropped events have an attention item of their own, which names the script, the events and their runs. A good answer does not clear it, since nothing sends those events again. It stays until a person dismisses it, and another drop is a new card ([flow-board.md](flow-board.md), "Dismiss"). The script's page lists them too.
 - **An event can arrive more than once** with the same `id`: after a try that failed or was stopped, and when coordinators change. A script that does something outside Foundry has to make a repeat of that `id` safe, and the guide's examples do.
 
 **Presses.**
@@ -148,18 +149,20 @@ On its standard output, and it exits 0:
 - It answers the browser at once. The buttons of that script on that run are off for everyone until it ends, and then the peek shows its message or its failure.
 - It starts after an event that is running, and does not wait for one that will be tried again.
 
-**When it is stopped.** A machine that no longer holds the lease stops the process groups of its scripts for that project. So does turning a script off, taking a project away from it, changing its version, and safe mode. A press that was stopped shows "It is not known if this finished". So does one whose record says it is running on a machine that does not hold the lease. The buttons then come back, and it is not run again.
+**When it is stopped.** A machine that no longer holds the lease stops the process groups of its scripts for that project. So does turning a script off, taking a project away from it, changing its version, and safe mode. A press that was stopped shows "It is not known if this finished". So does one whose record says it is running on a machine that does not hold the lease. So does one that a daemon finds, as it starts, in its own record as running: the process went with the daemon that ran it, even when this machine still holds the lease. The daemon stops what is left of that process group, and writes the end in its record. In each case the buttons come back, and it is not run again.
 
 **What is kept.** For each script and run, a machine writes one record, and only its own. It syncs as the factory's records do. It holds
 
 - the id the script's entry for that project had ("Adding one"). A record with any other id is not read;
-- the last event settled, by its `seq`, and the number of tries at the next one;
+- the `id` of each event settled, whether it was answered or dropped, and the number of tries at the next one;
 - the badge and the facts, each with its place;
 - the last press, and whether it is running, ended or failed, and the ids of the ones before it.
 
-A place is a `seq` and a press number. What an event gave has that event's `seq` and the number 0. What a press gave has the highest `seq` of the script's events that is known for the run when it starts, settled or not, and one more than the highest number read at that `seq` over all machines. So an event that was waiting to be tried again does not cover a press that came after it.
+**An event is named by its ledger line, not by where that line stands.** `seq` is a position. When lines of an older coordinator sync late they go in before newer ones, and every `seq` after them moves. So an event's `id` is the key of its ledger line: the run, the machine that wrote it and that machine's version. The ledger's order is the lease's generation, then the version, then the machine. All of these are fixed when the line is written.
 
-Foundry reads these records over all machines. The last event settled is the highest. The badge shown is the one with the highest place, and so are the facts, and "none" given by `null` or `[]` has a place as any other. The machine's id breaks a tie. So a message with no badge changes no badge, an answer to an older event never covers a newer one, and a new coordinator goes on from what has reached it. The records go when the run's do.
+A place is an event's position in that order, kept as those three values, and a press number. What an event gave has that event's position and the number 0. What a press gave has the position of the last of the script's events that is known for the run when it starts, settled or not, and one more than the highest number read at that position over all machines. So an event that was waiting to be tried again does not cover a press that came after it.
+
+Foundry reads these records over all machines. An event is settled when any of them has its `id`. The badge shown is the one with the highest place, and so are the facts, and "none" given by `null` or `[]` has a place as any other. The machine's id breaks a tie. So a message with no badge changes no badge, an answer to an older event never covers a newer one, and a new coordinator goes on from what has reached it. The records go when the run's do.
 
 **Nothing a script shows is given to a session.** It is in no brief, no Director question and no digest.
 
@@ -226,7 +229,8 @@ Foundry draws it from the manifest, with the parts those pages use. The script s
 3. **Projects** it is on for.
 4. **Its settings,** in the order of the manifest, each with its label and `help`.
 5. **Secrets by machine,** when it names any: each machine that can coordinate, whether each secret is set there, and **Set** or **Manage**, as Vims has for its tokens. A value is never shown.
-6. **The last 20 starts** on the machine that coordinates, each with what started it, its message, and its log.
+6. **The events that were dropped,** when there are any, each with its run and why.
+7. **The last 20 starts** on the machine that coordinates, each with what started it, its message, and its log.
 
 A script with no `settings` has the same page without part 4.
 
@@ -310,13 +314,14 @@ Facts from a tracker are not given to a session. Neither field changes what #281
 | There | Here |
 |---|---|
 | PL2: only a check is a program Foundry runs | A script is one too |
+| Events: `id` is the run and `seq` | `id` is the key of the event's ledger line ("What is kept"). `seq` stays, as the event's position when it is sent. #2801 built the old `id`, nothing is sent with it yet, and B changes it |
 | PL15 and "Built-in plugins": nothing in their code changes, and there are three | "Foundry's five". That they share no interface stands |
-| Listeners (#2802, #2803) | Scripts. An example in the guide sends events on to an address. The two issues are held by #2843, and close when that example works |
-| Settings, "Integrations → Plugins": Director, Council and Vims sit under Plugins in the menu | "The menu". #2800 already builds it this way |
+| Listeners (#2802, #2803): their contract, their secret, `LISTENERS_SINCE`, their fake, their guide page, the exit criterion and acceptance criteria 1 and 2 | Scripts, with `SCRIPTS_SINCE`, "Testing" and acceptance criteria 2 and 3 here. An example in the guide sends events on to an address. The two issues are held by #2843, and close when that example works |
+| Settings, and criterion 17: Director, Council and Vims sit under Plugins in the menu | "The menu". #2800 builds it this way, and plugins.md now has the same groups |
 | The Listeners section on the Plugins page | A Scripts section in its place: the name, version, projects and state, and a row opens the script's page |
 | A digest is changed for each project | Still so for a check. A script has one digest for the fleet |
 
-Everything else stands: PL1, PL3, the stages, the list of reviewers, the common result, the twelve events, checks, the build workflow and trackers. No issue being built changes. The draft in #2830 is dropped.
+plugins.md is changed to match in the pull request that brings this spec. Everything else stands: PL1 with a script in a listener's place, PL3, the stages, the list of reviewers, the common result, the twelve events and the rest of their payload, checks, the build workflow and trackers. No issue being built changes. The draft in #2830 is dropped.
 
 ## Changes to other documents
 
@@ -353,7 +358,7 @@ A page of a script's own HTML waits until a script needs more than facts, a link
 | Issue | What | After |
 |---|---|---|
 | A | The package with its settings, `plugin add` for a script, `plugin new`, `plugin try`, the schemas | #2804 |
-| B | Running one: events, tries, records, safe mode, the attention item | A, #2801 |
+| B | Running one: the event's `id` from its ledger line, events, tries, records, safe mode, the two attention items | A, #2801 |
 | C | The badge, the facts and the link | B |
 | D | A script's settings page, its entry in the menu, project overrides, secrets by machine, and the Scripts section of the Plugins page | B, #2800 |
 | E | The guide with its three examples, and the 10-minute test | C, D |
@@ -375,6 +380,9 @@ A to F and H are the first release, and ship with none of the others. C, D and F
 - A coordinator that takes over sends each event that is not settled, goes on with the count of tries, and shows the badge.
 - One that takes over with only some of the records answers a newer event, and the older machine comes back: every machine shows the newer badge, and a badge that was taken away stays away.
 - An event that fails and is tried again never covers the answer to a later one, or to a press made while it waited. After a takeover, a later press covers an earlier one.
+- An older coordinator's lines sync after the new one has sent events of its own. No `id` changes, no two events have the same one, nothing settled is sent again, the late public events are sent once, and their answers cover no newer badge.
+- A daemon that dies in the middle of a press and starts again on the same machine, with the lease still its own, ends that press as not known and gives the buttons back.
+- An event is dropped and the next one is answered: the item for the drop still stands, and the one for failures is gone. After it is dismissed, another drop raises it again.
 - A machine that loses the lease stops its scripts, and a press it was running is not run again. When it dies in the middle of a press, the buttons come back and say what is not known.
 - The environment a script gets has only the names listed. Its secrets are in no log, record or answer.
 - A saved value that breaks the manifest is refused by the daemon, not only by the page. A new version that drops a setting or narrows it falls back to the default.
