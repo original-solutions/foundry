@@ -546,7 +546,9 @@ Each machine stores its own copy, one after another in the order shown. One mach
 
 - `Token saved`: it stored the token.
 - `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked. If a machine that failed goes offline, it reads `Offline`, and **Retry** is back when the machine is.
-- `Not confirmed`: no answer came back. It is counted as neither saved nor failed, and the row goes back to its reported status when the machine reports again. When the machine needs the token under more than one spelling, a report that shows one of them arriving does not settle the others, so the row can keep reading `Not confirmed`. One that was held back was never sent, so its row reads `Not confirmed` through every report until the machine shows that spelling or you send the token again. Enter the token again to be sure of every spelling, or reload the page to see the reported status.
+- `Not confirmed`: no answer came back. It is counted as neither saved nor failed, and the row goes back to its reported status when the machine reports again. When the machine needs the token under more than one spelling, a report that shows one of them arriving does not settle the others, so the row can keep reading `Not confirmed`. Enter the token again to be sure of every spelling, or reload the page to see the reported status.
+
+A spelling that was held back was never sent, so its row keeps the status of the save that failed, `Save failed` if it was refused or `Not confirmed` if no answer came, through every report until the machine shows that spelling or you send the token again.
 
 Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.
 
