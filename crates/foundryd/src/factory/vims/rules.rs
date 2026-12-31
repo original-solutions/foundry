@@ -84,7 +84,7 @@ pub const LOGIN_EDITED: &str = "cannot edit a Vims project's login directly: tur
 
 /// The reason for a turn-on while `host:vims.login` is blank.
 pub const NO_FLEET_LOGIN: &str =
-    "cannot turn Vims on while the Vims login in Settings → Integrations → Vims is blank";
+    "cannot turn Vims on while the Vims login in Settings → Vims is blank";
 
 /// The reason for a turn-on on a machine that holds no token for `host:vims.login`.
 pub const NO_TOKEN: &str =
@@ -564,7 +564,7 @@ mod tests {
         fn the_blank_login_turn_on_refusal_names_the_setting_in_plain_words() {
             assert_eq!(
                 NO_FLEET_LOGIN,
-                "cannot turn Vims on while the Vims login in Settings → Integrations → Vims is blank"
+                "cannot turn Vims on while the Vims login in Settings → Vims is blank"
             );
             assert!(!NO_FLEET_LOGIN.contains("host:vims"), "{NO_FLEET_LOGIN}");
         }

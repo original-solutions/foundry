@@ -218,6 +218,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
+        council: None,
         queue: None,
     }
 }

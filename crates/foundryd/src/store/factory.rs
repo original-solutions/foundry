@@ -5494,6 +5494,7 @@ mod arrived_as_sent {
             gate_infra_detail: vec![],
             director_token_missing: vec![],
             app_to_install: None,
+            council: None,
             queue: None,
         })
     }

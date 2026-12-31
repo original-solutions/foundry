@@ -778,6 +778,7 @@ mod tests {
             gate_infra_detail: vec![],
             director_token_missing: vec![],
             app_to_install: None,
+            council: None,
             queue: None,
         });
         serde_json::json!({

@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
+use foundry_proto::factory::CouncilRole;
 use serde_yaml_ng::{Mapping, Value};
 
 use super::github::{Tracker, TrackerError};
@@ -111,6 +112,14 @@ impl Review {
             Review::ReviewGate => "review-gate",
             Review::Council => "council",
             Review::Shadow => "shadow",
+        }
+    }
+
+    pub fn council_role(self) -> Option<CouncilRole> {
+        match self {
+            Review::Off | Review::ReviewGate => None,
+            Review::Shadow => Some(CouncilRole::Advises),
+            Review::Council => Some(CouncilRole::Decides),
         }
     }
 }

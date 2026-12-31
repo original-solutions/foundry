@@ -895,6 +895,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     results.pass = pass;
     results.generation = generation;
     results.owner_ignored = config.owner_set;
+    results.council = config.review.council_role();
     let ledger = world.ledger.at(generation);
     let settings = run_settings(world);
     let mut one = Pass {
