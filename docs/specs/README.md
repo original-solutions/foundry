@@ -55,6 +55,7 @@ A status is one of:
 | [Antigravity sessions](antigravity.md) | built | none | `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/sessions/`, `crates/foundryd/src/factory/held.rs`, `crates/foundryd/src/accounts.rs`, `web/src/SettingsAccounts.tsx`, `web/src/NewSession.tsx` |
 | [Splitting foundryd into crates](foundryd-crates.md) | draft | none | `crates/foundryd/src/`, `crates/foundryd/tests/module_graph.rs`, `crates/foundryd/tests/no_comments.rs` |
 | [Plugins, stages and trackers](plugins.md) | approved | none | `crates/foundryd/src/factory/`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/secrets.rs`, `web/src/SettingsProjects.tsx` |
+| [Plugin architecture](plugin-architecture.md) | draft | none | `crates/foundryd/src/factory/`, `crates/foundryd/tests/module_graph.rs`, `web/src/flow/`, `web/src/settingsNav.ts` |
 
 Steps that are not code and are still open:
 
