@@ -3799,7 +3799,12 @@ factory:
                 format!("crates/foundryd/{}", inside.display())
             })
             .collect();
-            for known in ["accounts", "secrets", "storage", "test_env"] {
+            for known in [
+                "accounts/tests/antigravity_sign_in",
+                "secrets",
+                "storage",
+                "test_env",
+            ] {
                 let known = format!("crates/foundryd/src/{known}.rs");
                 assert!(files.contains(&known), "{known} is not in {files:?}");
             }
