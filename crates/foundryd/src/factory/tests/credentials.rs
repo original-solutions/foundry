@@ -409,6 +409,38 @@ mod app_to_install {
     }
 
     #[test]
+    fn an_app_uninstalled_while_its_reach_is_kept_is_named_until_it_is_installed_again() {
+        let rig = Rig::new(true, true);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+        rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
+        rig.github.installed.store(false, Ordering::SeqCst);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        rig.github.installed.store(true, Ordering::SeqCst);
+        rig.clock.advance(MINT_BACKOFF);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+    }
+
+    #[test]
+    fn an_app_whose_mint_fails_while_its_reach_is_kept_is_none_to_install() {
+        let rig = Rig::new(true, true);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+        rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
+        rig.github.mint.store(500, Ordering::SeqCst);
+        assert_eq!(pass(&rig), login(None));
+    }
+
+    #[test]
+    fn an_answer_already_given_stands_while_the_held_app_cannot_be_read() {
+        for rig in [not_installed(), Rig::new(true, false)] {
+            assert_eq!(pass(&rig), login(Some(SLUG)));
+            rig.secrets
+                .set(&format!("github-app:{OWNER}"), "no App")
+                .unwrap();
+            assert_eq!(pass(&rig), login(Some(SLUG)));
+        }
+    }
+
+    #[test]
     fn an_app_whose_key_is_removed_or_replaced_is_not_named_again() {
         for rig in [not_installed(), Rig::new(true, false)] {
             assert_eq!(pass(&rig), login(Some(SLUG)));

@@ -1899,6 +1899,9 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     expect(acts()?.className).toContain("text-(--set-muted)");
     expect(acts()?.previousElementSibling?.textContent).toBe(SETTING_HELP.login);
     expect(install()).toBeNull();
+    act(() => setGiven({ statuses: { p2: status({ credential: { kind: "app", slug: "foundry-app" }, app_to_install: SLUG }) } }));
+    expect(acts()?.textContent).toBe("Factory acts as foundry-app[bot]. Sessions use this login.");
+    expect(install()).toBeNull();
     act(() => setGiven({ statuses: { p2: status({ credential: LOGIN }) } }));
     expect(acts()?.textContent).toBe("Factory acts as ops.");
     expect(install()).toBeNull();
