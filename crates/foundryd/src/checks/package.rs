@@ -6,9 +6,9 @@ use crate::secrets::{is_plugin_name, is_plugin_secret_name};
 
 pub const FILE: &str = "plugin.json";
 
-const CONTRACT: u32 = 1;
-const STAGE: &str = "review";
-const MINUTES_MAX: u32 = 30;
+pub const CONTRACT: u32 = 1;
+pub(super) const STAGE: &str = "review";
+pub(super) const MINUTES_MAX: u32 = 30;
 const VERSION_MAX: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]

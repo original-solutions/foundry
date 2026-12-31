@@ -1,4 +1,4 @@
-# 197. An issue is named by a key that can carry a prefix
+# 198. An issue is named by a key that can carry a prefix
 
 Status: accepted, 2026-12-31
 
