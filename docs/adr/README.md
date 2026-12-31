@@ -190,4 +190,5 @@
 - [188. A lazy part reloads the page only for a newer build](0188-a-lazy-part-reloads-the-page-only-for-a-newer-build.md)
 - [189. A UUID's first 8 letters are spelled out in a Mac's Codex profile](0189-a-uuids-first-8-letters-are-spelled-out-in-a-macs-codex-profile.md)
 - [190. A machine with no limit of its own follows the fleet's](0190-a-machine-with-no-limit-of-its-own-follows-the-fleets.md)
-- [191. A setting an older build must not ignore turns the factory off there](0191-a-setting-an-older-build-must-not-ignore-turns-the-factory-off-there.md)
+- [191. A factory lease can be one of several on a repo, and one ref says where its issues come from](0191-a-factory-lease-can-be-one-of-several-on-a-repo.md)
+- [192. A setting an older build must not ignore turns the factory off there](0192-a-setting-an-older-build-must-not-ignore-turns-the-factory-off-there.md)

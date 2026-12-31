@@ -1061,7 +1061,7 @@ fn clear_draft(ctx: &RunContext<'_>, run: &RunId) {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod a_repo_whose_owner_has_capitals {
-    use crate::factory::github::Tracker;
+    use crate::factory::github::{CodeHost, IssueHost};
     use std::collections::{BTreeMap, BTreeSet};
     use std::sync::{Arc, Mutex};
 
@@ -1115,15 +1115,15 @@ mod a_repo_whose_owner_has_capitals {
         }
     }
 
-    impl Tracker for GitHub {
-        forward_tracker!(rest => ALL except issue_labels, merged_hold);
+    impl IssueHost for GitHub {
+        forward_tracker!(rest => ISSUES except issue_labels, merged_hold);
 
         fn issue_labels(
             &self,
             repo: &str,
             numbers: &[u64],
         ) -> Result<BTreeMap<u64, IssueLabels>, TrackerError> {
-            Tracker::issue_labels(&self.issues, repo, numbers)
+            IssueHost::issue_labels(&self.issues, repo, numbers)
         }
 
         fn merged_hold(
@@ -1143,8 +1143,12 @@ mod a_repo_whose_owner_has_capitals {
             issue: u64,
             approved_at: &str,
         ) -> Result<Retried, TrackerError> {
-            Tracker::retry_stuck(self.rest(), repo, issue, approved_at)
+            IssueHost::retry_stuck(self.rest(), repo, issue, approved_at)
         }
+    }
+
+    impl CodeHost for GitHub {
+        forward_tracker!(rest => CODE);
     }
 
     struct Stuck {

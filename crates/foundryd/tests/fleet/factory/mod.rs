@@ -51,7 +51,7 @@ use foundry_proto::units::Bytes;
 use foundryd::api::{self, Api};
 use foundryd::clock::{Clock, FakeClock};
 use foundryd::coordinator::Coordinator;
-use foundryd::factory::github::{Commenting, Hiding, Tracker};
+use foundryd::factory::github::{Commenting, Hiding};
 use foundryd::factory::lease::Lease;
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
@@ -590,7 +590,7 @@ impl Host for FleetHost {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.token(&watched.login)?;
-        let github: Arc<dyn Tracker> = self.github.clone();
+        let github = self.github.clone();
         Some((
             Arc::new(Hiding::new(github, self.hide())),
             ActingAs::Login {

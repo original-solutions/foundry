@@ -60,7 +60,7 @@ fn a_pass_that_holds_the_lease_carries_on_what_its_host_owes_once_and_one_that_d
     rig.hub.fail("git/ref/heads/main", 1);
     rig.pass();
     assert_eq!(tidies(&rig), 3);
-    rig.lease = LeaseState::Unknown { reason: "x" };
+    rig.lease = LeaseState::Unknown { reason: "x".into() };
     rig.guard = Box::new(Lost);
     rig.pass();
     assert_eq!(tidies(&rig), 3);
@@ -109,7 +109,7 @@ fn the_status_lists_the_workspaces_its_host_still_has_to_remove() {
     rig.pass();
     assert!(rig.status().idle.is_some());
     assert_eq!(rig.status().to_remove, vec![left]);
-    rig.lease = LeaseState::Unknown { reason: "x" };
+    rig.lease = LeaseState::Unknown { reason: "x".into() };
     rig.guard = Box::new(Lost);
     rig.pass();
     assert!(rig.status().to_remove.is_empty());
@@ -130,7 +130,7 @@ fn every_status_a_pass_writes_names_the_credential_it_acted_with() {
         rig.credential = Some(credential.clone());
         rig.pass();
         assert_eq!(rig.status().credential, Some(credential.clone()));
-        rig.lease = LeaseState::Unknown { reason: "x" };
+        rig.lease = LeaseState::Unknown { reason: "x".into() };
         rig.guard = Box::new(Lost);
         rig.pass();
         assert_eq!(rig.status().credential, Some(credential));
@@ -159,7 +159,7 @@ fn every_status_a_pass_writes_names_the_app_to_install() {
 fn a_lease_with_no_known_holder_is_not_holding_with_the_reason_as_idle() {
     let mut rig = Rig::new();
     rig.lease = LeaseState::Unknown {
-        reason: "the lease ref could not be read",
+        reason: "the lease ref could not be read".into(),
     };
     rig.guard = Box::new(Lost);
     rig.pass();

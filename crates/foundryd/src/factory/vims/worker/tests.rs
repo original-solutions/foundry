@@ -13,7 +13,7 @@ use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
 use foundry_proto::state::TerminalState;
 
 use super::*;
-use crate::factory::github::{Gh, OtherKind, Tracker, TrackerError};
+use crate::factory::github::{CodeHost, Gh, IssueHost, OtherKind, TrackerError};
 use crate::factory::runs::progress::{build_name, feedback_name, resume_name};
 use crate::factory::runs::testing::HeldFor;
 use crate::factory::vims::fake::real;
@@ -116,9 +116,13 @@ impl Hub {
     }
 }
 
-impl Tracker for Hub {
-    crate::factory::github::forward_tracker!(no_gh => ALL except default_branch, branch_tip, file_at);
+impl IssueHost for Hub {
+    crate::factory::github::forward_tracker!(no_gh => ISSUES);
     crate::factory::github::forward_tracker!(no_gh => retry_stuck);
+}
+
+impl CodeHost for Hub {
+    crate::factory::github::forward_tracker!(no_gh => CODE except default_branch, branch_tip, file_at);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         self.reads.lock().unwrap().push("default branch".into());
