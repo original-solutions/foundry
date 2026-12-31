@@ -1525,6 +1525,18 @@ mod session {
         );
     }
 
+    mod read_only_workspace_tag {
+        use super::*;
+
+        #[test]
+        fn the_director_workspace_is_tagged_with_its_run() {
+            let mut rig = Rig::new();
+            let run = ready_with(&mut rig, vec![pushed("fac/5-1")]);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(rig.creates()[0].tag.run, run.to_string());
+        }
+    }
+
     #[test]
     fn a_stop_with_a_pushed_branch_is_read_at_that_branchs_tip() {
         let mut rig = Rig::new();

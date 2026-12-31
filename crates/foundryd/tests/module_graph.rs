@@ -4230,3 +4230,16 @@ mod cause_words {
         }
     }
 }
+
+mod read_only_workspace_owner {
+    use super::*;
+
+    #[test]
+    fn the_login_a_create_may_carry_is_decided_where_it_is_placed_and_where_it_is_built() {
+        assert_eq!(
+            files_that_name("CREATE_LOGIN_SINCE"),
+            set(&["factory/placing.rs", "factory/runs/mod.rs"]),
+            "build a read-only session's workspace with RunProject::read_only_workspace"
+        );
+    }
+}

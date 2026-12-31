@@ -9,7 +9,6 @@ use foundry_proto::factory::{
     HeldLearning, HeldRetry, HostKind, RunEvent, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId, WorkspaceId};
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
 
 use super::gating::UNSEEN_PASSES;
@@ -39,14 +38,13 @@ use crate::factory::receipt;
 use crate::factory::stuck_rounds::{self, Ending};
 use crate::factory::text::sha256;
 use crate::factory::worker::{
-    CreateWorkspace, DirectorCitation as Cited, DirectorComment, DirectorPullRequest,
-    DirectorRequest, DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard,
-    LeaseLost, Target, Worker, WorkerError,
+    DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRequest,
+    DirectorResult, DirectorStart, DirectorState as Reading, FleetView, Guard, LeaseLost, Target,
+    Worker, WorkerError,
 };
 use crate::lock::lock;
 use crate::store::factory::StoredDirector;
 use crate::store::{Store, StoreError};
-use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const REVIEW_KIND: &str = "review";
 
@@ -1185,24 +1183,13 @@ impl Drafter<'_> {
         self.guard.check()?;
         let created = self.worker.create(
             target,
-            CreateWorkspace {
-                project: self.project.id,
-                name: name.to_owned(),
-                checkout: Checkout::Commit {
-                    sha: commit.clone(),
-                },
-                setup: Setup::None,
-                tag: FactoryTag {
-                    project: self.project.id,
-                    run: run.to_string(),
-                },
-                turn_mode: Default::default(),
-                login: self
-                    .view
-                    .protocol(target)
-                    .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                    .then(|| self.project.fleet_login.clone()),
-            },
+            self.project.read_only_workspace(
+                self.view,
+                target,
+                name.to_owned(),
+                &commit,
+                run.to_string(),
+            ),
         );
         let workspace = match created {
             Ok(workspace) => workspace,
