@@ -70,7 +70,12 @@ async function namesShown(page: Page) {
   for (const sample of SAMPLES) await expect(page.getByText(sample)).toHaveCount(0);
 }
 
-const sideways = (page: Page) => page.evaluate(() => [document.scrollingElement!, ...document.querySelectorAll("main, main *")].filter((one) => one.scrollWidth > one.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(one).overflowX)).length + (document.documentElement.scrollWidth > innerWidth ? 1 : 0));
+const sideways = (page: Page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll<HTMLElement>("main, main *, html, body")]
+      .filter((e) => !e.closest("nav") && e.scrollWidth > e.clientWidth + 1 && ["auto", "scroll", "visible"].includes(getComputedStyle(e).overflowX) && e.clientWidth > 0)
+      .map((e) => `${e.tagName} ${e.className}`),
+  );
 
 const LOOKS = [
   { name: "wide", viewport: { width: 1440, height: 1100 }, colorScheme: "dark" },
@@ -91,13 +96,13 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await expect(entry(page, BLOCKER)).toContainText("unlocks 2");
       await expect(upNext(page).getByText(FREED)).toHaveCount(0);
       await expect(upNext(page).getByText(HELD)).toHaveCount(0);
-      await expect(upNext(page).getByRole("link", { name: "Labs settings" })).toHaveCount(0);
+      await expect(page.getByRole("link", { name: "Labs settings" })).toHaveCount(0);
 
       await page.goto(url("/settings/labs"));
       await expect(page.getByText("0 of 1 enabled")).toBeVisible();
       await expect(page.getByText("After #2411", { exact: true })).toBeVisible({ visible: !phone });
       await expect(page.getByText("When #2411 finishes", { exact: true })).toBeVisible({ visible: phone });
-      expect(await sideways(page)).toBe(0);
+      expect(await sideways(page)).toEqual([]);
       await picture(page, "1-off");
 
       await experiment(page).check();
@@ -127,7 +132,7 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await expect(upNext(second).getByText(FREED)).toHaveCount(0);
       await other.close();
 
-      const labs = upNext(page).getByRole("link", { name: "Labs settings" });
+      const labs = page.getByRole("link", { name: "Labs settings" });
       if (phone) await page.getByRole("navigation", { name: "Stages" }).getByRole("button", { name: /^Up next/ }).click();
       await labs.click();
       await expect(page).toHaveURL(url("/settings/labs"));

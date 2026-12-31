@@ -155,7 +155,7 @@ function moreText(column: Column, hidden: Placed[]): string | undefined {
 
 function LabsLink() {
   return (
-    <Link to="/settings/$category" params={{ category: "labs" }} className="flex items-center gap-1.5 self-start rounded-md px-1 py-1.5 text-xs leading-[normal] text-(--flow-muted) hover:text-(--flow-text) max-md:min-h-10">
+    <Link to="/settings/$category" params={{ category: "labs" }} className="flex w-fit items-center gap-1.5 self-start rounded-md px-1 py-1.5 text-xs leading-[normal] text-(--flow-muted) hover:text-(--flow-text) max-md:min-h-10">
       <FlaskConicalIcon size="size-3.5" />
       Labs settings
     </Link>
@@ -523,7 +523,7 @@ export function FlowPage({
         }
       >
         {id === "next"
-          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : []).concat(naming ? [<LabsLink key="labs" />] : [])
+          ? (cards.length > 0 ? [<UpNext key="queue" cards={board.columns.next} projects={settings.projects} machines={machines} phone={phone} open={opened.has(id)} onOpen={() => setOpened((was) => new Set(was).add(id))} selected={selected?.key} starts={ahead.starts} onPick={pick} />] : []).concat(naming && !phone ? [<LabsLink key="labs" />] : [])
           : cards.map((card) => (
               <FlowCard
                 key={card.key}
@@ -619,6 +619,7 @@ export function FlowPage({
             kept={{ merge: lines.length > 0, need: dismissed.length > 0, next: naming }}
             counts={{ need: header.need.count, next: header.next.count, building: header.building.count, gate: header.gate.count, merge: header.merge.count }}
             blockedList={<HoldsList {...holds} />}
+            labs={naming && <LabsLink />}
           />
           {changes.length > 0 && (!phone || blockedOpen || launchpad) && <div aria-hidden className="h-14 shrink-0" />}
         </div>

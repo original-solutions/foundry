@@ -3839,7 +3839,17 @@ describe("the Labs settings link at the foot of Up next", () => {
     cleanup();
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
     await showFlow(fleet({ factory: busy }));
-    expect(link()).not.toBeNull();
+    expect(screen.getAllByRole("link", { name: "Labs settings" })).toHaveLength(1);
+  });
+
+  it("comes after the blocked row on a phone", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+    setExperiment("unlocks", true);
+    await showFlow(fleet({ factory: { p1: status("p1", { ready: [ready(1), ready(2, [1])] }) } }));
+    const blocked = screen.getByRole("button", { name: "1 blocked, waiting on other issues" });
+    const [labs, ...others] = screen.getAllByRole("link", { name: "Labs settings" });
+    expect(others).toEqual([]);
+    expect(blocked.nextElementSibling).toBe(labs);
   });
 
   it("asks the daemon for nothing more", async () => {
