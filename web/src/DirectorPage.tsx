@@ -24,7 +24,7 @@ const dated = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short",
 type Entry = DirectorThreadEntry;
 
 interface Props {
-  machines: { id: string; name: string }[];
+  machines: { id: string; name: string; workspaces?: { sessions: { id: string; name: string; terminal: string }[] }[] }[];
   connected: boolean;
 }
 
@@ -199,7 +199,7 @@ function ThreadEntry({ entry, machines, open, onToggle, children }: { entry: Ent
           {dateOf(entry.at)}
         </time>
       </header>
-      {entry.kind === "reply" ? <Reply entry={entry} /> : entry.text && <p className={prose}>{entry.text}</p>}
+      {entry.kind === "reply" ? <Reply entry={entry} machines={machines} /> : entry.text && <p className={prose}>{entry.text}</p>}
       {children}
       {(entry.kind === "event" || entry.kind === "reply") && entry.work !== undefined && <Work entry={entry} machine={entry.work} machines={machines} open={open} onToggle={onToggle} />}
     </article>
@@ -216,7 +216,7 @@ function About({ entry }: { entry: DirectorEventEntry }) {
   );
 }
 
-function Reply({ entry }: { entry: DirectorReplyEntry }) {
+function Reply({ entry, machines }: { entry: DirectorReplyEntry; machines: Props["machines"] }) {
   return (
     <>
       <blockquote className="line-clamp-3 border-l-2 border-neutral-700 pl-3 text-xs whitespace-pre-line break-words text-neutral-400">{entry.asked}</blockquote>
@@ -231,7 +231,7 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
       {!!entry.actions?.length && (
         <ul aria-label="Actions" className="flex flex-col gap-2 border-l-2 border-neutral-800 pl-3 text-xs">
           {entry.actions.map((line, at) => (
-            <Action key={at} line={line} />
+            <Action key={at} line={line} machines={machines} />
           ))}
         </ul>
       )}
@@ -242,30 +242,44 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
 
 const leftOf = (left: number) => `The Director does the first ${DIRECTOR_MOST_ACTIONS} actions of a message. ${left === 1 ? "1 action is" : `${count.format(left)} actions are`} left.`;
 
-function Action({ line }: { line: DirectorActionLine }) {
+function Action({ line, machines }: { line: DirectorActionLine; machines: Props["machines"] }) {
   const { act } = line;
   const says = wordsOf(act);
   return (
     <li className="flex flex-col gap-0.5">
       <p className="flex flex-wrap items-baseline gap-x-2 break-words text-neutral-300">
         <span className="min-w-0 break-words">{deedOf(act)}</span>
-        <Target act={act} />
+        <Target act={act} machines={machines} />
         <span className={`min-w-0 break-words ${stateLook[line.state]}`}>{stateOf(line)}</span>
       </p>
       {says && <p className="line-clamp-3 whitespace-pre-line break-words text-neutral-400">{says}</p>}
+      {line.answer !== undefined && (
+        <blockquote aria-label="The session's answer" className="border-l-2 border-neutral-700 pl-3 whitespace-pre-line break-words text-neutral-300">
+          {line.answer}
+        </blockquote>
+      )}
     </li>
   );
 }
 
 const linkLook = "min-w-0 break-all text-sky-300 hover:underline";
 
-function Target({ act }: { act: DirectorAct }) {
+function Target({ act, machines }: { act: DirectorAct; machines: Props["machines"] }) {
   if (act.do === "label") {
     const [owner, repo] = act.repo.split("/");
     return (
       <a href={issueUrl({ owner, repo, issue: act.issue })} target="_blank" rel="noreferrer" className={linkLook}>
         {`${act.repo}#${act.issue}`}
       </a>
+    );
+  }
+  if (act.do === "message") {
+    const session = machines.flatMap((machine) => (machine.workspaces ?? []).flatMap((workspace) => workspace.sessions)).find(({ id }) => id === act.session);
+    if (!session) return <span className="tabular-nums">{act.session.slice(0, 8)}</span>;
+    return (
+      <Link to="/terminals/$terminalId" params={{ terminalId: session.terminal }} className={linkLook}>
+        {session.name}
+      </Link>
     );
   }
   if (!("run" in act)) return null;
@@ -277,7 +291,7 @@ function Target({ act }: { act: DirectorAct }) {
   );
 }
 
-const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop" };
+const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", message: "Message a session" };
 
 function deedOf(act: DirectorAct): string {
   if (act.do === "label") return `Label ${act.label}`;
@@ -288,6 +302,7 @@ function deedOf(act: DirectorAct): string {
 
 function wordsOf(act: DirectorAct): string | undefined {
   if (act.do === "resume") return act.message;
+  if (act.do === "message") return act.text;
   if (act.do === "answer") return [act.text, ...(act.answers ?? []).map(({ id, text }) => `${id}: ${text}`)].filter(Boolean).join("\n");
   return undefined;
 }
