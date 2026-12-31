@@ -142,6 +142,23 @@ describe("the onboarding runbooks", () => {
   });
 });
 
+describe("the credential rotation runbook", () => {
+  const RUNBOOK = "docs/runbooks/credential-rotation.md";
+  const providerNames = /const providerNames\b[^=]*=\s*\{([^}]*)\}/.exec(read("web/src/accounts.ts"))?.[1] ?? "";
+  const names = [...providerNames.matchAll(/:\s*"([^"]+)"/g)].map((m) => m[1]);
+  const headings = (pages[RUNBOOK] ?? "").split("\n").filter((line) => line.startsWith("## "));
+
+  it("every link to a page or heading resolves", () => expectLinksResolve(RUNBOOK));
+
+  it("finds the provider names in accounts.ts", () => {
+    expect(names.length).toBeGreaterThan(0);
+  });
+
+  it.each(names)("has a section for a %s sign-in", (name) => {
+    expect(headings.filter((h) => h.includes(name) && h.includes("sign-in")), headings.join("\n")).not.toEqual([]);
+  });
+});
+
 describe("build status", () => {
   const STATUS = "docs/specs/README.md";
   const indexes = ["README.md", STATUS];
