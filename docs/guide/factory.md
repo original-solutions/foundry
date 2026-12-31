@@ -433,4 +433,13 @@ The Director answers for you when a run stopped with questions. A read-only sess
 
 To set it up, once every fleet machine runs a Foundry that has the Director, set the modes in Settings → Director. None of its work needs a second GitHub account: answers, retries and rulings on review-gate findings all post through the project's own connection. To have rulings post under an account of their own, create a director login, make it a dedicated account that is no person's, give it write access to the repo, set its token with `foundryd secret set github:<login>` on every machine that can coordinate, and name it in Settings → Projects.
 
+You can also ask the Director about the factory on its own page, **Director** in the top bar. It can answer about:
+
+- every held-up run, with the whole reason it stopped and its session's last message
+- each open issue with a `factory:` label: its title, labels, blockers, body and comments
+- every live session: its project, machine, task, state and last message
+- each merge queue: its order, what is being tested, and what is held and why
+
+It reads an issue's text only while an instructor's approval of that text holds. For any other issue it is told only the number, the author and `not approved`. It is given a comment only when an instructor or the factory itself wrote it. It sees no source code and no terminal's screen. Its reply is text: to act, use the card.
+
 [When something needs you](board.md#when-something-needs-you) shows the card and its buttons, and [Director](settings.md#director) the settings.
