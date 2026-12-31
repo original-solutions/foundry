@@ -157,7 +157,7 @@ Until this ships, raising `poll_seconds` to 60 roughly halves the spend.
 
 ## Testing
 
-Tests come first, per `AGENTS.md`. No test calls GitHub. The fake `Tracker` records every `gh` call, answers the snapshot document with a `rateLimit` the test sets, and can answer with a rate-limit error. No token appears in a log line, an error or a status in any test.
+Tests come first, per `AGENTS.md`. No test calls GitHub. The fake GitHub records every `gh` call, answers the snapshot document with a `rateLimit` the test sets, and can answer with a rate-limit error. No token appears in a log line, an error or a status in any test.
 
 ### 1. Snapshot
 

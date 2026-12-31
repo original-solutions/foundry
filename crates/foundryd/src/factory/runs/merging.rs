@@ -18,7 +18,7 @@ use crate::factory::github::read::{
     self, BranchRules, CheckState, CheckStatus, FactoryIdentity, PullHead, PullToMerge,
 };
 use crate::factory::github::write::SquashMerge;
-use crate::factory::github::{InstructorWords, Tracker, TrackerError};
+use crate::factory::github::{CodeHost, InstructorWords, TrackerError};
 use crate::factory::ledger::LedgerError;
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::ledger::steps::{CouncilKind, MergeHeld, Step};
@@ -701,7 +701,7 @@ pub(super) struct Evidence {
     pub(super) fault: Option<TrackerError>,
 }
 
-pub(super) fn evidence<G: Tracker + ?Sized>(
+pub(super) fn evidence<G: CodeHost + ?Sized>(
     tracker: &G,
     repo: &str,
     pr: u64,
@@ -757,7 +757,7 @@ pub(in crate::factory) fn require_up_to_date(rules: &BranchRules) -> bool {
         .any(|rule| rule.strict && !rule.contexts.is_empty())
 }
 
-pub(in crate::factory) fn rulesets<G: Tracker + ?Sized>(
+pub(in crate::factory) fn rulesets<G: CodeHost + ?Sized>(
     tracker: &G,
     repo: &str,
     rules: &BranchRules,
@@ -817,7 +817,7 @@ pub(in crate::factory) struct Of<'a> {
     pub(in crate::factory) within: bool,
 }
 
-pub(in crate::factory) fn checks<G: Tracker + ?Sized>(
+pub(in crate::factory) fn checks<G: CodeHost + ?Sized>(
     tracker: &G,
     of: &Of<'_>,
     names: &[String],
@@ -839,7 +839,7 @@ pub(in crate::factory) fn checks<G: Tracker + ?Sized>(
     Some(checks)
 }
 
-fn bound<G: Tracker + ?Sized>(
+fn bound<G: CodeHost + ?Sized>(
     tracker: &G,
     of: &Of<'_>,
     from: Option<&PullHead>,

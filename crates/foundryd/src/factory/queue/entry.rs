@@ -3,7 +3,7 @@ use foundry_proto::factory::{RunEvent, RunId};
 use crate::factory::config::{self, Autonomy, ProjectConfig, Review};
 use crate::factory::council::{self, Condition, NOT_MERGED, RequiredCheck, Standing};
 use crate::factory::github::read::FactoryIdentity;
-use crate::factory::github::{Tracker, TrackerError};
+use crate::factory::github::{CodeHost, IssueHost, TrackerError};
 use crate::factory::runs::feedback;
 use crate::factory::runs::gating::{self, GatePass};
 use crate::factory::runs::merging::{self, Of, read_or_fault};
@@ -93,7 +93,7 @@ impl Facts {
     }
 }
 
-pub fn project<G: Tracker + ?Sized>(tracker: &G, repo: &str) -> Result<Project, Stopped> {
+pub fn project<G: CodeHost + ?Sized>(tracker: &G, repo: &str) -> Result<Project, Stopped> {
     let branch = tracker
         .default_branch(repo)
         .map_err(|fault| unanswered("the default branch", fault))?;
@@ -150,7 +150,11 @@ fn unanswered(what: &str, fault: TrackerError) -> Stopped {
     }
 }
 
-pub fn read<G: Tracker + ?Sized>(tracker: &G, project: &Project, asked: &Asked<'_>) -> Facts {
+pub fn read<G: IssueHost + CodeHost + ?Sized>(
+    tracker: &G,
+    project: &Project,
+    asked: &Asked<'_>,
+) -> Facts {
     let Asked {
         repo,
         pr,
