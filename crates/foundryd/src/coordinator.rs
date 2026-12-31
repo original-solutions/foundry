@@ -306,6 +306,10 @@ pub struct Coordinator {
 }
 
 impl Coordinator {
+    pub(crate) fn me(&self) -> MachineId {
+        self.me
+    }
+
     pub fn new(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
         let speaks = kept(&store);
         Self {

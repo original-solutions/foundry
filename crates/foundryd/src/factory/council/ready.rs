@@ -5,7 +5,7 @@ use foundry_proto::factory::{
     IdentityKey, MachineHeld, Provider,
 };
 use foundry_proto::ids::MachineId;
-use foundry_proto::settings::{CouncilSeat, SharedSettings};
+use foundry_proto::settings::{CouncilSeat, CouncilSettings, SharedSettings};
 
 use crate::factory::placing::{
     agent_reason, claude_code_reason, no_factory_account, sandbox_reason,
@@ -133,17 +133,36 @@ pub(crate) fn distinct(reasons: impl IntoIterator<Item = String>) -> Vec<String>
     kept
 }
 
-pub fn can_answer(
+pub fn cannot_answer(
     members: &[CouncilSeat],
     settings: &SharedSettings,
     view: &dyn FleetView,
-) -> bool {
+) -> Option<String> {
     let factory = settings.factory.clone().unwrap_or_default();
     let models: BTreeSet<_> = members
         .iter()
         .map(|member| asked_model(member, &factory))
         .collect();
-    models.len() > 1 && !ready_on(&wanted(members), settings, view).is_empty()
+    if models.len() < 2 {
+        return Some("it needs at least two members on different models".to_owned());
+    }
+    let list = wanted(members);
+    ready_on(&list, settings, view)
+        .is_empty()
+        .then(|| not_ready(&list, settings, view).unwrap_or_default())
+}
+
+pub fn cannot_advise(
+    council: &CouncilSettings,
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    if let Some(missing) = cannot_answer(&council.members, settings, view) {
+        return Some(format!("The council cannot answer questions: {missing}."));
+    }
+    let seats = wanted(council.seats().iter().map(|held| &held.seat));
+    not_ready(&seats, settings, view)
+        .map(|missing| format!("No machine can run the council's seats: {missing}."))
 }
 
 fn asked_model(member: &CouncilSeat, factory: &FactorySettings) -> (Provider, String) {

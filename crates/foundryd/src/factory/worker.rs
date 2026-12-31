@@ -1092,6 +1092,17 @@ impl StoreView {
         Ok(builder.build())
     }
 
+    pub fn read_ready(
+        store: &Store,
+        me: MachineId,
+        settings: &foundry_proto::settings::SharedSettings,
+    ) -> Result<StoreView, StoreError> {
+        let mut builder = StoreView::builder();
+        let machines = settings.machines.iter().map(|listed| listed.id).collect();
+        builder.read_holdings(store, me, machines)?;
+        Ok(builder.build())
+    }
+
     pub fn read_kept(
         kept: &mut KeptView,
         store: &Store,
