@@ -5,7 +5,7 @@ import { accentButton, plainButton } from "./AddAccount";
 import { useFactoryOverview } from "./factory";
 import { CROSS, StatusMark, TICK } from "./flow/StatusMark";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { accountsOf, afterReport, begin, holds, settle, spelled, storing, targetsOf, type Account, type Answer, type Held, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
+import { accountsOf, afterReport, begin, holds, settle, spellings, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers } from "./githubAccounts";
 import { listed, plural } from "./labels";
 import { KeyIcon } from "./MachineKept";
 import { failure, storeSecret } from "./machineSecrets";
@@ -78,10 +78,10 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   const key = open ? draftKey! : (chosen?.key ?? "");
   const transfer = transfers.get(key);
 
-  const confirmed = (target: Target, login: string) => !target.lock && holds(state.held[target.id], login);
-  const has = (target: Target, login: string) => holds(state.held[target.id], login) || saved(transfers.get(loginKey(login))?.outcomes[target.id]);
-  const name = open ? (chosen?.login ?? open.login.trim()) : "";
-  const already = (target: Target) => LOGIN.test(name) && has(target, name);
+  const confirmed = (target: Target, account: Login) => !target.lock && holds(state.held[target.id], account);
+  const has = (target: Target, account: Login) => holds(state.held[target.id], account) || saved(transfers.get(loginKey(account.login))?.outcomes[target.id]);
+  const named: Login = chosen ?? { login: open?.login.trim() ?? "", isDefault: false };
+  const already = (target: Target) => LOGIN.test(named.login) && has(target, named);
   const picked = (target: Target) => {
     if (!open || target.lock) return false;
     if (sending) return transfer?.run.includes(target.id) ?? false;
@@ -98,24 +98,24 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     setSeq(seq + 1);
     setDraft(null);
   };
-  const segments = (login: string, inForm: boolean) =>
+  const segments = (account: Login, inForm: boolean) =>
     targets.map((target): Segment => {
       if (inForm && picked(target)) return "checked";
-      if (!target.lock && transfers.get(loginKey(login))?.outcomes[target.id]?.kind === "failed") return "failed";
-      return confirmed(target, login) ? "confirmed" : "none";
+      if (!target.lock && transfers.get(loginKey(account.login))?.outcomes[target.id]?.kind === "failed") return "failed";
+      return confirmed(target, account) ? "confirmed" : "none";
     });
   const note = (account: Account) => {
     if (account.isDefault) return "Project default";
     if (!added.has(account.key)) return "Available for project overrides";
-    const reached = targets.some((target) => has(target, account.login));
+    const reached = targets.some((target) => has(target, account));
     return reached ? "Added to the fleet" : "New account";
   };
   const entry = (account: Account) => ({
     key: account.key,
     login: account.login,
     note: note(account),
-    segments: segments(account.login, open !== null && chosen?.key === account.key),
-    count: targets.filter((target) => confirmed(target, account.login)).length,
+    segments: segments(account, open !== null && chosen?.key === account.key),
+    count: targets.filter((target) => confirmed(target, account)).length,
     current: chosen?.key === account.key,
     onOpen: () => {
       setSelected(account.key);
@@ -137,7 +137,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
       {state.synced && (
         <div className="grid items-start gap-5 lg:grid-cols-[337px_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-5">
-            <Accounts entries={accounts.map(entry)} unread={overview.data === undefined ? overview.error?.message : undefined} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: name, segments: segments(name, true) } : undefined} />
+            <Accounts entries={accounts.map(entry)} unread={overview.data === undefined ? overview.error?.message : undefined} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: named.login, segments: segments(named, true) } : undefined} />
             <div className={`${card} flex gap-3 p-4`}>
               <span className="pt-0.5">
                 <KeyIcon />
@@ -153,7 +153,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               key={open.id}
               titleRef={title}
               draft={open}
-              rows={targets.map((target) => ({ ...target, login: spelled(state.held[target.id], name), has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
+              rows={targets.map((target) => ({ ...target, logins: spellings(state.held[target.id], named), has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
               onTouch={() => setDraft(open)}
               onLogin={(login) => setDraft({ ...open, login })}
@@ -163,8 +163,8 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
                 setDraft(open);
                 setSending(true);
                 setSelected(key);
-                if (!chosen) setAdded((now) => new Map(now).set(key, name));
-                setTransfers((now) => begin(now, name, run, targets.some((target) => target.lock)));
+                if (!chosen) setAdded((now) => new Map(now).set(key, named.login));
+                setTransfers((now) => begin(now, named, run, targets.some((target) => target.lock)));
               }}
               onStoring={(id) => setTransfers((now) => storing(now, key, id, state.held))}
               onAnswer={(id, answer) => setTransfers((now) => settle(now, key, id, answer))}
@@ -178,7 +178,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               <Chosen
                 titleRef={title}
                 account={chosen}
-                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen.login), linked: has(target, chosen.login), missing: !target.lock && !has(target, chosen.login), outcome: transfer?.outcomes[target.id] }))}
+                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen), linked: has(target, chosen), missing: !target.lock && !has(target, chosen), outcome: transfer?.outcomes[target.id] }))}
                 transfer={transfer}
                 onOpen={(pick) => start("token", chosen.login, pick)}
               />
@@ -383,7 +383,7 @@ function Banner({ tone, title, children }: { tone: keyof typeof BANNER; title: s
   );
 }
 
-type FormRow = Target & { login: string; has: boolean; picked: boolean; outcome: Outcome | undefined };
+type FormRow = Target & { logins: string[]; has: boolean; picked: boolean; outcome: Outcome | undefined };
 
 const SENDING: Record<Outcome["kind"], string> = { storing: "Storing…", saved: "Token saved", failed: "Save failed", unconfirmed: "Not confirmed" };
 
@@ -437,16 +437,16 @@ function TokenForm({
 
   async function send() {
     value.current = token;
-    const run = picked.map((row) => ({ id: row.id, name: row.name, login: row.login }));
+    const run = picked.map((row) => ({ id: row.id, name: row.name, logins: row.logins }));
     onStart(run.map((target) => target.id));
     for (const target of run) {
-      const secret = value.current;
-      if (secret === null) return;
       onStoring(target.id);
-      let answer: Answer;
+      let answer: Answer = { kind: "saved" };
       try {
-        await storeSecret(target.id, `github:${target.login}`, secret);
-        answer = { kind: "saved" };
+        for (const login of target.logins) {
+          if (value.current === null) return;
+          await storeSecret(target.id, `github:${login}`, value.current);
+        }
       } catch (error) {
         const { text, tone } = failure(error, target.name, "save");
         answer = { kind: tone === "refused" ? "failed" : "unconfirmed", text };
