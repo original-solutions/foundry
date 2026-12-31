@@ -19,6 +19,7 @@ const projects: Project[] = [{ id: "p0", name: "shop", repo: "https://github.com
 
 const shell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

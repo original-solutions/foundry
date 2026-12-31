@@ -326,7 +326,7 @@ describe("away", () => {
       fireEvent.change(time(), { target: { value: "08:15" } });
       expect(bar()).toBeNull();
       expect(posted(calls)).toEqual([]);
-      expect(screen.getAllByRole("link")).toHaveLength(2);
+      expect(screen.getAllByRole("link")).toHaveLength(3);
     });
 
     describe("unattended work", () => {

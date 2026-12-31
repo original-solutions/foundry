@@ -192,7 +192,7 @@ describe("SettingsPage's menu look", () => {
     expect(Object.fromEntries(headings(nav()).map((h) => [h.textContent, groupColour(h)]))).toEqual(Object.fromEntries(Object.entries(colours).map(([title, token]) => [title, `var(${token})`])));
     const icons = headings(nav()).map((h) => h.querySelector("svg[aria-hidden]")!.innerHTML);
     expect(new Set(icons).size).toBe(4);
-    for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Vims", colours.Integrations], ["Keyboard", colours.Personal]]) {
+    for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Vims", colours.Integrations], ["This browser", colours.Personal]]) {
       expect(groupColour(within(nav()).getByRole("link", { name: new RegExp(`^${name}`) }))).toBe(`var(${token})`);
     }
   });

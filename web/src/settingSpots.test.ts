@@ -152,13 +152,13 @@ describe("settingsToFind", () => {
 describe("spotOn", () => {
   it("reads a field of that page, with or without the leading #, as a shared spot", () => {
     expect(spotOn("factory")("#poll_seconds")).toEqual({ mark: "poll_seconds", kept: false });
-    expect(spotOn("notifications")("desktop")).toEqual({ mark: "desktop", kept: false });
+    expect(spotOn("browser")("desktop")).toEqual({ mark: "desktop", kept: false });
     expect(spotOn("vims")("relay")).toEqual({ mark: "relay", kept: false });
   });
 
   it("reads nothing from another page's field, an unknown name or no hash", () => {
     expect(spotOn("factory")("relay")).toBeUndefined();
-    expect(spotOn("notifications")("poll_seconds")).toBeUndefined();
+    expect(spotOn("browser")("poll_seconds")).toBeUndefined();
     expect(spotOn("factory")("")).toBeUndefined();
   });
 });

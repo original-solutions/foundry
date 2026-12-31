@@ -140,26 +140,32 @@ export function useHelpKey(run: () => void) {
   }, []);
 }
 
+export function KeyRows({ keys, className }: { keys: [string[], string][]; className: string }) {
+  return (
+    <dl className={className}>
+      {keys.map(([pressed, what]) => (
+        <div key={what} className="flex items-baseline gap-3">
+          <dt className="flex w-24 shrink-0 gap-1">
+            {pressed.map((key) => (
+              <kbd key={key} className="min-w-5 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-px text-center font-sans text-xs text-neutral-200 shadow-[0_1px_0] shadow-neutral-700">
+                {key}
+              </kbd>
+            ))}
+          </dt>
+          <dd className="text-neutral-300">{what}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function KeyList() {
   return (
     <>
       {keyGroups.map((group) => (
         <section key={group.where}>
           <h3 className="mb-1.5 text-[11px] font-semibold tracking-wider text-neutral-500 uppercase">{group.where}</h3>
-          <dl className="space-y-1">
-            {group.keys.map(([keys, what]) => (
-              <div key={what} className="flex items-baseline gap-3">
-                <dt className="flex w-24 shrink-0 gap-1">
-                  {keys.map((key) => (
-                    <kbd key={key} className="min-w-5 rounded border border-neutral-700 bg-neutral-800 px-1.5 py-px text-center font-sans text-xs text-neutral-200 shadow-[0_1px_0] shadow-neutral-700">
-                      {key}
-                    </kbd>
-                  ))}
-                </dt>
-                <dd className="text-neutral-300">{what}</dd>
-              </div>
-            ))}
-          </dl>
+          <KeyRows keys={group.keys} className="space-y-1" />
         </section>
       ))}
     </>

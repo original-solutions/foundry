@@ -128,6 +128,7 @@ const busy = { p1: status("p1", { runs: [holding(1)] }) };
 
 const noShell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

@@ -16,6 +16,7 @@ const FAILED = "Resume failed (gone): The conversation is gone. Set `factory:rea
 
 const shell: ShellValue = {
   openJump: () => {},
+  openKeys: () => {},
   openCreate: () => {},
   openSchedule: () => {},
   openChanges: () => {},

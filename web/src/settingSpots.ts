@@ -187,7 +187,7 @@ const among = (keys: () => readonly string[]) => (at: string) => keys().includes
 
 const spots = {
   factory: among(factorySpots),
-  notifications: among(() => notifyKeys),
+  browser: among(() => [...notifyKeys, "notifications", "theme", "keyboard"]),
   vims: among(() => vimsFields.map((f) => f.key)),
   director: among(() => directorKeys),
   accounts: among(() => defaultsKeys),
@@ -251,14 +251,14 @@ export function settingsToFind(input: FindInput): Setting[] {
       const shown = f.show ? f.show(raw) : String(raw);
       return setting("/settings/integrations/vims", "Vims", { key: f.key, label: f.name, help: f.help }, shown === "" ? undefined : shown, "vims");
     }),
-    ...notifyKeys.map((key) => setting("/settings/notifications", "Notifications", { key, ...notifyChoices[key] }, notifyValue[key], "notify alerts")),
+    ...notifyKeys.map((key) => setting("/settings/browser", "This browser", { key, ...notifyChoices[key] }, notifyValue[key], "notify alerts notifications")),
     {
       label: "Theme",
-      where: "Appearance",
+      where: "This browser",
       help: "Dark, light or system, kept in this browser.",
       value: themeLabels[input.theme],
-      href: "/settings/appearance",
-      words: "Theme Appearance Dark, light or system, kept in this browser. colour color device",
+      href: "/settings/browser#theme",
+      words: "Theme This browser Appearance Dark, light or system, kept in this browser. colour color device",
     },
   ];
 }

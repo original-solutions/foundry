@@ -46,7 +46,7 @@ function Control({ kind }: { kind: "on" | "off" | "chip" }) {
 
 export function ThemePreview({ look }: { look: Theme }) {
   return (
-    <span data-look={look} aria-hidden="true" className="@container block">
+    <span data-look={look} aria-hidden="true" className="@container block max-[719px]:hidden">
       <span className="flex aspect-[16/9] flex-col overflow-hidden bg-(--set-bg)">
         <span className="flex h-[7.5cqw] shrink-0 items-center gap-[2cqw] border-b border-(--flow-border) bg-(--flow-bg) px-[3cqw]">
           <span className="aspect-square h-[2.6cqw] rounded-[0.5cqw] border-[0.35cqw] border-(--flow-accent)" />

@@ -1,4 +1,4 @@
-import { CatchBoundary, createRootRoute, createRoute, createRouter, Outlet, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
+import { CatchBoundary, createRootRoute, createRoute, createRouter, Outlet, redirect, useNavigate, useParams, useRouterState } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FactoryContext } from "./factory";
 import { Keyboards } from "./HostRunCard";
@@ -24,7 +24,7 @@ import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
 import { locate, machineName, needsYouIn, terminalRunning, workspaceIn, type MachineView } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
-import { useSettingsToFind } from "./settingSpots";
+import { spotOn, useSettingsToFind } from "./settingSpots";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
@@ -38,6 +38,7 @@ import type { ProjectFactory } from "./api";
 import { DirectorRoute, MachinesRoute, SettingsRoute, Shell, StorageRoute } from "./pages";
 import { PageError, WindowError } from "./PageError";
 
+const movedToBrowser: Partial<Record<string, string>> = { notifications: "notifications", appearance: "theme", keyboard: "keyboard" };
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
 function Layout() {
@@ -90,7 +91,8 @@ function Layout() {
   );
   const [caughtUp, setCaughtUp] = useState<string[]>([]);
   const [keysOpen, setKeysOpen] = useState(false);
-  useHelpKey(() => setKeysOpen(true));
+  const openKeys = useCallback(() => setKeysOpen(true), [setKeysOpen]);
+  useHelpKey(openKeys);
   const focusPane = (id: string) => (event: React.SyntheticEvent) => {
     if (id === terminalId || (event.target instanceof Element && event.target.closest("button"))) return;
     show(id);
@@ -113,8 +115,8 @@ function Layout() {
     [setStepsOpen, show],
   );
   const shellValue = useMemo(
-    () => ({ openJump, openCreate, openSchedule, openChanges, openSteps, started, notify }),
-    [openJump, openCreate, openSchedule, openChanges, openSteps, started, notify],
+    () => ({ openJump, openKeys, openCreate, openSchedule, openChanges, openSteps, started, notify }),
+    [openJump, openKeys, openCreate, openSchedule, openChanges, openSteps, started, notify],
   );
   useShortcut("k", () => setJump((open) => (open ? undefined : "jump")));
   useSettingsKey(() => void navigate({ to: "/settings" }));
@@ -136,7 +138,7 @@ function Layout() {
     next,
     onNext: show,
     onCreate: () => openCreate(),
-    onKeys: () => setKeysOpen(true),
+    onKeys: openKeys,
     changes: terminalId && located ? { workspace: located.workspace.name, open: () => openChanges(located.workspace.id) } : undefined,
   });
   const settingsFound = useSettingsToFind({ machines, fleetLimits: state.settings.fleet_limits, host: state.settings.host, director: state.settings.director, council: state.settings.council, accounts: state.settings.accounts, notify: notifyPrefs, desktop: notifyDesktop });
@@ -344,7 +346,14 @@ const directorRoute = createRoute({ getParentRoute: () => rootRoute, path: "/dir
 const storageRoute = createRoute({ getParentRoute: () => rootRoute, path: "/machines/$machine/storage", component: StorageRoute, errorComponent: PageError });
 const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/settings", component: SettingsRoute, errorComponent: PageError });
 const settingsIndexRoute = createRoute({ getParentRoute: () => settingsRoute, path: "/" });
-const settingsCategoryRoute = createRoute({ getParentRoute: () => settingsRoute, path: "$category" });
+const settingsCategoryRoute = createRoute({
+  getParentRoute: () => settingsRoute,
+  path: "$category",
+  beforeLoad: ({ params, location }) => {
+    const section = movedToBrowser[params.category];
+    if (section) throw redirect({ to: "/settings/$category", params: { category: "browser" }, hash: spotOn("browser")(location.hash) ? location.hash : section, replace: true });
+  },
+});
 const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, path: "machines/$machine" });
 const settingsIntegrationRoute = createRoute({ getParentRoute: () => settingsRoute, path: "integrations/$integration" });
 const settingsWorkflowRoute = createRoute({ getParentRoute: () => settingsRoute, path: "projects/$project/workflow" });
