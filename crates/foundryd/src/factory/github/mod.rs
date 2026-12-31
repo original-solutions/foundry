@@ -807,6 +807,17 @@ pub enum TrackerError {
 }
 
 impl TrackerError {
+    pub fn gave_no_answer(&self) -> bool {
+        matches!(
+            self,
+            Self::Timeout { .. }
+                | Self::Other {
+                    kind: OtherKind::NoAnswer,
+                    ..
+                }
+        )
+    }
+
     pub fn refused(&self) -> bool {
         matches!(
             self,

@@ -13,7 +13,6 @@ use super::directing::refusal;
 use super::progress::{Seen, read_progress};
 use super::question::{self, Told};
 use super::ruling::NO_SETTLES_READER;
-use crate::attention::no_answer;
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, IssueHost, NoPoster, TrackerError};
@@ -171,7 +170,7 @@ impl NotDone {
     fn of_write(error: &TrackerError) -> Self {
         Self {
             why: error.to_string(),
-            unanswered: no_answer(error),
+            unanswered: error.gave_no_answer(),
         }
     }
 
