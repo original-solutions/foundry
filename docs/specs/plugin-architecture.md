@@ -200,7 +200,7 @@ Each is made for its own job. None is shared with another, and a script gets non
 
 | Plugin | Its job | There today | What is in the way | Chosen by |
 |---|---|---|---|---|
-| Roadmap | What is there to build | The tracker contract and its client (#2813 to #2820) | Nothing: it is built behind its boundary from the start | The project's tracker connection |
+| Roadmap | What is there to build | The tracker contract and its client (#2813 to #2820) | None: its client starts out behind its boundary | The project's tracker connection |
 | Council Review Gate | Is this head fit to merge | `CouncilHost`, and the common result (#2806) | The merge rule reads each seat's vote, whether the pass was clean, and the CI attempt. The common result holds none of these | The project's list of reviewers |
 | Vims | Run this work somewhere else | `Worker`, `HostWorker`, `HostSource` | `Worker` also starts the council, the Director, the arbiter and the Release Manager | **Overflow to Vims**, for each project |
 | Council | What should we decide | Nothing yet ([council-decisions.md](council-decisions.md)) | It shares its seats with Council Review Gate | Its members and its settings |
