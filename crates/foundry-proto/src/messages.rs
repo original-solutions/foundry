@@ -1579,6 +1579,7 @@ mod tests {
                 trackers: None,
                 checks: Vec::new(),
                 checks_unable: None,
+                scripts: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

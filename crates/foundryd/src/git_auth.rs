@@ -260,6 +260,10 @@ pub fn clone_url(repo: &str) -> String {
     format!("{GITHUB_WEB}{repo}.git")
 }
 
+pub fn pull_url(repo: &str, number: u64) -> String {
+    format!("{GITHUB_WEB}{repo}/pull/{number}")
+}
+
 pub const PLAIN_DIFF: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
 
 pub fn with_only_path(program: impl AsRef<OsStr>) -> Command {
