@@ -21,6 +21,7 @@ mod build;
 mod codex;
 mod failover;
 mod github;
+mod project_builder;
 mod ruling;
 mod vims_relay;
 mod workers;
