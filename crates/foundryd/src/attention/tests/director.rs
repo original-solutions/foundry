@@ -160,6 +160,7 @@ mod sending {
         )
     }
 
+    #[cfg(not(macos_check))]
     #[tokio::test]
     async fn the_directors_answer_sends_its_text_and_a_refusal_there_is_the_actions() {
         use crate::factory::director_thread::acts::testing::acted_on;

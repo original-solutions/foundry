@@ -37,6 +37,11 @@ function played(github: FakeGithub): Played {
 
 let factory: FactoryDaemon;
 
+async function cards(): Promise<string[]> {
+  const { items } = (await (await fetch(`${factory.ui}/api/attention`)).json()) as { items: { id: string }[] };
+  return items.map(({ id }) => id);
+}
+
 test.describe.configure({ mode: "serial" });
 
 test.beforeAll(async () => {
@@ -44,6 +49,7 @@ test.beforeAll(async () => {
   factory = await startFactory([REPO], { "README.md": "The first text.\n" }, played);
   await expect.poll(() => STUCK.map((issue) => factory.github.labels(REPO, issue).includes("factory:stuck")), { timeout: 240_000 }).toEqual(STUCK.map(() => true));
   await expect.poll(() => factory.github.labels(REPO, UNSURE), { timeout: 60_000 }).toContain("factory:needs-info");
+  await expect.poll(cards, { timeout: 60_000 }).toEqual(expect.arrayContaining(STUCK.map((issue) => `run_stuck:${run(issue, 1)}`)));
 });
 
 test.afterAll(async () => {
