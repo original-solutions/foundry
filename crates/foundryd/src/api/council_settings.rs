@@ -6,6 +6,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, Provider};
+use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{
     CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptCouncil, LensSeat, SeatAgent,
     SettingKey, SharedSettings, Stamp, is_effort,
@@ -554,19 +555,17 @@ async fn as_stored(
     settings
 }
 
-async fn refuse_until_ready(
-    held: &Held,
+pub(super) async fn refuse_until_ready(
+    store: &Arc<Mutex<Store>>,
+    me: MachineId,
     council: &CouncilSettings,
     settings: &SharedSettings,
+    field: &'static str,
 ) -> Result<(), ApiError> {
-    let me = held.coordinator.me();
     let read = settings.clone();
-    let view = on_store(&held.store, move |store| {
-        StoreView::read_ready(store, me, &read)
-    })
-    .await?;
+    let view = on_store(store, move |store| StoreView::read_ready(store, me, &read)).await?;
     match cannot_advise(council, settings, &view) {
-        Some(missing) => Err(unprocessable_field(missing, "gate")),
+        Some(missing) => Err(unprocessable_field(missing, field)),
         None => Ok(()),
     }
 }
@@ -615,7 +614,14 @@ async fn save(
     keeps.fill(&mut settings, stored);
     lenses::refuse_removing_a_used_one(&settings, stored)?;
     if settings.gate == CouncilGate::Advises && stored.gate != CouncilGate::Advises {
-        refuse_until_ready(&held, &settings, &whole).await?;
+        refuse_until_ready(
+            &held.store,
+            held.coordinator.me(),
+            &settings,
+            &whole,
+            "gate",
+        )
+        .await?;
     }
     match held
         .coordinator

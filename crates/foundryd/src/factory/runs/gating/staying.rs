@@ -20,7 +20,17 @@ pub(in crate::factory) fn with_its_reviewer(
         return Ok(config);
     }
     let council_now = config.review == Review::Council;
-    if decided_by_the_council(ctx, run, events, council_now)? == council_now {
+    let kept = ctx.reads().reviewer(run, events.len(), council_now);
+    let by_the_council = match kept {
+        Some(kept) => kept,
+        None => {
+            let read = decided_by_the_council(ctx, run, events, council_now)?;
+            ctx.reads()
+                .keep_reviewer(run, events.len(), council_now, read);
+            read
+        }
+    };
+    if by_the_council == council_now {
         return Ok(config);
     }
     let review = if council_now {

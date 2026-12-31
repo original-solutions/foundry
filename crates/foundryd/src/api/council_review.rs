@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use foundry_proto::factory::{IdentityKey, Provider, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
-use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
 use tokio::time::Instant;
 
@@ -855,7 +854,7 @@ impl Job {
             );
         }
         let count = asked.len();
-        let labels = labels(asked);
+        let labels = council::seat_labels(asked, &str::to_owned);
         for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
             let named: BTreeSet<_> = asked
                 .iter()
@@ -1210,18 +1209,6 @@ impl Job {
             )),
         }
     }
-}
-
-fn labels(seats: &[CouncilSeatStart]) -> Vec<String> {
-    let lenses: Vec<CouncilLens> = seats.iter().map(|seat| seat.lens).collect();
-    CouncilLens::labels(&lenses)
-        .into_iter()
-        .zip(seats)
-        .map(|(label, seat)| match &seat.added {
-            Some(added) => label.replacen(seat.lens.as_str(), &added.name, 1),
-            None => label,
-        })
-        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1824,6 +1811,8 @@ mod tests {
     use std::collections::HashSet;
 
     use foundry_proto::ids::ProjectId;
+
+    use foundry_proto::settings::CouncilLens;
 
     use super::*;
     use crate::factory::council::{Risk, Win};

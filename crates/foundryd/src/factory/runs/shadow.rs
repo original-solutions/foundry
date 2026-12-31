@@ -559,12 +559,7 @@ impl Driver<'_, '_> {
                 .seats_missing_on(self.shared, &kept.start.seats, machine)
         }) {
             let events = self.ctx.ledger.read(&shadow.run)?;
-            return self.could_not_run(
-                shadow,
-                &read_progress(&events),
-                MACHINE_NOT_READY,
-                &reason,
-            );
+            return self.could_not_run(shadow, &read_progress(&events), MACHINE_NOT_READY, &reason);
         }
         let given = open_in(&kept.start);
         let last =
@@ -994,10 +989,12 @@ impl Driver<'_, '_> {
                 .flatten()
                 .filter_map(|id| after.get(id))
                 .collect();
+            let started = started.as_deref().unwrap_or_default();
             let Some(tip) = &tip else {
                 return Ok(council::shadow_text_while_queued(
                     diff_facts.as_deref(),
                     &said.seats,
+                    started,
                     &held,
                     hide,
                 ));
@@ -1011,7 +1008,13 @@ impl Driver<'_, '_> {
                 base_is_tip: given.as_ref().map(|given| given.base == *tip),
                 ..self.as_it_stands(shadow, events, &seen, pr, pull.as_ref())?
             };
-            Ok(council::shadow_text(&facts, &said.seats, &held, hide))
+            Ok(council::shadow_text(
+                &facts,
+                &said.seats,
+                started,
+                &held,
+                hide,
+            ))
         })?;
         let written = match given {
             Some(given) if !saved(events, |review| review == shadow.k) => {

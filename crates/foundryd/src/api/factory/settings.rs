@@ -23,14 +23,13 @@ use serde_json::{Map, Value};
 use super::{
     ProjectFactorySaved, View, Written, one_word, one_word_rule, read, read_fields, to_json,
 };
+use crate::api::council_settings::refuse_until_ready;
 use crate::api::hidden::all_unreadable;
 use crate::api::{ApiError, blocking, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::fill_unnamed;
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
-use crate::factory::council::ready::cannot_advise;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules;
-use crate::factory::worker::StoreView;
 use crate::factory::{UnmetToBeOn, github_repo};
 use crate::git_auth::GITHUB_WEB;
 use crate::secrets;
@@ -504,15 +503,14 @@ pub(super) async fn project_factory(
     let held = settings.project_factory.get(&project).cloned();
     let held = held.unwrap_or_default();
     if council_gate == Some(CouncilGate::Advises) && held.council_gate != council_gate {
-        let me = view.peers.me();
-        let read = settings.clone();
-        let fleet = on_store(&view.store, move |store| {
-            StoreView::read_ready(store, me, &read)
-        })
+        refuse_until_ready(
+            &view.store,
+            view.peers.me(),
+            &settings.council,
+            &settings,
+            rules::field::COUNCIL_GATE,
+        )
         .await?;
-        if let Some(missing) = cannot_advise(&settings.council, &settings, &fleet) {
-            return Err(unprocessable_field(missing, rules::field::COUNCIL_GATE));
-        }
     }
     if let Some(sent) = &edit.tracker {
         whose_tickets_only(held.tracker.as_ref(), sent)?;

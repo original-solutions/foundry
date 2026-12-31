@@ -248,14 +248,15 @@ impl<'a> For<'a> {
         machine: MachineId,
         held: &MachineHeld,
         need: Need,
-    ) -> Vec<String> {
+    ) -> NotHeld {
         if !matches!(need, Need::Council | Need::Shadow) {
-            return Vec::new();
+            return NotHeld::default();
         }
         if let Some((settings, seats)) = &self.council {
-            let mut reasons = ready::missing_on(seats, settings, view, machine);
-            reasons.extend(ready::at_limit_on(seats, settings, view, machine));
-            return reasons;
+            return NotHeld {
+                missing: ready::missing_on(seats, settings, view, machine),
+                at_limit: ready::at_limit_on(seats, settings, view, machine),
+            };
         }
         let can = |agent: &AgentHeld| agent.seat.clone();
         let codex = self.codex_seats.and_then(|settings| {
@@ -270,20 +271,10 @@ impl<'a> For<'a> {
             let agent = (Provider::Antigravity, "Antigravity");
             agent_reason(settings, machine, held, agent, can, "an Antigravity seat")
         });
-        [codex, grok, antigravity].into_iter().flatten().collect()
-    }
-
-    fn only_at_limit(
-        &self,
-        view: &dyn FleetView,
-        machine: MachineId,
-        need: Need,
-        why: &str,
-    ) -> bool {
-        matches!(need, Need::Council | Need::Shadow)
-            && self.council.as_ref().is_some_and(|(settings, seats)| {
-                ready::at_limit_on(seats, settings, view, machine).join(", ") == why
-            })
+        NotHeld {
+            missing: [codex, grok, antigravity].into_iter().flatten().collect(),
+            at_limit: Vec::new(),
+        }
     }
 
     fn codex_build_reason(
@@ -889,10 +880,10 @@ fn pick(
             Vec::new()
         };
         if let Some(why) = why {
-            at_limit |= who.only_at_limit(view, machine, need, &why);
+            at_limit |= why.only_at_limit();
             refused.insert(
                 machine,
-                format!("{}: {why}", settings.machine_name(machine)),
+                format!("{}: {}", settings.machine_name(machine), why.text()),
             );
         } else if online && who.unheard(view.held(target), need) {
             refused.insert(machine, not_heard(&settings.machine_name(machine)));
@@ -1118,9 +1109,43 @@ pub(in crate::factory) fn host_start_out(
     })
 }
 
+#[derive(Debug, Default)]
+struct NotHeld {
+    missing: Vec<String>,
+    at_limit: Vec<String>,
+}
+
+impl NotHeld {
+    fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.at_limit.is_empty()
+    }
+
+    fn only_at_limit(&self) -> bool {
+        self.missing.is_empty() && !self.at_limit.is_empty()
+    }
+
+    fn text(self) -> String {
+        distinct(self.missing.into_iter().chain(self.at_limit)).join(", ")
+    }
+}
+
+impl From<Vec<String>> for NotHeld {
+    fn from(missing: Vec<String>) -> Self {
+        Self {
+            missing,
+            at_limit: Vec::new(),
+        }
+    }
+}
+
 /// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
 /// login is matched in its exact case, as the machine's secret store looks its token up.
-fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need) -> Option<String> {
+fn not_held(
+    view: &dyn FleetView,
+    machine: MachineId,
+    who: &For<'_>,
+    need: Need,
+) -> Option<NotHeld> {
     let target = Target::Machine(machine);
     let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
     if let Need::Thread { .. } = need {
@@ -1132,10 +1157,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         .into_iter()
         .flatten()
         .collect();
-        return (!why.is_empty()).then(|| why.join(", "));
+        return (!why.is_empty()).then(|| why.into());
     }
     let Some(held) = held else {
-        return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
+        let unsaid = "has said nothing of the logins it holds (protocol 4)".to_owned();
+        return Some(vec![unsaid].into());
     };
     let mut why = Vec::new();
     if !held.logins.iter().any(|held| held == login) {
@@ -1184,7 +1210,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     if runs_claude {
         why.extend(claude_code_reason(held));
     }
-    why.extend(who.seat_reasons(view, machine, held, need));
+    let seats = who.seat_reasons(view, machine, held, need);
+    why.extend(seats.missing);
     why.extend(who.codex_build_reason(view, machine, held, need));
     if matches!(
         need,
@@ -1192,8 +1219,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     ) {
         why.extend(sandbox_reason(held));
     }
-    let why = distinct(why);
-    (!why.is_empty()).then(|| why.join(", "))
+    let why = NotHeld {
+        missing: why,
+        at_limit: seats.at_limit,
+    };
+    (!why.is_empty()).then_some(why)
 }
 
 pub fn cannot_run(
@@ -1202,7 +1232,7 @@ pub fn cannot_run(
     who: &For<'_>,
     machine: MachineId,
 ) -> Option<String> {
-    let why = not_held(view, machine, who, Need::Run)?;
+    let why = not_held(view, machine, who, Need::Run)?.text();
     Some(format!("{}: {why}", settings.machine_name(machine)))
 }
 
@@ -1218,7 +1248,7 @@ pub fn cannot_run_claude_code(
 pub fn seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
     let held = view.held(Target::Machine(machine))?;
     let reasons = who.seat_reasons(view, machine, held, Need::Council);
-    (!reasons.is_empty()).then(|| reasons.join(", "))
+    (!reasons.is_empty()).then(|| reasons.text())
 }
 
 pub(crate) fn no_factory_account(
@@ -1331,7 +1361,7 @@ mod tests {
         if let Some(speaks) = speaks {
             builder = builder.speaks(machine, speaks);
         }
-        super::not_held(&builder.build(), machine, &For::any(login), need)
+        super::not_held(&builder.build(), machine, &For::any(login), need).map(NotHeld::text)
     }
 
     fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {

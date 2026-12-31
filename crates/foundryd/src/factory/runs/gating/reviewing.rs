@@ -1230,6 +1230,7 @@ impl Gate<'_, '_> {
                         head: &req.sha,
                         base: &council.base,
                         seats: &end.seats,
+                        started: council.seats.as_deref().unwrap_or_default(),
                         open: &held,
                         passed: council.clean(),
                     },
