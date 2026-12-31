@@ -139,7 +139,7 @@ On its standard output, and it exits 0:
 - A failed start is tried again by the webhook's rule ([unattended-work.md](unattended-work.md), "The webhook"): at most five tries, 1, 2, 4 and 8 minutes apart, and then the event is dropped.
 - An event waits while the script cannot run: the coordinator does not hold it or lacks one of its secrets, or safe mode is on. It is dropped once its `at` is 24 hours old.
 - After three failures in a row, one attention item names the script and the reason. The next good answer clears it.
-- Dropped events have an attention item of their own, which names the script, the events and their runs. A good answer does not clear it, since nothing sends those events again. It stays until a person dismisses it, and another drop is a new card ([flow-board.md](flow-board.md), "Dismiss"). The script's page lists them too.
+- Dropped events have an attention item of their own, which names the script, the events and their runs. A good answer does not clear it, since nothing sends those events again. It stays until a person dismisses it or the runs' records go, through a new version and a turn off and on, and another drop is a new card ([flow-board.md](flow-board.md), "Dismiss"). Removing the script from the list in Settings ends it. The script's page lists them too.
 - **An event can arrive more than once** with the same `id`: after a try that failed or was stopped, and when coordinators change. A script that does something outside Foundry has to make a repeat of that `id` safe, and the guide's examples do.
 
 **Presses.**
@@ -159,11 +159,13 @@ On its standard output, and it exits 0:
 
 **What is kept.** For each script and run, a machine writes one record, and only its own. It syncs as the factory's records do. It holds
 
-- the id the script's entry for that project had ("Adding one"). A record with any other id is not read;
-- the `id` of each event settled, whether it was answered or dropped, and the number of tries at the next one, each counted before its script starts;
+- the id the script's entry for that project had ("Adding one"). A record with any other id is read for its dropped events and nothing else;
+- the `id` of each event settled, whether it was answered or dropped, with a short reason for each one dropped, and the number of tries at the next one, each counted before its script starts;
 - the start that is running, if one is;
 - the badge and the facts, each with its place;
-- the last press, and whether it is running, ended or failed, and the ids of the ones before it.
+- the last press, whether it is running, ended, failed or cut off, its message or the reason it failed, and the ids of the ones before it.
+
+A reason is one of Foundry's own fixed texts, such as "no answer in 2 minutes", and never the script's log, which stays on its machine.
 
 **An event is named by its ledger line, not by where that line stands.** `seq` is a position. When lines of an older coordinator sync late they go in before newer ones, and every `seq` after them moves. So an event's `id` is the key of its ledger line: the run, the machine that wrote it and that machine's version. The ledger's order is the lease's generation, then the version, then the machine. All of these are fixed when the line is written.
 
@@ -190,7 +192,7 @@ A merged run has no card on the board. What a script answers to `pull_request.me
 2. A person turns it on, on its settings page, for the projects they choose. The fleet's settings hold its name, its digest, its switch, its settings' values, and its projects, each with an id and a time that are new whenever the script starts to run there.
 
 - **It starts from now.** Turning it on, adding a project and changing its version each give a new id and time. Events with an `at` before that time are not sent, and nothing from before is shown. So a new version starts with no badges, and never gets an event the old one failed. These two times, this one and the 24 hours, decide only what is still sent. They order nothing.
-- **Turned off,** it hides everything it shows and gets no events.
+- **Turned off,** it hides everything it shows on runs and gets no events. Its page and the item for dropped events stay.
 - `foundryd plugin remove <name>`, which #2804 builds for checks, stops a script and removes it and its secrets from that machine, after a yes. Taking it off the list in Settings turns it off for the fleet.
 - A new version is another `plugin add`, and then **Use this version** in Settings. A machine that holds another digest does not run it.
 - On a fleet it is added on each machine that can coordinate. Settings names the ones that lack it. While one of those coordinates, the script waits, and its row says why.
@@ -391,7 +393,7 @@ A to F and H are the first release, and ship with none of the others. C, D and F
 - An older coordinator's lines sync after the new one has sent events of its own. No `id` changes, no two events have the same one, nothing settled is sent again, the late public events are sent once, and their answers cover no newer badge.
 - A daemon that dies in the middle of a press and starts again on the same machine, with the lease still its own, ends that press as not known and gives the buttons back.
 - A daemon that is killed in the middle of an event takes the script and its children with it, and the next one sends that event again only once they are gone. A keeper that is killed takes its script with it too. A script that ends the daemon each time is started five times for an event and no more.
-- An event is dropped and the next one is answered: the item for the drop still stands, and the one for failures is gone. After it is dismissed, another drop raises it again.
+- An event is dropped and the next one is answered: the item for the drop still stands, and the one for failures is gone. It stands through a new version of the script too, and another machine shows it with its reason. After it is dismissed, another drop raises it again.
 - A machine that loses the lease stops its scripts, and a press it was running is not run again. When it dies in the middle of a press, the buttons come back and say what is not known.
 - The environment a script gets has only the names listed. Its secrets are in no log, record or answer.
 - A saved value that breaks the manifest is refused by the daemon, not only by the page. A new version that drops a setting or narrows it falls back to the default.
@@ -411,7 +413,7 @@ A to F and H are the first release, and ship with none of the others. C, D and F
 8. A folder with no `kind` is still read as a check.
 9. A ticket's `facts` are in the peek, and a tracker with neither new field works as before.
 10. A project with no script behaves as before.
-11. A script that is turned off or removed shows nothing, and one that is turned on gets nothing from before.
+11. A script that is turned off or removed shows nothing on a run, and one that is turned on gets nothing from before.
 12. Each of the five passes "What makes one a plugin", Roadmap in J and the others in the change that moves them.
 13. A script with a setting of each type has a page that shows and saves them, on a computer and a phone, and its next start gets the saved values. A project with its own value gets that one.
 14. A script's page and its menu entry are there as soon as it is added, with no change to Foundry and no restart.
