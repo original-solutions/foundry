@@ -610,6 +610,21 @@ mod session {
                 .collect();
             assert_eq!(comments, [("tom", COMMENT)]);
         }
+
+        #[test]
+        fn is_recorded_with_the_claimed_text_while_it_waits_for_a_slot() {
+            let mut rig = Rig::new();
+            drafting(&mut rig);
+            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
+            tickets.edited();
+            rig.tracker = posted_over(tickets.over(rig.hub.clone()), Arc::default());
+            let run = stopped(&rig, ticket(), 1, Stop::default());
+            directed(&mut rig, DIRECTOR);
+            assert!(sends(&rig).is_empty());
+            let held = record(&rig, &run).expect("a record");
+            assert_eq!(held.title_digest, crate::factory::text::sha256(TITLE));
+            assert_eq!(held.body_digest, crate::factory::text::sha256(BODY));
+        }
     }
 
     #[test]

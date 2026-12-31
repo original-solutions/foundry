@@ -4032,7 +4032,7 @@ mod a_ticket_s_text {
 
     #[test]
     fn long_feedback_leaves_the_ticket_s_text_whole_and_the_message_within_its_limit() {
-        let body = asked(&"Please rename it. ".repeat(6_000));
+        let body = asked(&"🦀".repeat(20_000));
         assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
         assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
     }

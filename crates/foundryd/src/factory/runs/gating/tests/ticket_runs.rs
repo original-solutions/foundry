@@ -1,5 +1,6 @@
-use super::council::{self, Flow, checks, passed, poster};
+use super::council::{self, Flow, checks, done_with, found, passed, poster, verdict};
 use super::gate_sessions::gate_session_in_ci::{receipt_on, view_at};
+use super::recovery::a_failure_owed_to_a_session_that_has_ended::{firsts, placed};
 use super::review_sessions::review_session::result;
 use super::*;
 use crate::factory::config::Review;
@@ -8,6 +9,7 @@ use crate::factory::github::read::CheckState;
 use crate::factory::messages::Message;
 use crate::factory::review;
 use crate::factory::runs::building::{self, BuildStep};
+use crate::factory::runs::resume::{self, ResumeStep};
 use crate::factory::runs::ruling;
 use crate::factory::runs::start::{self, ClaimOutcome, StartStep};
 use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
@@ -297,4 +299,37 @@ fn a_ticket_edited_half_way_is_ruled_on_by_the_arbiter_on_its_claimed_text() {
     claimed_text(&asked.issue_body);
     assert!(asked.issue_body.contains("Do it in Rust."));
     played.reads_nothing_on_github();
+}
+
+#[test]
+fn a_long_review_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resumed_session() {
+    let mut played = Played::on(Review::Council);
+    played.builds();
+    played.flow.started();
+    let faults = (1..=1500)
+        .map(|n| found(&format!("c{n}"), &"x".repeat(60)))
+        .collect();
+    let Flow { rig, run, turn, .. } = &mut played.flow;
+    rig.worker.on_council_state(Ok(done_with(
+        [
+            verdict(false, faults, &[]),
+            verdict(true, Vec::new(), &[]),
+            verdict(true, Vec::new(), &[]),
+        ],
+        false,
+    )));
+    view_at(rig, run, SessionState::Finished, None, None, *turn);
+    assert_eq!(go(rig, run), GateStep::Resuming { attempt: 1 });
+    placed(rig, run);
+    assert!(matches!(
+        resume::advance(&rig.ctx(), run).unwrap(),
+        ResumeStep::Started { .. }
+    ));
+    let [(_, first)] = &firsts(rig)[..] else {
+        panic!("{:?}", rig.steps(run));
+    };
+    let body = first.body.as_deref().unwrap();
+    assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
+    assert!(body.contains("c1 | "), "{body}");
+    assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
 }
