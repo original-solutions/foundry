@@ -1,0 +1,246 @@
+# Director project responses
+
+Product: Foundry. A change to [director.md](director.md) D1, D8, D12 and D16. Each project can have its own response to each kind of stop the Director takes, and a project can let the Director send an answer to missing information with no person reading it first. Today the responses are one setting for the whole fleet, and `send` for missing information is refused.
+
+Status: draft, waiting for Tom's approval. Drafted by Claude on 2026-12-31 for #2827, against `main` at `0ef2bb0af`. Not read by the council. It stays a draft when its pull request merges: the merge queue can merge it with no press, and that is not Tom's approval. No issue of its [Cut](#cut) is filed before he approves it. See [docs/specs/README.md](README.md) for build status.
+
+## What Tom decided
+
+Tom, 2026-12-31. This spec records these and does not ask them again:
+
+- The Director may answer a run's missing information and send the answer with no person reading it first.
+- It does so only in a project where a person chose `Send`. The default stays `Off`.
+
+Tom's drawing `director-council` in [council-decisions/](council-decisions/) shows a list of projects that follow a default or override it, each with `Off`, `Draft` or `Send`, and gives most of the copy below.
+
+Everything else is this spec's own choice. The Decisions table marks each row **Tom**, **Drawn** or **Own**. An **Own** row is what an approval of this spec approves, and the one to change if it is wrong.
+
+## Why
+
+- Projects differ. A run that asks which of two labels to use can go on by itself in a small tool, and must not in a product with customers. One fleet setting makes both the same.
+- A `needs_info` stop waits until a person looks. Overnight, that is the rest of the night, even when the answer is written in the issue or in a spec.
+- [director.md](director.md) put `needs_info: send` in a later spec, "after the trial, with its numbers". Tom has decided it without waiting for them. The page still shows the numbers beside the choice.
+
+## Goal
+
+Done when, with the default at `Off` and one project at `Send`:
+
+- a run of that project that stops with a question the issue or a spec answers is answered, readied and built with no person acting, and the comment on the issue says no person sent it;
+- a run of any other project that stops the same way waits for a person, with no draft;
+- a second question on the first issue waits for a person;
+- turning the Director off stops all of it, and turning it on again finds the project still at `Send`.
+
+## Scope
+
+**In:** a project's own value for the three kinds, `needs_info`, `stuck_retry` and `disputed_finding`; `send` for `needs_info`; the page that shows and changes them, at 1440 and 390 wide.
+
+**Out:**
+
+- **Ask Council before answering.** The setting, its panel and what the council does are [council-decisions.md](council-decisions.md) CD3 and #2790. This spec says only what `send` does with it on and off.
+- **A project's own `answers_per_issue`, Pause, Director login or limits.** They stay fleet settings.
+- **Tickets of a tracker other than GitHub.** The Director drafts no answer and no retry for one ([plugins.md](plugins.md)), so `Send` does nothing there.
+- **New powers.** What the Director may answer (D5, D6) and the stops it never takes (D2) do not change.
+- **Flow.** See [What this leaves out of the drawing](#what-this-leaves-out-of-the-drawing).
+
+## Decisions
+
+"D" rows are [director.md](director.md)'s, "DA" rows [director-acts.md](director-acts.md)'s, "CD" rows [council-decisions.md](council-decisions.md)'s and "PD" rows [project-defaults.md](project-defaults.md)'s.
+
+### A project's own value
+
+| # | Question | Decision | From |
+|---|----------|----------|------|
+| DP1 | What a project can set | Its own response for each kind: `needs_info` is `off`, `draft` or `send`; `stuck_retry` is `off`, `draft` or `send`; `disputed_finding` is `off` or `rule`. Each is set by itself | Drawn for `needs_info`; Own for the other two |
+| DP2 | Where it is stored | `ProjectFactory` gains `director_responses`, an object with the three optional words. An absent word follows the fleet's, which stays in `DirectorSettings`. It is not in `.dw/config.yml`, for D16's reason: no pull request can change it. The existing field `director` on the same record is a login and is not touched | Own, as PD1 |
+| DP3 | An override equal to the default | Stays an override. It does not follow when the default changes later. Only **Use default** clears it | Own, as PD6 |
+| DP4 | The fleet default | `needs_info` keeps `off` or `draft`, `stuck_retry` keeps `off`, `draft` or `send`, and `disputed_finding` keeps `off` or `rule`. **The fleet's `needs_info` cannot be `send`**, and the daemon goes on refusing it. Tom said a project gets `Send` only when a person chooses it. A fleet `send` would give it to every project that inherits, and to each project linked later, with nobody choosing it there | Own reading of Tom's words |
+| DP5 | Which value is used | One function gives a project's effective value for a kind: its own word, else the fleet's. Everything that reads a mode today reads that: making a draft or a retry, sending one, a person's **Send answer**, asking a ruling, and ending a ruling already running. It is read again on each pass and just before a post, so a change counts from the next pass | Own |
+| DP6 | A word this build does not know | In a project's own value it reads as `off`, never as "follow the default": a person chose something other than the default there. A later word waits behind a constant of its own, so no listed machine should meet one | Own |
+
+### Sending an answer with no person
+
+| # | Question | Decision | From |
+|---|----------|----------|------|
+| DP7 | What is sent | Only a finished answer. It has passed D5, so it cites a source that exists, and D6 did not leave it for a person. `send` widens neither. An answer that would change a criterion, add a file, waive a finding or contradict the issue still goes to a person | Tom that it is sent; Own that the limits stay |
+| DP8 | When it is sent | When the project's effective `needs_info` was `send` at the stop, as the director record keeps it, and is `send` at the post. So setting `Send` never sends a draft that already exists (D8). There is no waiting time before the post | Own, as D8 |
+| DP9 | What is checked first | All of D9b, read from GitHub just before the post. The answer is dead when the label moved, a newer run exists, someone other than the factory commented after the stop, or the title or body changed. While the Director is off, or the project has no connection that can post, nothing is posted | Own, as D9b |
+| DP10 | Ask Council before answering is **on** | The council is asked first. When it decides, the Director writes the answer from the decision and sends it. When it does not decide, says `person`, cannot run, or runs out of time (CD10), nothing is sent and the run waits for the person. A council that cannot run is never skipped. An answer written while the setting was off, and not yet posted when it is turned on, is kept as a draft for the person | Drawn: "If Council cannot answer, the run waits for you."; Own for the rest |
+| DP11 | Ask Council before answering is **off** | The Director answers alone and sends. When the only thing in the way is a choice the issue does not rank (D6), it asks the council as DA18 says. A council that decides makes the answer, and it is sent. One that does not decide leaves the run to the person | Own, as CD3 |
+| DP12 | A second answer | **The Director sends at most one answer to missing information per issue with no person, over the issue's life.** It sends none when a director record of the issue already holds a posted answer, whoever sent that one. A posted retry is not an answer. `answers_per_issue` still applies on top (D2). At 1, the default, a second stop gets no draft. At 2 to 5, a second stop gets a draft, and a person sends it | Drawn: "The Director can answer once per issue."; Own for how it is counted |
+| DP13 | Two coordinators | A record is `sending` before its comment is posted, and a coordinator that takes over finds the comment by its marker before it posts (D9c). This is the path a retry on `send` already takes, so a takeover posts no second answer | Own, as D9c |
+| DP14 | The trust count (D12) | An answer no person decided is in neither number of D12: nobody judged it. The count for a project on `send` therefore stands still, and still shows what people did with the drafts before. The page adds a second line with the number sent without a person. No number locks `Send` | Own |
+| DP15 | How a person sees it | In five places: the comment on the issue, which holds the answer, its citations and `No person sent this.`; the launch message of the next run (D9d); the card in Up next, which says `Director answered`; a "sent" entry in the Director's thread that says no person sent it; and the count of DP14. The comment gains a last line: `To change this answer, comment on this issue.` | Own |
+| DP16 | How a person undoes it | A posted answer cannot be unsent, and deleting the comment changes nothing, because the run has the text from the record. **To correct it,** an instructor comments on the issue. The comment goes into the live session, or is read by a run that has not started, and it wins over the Director's answer. **To take it back,** the person stops the run and presses Retry, which starts a fresh session: no later attempt is given the Director's answer again (D9d). The Director's comment is still on the issue, as context only. A comment on the stuck issue instead resumes the same session, which has read the answer, with the instructor's comment winning over it. **To stop the next one,** the person sets the project to `Draft` or `Off`. There is no Undo button | Own |
+| DP17 | Work that merges before anyone looks | Under a merge queue on `auto`, a sent answer holds nothing, and the pull request can merge before a person has read it ([ADR 0181](../adr/0181-a-merge-queue-on-automatic-asks-nobody.md)). To look first, a person sets the project's queue to `press`, or puts `queue:out` on the pull request. After a merge, the undo is a revert | Own: `Send` does not change the queue |
+
+### While the Director is off
+
+"Off" here is the fleet switch **Run the Director** being off, which reads `Paused` (D15). Every override is kept as it is, can still be changed, and counts again when the switch is on.
+
+| # | Kind | While it is off | When it is on again |
+|---|------|-----------------|---------------------|
+| DP18 | `needs_info` | No session starts and nothing is posted. A draft already made stays on its card. The run waits for the person at `factory:needs-info` | A stop from that time may be drafted as its project says. It is **never sent without a person**: the page told the person it was theirs. Its record keeps `draft` as the mode at the stop |
+| DP19 | `stuck_retry` | No retry is made or posted. The run stays at `factory:stuck` | As D8 and D15 today. This spec does not change it |
+| DP20 | `disputed_finding` | No ruling is asked, and one already running is ended (D15). The run is stuck with its findings disputed, for the person | As D15 today |
+
+DP18 to DP20 are **Own**. The sentence the page shows is **Drawn**.
+
+## What it changes in other decisions
+
+A draft changes nothing. Once Tom approves this spec, the issue named makes each edit together with its code.
+
+| Document | Today | After | Issue |
+|----------|-------|-------|-------|
+| [director.md](director.md) D1 | `needs_info` is `off` or `draft` | A project's own value may also be `send`. Every mode is the project's effective value (DP5) | 1, 2 |
+| director.md D2 | Counts posted comments against `answers_per_issue` | Unchanged, and DP12 is a second limit beside it | 2 |
+| director.md D8 | `send` is "For `stuck_retry` only" | Also for `needs_info`, in a project a person set to `send`, within DP7 to DP13 | 2 |
+| director.md D12 | Shows drafts sent unchanged | Adds how many were sent without a person (DP14) | 2 |
+| director.md D15 | What the switch stops | Adds DP18's rule for a stop that came while it was off | 2 |
+| director.md D16 | The modes "are fleet settings" | The fleet holds the defaults and a project may hold its own. The rest of the row stands | 1 |
+| director.md Goal, Scope Out and Risks | "no answer is posted that a person did not send"; "`needs_info: send`. A later spec"; a kind under 20 drafts keeps `send` off; "every text answer is sent by a person" | Each names this spec as the exception. The 20 drafts were the trial's rule, and no number locks `Send` in a project | 2 |
+| director.md "Where the council stands" | Items 7 and 9 | A note that Tom decided otherwise on 2026-12-31, for a project that chooses it. The council's words stay | 2 |
+| [director-acts.md](director-acts.md) "The Director's other work" | The council's choice becomes a draft, "which a person still sends" | Except in a project on `send` (DP11) | 2 |
+| [one-director.md](one-director.md) M2, M7 | The ruling mode is a fleet setting, and `off` ends a running ruling | The project's effective value | 1 |
+| [project-defaults.md](project-defaults.md) PD9 | What it is not | A pointer here for the Director's responses | 1 |
+| [council-decisions.md](council-decisions.md) "The screens" | The response per project and `Send` need "a spec of its own" | Names this spec | 3 |
+
+## Wire
+
+| Constant | Raised by | Gates |
+|----------|-----------|-------|
+| `DIRECTOR_RESPONSES_SINCE` | issue 1 | storing any word in a project's `director_responses` |
+| `DIRECTOR_ANSWERS_SINCE` | issue 2 | storing `send` as a project's `needs_info` |
+
+Each is `PROTOCOL + 1` as `main` has it on the day it is built. There are two because a build with issue 1 and not issue 2 would read a stored `send` as `off`.
+
+- `director_responses` and each word in it are `#[serde(default)]`, skipped when empty, and optional in TypeScript. A settings copy written before the change still parses, and every project in it follows the default.
+- **A save is refused while any listed machine is below the constant**, and the refusal names the machine and the project. This is the rule of council-decisions.md, "Wire", and is stricter than PD7, which looks only at the acting coordinator. The reason is the lease. A machine that does not know the field would follow the fleet's default if it took the lease, and with the default at `Draft` or `Send` it would act in a project a person set to `Off`.
+- **A machine below the constant is not listed** while a value it gates is stored.
+- Clearing a value is never refused for a listed machine that is too old, so an override can always be removed. An acting coordinator below the constant cannot take the edit, and the page is locked as it is today: `A Director setting can be edited once the acting coordinator speaks protocol <n>`.
+- **A listed machine put back to an older build** can still get past both rules. If it acts, it does not see the overrides and each project follows the fleet's default. It cannot send an answer to missing information, because it does not know that word: it reads the mode in a record as `off`, and keeps an answer that was about to be sent as a draft. It can do in an overridden project whatever the default allows. The page of a newer machine is then locked, which shows it.
+- **The overrides survive that.** `SharedSettings` gains `director_stamps`, a stamp per project of the last change to its `director_responses`, clearing included. When two copies meet, the project's words come from the copy with the higher stamp, and a copy from a machine below the constant never removes them. The existing `own_stamps` cannot carry this: a machine that knows `own_stamps` and not the new field would write a newer stamp over words it had dropped.
+- A save that leaves `director_responses` or a word out keeps what is stored. Only an explicit empty value clears a word.
+- The daemon refuses with 422 a word a kind does not have, and `send` as the fleet's `needs_info` (DP4). Today that refusal holds only because `NeedsInfoMode` has no such word. The project's value and the mode a director record keeps therefore get a type of their own, and `NeedsInfoMode` stays as it is for the fleet.
+
+## The screens
+
+The drawing wins on looks and this section on behaviour and copy. Quoted copy is exact. `<n>` is a number and `<project>` a project's name.
+
+### Director settings
+
+In `/settings/director`, the section **What it may answer** keeps its heading and its help. Its three radio groups become three rows, so that each default is edited in one place. A row is a link with the kind's name, its present help, and at the right `Default: <value> · <n> overrides` (`1 override` for one, and nothing after the value for none).
+
+| Row | Opens |
+|-----|-------|
+| `Missing information` (today `Run needs info`) | `/settings/director/missing-information` |
+| `Stuck on a fault that is not the run's` | `/settings/director/stuck-retry` |
+| `Disputed finding` | `/settings/director/disputed-finding` |
+
+The section's help changes its last sentence: `Each kind of stop earns its own trust. Draft shows you the answer first. Send goes without you.`
+
+The caption under **Director** in the Settings menu gains ` · <n> project overrides` when there are any (`1 project override` for one). It counts projects, not words. The rest of the page does not change.
+
+### A kind's page at 1440 wide
+
+The three pages share one layout, and only the drawn one has a picture. From the top of the content column:
+
+1. **Header.** Title `Director`. Under it, for missing information, `Choose how the Director handles missing information in each project.` For the others, `Choose how the Director handles a fault that is not the run's in each project.` and `Choose how the Director handles a disputed finding in each project.` At the right, the **Run the Director** switch with its words `Running` and `Paused`. It is the same switch as on `/settings/director` and saves at once.
+2. **Crumb.** At the left, `← Director settings`, a link, then `/ Missing information`. At the right, `<n> inherit the default · <n> overrides`, `1 override` for one.
+3. **One card in two columns**, with a line between them.
+   - **Left, 343px.** A first row `All projects`, with `Default response` under it and the default's value at the right. Then one row of 72px per project, in the order of Settings → Projects: its two-letter tile, its name, and its effective value at the right. An override's value is in the accent colour. An inherited value is grey. The selected row has the accent bar at its left edge. The column scrolls by itself when it is taller than the card.
+   - **Right, the rest.** The selected row's response.
+
+The right column for a **project**:
+
+- its name as the heading. Under it, `Project override`, with the button `Use default` at the right, or `Inherits the default` with no button;
+- `Missing information`, with `Applies to this project only.` under it, and at the right the segments `Off`, `Draft` and `Send`. The chosen segment is the effective value. Choosing any segment stores an override, the one already shown included (DP3);
+- with `Send` chosen: `Director sends without approval`, and under it `The Director can answer once per issue. If the run asks again, the question comes back to you.`;
+- the trust line of D12, `<n> of last <n> sent unchanged` or `no drafts decided yet`, and under it `<n> sent without you` when there are any.
+
+The right column for **All projects**:
+
+- the heading `All projects`, with `Default response` under it;
+- `Missing information`, with `Applies to each project with no override.` under it, and the segments `Off` and `Draft`;
+- `Send is chosen in each project.`, where the third segment would be explained (DP4).
+
+For the other two kinds the segments are `Off`, `Draft` and `Send`, and `Off` and `Rule`, for a project and for the default alike. The line `Send is chosen in each project.` and the once-per-issue text do not appear. A disputed finding has no trust line, as today.
+
+A choice saves at once, as the switch does, and there is no save bar. A refused save puts the old value back and shows the refusal under the segments. `Use default` clears the word and the pane then shows the inherited value.
+
+The page opens on **All projects**. `?project=<id>` selects a project, so a selection can be linked and survives a reload. With no projects, the left column holds only `All projects`.
+
+### A kind's page at 390 wide
+
+One column, with 16px at each side, in this order:
+
+1. the back link `‹ Director`, then the title `Missing information`, and the switch **Run the Director** at the right of the back link's row;
+2. `Project`, a select with `All projects` first and then each project;
+3. `Project response` (`Default response` for all projects), and the segments across the full width, each at least 44px high;
+4. with `Send` chosen: `Director sends without approval`, and `A second question always comes back to you.`;
+5. the trust lines;
+6. `Use default` across the full width, only when the project has an override;
+7. `Other projects`, a list of every project but the selected one, with the value at the right: `Inherited`, or the override's word in the accent colour. A row selects that project and moves to the top of the page.
+
+Nothing scrolls sideways. A long project name is cut with an ellipsis, and its value is never cut.
+
+### While the Director is off
+
+At both widths the switch reads an amber `Paused`, and one line stands above the card, or above `Project` at 390:
+
+`Project overrides are saved. All stops go to you while the Director is off.`
+
+The values stay shown and stay editable, in grey and not in the accent colour, so that a `Send` does not look active. With no overrides the line is `All stops go to you while the Director is off.`
+
+### Search
+
+Settings search finds the three pages by their names, by `project override` and by `send without approval` ([settings-clarity.md](settings-clarity.md), SC15).
+
+## What this leaves out of the drawing
+
+| Drawn | Here |
+|-------|------|
+| The panel **Ask Council before answering**, on the phone **Ask Council first**, with `If Council cannot answer, the run waits for you.`, and the link `Council settings` | Not built by this spec. The setting is #2790's, in Settings → Projects |
+| `Example from issue #2384`, `Preview only` and its three steps | Left out. It is a sample, not a setting. Its line `Director sends without approval` is kept, beside `Send` |
+| `Posted as foundry-director` | Left out, because it is wrong: an answer is posted through the project's own GitHub connection (D10) |
+| The switch's word `On` | `Running`, as D15 has it. One switch does not get two sets of words |
+| The menu with Director under **Plugins**, and its `2 drafts` badge | Issue N of [plugins.md](plugins.md) (#2800) owns the menu. Only the caption's count of overrides is here |
+| `All projects` with `Off`, `Draft` and `Send` alike | `Send` is not offered as the default for missing information (DP4) |
+| The filter icon at the top right of the phone | Left out. The select already picks a project |
+| On Flow, the chip `Director On · 2 drafts · sent 9 this week` | Does not belong to this spec. Flow's top bar is [flow-board.md](flow-board.md)'s. The counts it needs are a project's here and would have to be added up over the fleet and by week. No issue owns it, and Tom can ask for one |
+| On an Up next card, `Director answered 2 questions` | Does not belong to this spec. The card already says `Director answered`. The number of questions is not recorded in the director record |
+
+## Risks
+
+- **A wrong answer is built.** Nobody reads it first. It must cite something that exists (D5), D6 keeps the large choices for a person, and one is sent per issue. A citation can still be misread. The gate and the review check the code against the issue, not the answer against what the person wanted.
+- **It merges before anyone sees it.** DP17. `Send` with a queue on `auto` is a project that can go from question to `main` with nobody looking. Both are a person's choice, made in two places, and neither page names the other.
+- **The trust count stops.** A project on `Send` gives no new evidence (DP14). Setting it to `Draft` for a while is the way to get some.
+- **Cost.** With Ask Council on, each question costs two rounds of every member, as council-decisions.md says of CD3. `Send` adds none of its own.
+- **A listed machine is put back to an older build.** The last points under [Wire](#wire).
+- **A public issue can steer an answer.** The Director reads the issue as it reads it today. Only the first person to read the result changes. DP9 makes any comment by someone else after the stop end the answer.
+
+## Tests
+
+- **Effective value:** for each kind, a project's own word wins, an absent one follows the fleet, one equal to the default stays when the default changes, and an unknown word reads as `off`.
+- **Every reader uses it:** two projects with opposite values under one fleet default, for a draft, a retry on `send`, a person's Send, a ruling asked and a running ruling ended.
+- **Wire:** a settings copy without the field parses. A save is refused while a listed machine is below the constant, for each of the two, and names it. Such a machine is not listed while a value is stored. Clearing is taken. An older machine's copy keeps the words, and the higher `director_stamps` wins, a clearing included.
+- **The fleet's `needs_info: send`** is refused with 422, as the existing test asserts.
+- **Send:** an answer is posted and the issue readied with no person, and the comment ends as DP15 says. Nothing is posted for each reason of D6, a citation that does not exist, each dead case of D9b, the Director off, a missing connection, a stop recorded at `draft` with `send` chosen later, and one recorded at `send` with `draft` chosen later.
+- **Once:** after an answer sent by the Director or by a person, a second stop is not sent, at `answers_per_issue` 1 (no draft) and 2 (a draft). An earlier posted retry does not stop the first answer.
+- **Council:** on and decided is sent. On and undecided, `person`, timed out or unable to run is not. Off and unsure is asked. An answer written with it off is kept as a draft once it is on.
+- **Takeover:** a coordinator that takes over at `sending` posts no second comment.
+- **Count:** answers sent without a person change neither number of D12 and are in `<n> sent without you`.
+- **Off and on again:** a stop that came while the Director was off is drafted and not sent afterwards, and the overrides are unchanged.
+- **Undo:** after a stop by hand and a Retry, the launch message holds no Director paragraph.
+- **Page:** each kind at 1440 and 390, on a project that inherits, one that overrides and `All projects`, with the switch on and off, no projects, a refused save and a locked page. At 390 nothing scrolls sideways. Copy is compared with this spec, not with the drawing.
+
+No test spends model calls.
+
+## Cut
+
+Three issues, filed only after Tom approves this spec. Each edits the documents that [What it changes](#what-it-changes-in-other-decisions) gives it, and is one pull request.
+
+1. **A project's own response.** `director_responses` and `director_stamps`, `DIRECTOR_RESPONSES_SINCE` with its refusals and its merge, the effective value and every reader of a mode, and the save through the API (DP1 to DP6, DP19, DP20, Wire). `needs_info` takes `off` and `draft` only. No page. Code: `crates/foundry-proto/src/factory.rs`, `settings.rs` and `messages.rs`; `crates/foundryd/src/coordinator/merge.rs` and `edit_rules.rs`; `crates/foundryd/src/factory/pass.rs` and `runs/directing.rs`; `crates/foundryd/src/api/`. Depends on nothing.
+2. **Send for missing information.** The word `send`, `DIRECTOR_ANSWERS_SINCE`, the post with no person, once per issue, the council on and off, the count, the comment's last line and the thread entry (DP7 to DP18). Code: `crates/foundry-proto/src/settings.rs`; `crates/foundryd/src/factory/runs/directing.rs`, `runs/directing/desk.rs` and `director.rs`; `crates/foundryd/src/factory/director_records.rs`. After 1, and after #2790, so that a project with Ask Council on is never answered without it.
+3. **The pages.** The three rows, the three pages at both widths, the line while the Director is off, the menu's caption, search, and the feature map's `settings-director.md`. Code: `web/src/SettingsDirector.tsx`, `web/src/settingsNav.ts`, `web/src/settingSpots.ts`. After 2.
+
+Until 3 is built, a project's value can be changed only through the API. Nothing is `Send` until a person sets it.
