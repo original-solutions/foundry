@@ -50,7 +50,7 @@ The daemon can write there, but it runs outside the sandbox. A session has writt
 - `crates/foundryd/src/workspaces/archive.rs`: `archive`
 - `crates/foundryd/src/factory/runs/base_merge.rs`: `Needed`, `merge`
 - `crates/foundryd/src/factory/fleet.rs`: `base_merge_read`
-- `crates/foundryd/src/api/factory.rs`: `base_merge_refused`
+- `crates/foundryd/src/api/factory/worker.rs`: `base_merge_refused`
 - `crates/foundryd/src/factory/runs/gating/send_back.rs`: `base_to_merge`
 - `crates/foundryd/src/factory/runs/gating.rs`: `Owing`
 - `crates/foundryd/src/factory/runs/feedback.rs`: `base_to_merge`

@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -157,66 +158,6 @@ async fn a_check_that_began_earlier_never_overwrites_a_later_ones_answer() {
     assert_eq!(login.logged_out(), None);
 }
 
-#[test]
-fn mark_trusted_cache_invalidates_when_file_changes_externally() {
-    let dir = tempfile::tempdir().unwrap();
-    let worktree = dir.path().join("wt");
-    std::fs::create_dir_all(&worktree).unwrap();
-    let claude_json = dir.path().join("claude.json");
-    mark_trusted(&claude_json, &worktree).unwrap();
-    mark_trusted(&claude_json, &worktree).unwrap();
-
-    let key = std::fs::canonicalize(&worktree)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    let cleared = json!({"projects": {key.clone(): {"hasTrustDialogAccepted": false}}});
-    std::fs::write(&claude_json, cleared.to_string()).unwrap();
-
-    mark_trusted(&claude_json, &worktree).unwrap();
-    let after: Value = serde_json::from_slice(&std::fs::read(&claude_json).unwrap()).unwrap();
-    assert_eq!(
-        after["projects"][&key]["hasTrustDialogAccepted"],
-        Value::Bool(true)
-    );
-}
-
-#[test]
-fn mark_trusted_caches_only_a_file_it_read_as_trusted_not_one_it_wrote() {
-    let dir = tempfile::tempdir().unwrap();
-    let worktree = dir.path().join("wt");
-    std::fs::create_dir_all(&worktree).unwrap();
-    let claude_json = dir.path().join("claude.json");
-    let held = || {
-        lock(trust_cache()).as_ref().is_some_and(|cached| {
-            Some(&cached.target) == std::fs::canonicalize(&claude_json).ok().as_ref()
-        })
-    };
-
-    mark_trusted(&claude_json, &worktree).unwrap();
-    assert!(!held());
-
-    let other = dir.path().join("other");
-    std::fs::create_dir_all(&other).unwrap();
-    mark_trusted(&claude_json, &other).unwrap();
-    assert!(!held());
-
-    mark_trusted(&claude_json, &other).unwrap();
-    assert!(held());
-
-    let third = dir.path().join("third");
-    std::fs::create_dir_all(&third).unwrap();
-    let third_key = std::fs::canonicalize(&third)
-        .unwrap()
-        .to_string_lossy()
-        .into_owned();
-    mark_trusted(&claude_json, &third).unwrap();
-    let after: Value = serde_json::from_slice(&std::fs::read(&claude_json).unwrap()).unwrap();
-    assert_eq!(
-        after["projects"][&third_key]["hasTrustDialogAccepted"],
-        Value::Bool(true)
-    );
-}
 mod stored_gateway_url {
     use super::*;
     use crate::secrets::{Edit, GATEWAY_URL, MemorySecrets, SecretsError};

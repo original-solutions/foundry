@@ -4735,7 +4735,7 @@ mod tests {
 
     mod refusals {
         use super::*;
-        use crate::sessions::claude::Refusal;
+        use crate::sessions::account_choice::Refusal;
 
         #[test]
         fn an_account_refusal_waits_and_every_other_failure_is_another_refusal() {

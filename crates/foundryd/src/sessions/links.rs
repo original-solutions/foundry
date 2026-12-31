@@ -3,7 +3,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::claude::{self, Login, NOT_SEARCHED, searched_credentials};
+use super::account_choice::Login;
+use super::claude::{self, NOT_SEARCHED, searched_credentials};
 use crate::plain_file::is_missing_or_a_link;
 use crate::process::PROBE_LIMIT;
 use crate::sandbox::CREDENTIALS_REASON;

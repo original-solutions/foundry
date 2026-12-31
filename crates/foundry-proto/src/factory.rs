@@ -225,7 +225,7 @@ macro_rules! host_kinds {
 }
 
 host_kinds! {
-    Vims => ("vims", "Vims", crate::messages::HOSTS_SINCE),
+    Vims => ("vims", "Vims", crate::messages::MIN_PROTOCOL),
 }
 
 impl fmt::Display for HostKind {
@@ -503,7 +503,6 @@ impl FactoryBody {
 
     pub fn since(&self) -> u16 {
         match self {
-            Self::HostRun(_) => crate::messages::HOSTS_SINCE,
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
@@ -517,9 +516,11 @@ impl FactoryBody {
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
-            Self::RunEvent(_) | Self::Status(_) | Self::Held(_) | Self::Turn(_) => {
-                crate::messages::MIN_PROTOCOL
-            }
+            Self::RunEvent(_)
+            | Self::Status(_)
+            | Self::Held(_)
+            | Self::Turn(_)
+            | Self::HostRun(_) => crate::messages::MIN_PROTOCOL,
         }
     }
 
@@ -4488,7 +4489,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_host_kind_says_which_protocol_its_token_needs() {
-        assert_eq!(HostKind::Vims.since(), crate::messages::HOSTS_SINCE);
+        assert_eq!(HostKind::Vims.since(), crate::messages::MIN_PROTOCOL);
     }
 
     #[test]
@@ -6034,10 +6035,9 @@ pub(crate) mod tests {
 
     #[test]
     fn each_factory_record_needs_the_protocol_that_first_carries_it() {
-        use crate::messages::{HOST_SESSIONS_SINCE, HOSTS_SINCE, MIN_PROTOCOL};
+        use crate::messages::{HOST_SESSIONS_SINCE, MIN_PROTOCOL};
         for record in records() {
             let needs = match record.body {
-                FactoryBody::HostRun(_) => HOSTS_SINCE,
                 FactoryBody::HostSession(_) | FactoryBody::ManualWorkspace(_) => {
                     HOST_SESSIONS_SINCE
                 }
@@ -6092,113 +6092,6 @@ pub(crate) mod tests {
         assert!(json["runs"][0]["host"].get("waits_on").is_none(), "{json}");
         assert!(json["to_remove"][0].get("waits_on").is_none(), "{json}");
         assert_round_trip(&status);
-    }
-
-    #[test]
-    fn todays_live_run_and_factory_status_read_a_status_with_hosts() {
-        let status = vims_status();
-        let json = serde_json::to_string(&status).unwrap();
-        let read: v7::FactoryStatus = serde_json::from_str(&json).expect(&json);
-        assert_eq!(read.project, status.project);
-        assert_eq!(read.runs.len(), 1);
-        let (old, new) = (&read.runs[0], &status.runs[0]);
-        assert_eq!(old.run, new.run);
-        assert_eq!(old.machine, new.machine);
-        assert_eq!(old.workspaces, new.workspaces);
-        assert_eq!(old.sessions, new.sessions);
-        assert_eq!(read.held_up.len(), status.held_up.len());
-        for (old, new) in read.held_up.iter().zip(&status.held_up) {
-            assert_eq!(old.run, new.run);
-            assert!(
-                matches!(
-                    (&old.kind, new.kind),
-                    (v7::HeldUpKind::Stuck, HeldUpKind::Stuck)
-                        | (v7::HeldUpKind::NeedsInfo, HeldUpKind::NeedsInfo)
-                ),
-                "{old:?}"
-            );
-            assert_eq!(old.reason, new.reason);
-            assert_eq!(old.workspaces, new.workspaces);
-            assert_eq!(old.pr_url, new.pr_url);
-            assert_eq!(old.sessions, new.session.into_iter().collect::<Vec<_>>());
-            assert_eq!(old.retryable, new.retryable);
-            assert_eq!(old.approved_at, new.approved_at);
-        }
-        assert_eq!(read.finished.len(), status.finished.len());
-        for (old, new) in read.finished.iter().zip(&status.finished) {
-            assert_eq!(old.run, new.run);
-            assert_eq!(old.title, new.title);
-            assert!(
-                matches!(
-                    (&old.outcome, new.outcome),
-                    (v7::RunOutcome::PrOpen, RunOutcome::PrOpen)
-                        | (v7::RunOutcome::Stuck, RunOutcome::Stuck)
-                        | (v7::RunOutcome::NeedsInfo, RunOutcome::NeedsInfo)
-                ),
-                "{old:?}"
-            );
-            assert!(
-                matches!(
-                    (&old.pr_end, new.pr_end),
-                    (None, None)
-                        | (Some(v7::PrEnd::Merged), Some(PrEnd::Merged))
-                        | (Some(v7::PrEnd::Closed), Some(PrEnd::Closed))
-                ),
-                "{old:?}"
-            );
-            assert_eq!(old.pr_url, new.pr_url);
-        }
-        let record = FactoryRecord {
-            owner: MachineId::random(),
-            version: 3,
-            body: FactoryBody::Status(status),
-        };
-        let json = serde_json::to_value(&record).unwrap();
-        serde_json::from_value::<v7::FactoryStatus>(json["body"].clone()).unwrap();
-    }
-
-    #[test]
-    fn a_status_not_holding_with_a_held_session_reads_with_the_v7_reader() {
-        let session = SessionId::random();
-        let machine = MachineId::random();
-        for not_holding in [
-            NotHolding::NoToken {
-                login: "tomkaczocha".into(),
-            },
-            NotHolding::HeldBy {
-                machine,
-                generation: 7,
-            },
-        ] {
-            let mut status = status();
-            status.holds = false;
-            status.not_holding = Some(not_holding.clone());
-            status.held_up[0].session = Some(session);
-            let json = serde_json::to_string(&status).unwrap();
-            let read: v7::FactoryStatus = serde_json::from_str(&json).expect(&json);
-            assert_eq!(read.held_up[0].sessions, vec![session]);
-            assert!(read.held_up[1].sessions.is_empty());
-            match (read.not_holding, not_holding) {
-                (
-                    Some(v7::NotHolding::NoToken { login: old }),
-                    NotHolding::NoToken { login: new },
-                ) => assert_eq!(old, new),
-                (
-                    Some(v7::NotHolding::HeldBy {
-                        machine: old_machine,
-                        generation: old_generation,
-                    }),
-                    NotHolding::HeldBy {
-                        machine: new_machine,
-                        generation: new_generation,
-                    },
-                ) => {
-                    assert_eq!(old_machine, new_machine);
-                    assert_eq!(old_generation, new_generation);
-                }
-                (read, written) => panic!("read {read:?} for {written:?}"),
-            }
-        }
     }
 
     mod the_director_up_next_line {
@@ -6295,116 +6188,6 @@ pub(crate) mod tests {
             .unwrap();
             assert!(!read.postponed);
             assert!(read.high_priority);
-        }
-    }
-
-    mod v7 {
-        #![allow(dead_code)]
-
-        use serde::Deserialize;
-
-        use crate::factory::RunId;
-        use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
-
-        #[derive(Debug, Deserialize)]
-        pub struct FactoryStatus {
-            pub project: ProjectId,
-            pub pass: u64,
-            pub holds: bool,
-            pub generation: u64,
-            pub not_holding: Option<NotHolding>,
-            pub idle: Option<String>,
-            pub owner_ignored: bool,
-            pub ready: Vec<Waiting>,
-            pub feedback_waiting: Vec<Waiting>,
-            pub runs: Vec<LiveRun>,
-            pub held_up: Vec<HeldUp>,
-            pub gate_infra: Vec<RunId>,
-            pub finished: Vec<FinishedRun>,
-            pub foreign: Vec<ForeignClaim>,
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct LiveRun {
-            pub run: RunId,
-            pub title: String,
-            pub step: String,
-            pub machine: MachineId,
-            pub gate_retries_used: u32,
-            pub minutes_used: u64,
-            pub workspaces: Vec<WorkspaceId>,
-            pub sessions: Vec<SessionId>,
-        }
-
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "kind", rename_all = "snake_case")]
-        pub enum NotHolding {
-            NoToken { login: String },
-            HeldBy { machine: MachineId, generation: u64 },
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct Waiting {
-            pub issue: u64,
-            pub title: String,
-            pub reason: String,
-            #[serde(default)]
-            pub run: Option<RunId>,
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct HeldUp {
-            pub run: RunId,
-            pub kind: HeldUpKind,
-            pub reason: String,
-            #[serde(default)]
-            pub workspaces: Vec<WorkspaceId>,
-            #[serde(default)]
-            pub pr_url: Option<String>,
-            #[serde(default)]
-            pub sessions: Vec<SessionId>,
-            #[serde(default)]
-            pub retryable: bool,
-            #[serde(default)]
-            pub approved_at: Option<String>,
-        }
-
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "snake_case")]
-        pub enum HeldUpKind {
-            Stuck,
-            NeedsInfo,
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct FinishedRun {
-            pub run: RunId,
-            pub title: String,
-            pub outcome: RunOutcome,
-            pub pr_end: Option<PrEnd>,
-            pub pr_url: Option<String>,
-        }
-
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        pub enum RunOutcome {
-            PrOpen,
-            Stuck,
-            NeedsInfo,
-        }
-
-        #[derive(Debug, Deserialize)]
-        #[serde(rename_all = "kebab-case")]
-        pub enum PrEnd {
-            Merged,
-            Closed,
-        }
-
-        #[derive(Debug, Deserialize)]
-        pub struct ForeignClaim {
-            pub issue: u64,
-            pub title: String,
-            pub state: String,
         }
     }
     mod run_activity {

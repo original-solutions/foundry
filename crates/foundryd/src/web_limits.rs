@@ -5,10 +5,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, HOSTS_SINCE, INSTALL_CLI_SINCE,
-    INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
-    MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
-    SCHEDULES_SINCE, SKILLS_SINCE, STORAGE_SINCE,
+    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE,
+    LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -59,8 +58,6 @@ fn build() -> String {
             json!(Limits::NO_MAX_LOAD_PER_CORE),
         ),
         ("MIN_PROTOCOL", None, json!(MIN_PROTOCOL)),
-        ("HOSTS_SINCE", None, json!(HOSTS_SINCE)),
-        ("SCHEDULES_SINCE", None, json!(SCHEDULES_SINCE)),
         (
             "SCHEDULE_LIMIT_DEFAULT",
             None,
@@ -76,7 +73,6 @@ fn build() -> String {
             None,
             json!(Schedule::LIMIT_MINUTES.end()),
         ),
-        ("SKILLS_SINCE", None, json!(SKILLS_SINCE)),
         ("LESSONS_SINCE", None, json!(LESSONS_SINCE)),
         ("ACCOUNTS_SINCE", None, json!(ACCOUNTS_SINCE)),
         (
@@ -444,10 +440,7 @@ mod setting_access {
 
     fn constant(family: Family) -> &'static str {
         match family {
-            Family::Factory => "MIN_PROTOCOL",
-            Family::Host => "HOSTS_SINCE",
-            Family::Schedule => "SCHEDULES_SINCE",
-            Family::Skill => "SKILLS_SINCE",
+            Family::Factory | Family::Host | Family::Schedule | Family::Skill => "MIN_PROTOCOL",
             Family::Lesson => "LESSONS_SINCE",
             Family::Account => "ACCOUNTS_SINCE",
             Family::Director => "DIRECTOR_SETTINGS_SINCE",

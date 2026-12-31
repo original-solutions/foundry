@@ -4,7 +4,7 @@ use foundry_proto::factory::{AccountKind, AccountStatus, Plan, Provider};
 use foundry_proto::ids::AccountId;
 
 use super::*;
-use crate::sessions::claude::Login;
+use crate::sessions::account_choice::Login;
 
 const NOT_LOGGED_IN: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, is not logged in";
 const UNCHECKED: &str = "Claude Code's default login on this machine, the one `claude auth login` makes for the user foundryd runs as, could not be checked; see the daemon log";
