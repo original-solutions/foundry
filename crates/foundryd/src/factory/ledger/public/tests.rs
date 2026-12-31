@@ -726,6 +726,38 @@ mod a_review {
     }
 
     #[test]
+    fn by_the_council_does_not_pass_when_a_seat_that_started_gave_no_answer() {
+        let mut started = seats(CouncilKind::Review, 1);
+        if let Step::CouncilSeats { seats, .. } = &mut started {
+            let mut silent = seats[0].clone();
+            silent.lens = CouncilLens::Correctness;
+            seats.push(silent);
+        }
+        let run = Recorded::new(8);
+        run.step(council_asked(1, 1, A))
+            .step(started)
+            .step(council_ended(1, true))
+            .step(saved(CouncilKind::Review, A, &[]))
+            .step(Step::CouncilPosted { k: 1, comment: 77 });
+        assert_eq!(run.names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn by_the_council_does_not_pass_on_what_another_review_of_the_head_saved() {
+        let mut other = saved(CouncilKind::Review, A, &[]);
+        if let Step::CouncilSaved { review, .. } = &mut other {
+            *review = 2;
+        }
+        let run = Recorded::new(8);
+        run.step(council_asked(1, 1, A))
+            .step(seats(CouncilKind::Review, 1))
+            .step(council_ended(1, true))
+            .step(other)
+            .step(Step::CouncilPosted { k: 1, comment: 77 });
+        assert_eq!(run.names(), Vec::<String>::new());
+    }
+
+    #[test]
     fn is_not_decided_by_what_the_shadow_council_saved() {
         assert_eq!(
             council(CouncilKind::Shadow, &[], true).names(),
