@@ -17,8 +17,6 @@ const github = "github:";
 
 const project = "project:";
 
-export const loginSpot = (login: string) => `${github}${login}`;
-
 export const projectSpot = (id: string) => `${project}${id}`;
 
 export function readProject(hash: string): Spot | undefined {
