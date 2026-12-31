@@ -12,6 +12,7 @@ To install `foundryd` on a machine, add a machine to the fleet, or set up GitHub
 - [Machines](machines.md): every machine in the fleet, its load, utilisation and limits. Adding, limiting, pausing and removing one is in Settings.
 - [The factory](factory.md): the factory's queue, its runs, the Director, and turning it on for a project.
 - [Settings](settings.md): the fleet's settings for the factory, the Director, projects, schedules, skills, machines, AI accounts, plugins and Vims, and this browser's notifications, theme and keys.
+- [Connecting a tracker](trackers.md): for a tracker's team, the calls it serves, what it promises, and `foundryd tracker check`.
 
 ## Words this guide uses
 
