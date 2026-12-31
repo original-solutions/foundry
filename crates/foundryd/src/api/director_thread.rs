@@ -1213,7 +1213,10 @@ mod tests {
                         at: AT.into(),
                         act: stop(u64::from(index) + 1),
                         before: None,
-                        releases: Vec::new(),
+                        releases: match index {
+                            0 => vec!["acme/app#6".into()],
+                            _ => Vec::new(),
+                        },
                         state,
                     }));
                 }
@@ -1225,7 +1228,7 @@ mod tests {
                 assert_eq!(
                     reply["actions"],
                     json!([
-                        { "act": act(1), "state": "done" },
+                        { "act": act(1), "state": "done", "releases": ["acme/app#6"] },
                         { "act": act(2), "state": "refused", "reason": "the run is not live" },
                         {
                             "act": act(3),

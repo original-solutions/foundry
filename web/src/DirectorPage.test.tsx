@@ -576,6 +576,38 @@ describe("DirectorPage actions", () => {
     expect(links[4]).toBe("https://github.com/acme/foundry/issues/16");
   });
 
+  it("shows a comment's text, and a close's reason with the issues it named and released as links", async () => {
+    const close = (issue: number) => ({ do: "close", repo: "acme/foundry", issue }) as const;
+    await openPage(
+      threadOf(
+        said(1, asked, "Close the older one."),
+        acted({
+          actions: [
+            { act: { do: "comment", repo: "acme/foundry", issue: 12, text: "Use the old name." }, state: "done" },
+            { act: { ...close(13), reason: "duplicate", other: "acme/foundry#9" }, state: "done", releases: ["acme/foundry#20", "acme/web#21"] },
+            { act: { ...close(14), reason: "replaced", other: "acme/web#4", why: "It does both." }, state: "refused", reason: "A run of the issue is live." },
+            { act: { ...close(15), reason: "not_needed", why: "The page is gone." }, state: "asked" },
+            { act: { ...close(16), reason: "other", why: "A later word." }, state: "done" },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual([
+      "Comment onacme/foundry#12DoneUse the old name.",
+      "Closeacme/foundry#13Doneduplicate of acme/foundry#9It was blocking acme/foundry#20, acme/web#21",
+      "Closeacme/foundry#14Refused: A run of the issue is live.replaced by acme/web#4It does both.",
+      "Closeacme/foundry#15Doingnot neededThe page is gone.",
+      "Closeacme/foundry#16DoneA later word.",
+    ]);
+    const links = (at: number) =>
+      within(shown[at])
+        .getAllByRole("link")
+        .map((link) => link.getAttribute("href"));
+    expect(links(0)).toEqual(["https://github.com/acme/foundry/issues/12"]);
+    expect(links(1)).toEqual(["foundry/issues/13", "foundry/issues/9", "foundry/issues/20", "web/issues/21"].map((path) => `https://github.com/acme/${path}`));
+  });
+
   it("names an action it was not given, and one a newer Foundry wrote, with no link", async () => {
     await openPage(
       threadOf(
