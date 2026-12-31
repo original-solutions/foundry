@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -50,6 +50,30 @@ struct Halt(String);
 impl From<CallError> for Halt {
     fn from(error: CallError) -> Self {
         Self(error.to_string())
+    }
+}
+
+struct Kept {
+    why: String,
+    again: Option<Duration>,
+}
+
+impl Kept {
+    fn told(why: &str) -> Self {
+        Self {
+            why: why.to_owned(),
+            again: None,
+        }
+    }
+}
+
+impl From<CallError> for Kept {
+    fn from(error: CallError) -> Self {
+        let wait = error.wait.unwrap_or_default();
+        Self {
+            why: error.kind.to_string(),
+            again: error.kind.may_pass().then_some(wait),
+        }
     }
 }
 
@@ -118,9 +142,7 @@ impl Suite<'_> {
         let held = self.two_claims_at_once()?;
         self.lost_claim_is_found(&held)?;
         self.claim_took_all(&held)?;
-        self.press_while_claimed()?;
         self.token_comments(&held)?;
-        self.token_edits_a_persons_comment(&held)?;
         self.claim_keeps_its_text(&held)?;
         self.ticket_changes_hands(&held, &me, &other)?;
         self.release_while_going(&held)?;
@@ -556,11 +578,21 @@ impl Suite<'_> {
         let moved = self.assign(first, Some(me))?;
         self.report.saw(
             5,
-            moved.claim.as_ref().map(|claim| &claim.id) == Some(&held.claim.id),
+            holds(&moved, &held.claim),
             "the claim stood when the ticket changed hands",
             "the claim did not stand when the ticket changed hands",
         );
-        self.a_comment_of_another_person(&moved)?;
+        if holds(&moved, &held.claim) {
+            self.press_while_claimed()?;
+            self.token_edits_a_persons_comment(held)?;
+            self.a_comment_of_another_person()?;
+        } else {
+            self.report.skip(
+                "what a person may do on a claimed ticket, because the claim did not stand when \
+                 the ticket changed hands"
+                    .to_owned(),
+            );
+        }
         for (what, result) in self.writes(held, held.by, Some(&other.id))? {
             self.report.saw(
                 5,
@@ -601,9 +633,10 @@ impl Suite<'_> {
         self.release_from_a_second_connection(held)
     }
 
-    fn a_comment_of_another_person(&mut self, before: &Ticket) -> Step {
+    fn a_comment_of_another_person(&mut self) -> Step {
         let plan = self.plan;
         let first = &plan.first;
+        let before = self.read(first)?;
         let known: BTreeSet<&str> = before.comments.iter().map(|c| c.id.as_str()).collect();
         let presser = self.persons.as_ref().map(|comment| comment.by.id.clone());
         let theirs = |ticket: &Ticket| {
@@ -1013,17 +1046,8 @@ impl Suite<'_> {
         if !self.told {
             return;
         }
-        let plan = self.plan;
         let end = Instant::now() + self.pace.leave;
-        for (steps, key) in [(4, &plan.first), (3, &plan.second)] {
-            if let Err(why) = self.let_go(key, end, steps) {
-                self.report.leave(format!(
-                    "{} may still be claimed ({why}). A person who may press Ready on it can \
-                     release it in the tracker.",
-                    plain(key)
-                ));
-            }
-        }
+        self.let_all_go(end);
         for (steps, by) in [(2, 0), (1, 1)] {
             let write = WriteKey::new();
             let gone = self.last(by, end, steps, |client| client.disconnect(&write));
@@ -1037,6 +1061,35 @@ impl Suite<'_> {
         }
     }
 
+    fn let_all_go(&mut self, end: Instant) {
+        let plan = self.plan;
+        let enough = end - self.pace.leave / 4;
+        let mut pause = self.pace.shortest;
+        let mut tickets = VecDeque::from([&plan.first, &plan.second]);
+        while let Some(key) = tickets.pop_front() {
+            let steps = if tickets.is_empty() { 3 } else { 4 };
+            let Err(kept) = self.let_go(key, end, steps) else {
+                continue;
+            };
+            let now = Instant::now();
+            let asked = kept
+                .again
+                .filter(|asked| now < enough && now + *asked <= end);
+            if let Some(asked) = asked {
+                slept(pause.min(enough - now).max(asked), None);
+                pause = (pause * 4).min(self.pace.retry);
+                tickets.push_back(key);
+                continue;
+            }
+            self.report.leave(format!(
+                "{} may still be claimed ({}). A person who may press Ready on it can release \
+                 it in the tracker.",
+                plain(key),
+                kept.why
+            ));
+        }
+    }
+
     fn last<T>(
         &self,
         by: usize,
@@ -1044,40 +1097,47 @@ impl Suite<'_> {
         steps: u32,
         call: impl Fn(&Client) -> Result<T, CallError>,
     ) -> Result<T, CallError> {
-        let share = || end.saturating_duration_since(Instant::now()) / steps;
-        let until = Instant::now() + share();
+        let until = Instant::now() + end.saturating_duration_since(Instant::now()) / steps;
         persist(self.pace, until, end, None, || {
-            let client = Client::with_timeout(
-                self.plan.address.clone(),
-                self.plan.token.clone(),
-                self.connections[by].connection(),
-                last_call(end.saturating_duration_since(Instant::now()), steps),
-            );
-            call(&client)
+            call(&self.hurried(by, end, steps))
         })
     }
 
-    fn let_go(&self, key: &str, end: Instant, steps: u32) -> Result<(), String> {
+    fn hurried(&self, by: usize, end: Instant, steps: u32) -> Client {
+        Client::with_timeout(
+            self.plan.address.clone(),
+            self.plan.token.clone(),
+            self.connections[by].connection(),
+            last_call(end.saturating_duration_since(Instant::now()), steps),
+        )
+    }
+
+    fn let_go(&self, key: &str, end: Instant, steps: u32) -> Result<(), Kept> {
         let claimed = || {
-            self.last(0, end, steps, |client| client.ticket(key))
+            self.hurried(0, end, steps)
+                .ticket(key)
                 .map(|ticket| ticket.claim)
-                .map_err(|error| error.kind.to_string())
         };
         let Some(claim) = claimed()? else {
             return Ok(());
         };
         let Some(by) = self.holder(&claim) else {
-            return Err("claimed by a connection that is not this check's".to_owned());
+            return Err(Kept::told(
+                "claimed by a connection that is not this check's",
+            ));
         };
-        let release = release(&claim);
-        let write = WriteKey::new();
-        let result = self.last(by, end, steps, |client| {
-            client.release(key, &release, &write)
-        });
-        match (claimed()?, result) {
-            (None, _) => Ok(()),
-            (Some(_), Err(error)) => Err(error.kind.to_string()),
-            (Some(_), Ok(())) => Err("the tracker took a release and kept the claim".to_owned()),
+        let result = self
+            .hurried(by, end, steps)
+            .release(key, &release(&claim), &WriteKey::new());
+        match result {
+            Err(error) if error.kind.may_pass() => Err(error.into()),
+            result => match (claimed()?, result) {
+                (None, _) => Ok(()),
+                (Some(_), Err(error)) => Err(error.into()),
+                (Some(_), Ok(())) => {
+                    Err(Kept::told("the tracker took a release and kept the claim"))
+                }
+            },
         }
     }
 
