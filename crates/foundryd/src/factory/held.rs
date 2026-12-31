@@ -1153,11 +1153,13 @@ fn with_grok_seat(
             (store.accounts()?, store.settings()?)
         };
         let version = grok.version.as_deref().unwrap_or_default();
-        let bwrap = !cfg!(target_os = "linux")
-            || !crate::accounts::lacks_program(&["bwrap".to_owned()], search);
-        grok.seat = grok_seat(&accounts, &settings, me, version, bwrap);
+        grok.seat = grok_seat(&accounts, &settings, me, version, has_bwrap(search));
     }
     Ok(agents)
+}
+
+fn has_bwrap(search: Option<&OsStr>) -> bool {
+    !cfg!(target_os = "linux") || !crate::accounts::lacks_program(&["bwrap".to_owned()], search)
 }
 
 fn grok_seat(
@@ -4137,7 +4139,7 @@ pub(crate) mod tests {
                 seat: AgentCan {
                     can: false,
                     why: Some("No Grok account on this machine.".into()),
-                    account_only: false,
+                    account_only: has_bwrap(None),
                 },
                 build: AgentCan::default(),
                 signed_in: None,
@@ -4281,7 +4283,9 @@ pub(crate) mod tests {
                         why: Some(
                             "Grok on this machine is 1.0.115. Foundry needs 1.0.116 or later. Run `grok update` there."
                                 .into(),
-                        ), account_only: false },
+                        ),
+                        account_only: false,
+                    },
                     ..entry("1.0.115")
                 };
                 machine.holds(&[old]).await;
