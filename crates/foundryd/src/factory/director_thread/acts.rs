@@ -622,7 +622,7 @@ fn replies(thread: &[FactoryBody]) -> impl Iterator<Item = &DirectorReply> {
 fn states(labels: &[String]) -> String {
     let mut held: Vec<_> = labels
         .iter()
-        .filter(|label| label.starts_with("factory:"))
+        .filter(|label| label.starts_with(State::PREFIX))
         .map(String::as_str)
         .collect();
     held.sort_unstable();

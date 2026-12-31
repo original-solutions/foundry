@@ -13,7 +13,7 @@ use tempfile::TempDir;
 use uuid::Uuid;
 
 use super::*;
-use crate::factory::director_thread::body::CAN_DO;
+use crate::factory::director_thread::body::can_do;
 use crate::factory::director_thread::{Acted, DirectorThread};
 use crate::factory::ledger::testing::{T0, hiding, open_store, shown, ticking};
 
@@ -409,8 +409,9 @@ mod reading_the_list {
 
     #[test]
     fn the_list_the_prompt_shows_is_one_this_build_takes() {
-        let from = CAN_DO.find(LIST_FENCE).unwrap();
-        let shown = &CAN_DO[from..];
+        let prompt = can_do();
+        let from = prompt.find(LIST_FENCE).unwrap();
+        let shown = &prompt[from..];
         let end = shown.find("\n```\n").unwrap() + "\n```".len();
         let read = listed(&shown[..end]);
         assert!(!read.actions.is_empty());

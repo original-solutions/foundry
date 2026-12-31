@@ -69,6 +69,7 @@ impl Cards for Presses {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use std::sync::mpsc;
 

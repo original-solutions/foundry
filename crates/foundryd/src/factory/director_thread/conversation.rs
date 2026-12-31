@@ -631,7 +631,11 @@ impl Conversation {
             compact_at: settings.director.compact_at,
         });
         let entries = asked.thread.iter().filter_map(json).collect();
-        let actions = asked.results.records().filter_map(json).collect();
+        let actions = asked
+            .results
+            .records()
+            .filter_map(|action| json(&FactoryBody::DirectorAction(action.clone())))
+            .collect();
         let file = |name: &str, text: &str| ThreadFile {
             name: name.to_owned(),
             text: (self.hide)(text),
