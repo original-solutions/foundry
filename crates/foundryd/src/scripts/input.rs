@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use foundry_proto::script::ScriptManifest;
+use foundry_proto::script::{ScriptControl, ScriptManifest};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -44,8 +44,28 @@ pub(crate) struct PressedRun {
 }
 
 pub(crate) fn settings(manifest: &ScriptManifest, set: &Settings) -> Settings {
-    let _ = (manifest, set);
-    todo!()
+    manifest
+        .settings
+        .iter()
+        .map(|setting| {
+            let value = set
+                .get(&setting.id)
+                .cloned()
+                .unwrap_or_else(|| default_of(&setting.control));
+            (setting.id.clone(), value)
+        })
+        .collect()
+}
+
+pub(crate) fn default_of(control: &ScriptControl) -> Value {
+    match control {
+        ScriptControl::Switch { default } => Value::from(*default),
+        ScriptControl::Choice { default, .. } | ScriptControl::Text { default } => {
+            Value::from(default.clone())
+        }
+        ScriptControl::Number { default, .. } => Value::from(*default),
+        ScriptControl::Unknown => Value::Null,
+    }
 }
 
 #[cfg(test)]

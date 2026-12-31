@@ -627,6 +627,7 @@ pub(crate) async fn run(config: HeldConfig) {
     let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
     let mut grok = GrokWatch::new(grok, data.as_deref());
     let checks = Arc::new(CheckWatch::default());
+    let scripts = Arc::new(ScriptWatch::default());
     let home = data.clone();
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
@@ -743,7 +744,7 @@ pub(crate) async fn run(config: HeldConfig) {
             search.clone(),
         );
         let epoch = reader.pool_epoch();
-        let (checks, home) = (checks.clone(), home.clone());
+        let (checks, scripts, home) = (checks.clone(), scripts.clone(), home.clone());
         let freshness = freshness.clone();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -788,7 +789,7 @@ pub(crate) async fn run(config: HeldConfig) {
                     cli_updates: noted.updates,
                     freshness: freshness.as_deref(),
                     checks: home.as_deref().map(|home| (&*checks, home)),
-                    scripts: None,
+                    scripts: home.as_deref().map(|home| (&*scripts, home)),
                 })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -944,7 +945,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         cli_updates,
         freshness,
         checks,
-        scripts: _,
+        scripts,
     } = check;
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
@@ -993,11 +994,21 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
     } else {
         unread.then(|| NOT_READ.to_owned())
     };
+    let scripts = match scripts {
+        Some((watch, home)) => watch.held(home, names.as_deref()),
+        None => Some(Vec::new()),
+    };
+    let scripts = match scripts {
+        Some(scripts) => scripts,
+        None => lock(store)
+            .held(me)?
+            .map_or_else(Vec::new, |last| last.scripts),
+    };
     let names = names.ok();
     let held = MachineHeld {
         checks_unable,
         checks,
-        scripts: Vec::new(),
+        scripts,
         agents,
         unread_agents,
         logins,

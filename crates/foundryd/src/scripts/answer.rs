@@ -1,5 +1,8 @@
 use serde::Serialize;
+use serde_json::{Map, Value};
 
+use super::manifest::{WEB_URL, line, line_of, web_url};
+use crate::checks::fields::{Fields, owned};
 use crate::secrets::Hider;
 
 pub(crate) const BADGE_MAX: usize = 24;
@@ -49,13 +52,130 @@ pub(crate) enum Unread {
 
 impl Answer {
     pub(crate) fn read(output: &[u8]) -> Result<Self, Unread> {
-        let _ = output;
-        todo!()
+        if output.trim_ascii().is_empty() {
+            return Ok(Self::default());
+        }
+        let map: Map<String, Value> =
+            serde_json::from_slice(output).map_err(|_| Unread::NotAnObject)?;
+        let fields = Fields::of(map);
+        let mut broken = Vec::new();
+        let answer = Self {
+            badge: badge(&fields, &mut broken),
+            facts: facts(&fields, &mut broken),
+            message: kept(
+                &mut broken,
+                fields.given("message", &text_of(MESSAGE_MAX), |value| {
+                    text(value, MESSAGE_MAX)
+                }),
+            )
+            .flatten(),
+        };
+        if broken.is_empty() {
+            Ok(answer)
+        } else {
+            Err(Unread::Broken(broken))
+        }
     }
 
-    pub(crate) fn hidden(self, _: &Hider) -> Self {
+    pub(crate) fn hidden(mut self, hider: &Hider) -> Self {
+        let badge = self.badge.iter_mut().flatten().map(|badge| &mut badge.text);
+        let facts = self.facts.iter_mut().flatten().flat_map(|fact| {
+            [&mut fact.name, &mut fact.value]
+                .into_iter()
+                .chain(&mut fact.link)
+        });
+        for text in badge.chain(facts).chain(&mut self.message) {
+            *text = hider.hide(text);
+        }
         self
     }
+}
+
+fn text(value: &Value, most: usize) -> Option<String> {
+    owned(value, |text| text.chars().count() <= most)
+}
+
+fn text_of(most: usize) -> String {
+    format!("text of at most {most} characters")
+}
+
+fn kept<T>(broken: &mut Vec<String>, read: Result<T, String>) -> Option<T> {
+    read.map_err(|reason| broken.push(reason)).ok()
+}
+
+fn badge(fields: &Fields, broken: &mut Vec<String>) -> Option<Option<Badge>> {
+    let value = fields.get("badge")?;
+    if value.is_null() {
+        return Some(None);
+    }
+    let rule = "an object with a text and a tone, or null";
+    let badge = kept(broken, fields.under("badge", value, rule))?;
+    let text = kept(
+        broken,
+        badge.needed("text", &line_of(BADGE_MAX), |value| line(value, BADGE_MAX)),
+    );
+    let tone = kept(
+        broken,
+        badge.needed("tone", "neutral, good, warn or bad", tone),
+    );
+    Some(Some(Badge {
+        text: text?,
+        tone: tone?,
+    }))
+}
+
+fn tone(value: &Value) -> Option<Tone> {
+    match value.as_str()? {
+        "neutral" => Some(Tone::Neutral),
+        "good" => Some(Tone::Good),
+        "warn" => Some(Tone::Warn),
+        "bad" => Some(Tone::Bad),
+        _ => None,
+    }
+}
+
+fn facts(fields: &Fields, broken: &mut Vec<String>) -> Option<Vec<Fact>> {
+    let items = kept(
+        broken,
+        fields.given(
+            "facts",
+            &format!("a list of at most {FACTS_MAX} facts"),
+            |value| {
+                value
+                    .as_array()
+                    .filter(|items| items.len() <= FACTS_MAX)
+                    .cloned()
+            },
+        ),
+    )??;
+    let mut facts = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        facts.extend(fact(fields, at, item, broken));
+    }
+    Some(facts)
+}
+
+fn fact(fields: &Fields, at: usize, item: &Value, broken: &mut Vec<String>) -> Option<Fact> {
+    let rule = "an object with a name and a value";
+    let fact = kept(broken, fields.under(&format!("facts[{at}]"), item, rule))?;
+    let name = kept(
+        broken,
+        fact.needed("name", &line_of(FACT_NAME_MAX), |value| {
+            line(value, FACT_NAME_MAX)
+        }),
+    );
+    let value = kept(
+        broken,
+        fact.needed("value", &text_of(FACT_VALUE_MAX), |value| {
+            text(value, FACT_VALUE_MAX)
+        }),
+    );
+    let link = kept(broken, fact.given("link", WEB_URL, web_url));
+    Some(Fact {
+        name: name?,
+        value: value?,
+        link: link?,
+    })
 }
 
 #[cfg(test)]
