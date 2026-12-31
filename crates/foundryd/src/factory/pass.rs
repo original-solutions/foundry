@@ -1094,12 +1094,23 @@ fn failed(
     memo.failures = memo.failures.saturating_add(1);
     memo.failed = Some(error.clone());
     report.generation = Some(generation);
-    let mut results = memo.last.clone().unwrap_or_else(|| PassResults {
-        config_unread: true,
-        ..PassResults::new(world.project.id)
-    });
+    let mut results = memo
+        .last
+        .clone()
+        .unwrap_or_else(|| PassResults::new(world.project.id));
     results.pass = pass;
     results.generation = generation;
+    if let Some((_, Ok(config))) = &memo.config {
+        if results.config_unread {
+            results.idle = None;
+        }
+        results.config_unread = false;
+        results.owner_ignored = config.owner_set;
+        results.council = config.review.council_role();
+    } else {
+        results.config_unread = true;
+        results.council = None;
+    }
     // The host's workspaces as the worker's records hold them now, which needs no read of
     // GitHub or the host; only a worker that read no records leaves the last good list.
     if let Some(listed) = world.worker.host().and_then(|host| host.to_remove()) {

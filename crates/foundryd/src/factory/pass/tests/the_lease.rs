@@ -224,6 +224,45 @@ mod the_council_a_project_uses {
         assert!(rig.status().idle.is_some());
         assert!(!rig.status().config_unread);
     }
+
+    #[test]
+    fn a_first_pass_that_fails_after_it_read_the_config_says_what_the_config_says() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = format!("{CONFIG}  review: council\n  owner: someone\n");
+        rig.hub.fail("factory:ready", 1);
+        assert!(rig.pass().failed.is_some());
+        let status = rig.status();
+        assert!(status.holds);
+        assert!(!status.config_unread);
+        assert_eq!(status.council, Some(CouncilRole::Decides));
+        assert!(status.owner_ignored);
+    }
+
+    #[test]
+    fn a_pass_that_fails_after_a_refused_config_was_corrected_drops_the_refusal() {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
+        rig.pass();
+        assert!(rig.status().config_unread);
+        assert!(rig.status().idle.is_some());
+        {
+            let mut hub = rig.hub.lock();
+            hub.config = format!("{CONFIG}  review: shadow\n");
+            hub.head = "c".repeat(40);
+        }
+        rig.hub.fail("factory:ready", 1);
+        let failed = rig.pass().failed;
+        assert!(
+            failed
+                .as_deref()
+                .is_some_and(|why| why.contains("injected failure")),
+            "{failed:?}"
+        );
+        let status = rig.status();
+        assert!(!status.config_unread);
+        assert_eq!(status.idle, None);
+        assert_eq!(status.council, Some(CouncilRole::Advises));
+    }
 }
 
 #[test]

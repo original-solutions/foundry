@@ -128,7 +128,7 @@ export function VimsPool({
           <span className="text-neutral-400">{`No lease holder heard from for ${unheld.join(", ")}, so ${unheld.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
         )}
         {unread.length > 0 && (
-          <span className="text-neutral-400">{`Config not read for ${unread.join(", ")}, so ${unread.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
+          <span className="text-neutral-400">{`Config not read for ${unread.join(", ")}, so some of ${unread.length === 1 ? "its" : "their"} workspaces may not be counted`}</span>
         )}
         {unsized.length > 0 && (
           <span className="text-neutral-400">{`No vCPU known for ${unsized.join(", ")}, so ${unsized.length === 1 ? "it is" : "they are"} not counted`}</span>
