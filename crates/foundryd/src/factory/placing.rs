@@ -5894,8 +5894,10 @@ mod tests {
 
         #[test]
         fn a_machine_is_as_wide_as_the_accounts_it_holds_in_any_case() {
-            let (target, mac, _) = picked(&[LOGIN, "fm_bot"], &[LOGIN], &[LOGIN, "FM_BOT"]);
-            assert_eq!(target, Target::Machine(mac));
+            for (listed, held) in [("fm_bot", "FM_BOT"), ("FM_BOT", "fm_bot")] {
+                let (target, mac, _) = picked(&[LOGIN, listed], &[LOGIN], &[LOGIN, held]);
+                assert_eq!(target, Target::Machine(mac), "{listed} held as {held}");
+            }
         }
 
         #[test]
