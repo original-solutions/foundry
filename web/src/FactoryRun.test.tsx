@@ -1,6 +1,6 @@
 import { screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { RunWorkspace, WorkspaceLink } from "./FactoryRun";
+import { Issue, RunWorkspace, WorkspaceLink } from "./FactoryRun";
 import { fleet } from "./fleet";
 import { liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
@@ -76,5 +76,20 @@ describe("WorkspaceLink", () => {
     const link = screen.getByRole("link", { name: "fac/12-1" });
     expect(link.textContent).toBe("open");
     expect(link.getAttribute("href")).toBe("/terminals/t2");
+  });
+});
+
+describe("Issue", () => {
+  const repo = { owner: "acme", repo: "widgets" };
+
+  it("links a GitHub issue", async () => {
+    await renderApp(<Issue number={123} repo={repo} />);
+    expect(screen.getByRole("link", { name: "#123" }).getAttribute("href")).toBe("https://github.com/acme/widgets/issues/123");
+  });
+
+  it("shows a prefixed key as it is written, with no link", async () => {
+    await renderApp(<Issue number="ISS-123" repo={repo} />);
+    expect(screen.getByText("ISS-123").tagName).toBe("SPAN");
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });

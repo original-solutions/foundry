@@ -786,6 +786,21 @@ mod tests {
         }
 
         #[test]
+        fn it_names_a_prefixed_key_and_is_one() {
+            let run = "acme__widgets__ISS-123__2".parse().unwrap();
+            assert_eq!(marker(&run), "<!-- foundry-decision ISS-123-2 -->");
+            assert!(is_marker(&marker(&run)));
+            for other in [
+                "<!-- foundry-decision ISS-123 -->",
+                "<!-- foundry-decision iss-123-2 -->",
+                "<!-- foundry-decision ISS-123-x -->",
+                "<!-- foundry-decision 1-123-2 -->",
+            ] {
+                assert!(!is_marker(other), "{other}");
+            }
+        }
+
+        #[test]
         fn only_a_whole_marker_is_one() {
             assert!(is_marker(&marker(&run())));
             for other in [

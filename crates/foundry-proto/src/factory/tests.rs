@@ -2,6 +2,8 @@ use super::*;
 use crate::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::{assert_round_trip, parse_error};
 
+mod an_issue_key;
+
 fn run(text: &str) -> RunId {
     text.parse().expect(text)
 }

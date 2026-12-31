@@ -1619,6 +1619,30 @@ pub(in crate::factory) mod tests {
         }
     }
 
+    mod a_prefixed_key {
+        use super::*;
+        use foundry_proto::factory::IssueKey;
+
+        #[test]
+        fn every_workspace_of_its_run_carries_the_key_and_is_known_for_what_it_is() {
+            let key: IssueKey = "ISS-123".parse().unwrap();
+            let run = RunId::new("rawphp/softfac", key, 1).unwrap();
+            assert_eq!(build_name(&run), "fac/ISS-123-1");
+            assert_eq!(name(&run, 2), "fac/ISS-123-1-g2");
+            assert_eq!(review_name(&run, 2), "fac/ISS-123-1-v2");
+            assert_eq!(arbiter_name(&run, 2), "fac/ISS-123-1-a2");
+            assert_eq!(shadow_name(&run, 2), "fac/ISS-123-1-s2");
+            assert_eq!(director_name(&run), "fac/ISS-123-1-d1");
+            assert!(is_directors(&director_name(&run)));
+            assert!(is_directors(&arbiter_name(&run, 2)));
+            assert!(!is_directors(&build_name(&run)));
+            assert!(!is_directors(&shadow_name(&run, 2)));
+            assert!(is_shadow(&run, &shadow_name(&run, 2)));
+            assert!(!is_shadow(&run, &build_name(&run)));
+            assert!(!is_shadow(&run, &arbiter_name(&run, 2)));
+        }
+    }
+
     mod arbiter {
         use super::*;
 

@@ -961,6 +961,33 @@ mod tests {
         }
 
         #[test]
+        fn a_comment_of_a_prefixed_key_is_read_back_and_is_no_other_issues() {
+            let disputed = ids(&["f1", "f2"]);
+            let of = |key: &str, attempt: u32| {
+                RunId::new(
+                    "original-solutions/foundry",
+                    key.parse::<IssueKey>().unwrap(),
+                    attempt,
+                )
+                .unwrap()
+            };
+            let text = comment(&of("ISS-77", 1), 4, HEAD, &settled());
+            assert!(
+                text.ends_with(&format!("<!-- foundry-arbiter ISS-77-1-a4 {HEAD} -->")),
+                "{text}"
+            );
+            let found = read_earlier_comment(&text, &of("ISS-77", 2), HEAD, &disputed);
+            assert_eq!(found.map(|earlier| earlier.rulings), Some(settled()));
+            for other in ["77", "ABC-77", "ISS-7"] {
+                assert_eq!(
+                    read_earlier_comment(&text, &of(other, 2), HEAD, &disputed),
+                    None,
+                    "{other}"
+                );
+            }
+        }
+
+        #[test]
         fn a_ruling_is_posted_when_a_comment_up_to_this_attempt_gives_it_on_this_head() {
             let wrong = ruling("f1", Verdict::Wrong, "another reason");
             let posted = |by: u32, ruling: &Ruling, head: &str| {

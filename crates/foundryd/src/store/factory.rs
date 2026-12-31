@@ -4910,7 +4910,7 @@ mod queue_records {
 #[cfg(test)]
 mod director_records {
     use foundry_proto::factory::{
-        DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, RunId,
+        DirectorRecord, DirectorState, DirectorStop, FactoryBody, FactoryRecord, IssueKey, RunId,
     };
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::NeedsInfoMode;
@@ -5058,6 +5058,46 @@ mod director_records {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn one_number_under_two_prefixes_and_under_none_is_three_issues() {
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        let key = |text: &str| text.parse::<IssueKey>().unwrap();
+        let of = |text: &str, attempt| RunId::new("acme/app", key(text), attempt).unwrap();
+        for (version, stopped) in [
+            (1, of("ISS-1", 1)),
+            (2, of("1", 1)),
+            (3, of("ABC-1", 1)),
+            (4, of("ISS-1", 2)),
+            (5, of("ISS-10", 1)),
+        ] {
+            put(
+                &mut store,
+                me,
+                version,
+                record(stopped, 1, DirectorState::Waiting),
+            );
+        }
+        let runs = |text: &str| {
+            held(
+                &store
+                    .director_records_of_issue("acme/app", key(text))
+                    .unwrap(),
+            )
+            .into_iter()
+            .map(|(run, _, _)| run)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(runs("1"), ["acme__app__1__1"]);
+        assert_eq!(runs("ABC-1"), ["acme__app__ABC-1__1"]);
+        assert_eq!(
+            runs("ISS-1"),
+            ["acme__app__ISS-1__1", "acme__app__ISS-1__2"]
+        );
+        assert_eq!(runs("ISS-10"), ["acme__app__ISS-10__1"]);
+        assert!(runs("ISS-2").is_empty());
     }
 
     #[test]

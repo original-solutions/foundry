@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { atBuildingStep, branchIssue, buildingNow, gateWorkspace, inReview, issueNumber, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, shadowWorkspace, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, byIssue, gateWorkspace, inReview, issueNumber, issueShown, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, shadowWorkspace, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
 import { browserZone, slotText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
@@ -83,6 +83,51 @@ describe("a factory run's workspace name", () => {
 
   it.each(["", "main", "fac/1262", "fac/x-1", "x/fac/12-1", "t3/1262", "feat/pr-12"])("knows %j for no run's", (name) => {
     expect(namesRun(name)).toBe(false);
+  });
+});
+
+describe("a key with a prefix", () => {
+  it("is read from a run id", () => {
+    expect(parseRun("acme__widgets__ISS-123__2")).toEqual({ owner: "acme", repo: "widgets", issue: "ISS-123", attempt: 2 });
+    expect(parseRun("acme__widgets-12__7__1")).toEqual({ owner: "acme", repo: "widgets-12", issue: 7, attempt: 1 });
+    expect(parseRun("acme__WID-12__ISS-7__1")).toEqual({ owner: "acme", repo: "WID-12", issue: "ISS-7", attempt: 1 });
+  });
+
+  it.each(["iss-1", "ISS-01", "ISS1", "-1", "1SS-1", "ISS-", "ABCDEFGHIJK-1", "ISS-1-1"])("refuses %j in a run id", (key) => {
+    expect(parseRun(`acme__widgets__${key}__1`)).toBeUndefined();
+  });
+
+  it("is in its run's branch and is read back from it", () => {
+    expect(runWorkspace({ issue: "ISS-123", attempt: 1 })).toBe("fac/ISS-123-1");
+    expect(branchIssue("fac/ISS-123-1")).toBe("ISS-123");
+    expect(branchIssue("fac/iss-123-1")).toBeUndefined();
+    expect(branchIssue("fac/ISS-123")).toBeUndefined();
+  });
+
+  it("is in each workspace of its run", () => {
+    expect(namesRun("fac/ISS-123-1")).toBe(true);
+    expect(namesRun("fac/ISS-123-1-g2")).toBe(true);
+    expect(namesRun("fac/release-manager")).toBe(false);
+    expect(gateWorkspace("fac/ISS-123-1-g2")).toEqual({ run: "fac/ISS-123-1", gate: 2 });
+    expect(shadowWorkspace("fac/ISS-123-1-s2")).toEqual({ run: "fac/ISS-123-1", issue: "ISS-123", shadow: 2 });
+  });
+
+  it("shows as it is written, and a GitHub issue shows with a hash", () => {
+    expect(issueShown(123)).toBe("#123");
+    expect(issueShown("ISS-123")).toBe("ISS-123");
+  });
+
+  it("has no GitHub link", () => {
+    expect(issueUrl({ owner: "acme", repo: "widgets", issue: "ISS-123" })).toBeUndefined();
+  });
+
+  it("sorts after GitHub's numbers, by prefix and then by number", () => {
+    expect(["ISS-10", 10, "ABC-1", "ISS-2", 2, "ISS-1", 1].sort(byIssue)).toEqual([1, 2, 10, "ABC-1", "ISS-1", "ISS-2", "ISS-10"]);
+  });
+
+  it("is another issue than the same number under none or another prefix", () => {
+    const status = { ...Object.values(factoryStatus("p1", {}))[0], ready: [waitingIssue({ issue: 1 }), waitingIssue({ issue: "ISS-1" }), waitingIssue({ issue: "ABC-1" })], runs: [liveRun({ run: "acme__foundry__ISS-1__1" })] };
+    expect(upNext(status).map((e) => e.issue)).toEqual([1, "ABC-1"]);
   });
 });
 

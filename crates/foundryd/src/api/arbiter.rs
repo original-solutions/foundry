@@ -1818,6 +1818,27 @@ mod tests {
         }
 
         #[test]
+        fn a_run_name_of_a_prefixed_key_is_its_run_and_its_ruling() {
+            let (run, k) = run_name("rawphp/softfac", "ISS-123-2-a3").unwrap();
+            assert_eq!(run.to_string(), "rawphp__softfac__ISS-123__2");
+            assert_eq!(k, 3);
+            assert_eq!(crate::factory::gate::worker_run(&run, k), "ISS-123-2-a3");
+            for bad in [
+                "ISS-123-a3",
+                "iss-123-2-a3",
+                "ISS-0123-2-a3",
+                "ISS-0-2-a3",
+                "ISS-123-0-a3",
+                "ISS-123-2-a0",
+                "ISS-123-2-d3",
+                "ISS-123-2-a3-x",
+                "1-123-2-a3",
+            ] {
+                assert!(run_name("rawphp/softfac", bad).is_none(), "{bad}");
+            }
+        }
+
+        #[test]
         fn the_session_is_looked_at_every_ten_seconds_for_at_most_thirty_minutes() {
             let rulings = Rulings::new(Host::new(Path::new("/nowhere"), Script::RunsOn));
             assert_eq!(rulings.look_every, Duration::from_secs(10));
