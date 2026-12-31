@@ -149,12 +149,50 @@ pub enum DirectorAct {
         issue: u64,
         label: String,
     },
+    Comment {
+        repo: String,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        issue: u64,
+        text: String,
+    },
+    Close {
+        repo: String,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        issue: u64,
+        reason: CloseReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        other: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        why: Option<String>,
+    },
     NotTaken {
         name: String,
         reason: String,
     },
     #[serde(other)]
     Unknown,
+}
+
+impl DirectorAct {
+    pub fn since(&self) -> u16 {
+        match self {
+            Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
+            _ => crate::messages::DIRECTOR_ACTS_SINCE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    Duplicate,
+    Replaced,
+    NotNeeded,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +206,9 @@ pub struct DirectorAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<String>>", optional))]
+    pub releases: Vec<String>,
     #[serde(flatten)]
     pub state: DirectorActionState,
 }
