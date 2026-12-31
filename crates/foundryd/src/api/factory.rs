@@ -1149,7 +1149,7 @@ async fn to_lease_holder(
     let repo = repo.to_owned();
     // A carried call is answered where it landed, and never carried on.
     if headers.contains_key(CARRIED) {
-        return Err(conflict(format!(
+        return Err(ApiError::NoLease(format!(
             "this machine does not hold the lease of {repo}, so {not_done}: only the lease \
              holder {holder_does}"
         )));
@@ -1174,11 +1174,11 @@ async fn to_lease_holder(
     .await?;
     match holder {
         Some(holder) if holder != me => Ok(view.carry_to(holder, path, content_type, body).await),
-        Some(_) => Err(conflict(format!(
+        Some(_) => Err(ApiError::NoLease(format!(
             "this machine's status says it holds the lease of {repo}, but it no longer does, \
              so {not_done}; try again once the lease is held"
         ))),
-        None => Err(conflict(format!(
+        None => Err(ApiError::NoLease(format!(
             "no machine is known to hold the lease of {repo}, so {not_done}; try again once \
              its factory holds its lease"
         ))),

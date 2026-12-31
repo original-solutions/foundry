@@ -331,6 +331,7 @@ async fn a_call_already_carried_or_with_no_holder_is_409() {
         error_of(&answer).contains("no machine is known to hold the lease"),
         "{answer}"
     );
+    assert_eq!(answer["reason"], "no_lease");
     held(second, 1);
     second.write_status(holding(1, 1));
     until(|| first.statuses().len() == 1).await;

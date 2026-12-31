@@ -45,6 +45,8 @@ const ANSWERS_POSTED: &str =
     "The answers were posted on the pull request, but the run is not known to have been resumed.";
 const EMPTY_COMMENT: &str = "Give the text of the comment.";
 const HALF_DONE: &str = "The coordinator moved while this was done, so it may be half done.";
+const WAITS: u32 = 150;
+pub const NO_LEASE: &str = "no_lease";
 const MOVED_ON: &str =
     "The coordinator moved while this was done, and the run changed in a way it cannot check.";
 
@@ -364,6 +366,7 @@ pub struct Acting {
     cards: Arc<dyn Cards>,
     owed: Option<DirectorAction>,
     quiet: Option<(u64, i64)>,
+    waited: u32,
 }
 
 impl Part for Acting {
@@ -394,6 +397,7 @@ impl Acting {
             cards,
             owed: None,
             quiet: None,
+            waited: 0,
         }
     }
 
@@ -435,6 +439,11 @@ impl Acting {
         };
         let begun = results.held.get(&(reply.place, index)).cloned();
         let ended = self.act(&settings, reply, index, &act, begun, &results)?;
+        if ended.state == DirectorActionState::Asked {
+            self.waited += 1;
+            return Ok(());
+        }
+        self.waited = 0;
         self.owed = Some(ended.clone());
         self.write(ended)?;
         self.owed = None;
@@ -470,6 +479,7 @@ impl Acting {
                 refused(reason)
             }
         };
+        let held = begun.clone();
         if let Some(begun) = begun {
             match self.look(act, begun.before.as_deref())? {
                 Looked::Done => return Ok(ended(begun, DirectorActionState::Done)),
@@ -503,7 +513,17 @@ impl Acting {
             before: self.before(act)?,
             ..fresh
         };
-        self.write(asked.clone())?;
+        let written = held.is_some_and(|held| {
+            half_done
+                && held
+                    == DirectorAction {
+                        at: held.at.clone(),
+                        ..asked.clone()
+                    }
+        });
+        if !written {
+            self.write(asked.clone())?;
+        }
         let state = match self.cards.press(&path, body.as_ref()) {
             Pressed::Answered { status, body } => match (status, not_given(&body)) {
                 (200..=299, None) => {
@@ -518,7 +538,10 @@ impl Acting {
                 }
                 (200..=299, Some(reason)) => refused(&(self.hide)(&reason)),
                 (500 | 502 | 504, _) => self.checked(act, &asked, said(status, &body))?,
-                _ => refused(&(self.hide)(&said(status, &body))),
+                _ if half_done && self.waited < WAITS && no_holder(status, &body) => {
+                    DirectorActionState::Asked
+                }
+                _ => not_pressed(&(self.hide)(&said(status, &body))),
             },
             Pressed::Lost(reason) => self.checked(act, &asked, reason)?,
         };
@@ -790,6 +813,10 @@ fn said(status: u16, body: &Value) -> String {
     body.get("error")
         .and_then(Value::as_str)
         .map_or_else(|| format!("Foundry answered {status}."), str::to_owned)
+}
+
+fn no_holder(status: u16, body: &Value) -> bool {
+    status == 503 || body.get("reason").and_then(Value::as_str) == Some(NO_LEASE)
 }
 
 fn only_posted(reason: Option<String>) -> String {

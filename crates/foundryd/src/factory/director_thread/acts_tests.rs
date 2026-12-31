@@ -1543,6 +1543,121 @@ mod comments_and_closes {
         }
     }
 
+    fn begun(item: Value) -> (Machine, Machine) {
+        let labels = github(&[]);
+        let mut first = Machine::with(ME, &labels, no(), shown(), |_| None, true);
+        first.asked_to(&json!([item]));
+        assert!(catch_unwind(AssertUnwindSafe(|| first.acting.turn())).is_err());
+        let next = Machine::new(OTHER, &labels);
+        first.hand_over(&next);
+        (first, next)
+    }
+
+    fn no_lease() -> Pressed {
+        Pressed::Answered {
+            status: 409,
+            body: json!({
+                "error": "no machine is known to hold the lease of acme/app",
+                "reason": NO_LEASE,
+            }),
+        }
+    }
+
+    fn out_of_reach() -> Pressed {
+        Pressed::Answered {
+            status: 503,
+            body: json!({ "error": "the machine cannot be reached" }),
+        }
+    }
+
+    #[test]
+    fn a_takeover_while_no_machine_holds_the_lease_presses_until_one_does() {
+        for item in [comment("Use the old name."), close()] {
+            for says in [no_lease(), out_of_reach()] {
+                let (first, mut next) = begun(item.clone());
+                *next.cards.says.lock().unwrap() = says;
+                next.acting.turn().unwrap();
+                let written = next.records().len();
+                next.acting.turn().unwrap();
+                assert_eq!(next.presses().len(), 2);
+                assert_eq!(next.records().len(), written);
+                assert_eq!(next.states(), [DirectorActionState::Asked]);
+
+                *next.cards.says.lock().unwrap() = no();
+                next.settle();
+                assert_eq!(next.states(), [DirectorActionState::Done]);
+                assert_eq!(next.presses().len(), 3);
+                assert!(
+                    next.presses()
+                        .iter()
+                        .all(|press| *press == first.presses()[0])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_takeover_that_waits_for_the_lease_writes_its_record_once() {
+        let (_first, mut next) = begun(close());
+        *next.cards.says.lock().unwrap() = no_lease();
+        next.acting.turn().unwrap();
+        let written = next.store.lock().unwrap().thread_revision().unwrap();
+        next.settle();
+        assert_eq!(
+            next.store.lock().unwrap().thread_revision().unwrap(),
+            written
+        );
+    }
+
+    #[test]
+    fn a_takeover_that_never_finds_the_lease_ends_unknown() {
+        let (_first, mut next) = begun(close());
+        *next.cards.says.lock().unwrap() = no_lease();
+        for _ in 0..WAITS {
+            next.acting.turn().unwrap();
+        }
+        assert_eq!(next.states(), [DirectorActionState::Asked]);
+        next.settle();
+        assert_eq!(
+            next.states(),
+            [unknown(&format!(
+                "{HALF_DONE} no machine is known to hold the lease of acme/app"
+            ))]
+        );
+        assert_eq!(next.presses().len(), WAITS as usize + 1);
+    }
+
+    #[test]
+    fn a_takeover_refused_for_another_reason_is_unknown() {
+        for item in [comment("Use the old name."), close()] {
+            let (_first, mut next) = begun(item);
+            *next.cards.says.lock().unwrap() = Pressed::Answered {
+                status: 409,
+                body: json!({ "error": "a run is building it" }),
+            };
+            next.settle();
+            assert_eq!(next.presses().len(), 1);
+            assert_eq!(
+                next.states(),
+                [unknown(&format!("{HALF_DONE} a run is building it"))]
+            );
+        }
+    }
+
+    #[test]
+    fn a_first_press_with_no_lease_held_is_refused() {
+        for item in [comment("Use the old name."), close()] {
+            let mut me = Machine::says(ME, no_lease());
+            me.asked_to(&json!([item]));
+            me.settle();
+            assert_eq!(me.presses().len(), 1);
+            assert_eq!(
+                me.states(),
+                [refused("no machine is known to hold the lease of acme/app")]
+            );
+        }
+    }
+
     #[test]
     fn one_begun_before_the_pause_may_have_commented_so_it_is_unknown() {
         for item in [comment("Use the old name."), close()] {
