@@ -1,4 +1,5 @@
 use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::settings::CouncilGate;
 
 use crate::factory::config::{self, Autonomy, ProjectConfig, Review};
 use crate::factory::council::{self, Condition, NOT_MERGED, RequiredCheck, Standing};
@@ -57,6 +58,15 @@ pub struct Project {
     pub branch: String,
     pub config: ProjectConfig,
     pub checks: Vec<String>,
+}
+
+impl Project {
+    pub fn with_gate(self, gate: CouncilGate) -> Project {
+        Project {
+            config: self.config.with_gate(gate),
+            ..self
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -1001,7 +1001,9 @@ async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Resu
     )
     .await?;
     let why = match config {
-        Ok(config) if config.review == config::Review::Council => return Ok(()),
+        Ok(config) if config.review == config::Review::Council || config.follows_the_gate() => {
+            return Ok(());
+        }
         Ok(_) => "this project's `review` is not `council`, so there is no finding to settle here"
             .to_owned(),
         Err(why) => view.hide(why).await,

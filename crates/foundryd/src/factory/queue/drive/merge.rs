@@ -143,7 +143,7 @@ impl Driver<'_, '_> {
             return Ok(false);
         }
         let now = match entry::project(self.ctx.tracker()?, self.ctx.repo()) {
-            Ok(now) => now,
+            Ok(now) => now.with_gate(shared.council_gate(self.ctx.project.id)),
             Err(stopped) => return stopped.fault.map_or(Ok(false), |fault| Err(fault.into())),
         };
         if now != *project {

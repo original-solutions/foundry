@@ -241,7 +241,7 @@ fn waive(
             ctx.view,
             shared,
             placing::For::project(&ctx.project.fleet_login, shared, ctx.project.id),
-            placing::Need::of_review(ctx.config.review),
+            placing::Need::of_review(ctx.config.review_that_asks()),
         ) == Reach::None
     {
         return Ok(Err(ruling::NO_SETTLES_READER.into()));

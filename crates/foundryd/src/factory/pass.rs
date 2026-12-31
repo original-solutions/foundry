@@ -822,7 +822,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     // 1. The config, read again only when the default branch's head moved. A host's owed stops
     // and removals are carried on whatever the config read gave, while the lease is held.
     let config = match read_config(world, memo) {
-        Ok(config) => config,
+        Ok(config) => config.map(|config| config.with_gate(world.shared.council_gate(project))),
         Err(error) => {
             if world.guard.check().is_err() {
                 let_go(world, memo, ticket, pass);

@@ -36,7 +36,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
-use foundry_proto::settings::{Edit, Project};
+use foundry_proto::settings::{CouncilGate, Edit, Project};
 use serde::{Deserialize, Serialize};
 
 use super::actions::conflict;
@@ -309,6 +309,7 @@ struct Proposal {
 const CONFIG_MESSAGE: &str = "chore: update the factory config";
 
 struct Target {
+    gate: CouncilGate,
     repo: String,
     login: String,
 }
@@ -329,8 +330,8 @@ async fn read_config(
         Reached::Here(tracker) => tracker,
         Reached::Carried(answer) => return Ok(answer),
     };
-    let repo = target.repo;
-    let read = tokio::task::spawn_blocking(move || read_at_tip(tracker.as_ref(), &repo))
+    let Target { gate, repo, .. } = target;
+    let read = tokio::task::spawn_blocking(move || read_at_tip(tracker.as_ref(), &repo, gate))
         .await
         .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match read {
@@ -414,7 +415,11 @@ async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> 
             project.name
         )));
     };
-    Ok(Target { repo, login })
+    Ok(Target {
+        gate: settings.council_gate(id),
+        repo,
+        login,
+    })
 }
 
 async fn reach(
@@ -460,7 +465,7 @@ async fn reach(
     }
 }
 
-fn read_at_tip(tracker: &dyn CodeHost, repo: &str) -> Result<FactoryConfig, TrackerError> {
+fn read_at_tip(tracker: &dyn CodeHost, repo: &str, gate: CouncilGate) -> Result<FactoryConfig, TrackerError> {
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
     let text = match tracker.file_at(repo, config::PATH, &head) {
@@ -503,7 +508,7 @@ fn read_at_tip(tracker: &dyn CodeHost, repo: &str) -> Result<FactoryConfig, Trac
                 commands: config.gate.len(),
                 in_ci: config.gate_in_ci,
             }),
-            review: Some(config.review),
+            review: Some(config.with_gate(gate).review),
             text,
             ..read
         },

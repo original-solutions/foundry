@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
+use foundry_proto::settings::CouncilGate;
 use serde_yaml_ng::{Mapping, Value};
 
 use super::github::{CodeHost, TrackerError};
@@ -221,6 +222,7 @@ pub struct ProjectConfig {
     pub gate_in_ci: bool,
     pub review_gate: bool,
     pub review: Review,
+    pub review_set: bool,
     pub autonomy: Autonomy,
     pub autonomy_asked: Autonomy,
     pub merge: MergeConfig,
@@ -229,6 +231,32 @@ pub struct ProjectConfig {
     pub limits: Limits,
     /// Whether `factory.owner` is set. The value is not kept.
     pub owner_set: bool,
+}
+
+impl ProjectConfig {
+    pub fn follows_the_gate(&self) -> bool {
+        self.review_gate && !self.review_set
+    }
+
+    pub fn review_that_asks(&self) -> Review {
+        if self.follows_the_gate() {
+            Review::ReviewGate
+        } else {
+            self.review
+        }
+    }
+
+    pub fn with_gate(self, gate: CouncilGate) -> Self {
+        if !self.follows_the_gate() {
+            return self;
+        }
+        let review = match gate {
+            CouncilGate::Off => Review::ReviewGate,
+            CouncilGate::Advises => Review::Shadow,
+            CouncilGate::Decides => Review::Council,
+        };
+        Self { review, ..self }
+    }
 }
 
 fn join(path: &str, key: &str) -> String {
@@ -506,6 +534,7 @@ impl Checker {
 
         let review_gate = self.optional_bool(factory, "factory", "review_gate");
         let review = self.review(factory, "factory", review_gate);
+        let review_set = factory.is_some_and(|f| get(f, "review").is_some());
         let arbiter_set = factory.map(|f| get(f, "arbiter").is_some());
 
         let found = self.child(factory, "factory", "limits");
@@ -556,6 +585,7 @@ impl Checker {
             gate_in_ci: gate_in_ci?,
             review_gate: review != Review::Off,
             review,
+            review_set,
             autonomy,
             autonomy_asked: requested,
             merge,
@@ -1635,6 +1665,62 @@ factory:
                 let off = with(Some("council"), Some("false"));
                 assert_eq!(off.review, Review::Council);
                 assert!(off.review_gate);
+            }
+
+            mod the_council_gate {
+                use super::*;
+
+                const ROWS: [(CouncilGate, Review); 3] = [
+                    (CouncilGate::Off, Review::ReviewGate),
+                    (CouncilGate::Advises, Review::Shadow),
+                    (CouncilGate::Decides, Review::Council),
+                ];
+
+                #[test]
+                fn a_project_with_review_gate_and_no_review_key_reads_the_gate() {
+                    for (gate, review) in ROWS {
+                        let config = with(None, Some("true")).with_gate(gate);
+                        assert_eq!(config.review, review, "{gate:?}");
+                        assert!(config.review_gate, "{gate:?}");
+                    }
+                }
+
+                #[test]
+                fn a_review_key_in_the_file_wins_over_the_gate() {
+                    for (gate, _) in ROWS {
+                        for flag in [None, Some("true"), Some("false")] {
+                            for (text, review) in [
+                                ("off", Review::Off),
+                                ("review-gate", Review::ReviewGate),
+                                ("council", Review::Council),
+                                ("shadow", Review::Shadow),
+                            ] {
+                                let config = with(Some(text), flag).with_gate(gate);
+                                assert_eq!(config.review, review, "{gate:?} {text} {flag:?}");
+                                assert_eq!(config.review_gate, review != Review::Off);
+                            }
+                        }
+                    }
+                }
+
+                #[test]
+                fn a_project_with_neither_key_has_no_review_whatever_the_gate() {
+                    for (gate, _) in ROWS {
+                        for flag in [None, Some("false")] {
+                            let config = with(None, flag).with_gate(gate);
+                            assert_eq!(config.review, Review::Off, "{gate:?} {flag:?}");
+                            assert!(!config.review_gate, "{gate:?} {flag:?}");
+                        }
+                    }
+                }
+
+                #[test]
+                fn a_stored_decides_gives_no_right_to_merge() {
+                    let config = merging(None, Some("true"), "").with_gate(CouncilGate::Decides);
+                    assert_eq!(config.review, Review::Council);
+                    assert_eq!(config.autonomy, Autonomy::Pr);
+                    assert_eq!(config.merge_notes, [autonomy_note()]);
+                }
             }
 
             #[test]

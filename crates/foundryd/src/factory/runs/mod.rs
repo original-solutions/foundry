@@ -3353,6 +3353,7 @@ pub(crate) mod testing {
             gate_in_ci: false,
             review_gate: false,
             review: Review::Off,
+            review_set: false,
             autonomy: Autonomy::Pr,
             autonomy_asked: Autonomy::Pr,
             merge: MergeConfig {
