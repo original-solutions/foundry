@@ -45,6 +45,7 @@ use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
 use crate::sandbox::SANDBOX_REASON;
+use crate::secrets::lists_login;
 use crate::sessions::account_choice::factory_candidate;
 use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 use crate::sessions::factory::CouncilStart;
@@ -491,7 +492,7 @@ pub struct Kept {
 
 impl Kept {
     fn wants(&self, machine: MachineId, held: &MachineHeld, speaks: Option<u16>) -> bool {
-        held.logins.contains(&self.login)
+        lists_login(&held.logins, &self.login)
             && (self.machines.is_empty() || self.machines.contains(&machine))
             && !(self.only_where_heard && has_not_heard(Some(held), self.project))
             && cannot_build_with(held, speaks, &self.builder).is_none()
@@ -1014,17 +1015,17 @@ fn narrowest(
     settings: &SharedSettings,
     passing: &[MachineId],
 ) -> Option<MachineId> {
-    let on: BTreeSet<&str> = settings
+    let on: BTreeSet<String> = settings
         .project_factory
         .values()
         .filter(|f| f.on)
-        .flat_map(|f| f.logins.iter().map(String::as_str))
+        .flat_map(|f| f.logins.iter().map(|login| login.to_ascii_lowercase()))
         .collect();
     let width = |machine: MachineId| {
         view.held(Target::Machine(machine)).map_or(0, |held| {
             held.logins
                 .iter()
-                .map(String::as_str)
+                .map(|login| login.to_ascii_lowercase())
                 .filter(|login| on.contains(login))
                 .collect::<BTreeSet<_>>()
                 .len()
@@ -1084,8 +1085,6 @@ pub(in crate::factory) fn host_start_out(
     })
 }
 
-/// Why a machine that holds `held` cannot take a run of `login`, or `None` when it can. The
-/// login is matched in its exact case, as the machine's secret store looks its token up.
 fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need) -> Option<String> {
     let target = Target::Machine(machine);
     let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
@@ -1104,7 +1103,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
     let mut why = Vec::new();
-    if !held.logins.iter().any(|held| held == login) {
+    if !lists_login(&held.logins, login) {
         why.push(format!("no token for {login}"));
     }
     if need != Need::Gate {
