@@ -221,19 +221,29 @@ fn storable(name: &str) -> bool {
         || name == GATEWAY_URL
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
+        || tracker_project(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
 }
 
-pub fn tracker_secret(_: ProjectId) -> String {
-    String::new()
+pub const TRACKER_PREFIX: &str = "tracker:";
+
+pub fn tracker_secret(project: ProjectId) -> String {
+    format!("{TRACKER_PREFIX}{project}")
 }
 
-pub fn tracker_project(_: &str) -> Option<ProjectId> {
-    None
+pub fn tracker_project(name: &str) -> Option<ProjectId> {
+    let given = name.strip_prefix(TRACKER_PREFIX)?;
+    let project = ProjectId(given.parse().ok()?);
+    (project.to_string() == given).then_some(project)
 }
 
-pub fn tracker_projects(_: &[String]) -> Vec<ProjectId> {
-    Vec::new()
+pub fn tracker_projects(names: &[String]) -> Vec<ProjectId> {
+    let mut projects: Vec<ProjectId> = names
+        .iter()
+        .filter_map(|name| tracker_project(name))
+        .collect();
+    projects.sort_unstable();
+    projects
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
@@ -906,6 +916,7 @@ fn is_hidden_name(name: &str) -> bool {
         || name == GATEWAY_MANAGEMENT
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
+        || name.starts_with(TRACKER_PREFIX)
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
         || name.starts_with(PROVIDER_KEY_PREFIX)
@@ -1272,7 +1283,8 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
+         {GITHUB_PREFIX}<login>, where a login is \
          {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
@@ -1305,7 +1317,8 @@ pub enum StoreError {
     /// The name is none of those that can be stored.
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
+         {GITHUB_PREFIX}<login>, where a login is \
          {LOGIN_RULE}"
     )]
     UnknownName,
@@ -2836,7 +2849,12 @@ mod tests {
     fn the_refusal_of_an_unknown_name_names_vims() {
         let (_dir, secrets) = file();
         let error = set_from(&secrets, "other", "x\n".as_bytes()).unwrap_err();
-        assert!(error.to_string().contains(", vims and github:"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(", vims, tracker:<project> and github:"),
+            "{error}"
+        );
     }
 
     #[test]

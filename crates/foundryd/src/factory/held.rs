@@ -1020,7 +1020,10 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         claude,
         unheard,
         cli_updates,
-        trackers: Vec::new(),
+        trackers: names
+            .as_deref()
+            .map(secrets::tracker_projects)
+            .unwrap_or_default(),
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
