@@ -331,6 +331,7 @@ fn machine_allows(
 ) -> Result<(), NotAsked> {
     let unlimited = SharedSettings {
         limits: Default::default(),
+        fleet_limits: None,
         paused: crate::factory::placing::paused(settings),
         ..settings.clone()
     };
@@ -1303,5 +1304,66 @@ mod a_repo_whose_owner_has_capitals {
         let failed = stuck.ask(&github).unwrap_err();
         assert!(matches!(failed, NotAsked::Tracker(_)), "{failed:?}");
         assert_eq!(stuck.asked(), None);
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod fleet_limits {
+    use foundry_proto::record::{AnyRecord, MachineSample};
+    use foundry_proto::settings::Limits;
+
+    use super::*;
+
+    fn asked(max_sessions: u32) -> Result<(), NotAsked> {
+        let data = tempfile::tempdir().unwrap();
+        let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+        let machine = MachineId::random();
+        let sample = AnyRecord::MachineSample(Record {
+            owner: machine,
+            version: 1,
+            deleted: false,
+            body: MachineSample {
+                sessions: 2,
+                ..MachineSample::fixture()
+            },
+        });
+        store.apply(&sample, machine).unwrap();
+        let settings = SharedSettings {
+            machines: vec![foundry_proto::settings::Machine {
+                id: machine,
+                name: "mac".into(),
+                address: String::new(),
+                key: Default::default(),
+            }],
+            fleet_limits: Some(Limits {
+                max_sessions,
+                ..Limits::NONE
+            }),
+            ..SharedSettings::default()
+        };
+        machine_allows(
+            &store,
+            &settings,
+            &[machine].into(),
+            machine,
+            machine,
+            0,
+            &"acme__shop__1__1".parse().unwrap(),
+        )
+    }
+
+    #[test]
+    fn a_run_resumes_on_a_machine_at_the_fleets_session_limit() {
+        let answer = asked(2);
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+
+    #[test]
+    fn a_fleet_limit_of_no_sessions_still_pauses_a_resume() {
+        let Err(NotAsked::NoRoom(why)) = asked(0) else {
+            panic!("a run resumed on a paused machine");
+        };
+        assert!(why.contains("mac: paused"), "{why}");
     }
 }

@@ -1515,24 +1515,32 @@ impl Log {
             .filter(|moved| **moved < attempt && **moved >= self.base_attempt)
             .count();
         let free_moves = u64::try_from(free_moves).unwrap_or(u64::MAX);
+        let mut sent_back: Vec<&SavedRound> = Vec::new();
+        for round in self.saved.iter().rev() {
+            let failed_review = self
+                .failing
+                .get(&round.attempt)
+                .is_some_and(|kind| Kind::of(kind) == Some(Kind::Review));
+            let counted = sent_back
+                .last()
+                .is_some_and(|later| later.attempt == round.attempt);
+            if round.attempt < attempt && failed_review && !counted {
+                sent_back.push(round);
+            }
+        }
+        let mut sent_back = sent_back.into_iter().map(|round| &round.saved.open);
+        let last_review = sent_back.next();
+        let repeated = last_review
+            .zip(sent_back.next())
+            .is_some_and(|(last, before)| last.same_findings_as(before));
         Tally {
             gate_retries: attempts
                 .saturating_sub(1)
                 .saturating_sub(review_rounds)
                 .saturating_sub(free_moves),
             review_rounds,
-            last_review: self
-                .saved
-                .iter()
-                .rev()
-                .find(|round| {
-                    round.attempt < attempt
-                        && self
-                            .failing
-                            .get(&round.attempt)
-                            .is_some_and(|kind| Kind::of(kind) == Some(Kind::Review))
-                })
-                .map(|round| round.saved.open.clone()),
+            last_review: last_review.cloned(),
+            repeated,
         }
     }
 

@@ -57,7 +57,7 @@ The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is n
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle, and its section under **Status** in Settings → Factory says so with the reason (see [What each project shows](#what-each-project-shows)), as does a **Factory idle** card on the Flow board.
 
-With `review: review-gate` in that file, or `review_gate: true` and no `review` key, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, also sticks the run as no progress. A round with other, fewer or added ids goes back to the build session. `review: council` and `review: shadow` are in [Review with the council](#review-with-the-council).
+With `review: review-gate` in that file, or `review_gate: true` and no `review` key, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, goes back once more, with a message that says the last push did not close them. The next round in a row with those same ids sticks the run as no progress. A round with other, fewer or added ids goes back to the build session. `review: council` and `review: shadow` are in [Review with the council](#review-with-the-council).
 
 ## Review with the council
 
@@ -96,7 +96,7 @@ A finding that needs no fix can be settled instead, which closes it for good: se
 These stops make the run stuck:
 
 - `review-rounds-spent`: findings are still open after `limits.review_rounds` reviews.
-- `review-no-progress`: a review left open exactly the findings the last one sent back.
+- `review-no-progress`: a review left open exactly the findings that each of the last two sent back.
 - `review-no-change`: a new run came back to a commit the council had already reviewed, and a finding from that review is still open.
 - `gate-no-change`: after findings went back, the build session reported the same commit again.
 - `gate-could-not-run`: the gate kept failing to run, for example because no machine could take the workspace the gate session and the council share, or its machine went offline during the gate session.

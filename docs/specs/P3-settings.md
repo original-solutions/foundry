@@ -59,7 +59,7 @@ Ways in:
 
 - A gear button beside the theme button, in the sidebar and in the rail.
 - A "Settings" entry in the jump palette, and one entry per category.
-- One jump palette entry per setting, listed only once something is typed: the Factory fields, each listed machine's three limits, the Vims fields, the three notification choices and the theme. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals, under a "More settings" heading. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
+- One jump palette entry per setting, listed only once something is typed: the Factory fields, the fleet's three limits (`Machines › All machines`), each listed machine's three limits, the Vims fields, the three notification choices and the theme. An entry shows its label, its page (`Factory`, `Machines › studio`) and its value now, and is found by its label, page, help text or value. One whose label holds every typed word comes right after the views and actions; one found only some other way comes after the terminals, under a "More settings" heading. Picking one opens its page at `#<field>`, and the page scrolls that row into view, focuses its control and lights the row once, as a machine page does for its links. Picking the same one again lands again. The theme entry opens Appearance.
 - `⌘,` (Ctrl+, off macOS), with the same guard as `?`: not while the focus is in a text field or a terminal.
 
 The nav:
@@ -136,19 +136,24 @@ The Director login gets the same line under its field, from the same `coverage` 
 
 The acting coordinator is named only in that last part, not again under "not on" or "unknown". When it holds the login, or no machine is marked acting, the line is the factory logins' line, with its colours and wording. A project with no saved Director login has no line.
 
-Machines: the priority order with up and down buttons, Add machine at the top right, and the update checklist, all as today. The checklist still installs on the machine serving the page last, and keeps its waiting and restart feedback.
+Machines is one list. Its first row, All machines, holds the fleet's default limits: Max sessions, Max load / core and Min free disk, each a stepper, saved from the review bar. A blank one is `none`. Under it is one row per machine in priority order, linking to the machine's page: its name, its standing (`Coordinator`, `Coordinator, paused`, `Online`, `Paused`, `Offline`, `Unknown`), its live sessions and load per core, whether each limit follows the fleet's or is the machine's own, and how many agent providers are signed in there. Dragging a row's handle, or `↑` and `↓` on it, moves the machine in the priority order. Add machine is at the top right.
 
-Above them, Side by side is a read-only table with one column per machine, in coordinator order, so a gap on one machine shows without opening each page. Each column's heading is the machine's name, linking to its page, marked `coordinator`, `offline` or `paused` when one applies. The rows are the version, with a waiting release as `0.64.0 · 0.65.0 waiting`, the three limits (`none` for a limit that is not set, `0 · paused` for a pause), one row per GitHub login any machine reports (`default`, `held`, `not held`, or `default, no token`), the gateway key and the gateway management key, and each integration token (`Set` or `Not set`). It reads the machine list and `held`, and fetches nothing. A machine with no held record reads `unknown`, and an offline machine's column shows what it last reported. Each login, key and token row counts the machines that hold it, such as `2/3`. With no login reported anywhere, the logins read "No machine reports a GitHub login." Each cell of a limit, login, key or token row, and a version with a waiting release, links to the control that changes it on that machine's page (see "Landing on a control").
+A machine's limit is its own value where it has one, and the fleet's where its own is at the no-limit value. So a machine with no limits of its own follows the fleet, and a machine cannot turn a fleet limit off: `POST /api/machines/{id}/limits` answers 422, naming the field, to a value that would read back as following a limit the fleet has. A blank field follows the fleet. `fleet_limits` is an optional field of the shared settings, edited with `POST /api/machines/limits`, whose three values may each be null; all three null clears it. The edit needs an acting coordinator that speaks `FLEET_LIMITS_SINCE`, and until then the steppers are locked with the reason. Placement, the pause at Max sessions 0 and the alerts all read the limits in effect ([ADR 190](../adr/0190-a-machine-with-no-limit-of-its-own-follows-the-fleets.md)).
 
-A machine's page, with the same sections in the same order for every machine:
+Under the list are the release (the update checklist while one waits, which still installs on the machine serving the page last and keeps its waiting and restart feedback), the agent CLI updates while there are any, Other hosts, which links each integration's page, and GitHub tokens, which opens Token on every machine.
 
-1. Update. Shown only while a release is ready on the machine: "v0.11.2 is ready", and Install, which sends that machine's ready tag to `POST /api/machines/{id}/update`. Installing on the machine serving the page restarts it, and the page says so before it sends.
-2. In the shared settings. Name, and placement limits.
-3. Kept on this machine.
+A machine's page lists the other machines at its left, and has the same parts in the same order for every machine:
+
+1. Its name, with a rename, its standing, Take new work, and Reset to fleet defaults. Then one row per limit: the live value, the fleet's default, and `Inherited` with Override, or the machine's own value with Use default. Under them, one line for Take new work and one for each limit say what it does.
+2. AI accounts. One row per agent provider, with its sign-in on this machine and what starts one.
+3. Update. Shown only while a release is ready on the machine: "v0.11.2 is ready", and Install, which sends that machine's ready tag to `POST /api/machines/{id}/update`. Installing on the machine serving the page restarts it, and the page says so before it sends.
+4. On this machine. The factory runs and sessions there now, each linking to its terminal.
+5. Kept on this machine. Each row says what is held, and its button opens the form that changes it.
    - GitHub logins: each login the machine holds, by name, with the default marked. "Make default" on any other held login. "Add token" takes a login and a token. Adding a login the machine already holds replaces its token. A login is the same whatever its letter case: adding `OCTO` while `octo` is held replaces `octo`'s token and keeps the name `octo`, unless `OCTO` is the machine's default login, which keeps its own spelling so its token can be added. A default set with the CLI for a login with no token shows as "default, no token held".
    - Session keys, one line that says how the machine's sessions get their model keys: "issued by the gateway, epoch 7", "issued or static, epoch 7", "static key", or "refused: not-enrolled". The epoch is "epoch unknown" until the first pool read answers, and the line says "unknown" when the machine reports nothing for it (see [scoped-session-credentials.md](scoped-session-credentials.md)).
-   - Gateway key and gateway management key, each "Set" or "Not set", with Replace or Set. In `issued` key mode each also says "not used".
-4. Remove from the fleet, which asks once more. It isn't offered on the machine serving the page, as today.
+   - Gateway key and gateway management key, each "set" or "not set", with Replace or Set. In `issued` key mode each also says "not used".
+   - Model gateway, on or off, with Change.
+6. Remove from fleet, which asks once more. It isn't offered on the machine serving the page, as today.
 
 Landing on a control: a link to a machine's page can name one control in its hash, as `#update`, `#max_sessions`, `#max_load_per_core`, `#min_free_disk_gb`, `#gateway`, `#gateway-management`, an integration's token name such as `#vims`, or `#github:<login>`. The page scrolls that control into view once, focuses its field and lights its row for a moment. `#github:<login>` types the login into Add token and focuses the token field. While "Kept on this machine" is locked, a kept control's link lands on the banner that says why. The link only places focus: nothing is sent until the person sends it, by the rules under "Saving".
 
@@ -162,11 +167,11 @@ Keyboard: the KeySheet's list.
 
 A value saves in one of three ways, depending on where it lives.
 
-Shared settings (the factory settings, a machine's name and limits including Clear limits, a project's factory switch, login and pause) collect in a review bar at the foot of the page. The bar lists each change as old → new:
+Shared settings (the factory settings, the fleet's limits, a machine's name and limits including Reset to fleet defaults, a project's factory switch, login and pause) collect in a review bar at the foot of the page. The bar lists each change as old → new:
 
 > 2 changes · Claim new issues on → off · Runs at once 3 → 4 · Discard · Save 2 changes
 
-Save sends today's requests, one per changed item: `POST /api/factory/settings` for the factory settings and the project defaults, `POST /api/projects/{id}/factory` for each changed project (before the defaults, after them, or once each, as [project-defaults.md](project-defaults.md), PD6, says), `POST /api/machines/{id}/rename`, and `POST /api/machines/{id}/limits` or `/limits/clear`. Each is built from the newest values the page holds plus the edits, since these routes take whole objects. A change whose request succeeds leaves the bar. A refused one stays, with the daemon's reason beside its field, or beside Save when it names no field. Discard puts back the newest saved values.
+Save sends today's requests, one per changed item: `POST /api/factory/settings` for the factory settings and the project defaults, `POST /api/projects/{id}/factory` for each changed project (before the defaults, after them, or once each, as [project-defaults.md](project-defaults.md), PD6, says), `POST /api/machines/limits` for the fleet's limits, `POST /api/machines/{id}/rename`, and `POST /api/machines/{id}/limits` or `/limits/clear`. Each is built from the newest values the page holds plus the edits, since these routes take whole objects. A change whose request succeeds leaves the bar. A refused one stays, with the daemon's reason beside its field, or beside Save when it names no field. Discard puts back the newest saved values.
 
 The daemon checks the ranges: the page sends the values, and a refusal shows beside the field it names. A changed row is marked until it is saved or discarded. Leaving a page with unsaved changes asks first. Fields follow incoming settings while they are untouched, as `FleetSettings` does now. When an incoming change touches a field being edited, the row says so and the bar asks for a fresh look before Save.
 
@@ -180,7 +185,7 @@ Values kept on one machine, and one-off actions (store a token, make a login the
 
 A machine's page reads its state from the events state, and locks what it can't change. A pure function `machineAccess(machine, protocols, held)` returns, for each section, whether it is editable and the reason if not. The page and its tests use only that.
 
-| State | In the shared settings | Kept on this machine |
+| State | Name and limits | Kept on this machine |
 |-------|------------------------|----------------------|
 | Online, link speaks protocol 7 or later | Editable | Editable |
 | Offline (no open link) | Editable. Name and limits are fleet settings and apply through the coordinator at once | Locked. Logins, default and key flags show "as last reported", under one banner that says why |

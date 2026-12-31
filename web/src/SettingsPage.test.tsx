@@ -248,7 +248,7 @@ describe("SettingsPage's one frame", () => {
     ["/settings/schedules", "Schedules"],
     ["/settings/skills", "Skills"],
     ["/settings/machines", "Machines"],
-    ["/settings/machines/machine-1", "studio"],
+    ["/settings/machines/machine-1", "Machines"],
     ["/settings/integrations", "Integrations"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/notifications", "Notifications"],

@@ -962,6 +962,7 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::Learning(..)
         | SettingKey::Paused(_)
         | SettingKey::Dismissed(_)
+        | SettingKey::FleetLimits
         | SettingKey::Council
         | SettingKey::Away
         | SettingKey::ProjectQueue(_) => {}
@@ -1050,6 +1051,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
                 .collect();
         }
         Family::Dismissed => copy.dismissed.clone_from(&held.dismissed),
+        Family::FleetLimits => copy.fleet_limits.clone_from(&held.fleet_limits),
         Family::Queue => {
             for (project, theirs) in &mut copy.project_factory {
                 let ours = held.project_factory.get(project);
@@ -1416,6 +1418,8 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         pause_seen: _,
         dismissed,
         dismissed_seen: _,
+        fleet_limits,
+        fleet_limits_seen: _,
         council,
         council_seen: _,
         away,
@@ -1447,6 +1451,7 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         && learnings == &b.learnings
         && paused == &b.paused
         && dismissed == &b.dismissed
+        && fleet_limits == &b.fleet_limits
         && council == &b.council
         && away == &b.away
 }
@@ -1611,6 +1616,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         pause_seen: _,
         dismissed,
         dismissed_seen: _,
+        fleet_limits,
+        fleet_limits_seen: _,
         council,
         council_seen: _,
         away,
@@ -1667,6 +1674,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if away.is_some() {
         plain.push(SettingKey::Away);
+    }
+    if fleet_limits.is_some() {
+        plain.push(SettingKey::FleetLimits);
     }
     for (project, held) in learnings {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
@@ -1747,6 +1757,7 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
         SettingKey::Council => (!settings.council.is_default())
             .then(|| SettingValue::Council(settings.council.clone())),
         SettingKey::Away => settings.away.clone().map(SettingValue::Away),
+        SettingKey::FleetLimits => settings.fleet_limits.clone().map(SettingValue::Limits),
         SettingKey::Learning(project, n) => settings
             .learnings
             .get(project)
@@ -1933,6 +1944,12 @@ pub(super) fn put(
                 _ => DirectorSettings::default(),
             };
         }
+        StampKey::Setting(SettingKey::FleetLimits) => {
+            settings.fleet_limits = match value {
+                Some(Value::Setting(SettingValue::Limits(limits))) => Some(limits),
+                _ => None,
+            };
+        }
         StampKey::Setting(SettingKey::Away) => {
             settings.away = match value {
                 Some(Value::Setting(SettingValue::Away(away))) => Some(away),
@@ -2034,7 +2051,7 @@ mod settings_comparison_tests {
 
     type Change = fn(&mut SharedSettings);
 
-    const PAYLOAD_CHANGES: [(&str, Change); 26] = [
+    const PAYLOAD_CHANGES: [(&str, Change); 27] = [
         ("machines", |s| {
             s.machines.push(Machine {
                 id: MachineId::random(),
@@ -2166,6 +2183,7 @@ mod settings_comparison_tests {
         ("dismissed", |s| {
             s.dismissed.insert("workspace_idle:a".into());
         }),
+        ("fleet_limits", |s| s.fleet_limits = Some(Limits::NONE)),
         ("council", |s| {
             s.council = CouncilSettings::of(vec![LensSeat {
                 lens: CouncilLens::Intent,
@@ -2223,6 +2241,7 @@ mod settings_comparison_tests {
             Family::Codex => SettingKey::AccountOrder(Provider::Codex),
             Family::Queue => SettingKey::ProjectQueue(ProjectId::random()),
             Family::Dismissed => SettingKey::Dismissed("workspace_idle:a".into()),
+            Family::FleetLimits => SettingKey::FleetLimits,
         }
     }
 

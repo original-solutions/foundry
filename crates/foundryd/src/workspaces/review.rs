@@ -6603,6 +6603,10 @@ exit 0
         }
 
         fn second_round(first: Value, second: Value) -> Option<Stuck> {
+            rounds_after(first, vec![second])[0]
+        }
+
+        fn rounds_after(first: Value, later: Vec<Value>) -> Vec<Option<Stuck>> {
             let mut tally = Tally::default();
             let limits = limits();
             assert_eq!(
@@ -6611,9 +6615,15 @@ exit 0
                     .stuck,
                 None
             );
-            tally
-                .spend(Event::ReviewOpen(opened(2, second)), &limits)
-                .stuck
+            later
+                .into_iter()
+                .zip(2..)
+                .map(|(findings, round)| {
+                    tally
+                        .spend(Event::ReviewOpen(opened(round, findings)), &limits)
+                        .stuck
+                })
+                .collect()
         }
 
         #[test]
@@ -6782,38 +6792,39 @@ exit 0
         }
 
         #[test]
-        fn the_same_findings_raised_again_in_new_words_stick_for_no_progress() {
-            let stuck = second_round(
-                json!([
-                    finding(
-                        "f1",
-                        "action",
-                        "open",
-                        "With no GitHub App, the posted-5/5 check trusts any comment by the project login the…"
-                    ),
-                    finding(
-                        "f2",
-                        "action",
-                        "open",
-                        "Pass check uses the poster named at settle time, not the one that posted the round"
-                    ),
-                ]),
-                json!([
-                    finding(
-                        "f2",
-                        "action",
-                        "open",
-                        "Expected poster is resolved at settle time, not taken from the round that posted"
-                    ),
-                    finding(
-                        "f1",
-                        "action",
-                        "open",
-                        "With a login poster, a same-user process can post the comment that confirms a forged 5/5"
-                    ),
-                ]),
+        fn the_same_findings_raised_a_third_time_in_new_words_stick_for_no_progress() {
+            let first = json!([
+                finding(
+                    "f1",
+                    "action",
+                    "open",
+                    "With no GitHub App, the posted-5/5 check trusts any comment by the project login the…"
+                ),
+                finding(
+                    "f2",
+                    "action",
+                    "open",
+                    "Pass check uses the poster named at settle time, not the one that posted the round"
+                ),
+            ]);
+            let second = json!([
+                finding(
+                    "f2",
+                    "action",
+                    "open",
+                    "Expected poster is resolved at settle time, not taken from the round that posted"
+                ),
+                finding(
+                    "f1",
+                    "action",
+                    "open",
+                    "With a login poster, a same-user process can post the comment that confirms a forged 5/5"
+                ),
+            ]);
+            assert_eq!(
+                rounds_after(first.clone(), vec![second, first]),
+                [None, Some(Stuck::ReviewNoProgress)]
             );
-            assert_eq!(stuck, Some(Stuck::ReviewNoProgress));
         }
     }
 }

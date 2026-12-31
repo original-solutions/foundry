@@ -1856,25 +1856,37 @@ pub fn receipt_failed(text: &str, body_path: &str) -> Message {
 
 const FIX_FINDINGS: &str = "Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`.";
 
+const SAME_FINDINGS: &str = "These are the same findings as the last review: your last push did not close them. Read each one's fix again. Finish it, or dispute it as below.";
+
+fn fix_findings(repeat: bool) -> String {
+    if repeat {
+        format!("{SAME_FINDINGS} {FIX_FINDINGS}")
+    } else {
+        FIX_FINDINGS.to_owned()
+    }
+}
+
 const FIX_POSTED_FINDINGS: &str = "Fix each finding you agree with in the same push. If you disagree with a finding, leave it as it is: do not end with `FACTORY-STOP` over it, because the next review round raises it again. Do not settle a finding, and do not edit `.review.md`.";
 
 const MAX_COUNCIL_CHARS: usize = 1000;
 
 pub fn review_found(saved: &Saved, findings: &[String], body_path: &str) -> Message {
-    review_found_within(saved, findings, body_path, BODY_LIMIT)
+    review_found_within(saved, false, findings, body_path, BODY_LIMIT)
 }
 
 pub fn review_found_within(
     saved: &Saved,
+    repeat: bool,
     findings: &[String],
     body_path: &str,
     room: usize,
 ) -> Message {
     let head = format!(
-        "review-gate round {} scored {}/5 on commit {}. {FIX_FINDINGS} The full review is at {}.",
+        "review-gate round {} scored {}/5 on commit {}. {} The full review is at {}.",
         saved.round,
         check_field(&saved.score),
         short_sha(&saved.head),
+        fix_findings(repeat),
         check_field(&saved.comment)
     );
     let listed = first_findings(findings);
@@ -1916,13 +1928,15 @@ pub fn council_found_within(
     review: u64,
     head: &str,
     comment_url: &str,
+    repeat: bool,
     findings: &[String],
     body_path: &str,
     room: usize,
 ) -> Message {
     let head = format!(
-        "council review {review} found open findings on commit {}. {FIX_FINDINGS} The full record is at {}.",
+        "council review {review} found open findings on commit {}. {} The full record is at {}.",
         short_sha(head),
+        fix_findings(repeat),
         check_field(comment_url)
     );
     let listed: Vec<String> = findings
@@ -3308,6 +3322,13 @@ mod tests {
         }
 
         #[test]
+        fn a_repeat_says_so_before_its_fix_instructions() {
+            let message = review_found_within(&saved("4", URL), true, &[], PATH, BODY_LIMIT);
+            let words = WORDS.replacen(" Fix each", " These are the same findings as the last review: your last push did not close them. Read each one's fix again. Finish it, or dispute it as below. Fix each", 1);
+            assert_eq!(body(&message), format!("{END_WITH_DONE}\n\n{words}"));
+        }
+
+        #[test]
         fn no_findings_leaves_the_review_text_alone() {
             assert_eq!(
                 body(&review_found(&saved("4", URL), &[], PATH)),
@@ -3338,6 +3359,7 @@ mod tests {
             let room = all.len() - 400;
             let text = body(&review_found_within(
                 &saved("4", URL),
+                false,
                 &findings,
                 PATH,
                 room,
@@ -3351,7 +3373,14 @@ mod tests {
             assert!(text.contains("\nF6 "), "{text}");
             assert!(!text.contains("F7 "), "{text}");
             assert!(text.ends_with("\n\nand 3 more"), "{text}");
-            let none = body(&review_found_within(&saved("4", URL), &findings, PATH, 0)).to_string();
+            let none = body(&review_found_within(
+                &saved("4", URL),
+                false,
+                &findings,
+                PATH,
+                0,
+            ))
+            .to_string();
             assert_eq!(none, format!("{END_WITH_DONE}\n\n{WORDS}\n\nand 10 more"));
         }
 
@@ -3460,7 +3489,14 @@ mod tests {
         const WORDS: &str = "council review 3 found open findings on commit 4f1c2d3. Fix each finding you agree with, commit and push. Do not settle a finding, and do not edit `.review.md`. If you disagree with a finding, or cannot fix it without more information, push what you fixed first, then end with `FACTORY-STOP: stuck` and name each such finding's id with your reason. Otherwise reply `FACTORY-DONE: <PR URL>`. The full record is at https://github.com/o/r/pull/7#issuecomment-99.";
 
         fn found(findings: &[String], room: usize) -> Message {
-            council_found_within(3, SHA, URL, findings, PATH, room)
+            council_found_within(3, SHA, URL, false, findings, PATH, room)
+        }
+
+        #[test]
+        fn a_repeat_says_so_before_its_fix_instructions() {
+            let message = council_found_within(3, SHA, URL, true, &[], PATH, BODY_LIMIT);
+            let words = WORDS.replacen(" Fix each", " These are the same findings as the last review: your last push did not close them. Read each one's fix again. Finish it, or dispute it as below. Fix each", 1);
+            assert_eq!(body(&message), format!("{END_WITH_DONE}\n\n{words}"));
         }
 
         #[test]

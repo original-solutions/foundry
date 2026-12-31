@@ -3137,6 +3137,15 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             text
         }
 
+        const SAME_FINDINGS: &str = "These are the same findings as the last review: your last push did not close them. Read each one's fix again. Finish it, or dispute it as below. Fix each finding you agree with";
+
+        fn told_same_findings(flow: &Flow) -> Vec<bool> {
+            sends(&flow.rig)
+                .iter()
+                .map(|sent| format!("{sent:?}").contains(SAME_FINDINGS))
+                .collect()
+        }
+
         fn found_with_ids(
             flow: &mut Flow,
             round: u64,
@@ -3148,13 +3157,18 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         #[test]
-        fn a_round_with_the_same_open_ids_as_the_one_before_is_stuck_as_no_progress() {
+        fn a_third_round_with_the_same_open_ids_is_stuck_as_no_progress() {
             let mut flow = Flow::ci();
             assert_eq!(
                 found_with_ids(&mut flow, 1, (1, 1), &["f1", "f2"]),
                 sent_back_at(1)
             );
-            let step = found_with_ids(&mut flow, 2, (1, 1), &["f2", "f1"]);
+            assert_eq!(
+                found_with_ids(&mut flow, 2, (1, 1), &["f2", "f1"]),
+                sent_back_at(2)
+            );
+            assert_eq!(told_same_findings(&flow), [false, true]);
+            let step = found_with_ids(&mut flow, 3, (1, 1), &["f2", "f1"]);
             stuck_with(
                 &flow,
                 &step,
@@ -3169,7 +3183,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     .filter(|event| event.event == "step_changed")
                     .filter_map(|event| event.data["step"].as_str())
                     .any(
-                        |step| step.starts_with("review-saved 4 open 2 3 ") && step.ends_with(&ids)
+                        |step| step.starts_with("review-saved 6 open 3 3 ") && step.ends_with(&ids)
                     )
             );
         }
@@ -3193,6 +3207,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                 found_with_ids(&mut flow, 4, (2, 1), &["f6", "f7", "f8"]),
                 sent_back_at(4)
             );
+            assert_eq!(told_same_findings(&flow), [false; 4]);
         }
 
         #[test]
@@ -3213,6 +3228,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             let mut flow = Flow::ci();
             assert_eq!(found_with_ids(&mut flow, 1, (1, 2), &[]), sent_back_at(1));
             assert_eq!(found_with_ids(&mut flow, 2, (1, 2), &[]), sent_back_at(2));
+            assert_eq!(found_with_ids(&mut flow, 3, (1, 2), &[]), sent_back_at(3));
+            assert_eq!(told_same_findings(&flow), [false; 3]);
         }
 
         #[test]
@@ -4375,6 +4392,35 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     assert!(!has_step(&flow.rig, &flow.run, "turn-read 2"));
                     assert_eq!(flow.rig.sim.labels(), ["factory:building"]);
                     never_leaks(&flow);
+                }
+
+                #[test]
+                fn a_dispute_after_the_same_findings_were_sent_back_asks_the_arbiter() {
+                    let mut flow = arbitrated();
+                    for round in 1..=2 {
+                        assert_eq!(
+                            found_with_ids(&mut flow, round, (1, 0), &["F1"]),
+                            sent_back_at(round)
+                        );
+                    }
+                    assert_eq!(told_same_findings(&flow), [false, true]);
+                    fleet(&mut flow, 3, &[], None);
+                    says(&flow, STOP);
+                    let step = building::advance(&flow.ruled().ctx(), &flow.run).unwrap();
+                    let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                        panic!("the stop did not ask for a ruling: {step:?}");
+                    };
+                    assert_eq!(asked.ids, ["F1"]);
+                    flow.rig.worker.on_create(Ok(arb_ws(1)));
+                    assert_eq!(rule(&flow, &asked), GateStep::Running);
+                    let requested: Vec<String> = flow
+                        .rig
+                        .steps(&flow.run)
+                        .into_iter()
+                        .filter(|step| step.starts_with("ruling-requested "))
+                        .collect();
+                    assert_eq!(requested.len(), 1, "{requested:?}");
+                    assert!(requested[0].contains("F1"), "{requested:?}");
                 }
 
                 #[test]

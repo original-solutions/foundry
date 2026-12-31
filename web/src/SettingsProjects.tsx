@@ -19,6 +19,7 @@ import { ProjectFace } from "./ProjectFace";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
 import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
 import { keyFollows, keyOn, type Values } from "./projectSavePlan";
+import { ResetIcon, StackIcon } from "./overrideIcons";
 import { ReviewBar } from "./ReviewBar";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { TodoLine } from "./SettingsFactoryStatus";
@@ -56,25 +57,7 @@ const HELP = {
 const rail = "relative before:pointer-events-none before:absolute before:inset-y-0 before:left-1/2 before:w-px before:bg-(--set-accent-text)/40";
 const rowButton = `${largeButton} w-40 @max-xl:w-auto`;
 
-function ResetIcon() {
-  return (
-    <svg aria-hidden width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" className="shrink-0 text-(--set-muted)">
-      <path d="M3 8a5 5 0 1 0 1.5-3.6M3 2.5v2.5h2.5" />
-    </svg>
-  );
-}
-
 const branchIcon = <BranchIcon className="size-3.5 shrink-0 text-(--set-accent-text)" />;
-
-function StackIcon() {
-  return (
-    <svg aria-hidden width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="text-(--set-accent-text)">
-      <path d="M10 2.5 17.5 6.5 10 10.5 2.5 6.5Z" />
-      <path d="m2.5 10 7.5 4 7.5-4" />
-      <path d="m2.5 13.5 7.5 4 7.5-4" />
-    </svg>
-  );
-}
 
 function Mark({ shown, plain = false }: { shown: string; plain?: boolean }) {
   if (shown === "")
