@@ -320,6 +320,44 @@ fn stuck_run() -> Recorded {
     run
 }
 
+fn told_run() -> Recorded {
+    let run = Recorded::new(12);
+    run.event(claimed())
+        .event(launched())
+        .event(Event::QuestionsPosted {
+            questions: format!("Which {MARK}?"),
+        })
+        .event(opened())
+        .step(gate_asked(1, 1, A))
+        .step(passed(A))
+        .step(review_asked(1, 2, A))
+        .step(finding(CouncilKind::Review, A))
+        .step(failing(1, "review"))
+        .because(stuck(), CauseStep::Gate, MARK)
+        .finish(Outcome::Stuck, Some(PULL), Some(PrEnd::Closed));
+    run
+}
+
+fn with_the_issues_body(told: &Recorded) -> Recorded {
+    let run = Recorded::new(told.run.issue().to_string().parse().unwrap());
+    let owner = MachineId::random();
+    for (version, mut event) in (1..).zip(told.events()) {
+        event.data["body"] = json!(format!("The issue asks for {MARK}."));
+        put(
+            &run.store,
+            owner,
+            version,
+            &run.run,
+            event.generation,
+            event.ms,
+            &event.event,
+            event.data,
+            event.cause,
+        );
+    }
+    run
+}
+
 mod the_table {
     use super::*;
 
@@ -430,6 +468,49 @@ mod a_payload {
                 .len(),
             10
         );
+    }
+
+    #[test]
+    fn holds_no_word_of_the_title_body_question_finding_or_stuck_reason() {
+        let run = with_the_issues_body(&told_run());
+        let events = run.events();
+        for (what, event, field) in [
+            ("title", "session_launched", "title"),
+            ("body", "session_launched", "body"),
+            ("question", "questions_posted", "questions"),
+            ("finding", "step_changed", "step"),
+            ("stuck reason", "stuck", "reason"),
+        ] {
+            assert!(
+                events.iter().any(|held| held.event == event
+                    && held.data[field]
+                        .as_str()
+                        .is_some_and(|text| text.contains(MARK))),
+                "the run's {what} does not hold the marker word"
+            );
+        }
+        assert!(
+            events
+                .iter()
+                .all(|held| held.data["body"].as_str().unwrap().contains(MARK))
+        );
+        let given = run.given();
+        assert_eq!(
+            names(&given),
+            [
+                "run.claimed",
+                "build.started",
+                "run.needs_info",
+                "build.pull_request",
+                "gate.passed",
+                "review.findings",
+                "run.stuck",
+                "run.ended",
+            ]
+        );
+        for payload in given {
+            assert!(!payload.to_string().contains(MARK), "{payload}");
+        }
     }
 
     #[test]
