@@ -320,6 +320,8 @@ fn ready(now: &Moment<'_>) -> Option<Given> {
         .then(|| Given::at(now.before.passed.clone()))
 }
 
+const CONFLICT_COMMAND: &str = "merge";
+
 fn is_gate_kind(kind: &str) -> bool {
     matches!(kind, "command" | "conflict" | "checks" | "receipt")
 }
@@ -342,8 +344,8 @@ struct Before {
     heads: BTreeMap<u32, String>,
     asked: BTreeMap<u32, (u32, String)>,
     councils: BTreeMap<u32, Council>,
-    gate_failed: BTreeSet<u32>,
-    review_failed: BTreeSet<u32>,
+    gate_failure_given_by_a_stop: BTreeSet<u32>,
+    findings_given_by_a_stop: BTreeSet<u32>,
     sent_back: Option<u32>,
     latest: Latest,
     passed: Option<String>,
@@ -355,14 +357,29 @@ struct Before {
 #[derive(Default)]
 struct Latest {
     commands: BTreeMap<String, i32>,
+    suite: Option<Suite>,
     checks_failed: bool,
     receipt_failed: bool,
     review_open: bool,
 }
 
+struct Suite {
+    k: u32,
+    failed: bool,
+}
+
 impl Latest {
     fn gate_failed(&self) -> bool {
-        self.checks_failed || self.receipt_failed || self.commands.values().any(|code| *code != 0)
+        self.checks_failed
+            || self.receipt_failed
+            || self.suite.as_ref().is_some_and(|suite| suite.failed)
+            || self.commands.values().any(|code| *code != 0)
+    }
+
+    fn suite_ended(&mut self, k: u32, failed: bool) {
+        if let Some(suite) = self.suite.as_mut().filter(|suite| suite.k == k) {
+            suite.failed = failed;
+        }
     }
 }
 
@@ -411,7 +428,14 @@ impl Before {
     fn gate_begins(&mut self, attempt: u32) {
         if attempt == self.attempt {
             self.latest.commands.clear();
+            self.latest.suite = None;
             self.latest.receipt_failed = false;
+        }
+    }
+
+    fn conflict_is_gone(&mut self, attempt: u32) {
+        if attempt == self.attempt {
+            self.latest.commands.remove(CONFLICT_COMMAND);
         }
     }
 
@@ -430,10 +454,11 @@ impl Before {
             Some(StuckCode::GateRetriesUsedUp | StuckCode::ChecksRetriesUsedUp)
         );
         if self.latest.review_open && !retries_used_up {
-            (!self.review_failed.contains(&self.attempt)).then_some(PublicEvent::ReviewFindings)
+            (!self.findings_given_by_a_stop.contains(&self.attempt))
+                .then_some(PublicEvent::ReviewFindings)
         } else {
             ((retries_used_up || self.latest.gate_failed())
-                && !self.gate_failed.contains(&self.attempt))
+                && !self.gate_failure_given_by_a_stop.contains(&self.attempt))
             .then_some(PublicEvent::GateFailed)
         }
     }
@@ -478,13 +503,25 @@ impl Before {
         match step {
             Step::GateRequested {
                 attempt, k, head, ..
+            } => {
+                self.asked(attempt, k, head);
+                self.gate_begins(attempt);
+                if attempt == self.attempt {
+                    self.latest.suite = Some(Suite { k, failed: false });
+                }
             }
-            | Step::GateSessionRequested {
+            Step::GateSessionRequested {
                 attempt, k, head, ..
             } => {
                 self.asked(attempt, k, head);
                 self.gate_begins(attempt);
             }
+            Step::GateEnded { k, code } => self.latest.suite_ended(k, code != 0),
+            Step::GateCouldNotRun { attempt, k, .. } => {
+                self.latest.suite_ended(k, false);
+                self.conflict_is_gone(attempt);
+            }
+            Step::GateQueued { attempt, .. } => self.conflict_is_gone(attempt),
             Step::ReviewRequested {
                 attempt, k, head, ..
             }
@@ -565,10 +602,7 @@ impl Before {
             Step::GateFailing { attempt, kind } => {
                 self.reach(attempt);
                 self.sent_back = Some(attempt);
-                if kind == REVIEW_KIND {
-                    self.review_failed.insert(attempt);
-                } else if is_gate_kind(&kind) {
-                    self.gate_failed.insert(attempt);
+                if is_gate_kind(&kind) {
                     self.passed = None;
                 }
             }
@@ -579,8 +613,10 @@ impl Before {
             Step::StuckStop { decision } => {
                 self.stop = stop_code(&decision);
                 match self.owed_at_a_stop(self.stop.as_ref()) {
-                    Some(PublicEvent::ReviewFindings) => self.review_failed.insert(self.attempt),
-                    Some(_) => self.gate_failed.insert(self.attempt),
+                    Some(PublicEvent::ReviewFindings) => {
+                        self.findings_given_by_a_stop.insert(self.attempt)
+                    }
+                    Some(_) => self.gate_failure_given_by_a_stop.insert(self.attempt),
                     None => false,
                 };
             }

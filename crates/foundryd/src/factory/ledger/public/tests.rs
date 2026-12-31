@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use super::{Place, PublicEvent, TABLE, payloads};
 use crate::factory::ledger::events::{Cause, CauseStep, CheckRead, Event, Outcome, causes};
 use crate::factory::ledger::steps::{
-    CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, Step,
+    CouncilEnd, CouncilKind, CouncilSeatEnd, CouncilSettle, CouncilSite, QueuedKind, Step,
 };
 use crate::factory::ledger::testing::{T0, held, ledger, open_store, put, run, ticking};
 use crate::factory::ledger::{Ledger, read};
@@ -147,6 +147,26 @@ fn gate_asked(attempt: u32, k: u32, head: &str) -> Step {
         base: C.into(),
         target: "main".into(),
         criteria: vec!["ab".repeat(32)],
+    }
+}
+
+fn suite_asked(attempt: u32, k: u32, head: &str) -> Step {
+    Step::GateRequested {
+        attempt,
+        k,
+        head: head.into(),
+        base: C.into(),
+        target: "local".into(),
+    }
+}
+
+fn could_not_run(attempt: u32, k: u32) -> Step {
+    Step::GateCouldNotRun {
+        attempt,
+        k,
+        failures: 1,
+        wait: "1".into(),
+        reason: MARK.into(),
     }
 }
 
@@ -940,14 +960,14 @@ mod a_gate {
     fn conflict_gone_before_the_gate_was_asked_for_is_not_given_by_the_stop() {
         for asked in [
             gate_asked(2, 2, B),
-            Step::GateRequested {
-                attempt: 2,
-                k: 2,
-                head: B.to_owned(),
-                base: C.to_owned(),
-                target: "local".to_owned(),
-            },
+            suite_asked(2, 2, B),
             ci_waiting(2, B),
+            Step::GateQueued {
+                attempt: 2,
+                kind: QueuedKind::Gate,
+                ms: T0,
+            },
+            could_not_run(2, 2),
         ] {
             let run = Recorded::new(8);
             run.step(gate_asked(1, 1, A))
@@ -957,6 +977,81 @@ mod a_gate {
                 .step(stop(StuckCode::SessionStuck));
             assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
         }
+    }
+
+    #[test]
+    fn that_ended_in_failure_with_no_line_for_its_command_is_given_by_the_stop() {
+        for code in [
+            StuckCode::SessionGone,
+            StuckCode::SessionEnded,
+            StuckCode::PrNotBound,
+        ] {
+            let run = Recorded::new(8);
+            run.step(suite_asked(1, 1, A))
+                .step(failing(1, "command"))
+                .event(line(2, "merge", 1))
+                .step(suite_asked(2, 2, B))
+                .step(Step::GateEnded { k: 2, code: 101 })
+                .step(stop(code));
+            assert_eq!(
+                run.heads(),
+                [at("gate.failed", Some(A)), at("gate.failed", Some(B))]
+            );
+        }
+    }
+
+    #[test]
+    fn that_ended_in_failure_is_not_given_once_it_no_longer_stands() {
+        for since in [
+            could_not_run(1, 1),
+            suite_asked(1, 2, A),
+            ci_waiting(1, A),
+            passed(A),
+            suite_asked(2, 2, B),
+        ] {
+            let run = Recorded::new(8);
+            run.step(suite_asked(1, 1, A))
+                .step(Step::GateEnded { k: 1, code: 101 })
+                .step(since)
+                .step(stop(StuckCode::SessionGone));
+            assert!(!run.names().contains(&"gate.failed".to_owned()));
+        }
+    }
+
+    #[test]
+    fn is_not_failed_by_the_end_of_a_review_or_of_an_earlier_gate() {
+        let run = Recorded::new(8);
+        run.step(suite_asked(1, 1, A))
+            .step(Step::GateEnded { k: 1, code: 0 })
+            .step(review_asked(1, 2, A))
+            .step(Step::GateEnded { k: 2, code: 1 })
+            .step(stop(StuckCode::SessionGone));
+        assert_eq!(run.names(), Vec::<String>::new());
+
+        let run = Recorded::new(8);
+        run.step(suite_asked(1, 1, A))
+            .step(suite_asked(1, 2, A))
+            .step(Step::GateEnded { k: 1, code: 101 })
+            .step(stop(StuckCode::SessionGone));
+        assert_eq!(run.names(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn failed_when_one_of_its_checks_failed_and_another_passed() {
+        let check = |name: &str, state: &str| CheckRead {
+            name: name.into(),
+            state: state.into(),
+            conclusion: None,
+            url: None,
+        };
+        let run = Recorded::new(8);
+        run.step(gate_asked(1, 1, A))
+            .event(Event::ChecksRead {
+                sha: A.into(),
+                checks: vec![check("build", "passed"), check("test", "failed")],
+            })
+            .step(stop(StuckCode::SessionStuck));
+        assert_eq!(run.heads(), [at("gate.failed", Some(A))]);
     }
 
     #[test]
