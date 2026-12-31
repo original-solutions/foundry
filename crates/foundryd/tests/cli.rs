@@ -2069,8 +2069,69 @@ mod script_new_and_try {
                 "build.started",
             ];
             assert_eq!(has("pull_request"), !early.contains(&event), "{event}");
-            assert_eq!(has("head"), !early.contains(&event), "{event}");
+            let on_a_head = [
+                "gate.passed",
+                "gate.failed",
+                "review.passed",
+                "review.findings",
+                "pull_request.ready",
+            ];
+            assert_eq!(has("head"), on_a_head.contains(&event), "{event}");
         }
+    }
+
+    #[test]
+    fn a_merged_run_has_no_card_so_its_badge_and_facts_are_on_the_settings_page() {
+        let home = tempfile::tempdir().unwrap();
+        let main = format!(
+            "print('''{}''')\n",
+            json!({
+                "badge": { "text": "Built", "tone": "warn" },
+                "facts": [{ "name": "Address", "value": "up" }],
+                "message": "It is being built."
+            })
+        );
+        let folder = script(
+            &main,
+            &json!({ "actions": [{ "id": "rebuild", "label": "Rebuild preview" }] }),
+        );
+        let merged = ["--event", "pull_request.merged"];
+        let (code, out, err) = ran(tried(&home, folder.path(), &merged));
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        for shown in [
+            "\nIts badge, on its settings page, as a merged run has no card:\n  [Built] warn · acme\n",
+            "\nIts facts, on its settings page:\n  acme\n    Address: up\n",
+            "\nIn Settings, beside this start:\n  It is being built.\n",
+        ] {
+            assert!(out.contains(shown), "no {shown:?} in {out}");
+        }
+        for absent in ["On the run's card", "button:", "To the person who pressed"] {
+            assert!(!out.contains(absent), "{absent:?} in {out}");
+        }
+    }
+
+    #[test]
+    fn with_no_event_asked_it_is_given_the_first_its_manifest_names() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = script(
+            SAYS_WHAT_IT_WAS_GIVEN,
+            &json!({ "events": ["gate.failed", "run.stuck"] }),
+        );
+        let (code, out, err) = ran(tried(&home, folder.path(), &[]));
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        assert_eq!(given(&out)["event"]["event"], "gate.failed");
+        assert!(!out.contains("plugin.json does not name"), "{out}");
+
+        let other = ["--event", "run.claimed"];
+        let (code, out, err) = ran(tried(&home, folder.path(), &other));
+        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
+        assert_eq!(given(&out)["event"]["event"], "run.claimed");
+        assert!(
+            out.contains(
+                "plugin.json does not name run.claimed, so Foundry would not start it for one.\n"
+            ),
+            "{out}"
+        );
     }
 
     #[test]

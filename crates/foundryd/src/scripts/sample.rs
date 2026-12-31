@@ -26,6 +26,14 @@ pub(crate) fn event(manifest: &ScriptManifest, event: PublicEvent, set: &Setting
             | PublicEvent::RunStuck
             | PublicEvent::BuildStarted
     );
+    let on_a_head = matches!(
+        event,
+        PublicEvent::GatePassed
+            | PublicEvent::GateFailed
+            | PublicEvent::ReviewPassed
+            | PublicEvent::ReviewFindings
+            | PublicEvent::PullRequestReady
+    );
     let seq = (1..)
         .zip(PublicEvent::ALL)
         .find_map(|(seq, one)| (one == event).then_some(seq))
@@ -42,7 +50,7 @@ pub(crate) fn event(manifest: &ScriptManifest, event: PublicEvent, set: &Setting
             repo: REPO.into(),
             issue: ISSUE.into(),
             run: RUN.into(),
-            head: opened.then(|| HEAD.into()),
+            head: on_a_head.then(|| HEAD.into()),
             pull_request: opened.then(pull_request),
             code: (event == PublicEvent::RunStuck).then(|| CODE.into()),
             link: LINK.into(),
