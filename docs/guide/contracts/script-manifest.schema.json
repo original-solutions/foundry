@@ -130,6 +130,7 @@
           "properties": {
             "default": {
               "maxLength": 500,
+              "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f]*$",
               "type": "string"
             },
             "type": {
@@ -234,17 +235,25 @@
       "type": "integer"
     },
     "name": {
+      "not": {
+        "enum": [
+          "review-gate",
+          "council"
+        ]
+      },
       "pattern": "^[a-z0-9][a-z0-9-]{0,39}$",
       "type": "string"
     },
     "run": {
       "items": {
+        "pattern": "^[^\\u0000]*$",
         "type": "string"
       },
       "minItems": 1,
       "prefixItems": [
         {
           "minLength": 1,
+          "pattern": "^[^\\u0000]*$",
           "type": "string"
         }
       ],

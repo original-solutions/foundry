@@ -13,14 +13,14 @@ pub(crate) type Settings = BTreeMap<String, Value>;
 #[serde(untagged)]
 pub(crate) enum Input {
     Event {
-        #[cfg_attr(test, schemars(extend("const" = crate::public_event::CONTRACT)))]
+        #[cfg_attr(test, schemars(extend("const" = foundry_proto::script::SCRIPT_CONTRACT)))]
         contract: u32,
         event: Payload,
         #[cfg_attr(test, schemars(with = "BTreeMap<String, SettingValue>"))]
         settings: Settings,
     },
     Press {
-        #[cfg_attr(test, schemars(extend("const" = crate::public_event::CONTRACT)))]
+        #[cfg_attr(test, schemars(extend("const" = foundry_proto::script::SCRIPT_CONTRACT)))]
         contract: u32,
         action: Press,
         run: PressedRun,
@@ -89,6 +89,7 @@ pub(crate) fn default_of(control: &ScriptControl) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use foundry_proto::script::SCRIPT_CONTRACT;
     use serde_json::json;
 
     use super::*;
@@ -116,7 +117,7 @@ mod tests {
 
     fn pressed(some: Option<&str>) -> Input {
         Input::Press {
-            contract: CONTRACT,
+            contract: SCRIPT_CONTRACT,
             action: Press {
                 id: "rebuild".into(),
                 press: "press-1".into(),
@@ -138,7 +139,7 @@ mod tests {
     fn an_event_is_its_payload_and_what_there_is_none_of_is_left_out() {
         let event = |some| {
             serde_json::to_value(Input::Event {
-                contract: CONTRACT,
+                contract: SCRIPT_CONTRACT,
                 event: payload(some),
                 settings: Settings::from([("days".to_owned(), json!(7))]),
             })

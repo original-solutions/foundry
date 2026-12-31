@@ -144,6 +144,23 @@ mod script_schemas {
     }
 
     #[test]
+    fn an_empty_text_default_and_an_empty_argument_pass_both() {
+        let schema = committed(MANIFEST);
+        for (at, to) in [
+            (
+                "/settings/0",
+                json!({ "id": "note", "label": "Note", "type": "text", "default": "" }),
+            ),
+            ("/run", json!(["./main", ""])),
+            ("/name", json!("council-2")),
+        ] {
+            let value = with(example(), at, to);
+            passes(&schema, &value);
+            manifest::parse(value.to_string().as_bytes()).unwrap();
+        }
+    }
+
+    #[test]
     fn a_manifest_the_schema_refuses_is_one_foundry_refuses() {
         let schema = committed(MANIFEST);
         let long = |most: usize| json!("é".repeat(most + 1));
@@ -152,12 +169,16 @@ mod script_schemas {
             ("/kind", json!("check")),
             ("/contract", json!(2)),
             ("/name", json!("Preview")),
+            ("/name", json!("council")),
+            ("/name", json!("review-gate")),
             ("/version", json!("v".repeat(VERSION_MAX + 1))),
             ("/version", json!("0 1")),
             ("/about", long(ABOUT_MAX)),
             ("/about", json!("two\nlines")),
             ("/run", json!([])),
             ("/run", json!([""])),
+            ("/run", json!(["a\0b"])),
+            ("/run", json!(["./main", "a\0b"])),
             ("/minutes", json!(0)),
             ("/minutes", json!(MINUTES_MAX + 1)),
             ("/events", json!(["build.finished"])),
@@ -192,6 +213,10 @@ mod script_schemas {
         wrong.push((
             "/settings/0",
             json!({ "id": "note", "label": "Note", "type": "text", "default": "x".repeat(TEXT_MAX + 1) }),
+        ));
+        wrong.push((
+            "/settings/0",
+            json!({ "id": "note", "label": "Note", "type": "text", "default": "line one\nline two" }),
         ));
         let missing = ["kind", "contract", "name", "version", "run"]
             .map(|field| without(example(), field))

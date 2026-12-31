@@ -22,6 +22,10 @@ pub const NUMBER_MIN: i64 = -NUMBER_MAX;
 #[cfg(feature = "schema")]
 pub const ONE_LINE: &str = r"^[^\u0000-\u001f\u007f-\u009f]+$";
 #[cfg(feature = "schema")]
+pub const NO_CONTROL: &str = r"^[^\u0000-\u001f\u007f-\u009f]*$";
+#[cfg(feature = "schema")]
+pub const NO_NUL: &str = r"^[^\u0000]*$";
+#[cfg(feature = "schema")]
 pub const WEB_ADDRESS: &str = r"^[Hh][Tt][Tt][Pp][Ss]?://([^\s/?#\u0000-\u001f\u007f-\u009f]*@)?[^\s/?#@:\u0000-\u001f\u007f-\u009f][^\s\u0000-\u001f\u007f-\u009f]*$";
 
 const fn one_minute() -> u32 {
@@ -51,7 +55,10 @@ pub struct ScriptManifest {
     pub contract: u32,
     #[cfg_attr(
         feature = "schema",
-        schemars(regex(pattern = r"^[a-z0-9][a-z0-9-]{0,39}$"))
+        schemars(
+            regex(pattern = r"^[a-z0-9][a-z0-9-]{0,39}$"),
+            extend("not" = { "enum": ["review-gate", "council"] })
+        )
     )]
     pub name: String,
     #[cfg_attr(
@@ -68,7 +75,8 @@ pub struct ScriptManifest {
     pub about: Option<String>,
     #[cfg_attr(feature = "schema", schemars(
             length(min = 1),
-            extend("prefixItems" = [{ "type": "string", "minLength": 1 }])
+            inner(regex(pattern = NO_NUL)),
+            extend("prefixItems" = [{ "type": "string", "minLength": 1, "pattern": NO_NUL }])
         ))]
     pub run: Vec<String>,
     #[serde(default = "one_minute")]
@@ -197,7 +205,7 @@ pub enum ScriptControl {
         default: i64,
     },
     Text {
-        #[cfg_attr(feature = "schema", schemars(length(max = TEXT_MAX)))]
+        #[cfg_attr(feature = "schema", schemars(length(max = TEXT_MAX), regex(pattern = NO_CONTROL)))]
         default: String,
     },
     #[serde(other)]
