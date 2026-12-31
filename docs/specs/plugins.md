@@ -20,10 +20,10 @@ A person who has never read Foundry's code can add a reviewer, a listener or a t
 
 Exit criterion:
 
-- a listener written from the guide receives `run.merged` for a real pull request;
+- a listener written from the guide receives `pull_request.merged` for a real pull request;
 - a check written from the guide by someone who has not worked on Foundry runs on 10 pull requests, and its findings are on each;
 - 10 tickets from tc-roadmap reach a merged pull request, with no issue on GitHub for any of them;
-- in those 10, no ticket the setting leaves out was claimed, commented on or changed.
+- in those 10, no ticket the setting leaves out was claimed, commented on or changed while it was left out.
 
 ## Scope
 
@@ -32,7 +32,7 @@ In:
 - The stages of a run and the order things run in, named once, for people and for plugins.
 - Events, sent to services a person adds.
 - The list of reviewers of a project, and the result every reviewer returns.
-- Checks, which review beside the project's gate, and later at Intake.
+- Checks, which review beside the project's gate.
 - The build workflow as a choice per project.
 - Trackers: the contract, whose tickets a Foundry takes, and what tc-roadmap has to offer to be the first.
 - More than one Foundry on one repo, when its tracker gives exclusive claims.
@@ -42,6 +42,8 @@ Out:
 - A plugin that merges, labels, posts to GitHub or holds a GitHub token. Foundry does every write.
 - A check that blocks a pull request. One reviewer decides, and it is Review Gate or the council (PL4).
 - Plugins for Land and Recover. The merge queue, the Release Manager and the Director stay compiled in until someone asks to replace one.
+- Checks at Intake. `stage` in a check's file leaves room for them.
+- Checks on macOS, which has no supported sandbox for a plain program. A Mac runs everything else.
 - The Gate stage. A project already names its own commands under `factory.gate`.
 - The stages in another order, or a stage of a person's own.
 - Workspace hosts as plugins. Vims stays behind the traits of [P2c-vims-host.md](P2c-vims-host.md).
@@ -78,7 +80,7 @@ Intake → Build → Gate → Review → Land
 
 | Stage | What it settles | Runs today | A person can add |
 |---|---|---|---|
-| Intake | May this issue be built | The approval rule, then triage | Checks (part 5) |
+| Intake | May this issue be built | The approval rule, then triage | Nothing |
 | Build | The pull request | The `factory-build` skill | Another build workflow in its place (part 4) |
 | Gate | Does it work | The acceptance receipt, then the project's commands or CI | Nothing |
 | Review | Should it ship | The project's reviewers: Review Gate, the council, both, or neither | Checks (part 2) |
@@ -93,12 +95,12 @@ A project has an ordered list of reviewers. Each entry names a reviewer and says
 
 1. **At most one decides.** It is Review Gate or the council. Tom, 2026-12-31, of the council's gate: "The initial role of the shadow council or the council review gate is to advise. Once we switch it on and replace the review gate skill that we currently use, then it becomes the only gate, the primary gate."
 2. The one that decides runs first. Its answer moves the run at once, as today.
-3. The ones that advise run after it, one at a time, in the order of the list. A person changes the order by moving them. The run never waits for them.
-4. Each is given the findings of the ones that ran before it on this head, so a later one can leave out what is already said.
-5. A new head starts the list again. An adviser that has not started on the old head is skipped, and one that is running is stopped.
+3. Checks run once it has passed, or at once when nobody decides: one at a time, in the order of the list. A person changes the order by moving them. The run never waits for them. When it sends the change back they do not run, since the head is about to change.
+4. Each check is given the findings of the reviewers that ran before it on this head, so a later one can leave out what is already said. Review Gate and the council are never given a check's.
+5. A new head starts the list again. A check that has not started on the old head is skipped, and one that is running is stopped.
 6. A new reviewer starts as `advises`.
 
-The council as an adviser keeps the timing its shadow review has today ([council.md](council.md), CN11). A list with nobody who decides has no review to pass, as `review: off` has today.
+Rules 3 to 5 are for checks. The council as an adviser keeps the timing of its shadow review ([council.md](council.md), CN11): it runs beside Review Gate and finishes on its head. A list with nobody who decides is `review: off` to every rule that asks, the merge queue's and `autonomy: merge`'s included.
 
 ### The result every reviewer returns
 
@@ -136,13 +138,15 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 | PL3 | Which way calls go | Always outward from Foundry. The daemon binds only to Tailscale and localhost, so no plugin calls it. A tracker is polled |
 | PL4 | What a check may do to a run | Advise. It never blocks, and its pass never stands in for the gate or for the reviewer that decides. Making a check the one that decides is left until someone wants it, and would replace the other, never join it |
 | PL5 | Where a person chooses | In Settings, never in the repo. A pull request then cannot change what reviews it. The reviewers move there from `.dw/config.yml` |
-| PL6 | What happens when one breaks | A listener: nothing, the run goes on. A check: its place says it could not run and why, and the run goes on. A tracker: no new claim, and work under way goes on |
+| PL6 | What happens when one breaks | A listener: nothing, the run goes on. A check: its place says it could not run and why, and the run goes on. A tracker: no new claim, a session that is running goes on, and nothing new starts or merges until the claim has been read again |
 | PL7 | Who installs a check | A person, on each machine, from a folder. Foundry downloads nothing. The project names the check and its digest, and a machine that holds another digest does not run it |
 | PL8 | Whose tickets | Per project: **Me**, **People** or **Everyone**. Me is the default for a tracker |
-| PL9 | A ticket the setting leaves out | Foundry reads it and does nothing else to it: no claim, no comment, no state, whoever pressed Ready |
+| PL9 | A ticket the setting leaves out | Foundry reads it and does nothing else to it: no claim, no comment, no state, whoever pressed Ready. One that is reassigned out of the setting while claimed is given up, and that release is the last write |
 | PL10 | Who is assigned under Everyone | An assigned person stays. With nobody assigned, the claim assigns the connected person |
 | PL11 | Who trusts whom in a tracker | The tracker says which of its people may press Ready on a ticket. Connecting it is the act of trust, so Foundry keeps no second list. GitHub keeps `factory.instructors` |
 | PL12 | What a key looks like | An optional prefix and a number: `ISS-123`. A GitHub issue has no prefix |
+| PL13 | Who counts attempts on a ticket | The tracker. Two Foundries share no ledger, so only it can keep their runs and branches apart |
+| PL14 | One repo, two kinds of issue | Never. A repo's factory takes its issues from GitHub or from one tracker |
 
 ## Events
 
@@ -251,22 +255,26 @@ It answers with one JSON object on its standard output and exits 0:
 - `result` is `pass` or `findings`. `pass` has no findings and `findings` has at least one.
 - An `id` is the check's own, and the same finding keeps it from one head to the next, so the page can show what is new.
 - At most 50 findings and 1 MiB of output.
-- Any other exit, a wrong `head`, an answer that does not parse, or no answer within `minutes` is a could-not-run. `minutes` is at most 30.
+- Any other exit, a wrong `head`, an answer that does not parse, or no answer within `minutes` is a could-not-run. `minutes` is at most 30. A file with no `network` means `false`.
 
 ### What a check can reach
 
-- A checkout and a diff of its own, taken as the council review takes its copy (`crates/foundryd/src/api/council_review.rs`), read-only, with no repo hooks and no settings of the pull request.
-- A cleared environment with `PATH`, `HOME` in an empty folder that is removed after, and the secrets it named. A secret is held as `plugin:<name>:<SECRET>` on the machine, and one that is missing is a could-not-run that names it.
-- No GitHub token, no gateway key, no model key and nothing under `$FOUNDRY_HOME` but its own folder.
-- A sandbox: `bwrap` on Linux and `sandbox-exec` on macOS. With `network: false` it has no network. A machine that cannot start the sandbox does not run checks.
+A check runs on Linux in `bwrap`, with a list of what it may see and nothing else:
 
-A check with `network: true` can send the code it is given anywhere. `plugin add` and Settings both say so in those words. Foundry does not claim to stop it: the person who installs a check decides whether to trust it.
+- its own folder, a checkout and a diff, all read-only. The checkout is a copy taken as the council review takes its own (`crates/foundryd/src/api/council_review.rs`), with no repo hooks and no settings of the pull request;
+- the system's programs and libraries, read-only;
+- an empty `HOME` and temporary folder, removed after;
+- the secrets it named, in its environment. A secret is held as `plugin:<name>:<SECRET>` on the machine. One that is missing is a could-not-run that names it.
+
+It cannot see the user's home, `$FOUNDRY_HOME`, a GitHub token, a gateway key or a model key. With `network: false` it has no network. With `network: true` it goes out through a proxy that refuses this machine, private addresses and Tailscale's, so it cannot call Foundry. A machine that cannot start this sandbox runs no checks.
+
+`plugin add` and Settings say in these words what a person agrees to: "This check can send the code and the issue's text to anyone, and what it finds is posted on the pull request." The first half is left out with `network: false`. Its secrets are hidden in its findings and its logs, as Foundry's own are.
 
 ### What Foundry does with an answer
 
 - Foundry keeps one comment on the pull request for all its checks, as the round's poster ([P2b-review-stage.md](P2b-review-stage.md), R9), and edits it as each one ends: the check's name and version, the head, and its findings. The text is marked as a plugin's.
 - The run's page shows the same, and how long each took.
-- The build session is not given them. A person who agrees with one says so on the pull request, and that starts a feedback round as any instructor's comment does. So a check's words never reach a session as an instruction.
+- The build session is not given them. A person who agrees with one says so on the pull request, and that starts a feedback round as any instructor's comment does. So a check's words never reach a session as an instruction. The comment carries a marker, and nothing that reads instructions, settles or commands reads a comment with it, even when the login that posted it is an instructor's.
 - A could-not-run is not tried again on that head. It spends nothing.
 
 ## The build workflow
@@ -276,6 +284,7 @@ A check with `network: true` can send the code it is given anywhere. `plugin add
 - The skill comes from the machine's skills hub ([machine-skills.md](machine-skills.md)). Foundry delivers nothing. `MachineHeld.skill` becomes the set of build skills a machine holds, and placement asks for the project's.
 - The launch message starts with `/<builder>` in place of `/factory-build`, with the same arguments and the same brief file.
 - A build workflow has to end its turn as `factory-build` does: a pull request with its head commit, questions, or stuck with a reason (P2, "A run"). The guide gains a page that states this contract. A turn that ends any other way is handled as today.
+- A project's `builder` can be saved only when every machine that can coordinate speaks `BUILDER_SINCE`.
 - The gate session's rules, the sandbox and the session's permissions are Foundry's and are the same for every build workflow.
 
 A build session already sees every skill in the hub, so a tool the build should be able to use, and not a different way of building, is a skill and needs nothing from this spec.
@@ -292,18 +301,23 @@ A project then has a code host, always GitHub, and an issue host, GitHub unless 
 
 `RunId` holds a repo, an issue number and an attempt. Its number becomes an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number. A key with no prefix is written as today, so every run id on disk, every record and every GitHub project's branch names stay byte for byte the same. A key with one is `ISS-123`, and its branches are `fac/ISS-123-1`.
 
-A build from before `TRACKERS_SINCE` cannot read a prefixed key. Records of such a run go only on links that speak it, and a project's tracker can be connected only when every machine that can coordinate or take its runs does. Settings names the ones that do not.
+A build from before `TRACKERS_SINCE` cannot read a prefixed key. So a tracker can be connected only when every machine of the fleet speaks it, and Settings names the ones that do not. A machine that is older later is covered by "Protocol and mixed builds".
+
+The attempt in a run id comes from the tracker (PL13), so a ticket that one Foundry gave up and another took never has the same branch twice.
 
 ### The contract
 
 The tracker serves these under the address a person gives, with `Authorization: Bearer <token>`. The address is `https`. The token is held as `tracker:<project>` on each machine that can coordinate, and the tracker knows the connected person from it.
 
+Connecting makes a connection id in Foundry, a UUID kept in the project's settings with the connected person's id. Every call carries it. A machine whose token belongs to anyone else does not act for the project and says so, so a move of the coordinator never changes who Me is.
+
 | Call | What it does |
 |---|---|
-| `GET /` | The contract version, the tracker's name, its key prefix, this connection's id, and the connected person's id and name |
-| `GET /scopes` | What a project can be tied to, such as a board or a roadmap, each with an id and a name |
+| `GET /` | The contract version, the tracker's name, and the connected person's id and name |
+| `GET /scopes` | What a project can be tied to, such as a board or a roadmap, each with an id, a name and its key prefix |
 | `GET /people?scope=` | The people a ticket can be assigned to |
-| `PUT /connection` | Tells the tracker the scope and whose tickets this Foundry takes |
+| `PUT /connection` | Tells the tracker the scope and whose tickets this Foundry takes. Sent again each day |
+| `DELETE /connection` | This Foundry has gone. The tracker also forgets one it has not heard from for 7 days, and keeps its claims |
 | `GET /issues?scope=&ready=true` | The ready tickets, in the tracker's own order |
 | `GET /issues/{key}` | One ticket, whole |
 | `GET /changes?scope=&after=` | The keys that changed since a cursor, and the next cursor |
@@ -323,22 +337,25 @@ A ticket:
   "body": "<Markdown, with the acceptance criteria>",
   "revision": "<changes when the title or the body changes>",
   "assignee": { "id": "…", "name": "Sam" },
-  "ready": { "by": { "id": "…", "name": "Sam" }, "revision": "…" },
-  "claim": null,
+  "ready": { "id": "<new for each press>", "by": { "id": "…", "name": "Sam" }, "revision": "…" },
+  "claim": { "id": "…", "connection": "<uuid>", "run": "<run id>", "attempt": 2 },
   "closed": false,
-  "blocked_by": [ { "key": "ISS-41", "closed": false } ],
+  "blocked_by": [ { "key": "ISS-41", "closed": false, "assignee": { "id": "…", "name": "Sam" } } ],
   "comments": [ { "id": "…", "by": { "id": "…", "name": "Sam" }, "instructs": true, "body": "…" } ]
 }
 ```
 
+`ready` and `claim` are `null` when there is none.
+
 What a tracker promises:
 
-1. **Ready is a person's.** Only a signed-in person sets it, and no API token can, this one included. It names who and which revision.
-2. **Ready holds for one revision.** Foundry builds a ticket only when `ready.revision` is its `revision`.
-3. **A claim is exclusive.** Of two claims for one ticket, one succeeds and the other gets `409`.
-4. **`instructs` is true** only for a comment by a person who may press Ready on that ticket. Foundry shows the build session no other comment.
-5. **A write names its claim** and is refused once that claim is released.
-6. **A call can be repeated.** Every write carries an idempotency key, and the same key gives the same answer.
+1. **Ready is a person's.** Only a signed-in person sets it, and no API token can, this one included. It names who and which revision, and each press has a new id.
+2. **Ready is for one text and one person.** An edit of the title or the body clears it, and so does a change of the assigned person.
+3. **A claim is one step.** It is sent with the Ready id, the revision and the assigned person that Foundry read, or nobody. The tracker takes it only when all three are still so, nothing it waits for is open, it is open itself, and no one has claimed it. Otherwise it answers `409` and changes nothing. Of two claims, one is taken.
+4. **A claim uses up its Ready**, gives the ticket's next attempt number, and under Everyone assigns the connected person when nobody was. All of it happens or none does.
+5. **A write names its claim** and is refused once that claim has ended.
+6. **`instructs` is true** only for a comment that a signed-in person wrote and who could press Ready on that ticket when they wrote it. A comment made with a token never has it.
+7. **A call can be repeated.** Every write carries an idempotency key, and the same key gives the same answer. The answer to a repeated claim says what was done, not that the claim still stands: the ticket says that.
 
 A call has 30 seconds. `401` raises an attention item that names the tracker. `429` and `5xx` are tried on a later pass. Everything read from a tracker is bounded in size and is data, as an issue's text is today.
 
@@ -353,23 +370,27 @@ A project on a tracker has **Take tickets from**:
 | **Everyone** | Every ready ticket, assigned or not | The same person, or the connected person when nobody was |
 
 - Foundry never replaces an assigned person.
-- Under Everyone, the claim that assigns the connected person is one call, so a ticket is never claimed with nobody assigned. If Foundry gives the ticket back before a build session starts, the tracker clears that assignment.
+- If Foundry gives a ticket back before a build session starts, the tracker clears the assignment the claim made, unless a person has changed it since.
 - A ticket the choice leaves out is not touched (PL9). Foundry judges this itself on the ticket it just read, and does not rely on the tracker's list.
 - A person can be assigned with no sign-in to the tracker. Their tickets are taken under People or Everyone.
-- A ticket that changes hands before its claim loses its Ready, so a click by one person never spends another's accounts. The tracker does this.
-- A ticket that changes hands after its claim stays claimed. The run goes on, and its questions go to the new person.
+- A ticket that changes hands before its claim loses its Ready, so a click by one person never spends another's accounts.
+- A ticket that changes hands after its claim stays claimed when the setting takes the new person too. The run goes on, and its questions go to them.
+- When the setting does not take the new person, Foundry stops the run, releases the claim and leaves the pull request open for them. The same holds when a person narrows the setting.
 
 ### A ticket's run
 
-1. A pass reads the ready tickets. One is taken when it is ready at its revision, the setting takes it, nothing in `blocked_by` is open, and placement has room. The order is the tracker's.
-2. The claim is sent with the run id, the revision, and whether to assign the connected person. A refusal ends it: the ticket is someone else's, or it changed.
-3. The run goes as any other. `state` is sent on each change: `building`, `needs_info`, `stuck`, `in_review` with the pull request's address, `done`, `released`. The tracker shows them as it likes, in its own columns.
-4. Questions, the status comment and the stuck comment go to the ticket. The gate's and the reviewers' comments go to the pull request.
-5. An answer is a comment with `instructs`. It resumes the run as an instructor's does.
-6. The pull request's body names the key and links to the ticket. It has no `Closes`, which GitHub would not understand. When the pull request merges, whoever merged it, the coordinator sends `done`.
-7. A ticket that closes while its run is going ends the run, as a closed issue does.
+1. A pass asks `GET /changes` what moved and reads those tickets, the ready ones and every one it has claimed. One is taken when it is ready at its revision, the setting takes it, nothing it waits for is open, and placement has room. The order is the tracker's.
+2. The claim is sent. The run id is made from the attempt in the answer, and written to the ledger. A coordinator that finds a claim of its own connection with no run in the ledger, because the one before it stopped in between, carries on from that claim.
+3. The brief carries the ticket's text at the claimed revision and its `instructs` comments. The build, the receipt and the reviewers read them from there. The `factory-build` skill reads its issue with `gh` today, so it changes to take the text from the brief when it is there.
+4. The run goes as any other. `state` is sent on each change: `building`, `needs_info`, `stuck`, `in_review` with the pull request's address, `done`. The tracker shows them as it likes, in its own columns.
+5. Questions, the status comment and the stuck comment go to the ticket. The gate's and the reviewers' comments go to the pull request, where `factory.instructors` says whose words count, as today.
+6. `needs_info` keeps the claim. A new `instructs` comment answers it and resumes the run.
+7. `stuck` releases the claim. Trying again takes a person's new press of Ready. The board's **Retry** opens the ticket. The Director drafts no answer and no retry for a ticket in this version, since neither can press Ready or write a comment that instructs.
+8. An edit of the ticket after the claim does not reach the session. What changes the work is a comment that instructs.
+9. The pull request's body names the key and links to the ticket. It has no `Closes`, which GitHub would not understand. When the pull request merges, whoever merged it, the coordinator sends `done`.
+10. A ticket that closes while its run is going ends the run, as a closed issue does.
 
-A claim has no expiry: one that ran out while its Foundry was offline would let two build the same ticket. A person who may press Ready can release it in the tracker. Foundry then finds its next write refused, and stops the run.
+**Owning the claim.** A claim has no expiry: one that ran out while its Foundry was offline would let two build the same ticket. A person who may press Ready can release it in the tracker. Foundry reads the ticket on each pass, and again right before it starts a session, a gate or a review, and before it merges. A claim that is gone or is another's ends the run. When the tracker does not answer, none of these starts until it does. A session that is still running for a lost claim pushes only to its own attempt's branch, which no other run uses, and Foundry never merges it.
 
 ### A ticket that is left alone and holds up others
 
@@ -384,9 +405,13 @@ Foundry may be ready to build `ISS-52`, which waits for `ISS-41`, which is Sam's
 
 The factory's lease is one ref in the project's repo, `refs/factory/lease`, and its holder is the only machine that acts there. A second person's Foundry on the same repo would see it held and never act, so Me could not split a team's work.
 
-For a project on a tracker the lease is `refs/factory/leases/<connection id>`. Each Foundry has a lease among its own machines, and the tracker's claim keeps two Foundries off one ticket. Each acts only on the pull requests of its own runs: its gate, its reviews, its merge queue and its clean-up of branches all start from its own ledger. Two merge queues on one repo can both merge. GitHub refuses one that conflicts, and that run gets its Resolve conflicts round.
+A project on a tracker has its lease at `refs/factory/leases/<connection id>`, from its first day. The id is Foundry's own UUID, so every machine of one fleet uses the same ref. Each Foundry has a lease among its own machines, and the tracker's claim keeps two Foundries off one ticket.
 
-A GitHub project keeps `refs/factory/lease`, since a label is no exclusive claim. Turning a project's factory off and waiting for its runs to end is required before its tracker changes.
+- Each acts only on the pull requests of its own runs. Its gate, reviews, merge queue and clean-up of branches start from its own ledger.
+- Two merge queues on one repo can both merge. GitHub refuses one that conflicts, and that run gets its Resolve conflicts round. A queue already merges a passed head without testing the combination ([ADR 0177](../adr/0177-the-merge-queue-merges-the-passed-head-without-testing-the-combination.md)), so a second queue adds no new kind of risk.
+- A GitHub project keeps `refs/factory/lease`, since a label is no exclusive claim. The two kinds never act on one repo (PL14): a project on a tracker does not start while `refs/factory/lease` is held and fresh, and a GitHub project does not start while any ref under `refs/factory/leases/` is. A Foundry from before this change does not look at the second, so moving a repo to a tracker means turning its factory off in every Foundry that has it. The page says so.
+- A repo whose rules allow a push to `refs/factory/lease` needs the same for `refs/factory/leases/*`. A push that is refused shows as it does today.
+- A project's issue host changes only while its factory is off and its runs have ended.
 
 ## tc-roadmap, the first tracker
 
@@ -397,7 +422,7 @@ tc-roadmap serves the contract itself, so there is no connector to run or host. 
 | A ticket is what is built | Not an epic or a phase. A ticket has acceptance criteria and is small enough for one pull request |
 | **Ready to build** on a ticket | Only a person can press it: the assigned person, or a roadmap admin. With nobody assigned, only an admin. Pressing it marks the ticket and starts nothing: a Foundry decides to take it |
 | A warning on Ready | When no connected Foundry takes that person's tickets, it says "No connected Foundry takes Sam's tickets" |
-| A claim of its own on the ticket | Beside the assigned person, never in their place. It shows as "Sam, via Foundry" |
+| A claim of its own on the ticket | Beside the assigned person, never in their place. It shows as "Sam, via Foundry", with a control to release it |
 | Assignment on a claim | Under Everyone, with nobody assigned, the claim sets the connected person as the ticket's resource. No separate Foundry resource is made, so an agent never appears among people or in capacity |
 | Places for `needs_info` and `stuck` | Shown on the ticket, whatever its column |
 | Comments | From people and from Foundry, on the ticket |
@@ -413,7 +438,7 @@ tc-roadmap serves the contract itself, so there is no connector to run or host. 
 | The person assigned the waiting ticket | "ISS-52 is waiting on Sam's ISS-41" | At the same time |
 | A roadmap admin | "ISS-52 has been blocked for 24 hours" | Still blocked after 24 hours, the default, which a roadmap admin can change |
 
-- A notice is sent only for a ready ticket whose blocker no connected Foundry will build.
+- A notice is sent only for a ready ticket whose blocker no connected Foundry will build: nobody has claimed it, and it is not both ready and taken by one.
 - One person gets one notice for a blocking ticket, which lists everything it holds up. It is sent once for each time the block starts, and clears when the block ends.
 - A blocking ticket with nobody assigned goes to a roadmap admin at once.
 
@@ -426,6 +451,7 @@ tc-roadmap serves the contract itself, so there is no connector to run or host. 
 | Blockers | Yes | Yes, as an issue link |
 | Who marked it ready | From the issue's history | From the changelog |
 | Ready that no token can set | No: an API key acts as its person | No: the same |
+| A key prefix for each scope | Yes, by team | Yes, by project |
 | An exclusive claim | No compare-and-set | No compare-and-set |
 
 Neither serves this contract, so each needs a small service between it and Foundry. That service keeps the claims and Ready itself, which gives it the two promises the tracker lacks. This is the reason the contract asks for them in plain words and not for a tracker's own feature. These rows are from general knowledge of both products and are checked against their documents before either is built.
@@ -465,8 +491,11 @@ A row that is set elsewhere links there. Changes go through the review bar, as e
 
 ## Protocol and mixed builds
 
-- `LISTENERS_SINCE`, `CHECKS_SINCE`, `BUILDER_SINCE` and `TRACKERS_SINCE`, each set as the build guide says. A setting is refused while the acting coordinator is older than its constant.
-- A machine older than `CHECKS_SINCE` is given no check to run. The list of reviewers can be saved only when every machine that can coordinate speaks it, since an older one would read the file. A machine older than `BUILDER_SINCE` takes no build of a project whose builder is set.
+- `LISTENERS_SINCE`, `CHECKS_SINCE`, `REVIEWERS_SINCE`, `BUILDER_SINCE` and `TRACKERS_SINCE`, each set as the build guide says. A setting is refused while the acting coordinator is older than its constant.
+- A list of reviewers and a builder can be saved, and a tracker connected, only when the machines named in their sections speak the constant.
+- **A machine that is older later.** One can join, or go back to an old build, after the setting is saved. An old coordinator would then review as the file says, build with `factory-build`, or act without the tracker's lease. So a project with a saved list, a builder or a tracker is written so that a build that does not know the setting reads its factory as off. That project then waits until a newer machine coordinates, and does nothing wrong. The change that adds the first of the three proves it against the oldest build a link accepts.
+- A save by an older machine keeps the settings it does not know, as the merge of shared settings does today ([ADR 0096](../adr/0096-a-settings-merge-keeps-every-copy-in-step.md)).
+- A machine older than `CHECKS_SINCE` is given no check to run. One older than `BUILDER_SINCE` takes no build of a project whose builder is set.
 - Listeners, checks and trackers are fleet settings. Secrets do not sync, as today, and Settings says which machine lacks one.
 
 ## Changes to other documents
@@ -480,12 +509,13 @@ A row that is set elsewhere links there. Changes go through the review bar, as e
 ## Risks
 
 - **A promise is hard to take back.** Each contract has a version in every message. A field may be added in a version and none is removed or changes meaning. Foundry speaks one version at a time until a second is needed.
-- **A check is someone else's code on a machine that holds secrets.** The sandbox, the cleared environment and the pinned digest limit it. macOS has no supported sandbox tool for this but `sandbox-exec`, which Apple marks as deprecated. Issue D proves both with a check that tries to read `$FOUNDRY_HOME`, and if macOS cannot be held, checks run on Linux only.
+- **A check is someone else's code on a machine that holds secrets.** The sandbox, the cleared environment and the pinned digest limit it, and issue D proves them with a check that tries to get out. A person who installs one still trusts it with what it is given.
+- **A ticket's text can be private and the repo public.** A build writes from the ticket, and its pull request and commits are as public as the repo. The page says so when a tracker is connected to a project whose repo is public.
 - **An adviser may be ignored.** Its findings stop nothing, and with the merge queue on automatic a pull request can merge before it ends. That is what advising means here. If a check proves worth blocking on, PL4 says how it would.
 - **The tracker decides who may start work.** A tracker that is broken into can start builds with any text. The builds still pass the gate and the review, and with the merge queue on automatic they merge. A project whose tracker is less trusted than its repo should keep the queue on press. Settings says this when a tracker is connected to a project whose queue is automatic.
 - **Checks take a machine's time.** They run one at a time for a run, up to `minutes` each, and never hold up the run.
 - **The contract is shaped by one tracker.** The table above is the guard, and Linear or Jira is the test.
-- **Two Foundries on one repo is new.** Until part 3's last issue is built, a second Foundry sees the lease as held and says whose it is.
+- **Two Foundries on one repo is new.** The suite in Testing runs two fleets against one repo before the first ticket is built for real.
 
 ## Cut
 
@@ -496,25 +526,25 @@ Each part ships by itself and is useful without the next. The file splits alread
 | 1. Events | A | The twelve events from the ledger, with the map and its test |
 | | B | Listeners: settings, secrets, signed delivery, Settings page, guide |
 | 2. Checks at Review | C | The package, `foundryd plugin`, `MachineHeld`, placement |
-| | D | Running a check in its sandbox, with the escape tests on Linux and macOS |
+| | D | Running a check in its sandbox, with the escape tests |
 | | E | The list of reviewers and the result, read from the file until one is saved; then checks in it, and their comment. After the gate page of `council-decisions.md` |
 | | F | Projects → Workflow, and the guide with an example check |
 | 3. Trackers | G | `IssueHost` and `CodeHost`, with no change in behaviour |
 | | H | `IssueKey` in `RunId`, with every old id unchanged |
-| | I | The HTTP issue host against a fake tracker, claims and states |
-| | J | Take tickets from, waiting tickets, and the settings page |
-| | K | A lease for each connection |
-| 4. Build workflow | L | `builder`, the held skills, and the guide page |
-| 5. Intake checks | M | A check at Intake: no checkout, findings become questions. Held until someone asks for one |
+| | I | The contract's fake tracker and `foundryd tracker check` |
+| | J | The HTTP issue host: the connection, its lease, claims, states and owning the claim |
+| | K | The brief carries the ticket, and `factory-build` reads it from there |
+| | L | Take tickets from, waiting tickets, and the settings page |
+| 4. Build workflow | M | `builder`, the held skills, and the guide page |
 
 Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc-roadmap can build its side against the fake tracker's tests once I has merged. review-gate stays as it is: it gives the common result at its end, and moving it onto the check contract would change who posts its comments and how its findings are settled for no gain to a user.
 
 ## Testing
 
 - Every contract has a fake: a listener that records and fails on demand, a check that answers what it is told to, and a tracker in memory. No test calls a real one.
-- The tracker's promises are one suite that runs against any address, `foundryd tracker check <address>`. The fake passes it in CI, and tc-roadmap runs it in its own.
+- The tracker's promises are one suite that runs against any address, `foundryd tracker check <address>`. The fake passes it in CI, and tc-roadmap runs it in its own. It covers a reassignment followed by a new Ready between the read and the claim, a claim whose answer was lost, a release while a run is going, and a second connection. It shows that its own token cannot press Ready. That no other token can is the tracker's word.
 - Events: each public event once, from a recorded run; no issue title, body, question or finding text in any payload.
-- Checks: a crash, a hang, too much output, a wrong head and a missing secret are each a could-not-run, and none holds up the run. An escape test for the network, `$FOUNDRY_HOME`, the environment and the parent folder.
+- Checks: a crash, a hang, too much output, a wrong head and a missing secret are each a could-not-run, and none holds up the run. An escape test for the network, the daemon's own port, the user's home, `$FOUNDRY_HOME`, the environment and a write to its own folder.
 - Keys: every run id in the fixtures reads and writes unchanged.
 - Fleet: a coordinator that takes over sends no event twice whose record reached it; a machine without a check is not given its gate; two fleets on one repo claim different tickets and never the same one.
 
@@ -529,10 +559,13 @@ Parts 1, 2 and 4 do not depend on each other. Part 3 does not depend on them. tc
 7. Under Me, a ticket assigned to someone else is never written to, even when it is ready.
 8. Under People, the same holds for everyone not chosen.
 9. Under Everyone, a ticket assigned to Sam is built and stays Sam's, and one with nobody assigned is the connected person's after the claim.
-10. A ticket whose text changed after Ready is not claimed.
+10. A ticket whose text or assigned person changed after Foundry read it is not claimed, even when it was made ready again in between.
 11. A ready ticket that waits on one Foundry leaves alone shows as Waiting with the blocker's key and person, and is claimed after the blocker closes.
 12. A merged pull request moves its ticket to `done`, whoever merged it.
-13. Two Foundries on one repo, both on Everyone, never build the same ticket.
+13. Two Foundries on one repo, both on Everyone, never build the same ticket at once, and a ticket that goes from one to the other has a new branch.
+14. A run whose claim was released never merges, also when the tracker is down.
+15. A ticket reassigned to someone the setting leaves out ends its run, and gets one last write, the release.
+16. A run that ended stuck starts again only after a new press of Ready.
 
 ## Open questions
 
