@@ -1192,6 +1192,7 @@ mod review_stages;
 mod shadow;
 mod the_pass_the_queue_reads;
 mod what_the_queue_reads;
+mod who_stays;
 
 use gate_local::gate_a_failed_attempt_goes_back_into_the_session;
 use gate_sessions::gate_session_in_ci;

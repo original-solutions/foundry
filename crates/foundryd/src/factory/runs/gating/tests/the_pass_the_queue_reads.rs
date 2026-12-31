@@ -2,7 +2,7 @@ use super::council::{Flow, begin, passed};
 use super::review_sessions::review_session::{Flow as Gated, result};
 use super::*;
 use crate::factory::config::Review;
-use crate::factory::runs::gating::{GatePass, gate_pass};
+use crate::factory::runs::gating::{GatePass, passed_by};
 use crate::factory::worker::ReviewState;
 
 const NEEDS: &str = "criterion: It works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\nreason: needs a person: a person opens the page\n";
@@ -22,14 +22,14 @@ fn gated(receipt: &str) -> Gated {
 }
 
 fn of(flow: &Gated, review: Review) -> GatePass {
-    gate_pass(&flow.rig.events(&flow.run), review).unwrap()
+    passed_by(&flow.rig.events(&flow.run), review).unwrap()
 }
 
 #[test]
 fn a_council_that_passed_the_head_is_the_review_only_where_the_council_is_configured() {
     let flow = councilled();
     let events = flow.rig.events(&flow.run);
-    let reviewed = |review| gate_pass(&events, review).unwrap().reviewed;
+    let reviewed = |review| passed_by(&events, review).unwrap().reviewed;
     assert!(reviewed(Review::Council));
     assert!(!reviewed(Review::ReviewGate));
     assert!(!reviewed(Review::Shadow));
@@ -56,5 +56,5 @@ fn a_run_that_is_not_at_its_open_pull_request_has_no_pass() {
     let mut flow = begin(Review::Council);
     flow.started();
     let events = flow.rig.events(&flow.run);
-    assert_eq!(gate_pass(&events, Review::Council), None);
+    assert_eq!(passed_by(&events, Review::Council), None);
 }

@@ -12,7 +12,7 @@ use crate::factory::github::read::{
 use crate::factory::placing::Reserved;
 use crate::factory::runs::RunReads;
 use crate::factory::runs::feedback::{self, FeedbackStep};
-use crate::factory::runs::gating::gate_pass;
+use crate::factory::runs::gating::passed_by;
 use crate::factory::worker::{FileRead, ReviewRead, ReviewState};
 
 const THIRD: &str = "0000000000000000000000000000000000000003";
@@ -279,10 +279,10 @@ mod a_resolved_conflict {
             carried_to(&mut flow, NEXT);
             let events = flow.rig.events(&flow.run);
             for configured in REVIEWS {
-                let pass = gate_pass(&events, configured).unwrap();
+                let pass = passed_by(&events, configured).unwrap();
                 assert_eq!((pass.head.as_str(), pass.reviewed), (NEXT, true));
             }
-            assert!(!gate_pass(&events, Review::Off).unwrap().reviewed);
+            assert!(!passed_by(&events, Review::Off).unwrap().reviewed);
         }
     }
 
@@ -305,7 +305,7 @@ mod a_resolved_conflict {
         }
         assert_eq!(changed, 1);
         for review in REVIEWS {
-            let pass = gate_pass(&events, review).unwrap();
+            let pass = passed_by(&events, review).unwrap();
             assert_eq!((pass.head.as_str(), pass.reviewed), (NEXT, false));
         }
     }
@@ -331,7 +331,7 @@ mod a_resolved_conflict {
         assert!(flow.has(&format!("review-carried 3 {HEAD} {THIRD}")));
         assert_eq!(flow.count("council-requested "), 1);
         let events = flow.rig.events(&flow.run);
-        let pass = gate_pass(&events, Review::Council).unwrap();
+        let pass = passed_by(&events, Review::Council).unwrap();
         assert_eq!((pass.head.as_str(), pass.reviewed), (THIRD, true));
     }
 
