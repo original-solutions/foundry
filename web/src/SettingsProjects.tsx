@@ -101,7 +101,7 @@ function statusWords(status: FactoryStatus | undefined): { line: string; busy: b
   return { line: status.idle ? "idle" : "nothing ready", busy: false };
 }
 
-const claimsWork = (now: Values, id: string) => now[keyOn(id)] === true || now[keyVims(id)] === true;
+const claimsWork = (saved: ProjectFactory, now: Values, id: string) => now[keyOn(id)] === true || (!saved.on && now[keyVims(id)] === true);
 
 function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
   if (on === undefined) return null;
@@ -362,7 +362,7 @@ function ProjectRow({ project: p, chosen, compact, onPick, shown, status, unread
             {p.name}
           </span>
         </span>
-        <StatusLine id={`${described}-status`} shown={shown} status={status} on={saved ? claimsWork(now, p.id) : undefined} unread={unread} />
+        <StatusLine id={`${described}-status`} shown={shown} status={status} on={saved ? claimsWork(saved, now, p.id) : undefined} unread={unread} />
         {saved && (
           <span id={`${described}-settings`} className="sr-only">
             {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).join(", ")}
@@ -637,7 +637,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
           </thead>
           <tbody className="@max-xl:block">
             {SETTINGS.map((setting) => (
-              <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
+              <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
           </tbody>
         </table>

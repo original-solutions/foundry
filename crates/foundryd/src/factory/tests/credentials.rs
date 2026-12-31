@@ -300,6 +300,32 @@ mod app_to_install {
         assert_eq!(calls(&rig), Vec::<String>::new());
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_daemon_names_the_app_to_install_on_the_repo_it_watches() {
+        let rig = Rig::new(true, false);
+        let data = tempfile::tempdir().unwrap();
+        let mut host = room_grants::daemon(data.path());
+        host.trackers = rig.trackers.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut watched = Watched {
+                project: project(1),
+                repo: REPO.into(),
+                login: "rawphp".into(),
+                logins: names(&["rawphp"]),
+                host: None,
+                host_login: None,
+                director: String::new(),
+            };
+            let (_, acting) = host.tracker(&watched).unwrap();
+            assert_eq!(acting.to_string(), "login rawphp");
+            assert_eq!(host.app_to_install(&watched), Some(SLUG.into()));
+            watched.repo = "rawphp/foundry".into();
+            assert_eq!(host.app_to_install(&watched), None);
+        })
+        .await
+        .unwrap();
+    }
+
     #[test]
     fn an_app_with_no_installation_is_named_on_two_passes_inside_the_backoff_at_no_further_call() {
         let rig = not_installed();

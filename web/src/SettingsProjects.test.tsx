@@ -1957,6 +1957,17 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     expect(line().textContent).toBe("factory off");
   });
 
+  it("counts the Vims host for nothing once a project whose factory was on is switched off", async () => {
+    const bothOn: Record<string, ProjectHost> = { p2: { kind: "vims", on: true, paused: false, login: "ops", template: "tpl", gate_template: "" } };
+    await open({ credential: LOGIN, app_to_install: SLUG }, { projectHost: bothOn });
+    expect(line().textContent).toBe("nothing ready");
+    await go("foundry");
+    expect(acts()).not.toBeNull();
+    act(() => setGiven({ factory: { ...both, p2: { ...both.p2, on: true, paused: true } }, projectHost: bothOn }));
+    expect(acts()).toBeNull();
+    expect(line().textContent).toBe("factory off");
+  });
+
   it("does not show acting as a login as a problem, and still shows any other", async () => {
     await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] });
     expect(line().textContent).toBe("1 building");
