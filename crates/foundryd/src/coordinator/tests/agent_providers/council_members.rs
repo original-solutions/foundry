@@ -1,5 +1,5 @@
 use foundry_proto::ids::LensId;
-use foundry_proto::messages::COUNCIL_MEMBERS_SINCE;
+use foundry_proto::messages::{COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE};
 use foundry_proto::settings::{
     AddedLens, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, KeptCouncil, LensSeat,
 };
@@ -7,6 +7,7 @@ use foundry_proto::settings::{
 use super::*;
 
 const BELOW_MEMBERS: u16 = COUNCIL_MEMBERS_SINCE - 1;
+const BELOW_GATE: u16 = COUNCIL_GATE_SINCE - 1;
 const RUNS_OLDER: &str = "m1 runs an older Foundry, which cannot run a council with members or \
                           added lenses. Update it, or remove it from the fleet, then try again.";
 const CANNOT_TELL: &str = "Foundry cannot tell yet whether m1 can run a council with members or \
@@ -200,7 +201,21 @@ async fn a_change_to_the_members_lenses_or_gate_is_not_passed_to_an_older_acting
     };
     let mut decides = settings.council.clone();
     decides.gate = CouncilGate::Decides;
-    for council in [members(&["opus"]), members(&[]), lenses(), decides] {
+    let edit = set(decides);
+    assert_eq!(ask(&edit, BELOW_GATE), Some(BELOW_GATE));
+    assert_eq!(ask(&edit, COUNCIL_GATE_SINCE), None);
+    let held = Held::of(&settings, &edit);
+    let said = coordinator
+        .held_back(&edit, id(B), BELOW_GATE, false, held)
+        .to_string();
+    let expected = format!(
+        "cannot pass the council's gate, a seat on an added lens or an account on to {}, the \
+         acting coordinator, which speaks protocol {BELOW_GATE}: they need protocol \
+         {COUNCIL_GATE_SINCE}",
+        id(B)
+    );
+    assert!(said.ends_with(&expected), "{said}");
+    for council in [members(&["opus"]), members(&[]), lenses()] {
         let edit = set(council);
         assert_eq!(ask(&edit, BELOW_MEMBERS), Some(BELOW_MEMBERS), "{edit:?}");
         assert_eq!(ask(&edit, COUNCIL_MEMBERS_SINCE), None, "{edit:?}");
@@ -240,7 +255,7 @@ async fn a_change_to_the_members_lenses_or_gate_is_not_passed_to_an_older_acting
 
 #[tokio::test]
 async fn a_seat_on_a_lens_the_council_does_not_hold_is_refused() {
-    let (_dir, coordinator) = acting_here(base(), Some(COUNCIL_MEMBERS_SINCE));
+    let (_dir, coordinator) = acting_here(base(), Some(COUNCIL_GATE_SINCE));
     let held = lens(LensId::random());
     let on = |id: LensId| LensSeat {
         lens: CouncilLens::Added(id),
@@ -402,7 +417,27 @@ async fn an_account_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_f
         projects: vec![project],
         ..base()
     };
+    let member_on = {
+        let mut council = members(&["opus", "sonnet"]);
+        council.members[0].account = Some(IdentityKey::new("acme", "tom"));
+        council
+    };
+    let added = lenses();
+    let on_added = added.clone().with_seats(vec![LensSeat {
+        lens: CouncilLens::Added(added.lenses[0].id),
+        seat: member("opus"),
+    }]);
     for (edit, cleared, what) in [
+        (
+            set(member_on),
+            set(CouncilSettings::default()),
+            "a council with an account on a member",
+        ),
+        (
+            set(on_added),
+            set(CouncilSettings::default()),
+            "a council with a seat on an added lens",
+        ),
         (
             set(on_account("opus", "tom")),
             set(seats("opus")),
@@ -420,7 +455,7 @@ async fn an_account_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_f
         ),
     ] {
         for (other, sentence) in [
-            (Some(BELOW_MEMBERS), runs_older(what)),
+            (Some(BELOW_GATE), runs_older(what)),
             (None, cannot_tell(what)),
         ] {
             let (_dir, coordinator) = acting_here(with_project.clone(), other);
@@ -428,19 +463,19 @@ async fn an_account_or_a_set_gate_is_refused_while_a_listed_machine_is_too_old_f
             assert_eq!(answer, sentence, "{edit:?}");
             made(&coordinator, None, cleared.clone()).await.unwrap();
         }
-        let (_dir, coordinator) = acting_here(with_project.clone(), Some(COUNCIL_MEMBERS_SINCE));
+        let (_dir, coordinator) = acting_here(with_project.clone(), Some(COUNCIL_GATE_SINCE));
         made(&coordinator, None, edit.clone()).await.unwrap();
         for (protocol, listed) in [
-            (Some(BELOW_MEMBERS), false),
+            (Some(BELOW_GATE), false),
             (None, false),
-            (Some(COUNCIL_MEMBERS_SINCE), true),
+            (Some(COUNCIL_GATE_SINCE), true),
         ] {
             let held = coordinator.held().await.unwrap();
-            let (_dir, coordinator) = acting_here(held, Some(COUNCIL_MEMBERS_SINCE));
+            let (_dir, coordinator) = acting_here(held, Some(COUNCIL_GATE_SINCE));
             assert_eq!(lists(&coordinator, protocol).await, listed, "{edit:?}");
         }
         let held = coordinator.held().await.unwrap();
-        let (_dir, coordinator) = acting_here(held, Some(BELOW_MEMBERS));
+        let (_dir, coordinator) = acting_here(held, Some(BELOW_GATE));
         made(&coordinator, None, edit).await.unwrap();
         made(&coordinator, None, cleared).await.unwrap();
     }
@@ -454,10 +489,13 @@ async fn a_change_to_a_seats_account_is_not_passed_to_an_older_acting_machine() 
         lock(&coordinator.speaks).insert(id(B), speaks);
         coordinator.uncarried(id(B), edit, Held::of(&settings, edit))
     };
-    for council in [on_account("opus", "sam"), seats("opus")] {
+    for (council, needs) in [
+        (on_account("opus", "sam"), COUNCIL_GATE_SINCE),
+        (seats("opus"), COUNCIL_MEMBERS_SINCE),
+    ] {
         let edit = set(council.clone());
-        assert_eq!(ask(&edit, BELOW_MEMBERS), Some(BELOW_MEMBERS), "{edit:?}");
-        assert_eq!(ask(&edit, COUNCIL_MEMBERS_SINCE), None, "{edit:?}");
+        assert_eq!(ask(&edit, needs - 1), Some(needs - 1), "{edit:?}");
+        assert_eq!(ask(&edit, needs), None, "{edit:?}");
         let keeps = KeptCouncil {
             seats: true,
             ..KeptCouncil::default()
