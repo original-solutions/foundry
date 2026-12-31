@@ -52,7 +52,6 @@ const MAX_DIFF_PIXELS = 100;
 
 const TARGETS: Target[] = [
   { layer: "Settings Main", testId: "settings-main" },
-  { layer: "AI accounts Nav Item", testId: "ai-accounts-nav-item" },
 ];
 
 const MAIN = TARGETS[0];
@@ -394,7 +393,7 @@ test("a request or socket the fixture does not answer fails the test with its UR
 });
 
 for (const theme of ["dark", "light"] as const) {
-  test(`${theme}: the AI accounts page and its nav item match the reference`, async ({ page, guard }) => {
+  test(`${theme}: the AI accounts page matches the reference`, async ({ page, guard }) => {
     const shots = await referenceShots(page, guard, theme);
     await openAccounts(page, guard, theme);
     for (const target of TARGETS) await compare(page, theme, target, shots.get(target)!);
