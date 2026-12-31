@@ -67,7 +67,10 @@ fn claude() -> CouncilSeat {
 }
 
 fn set(settings: CouncilSettings) -> Edit {
-    Edit::SetCouncil { settings }
+    Edit::SetCouncil {
+        settings,
+        keeps: foundry_proto::settings::KeptCouncil::default(),
+    }
 }
 
 fn one(seat: CouncilSeat) -> CouncilSettings {
@@ -94,14 +97,14 @@ fn taken_at(council: &CouncilSettings) -> u16 {
 
 fn taken_from(edit: &Edit) -> u16 {
     match edit {
-        Edit::SetCouncil { settings } => taken_at(settings),
+        Edit::SetCouncil { settings, .. } => taken_at(settings),
         other => panic!("{other:?} saves no council"),
     }
 }
 
 fn codex_at(edit: &Edit) -> u16 {
     match edit {
-        Edit::SetCouncil { settings }
+        Edit::SetCouncil { settings, .. }
             if settings
                 .seats()
                 .iter()

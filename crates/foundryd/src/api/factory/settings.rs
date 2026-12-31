@@ -12,7 +12,9 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{BUILDER_SINCE, MERGE_QUEUE_SINCE};
-use foundry_proto::settings::{EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort};
+use foundry_proto::settings::{
+    CouncilGate, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
+};
 use foundry_proto::tracker::{Tickets, TrackerConnection};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -68,6 +70,22 @@ pub(super) fn fleet_field_takes(key: &str) -> Option<String> {
 }
 
 pub(super) const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
+
+pub(in crate::api) const GATE_NOT_YET: &str =
+    "The council's gate cannot be turned on in this version yet.";
+
+fn council_gate(sent: Option<&str>) -> Result<Option<CouncilGate>, ApiError> {
+    let refused = match sent {
+        None | Some("") => return Ok(None),
+        Some("off") => return Ok(Some(CouncilGate::Off)),
+        Some("advises" | "decides") => GATE_NOT_YET,
+        Some(_) => "The council's gate is off, advises or decides, or blank to follow the default.",
+    };
+    Err(unprocessable_field(
+        refused.to_owned(),
+        rules::field::COUNCIL_GATE,
+    ))
+}
 
 pub(in crate::api) fn codex_sent(
     sent: Option<&Value>,
@@ -257,6 +275,9 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     tracker: Option<TrackerConnection>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    council_gate: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -314,6 +335,7 @@ impl ProjectEdit {
                 on: sent.on.is_none(),
                 priority: sent.priority.is_none(),
             },
+            council_gate: self.council_gate.is_none(),
         }
     }
 
@@ -445,6 +467,7 @@ pub(super) async fn project_factory(
             rules::field::DIRECTOR,
         ));
     }
+    let council_gate = council_gate(edit.council_gate.as_deref())?;
     let names_logins = edit.logins.is_some() || edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
@@ -571,6 +594,7 @@ pub(super) async fn project_factory(
         builder: edit.builder.unwrap_or_default(),
         follows,
         tracker: edit.tracker,
+        council_gate,
         ..ProjectFactory::default()
     };
     if default_login.is_some() && defaults.is_some_and(|defaults| defaults.login.is_empty()) {

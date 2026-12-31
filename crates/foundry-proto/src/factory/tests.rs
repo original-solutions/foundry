@@ -2520,6 +2520,7 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         plain: false,
         follows: Follows::default(),
         tracker: None,
+        council_gate: None,
     };
     assert_eq!(setting.with_legacy_login(), setting);
     assert_eq!(setting, setting.with_legacy_login());
@@ -2544,6 +2545,7 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         plain: false,
         follows: Follows::default(),
         tracker: None,
+        council_gate: None,
     };
     let changed = [
         ProjectFactory {
@@ -4414,10 +4416,12 @@ mod agent_providers {
             seat: AgentCan {
                 can: true,
                 why: None,
+                account_only: false,
             },
             build: AgentCan {
                 can: false,
                 why: Some("no sandbox".into()),
+                account_only: false,
             },
             signed_in: None,
         }
@@ -5298,6 +5302,26 @@ mod settle_from_foundry {
         let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
         let read: CouncilSettleRecord = serde_json::from_str(&later).unwrap();
         assert_eq!(read, settle());
+    }
+}
+
+mod agent_can {
+    use super::*;
+
+    #[test]
+    fn a_seat_that_waits_on_its_account_alone_says_so_and_an_older_record_reads_as_not() {
+        let mut can = AgentCan {
+            can: false,
+            why: Some("At its limit.".into()),
+            account_only: true,
+        };
+        let sent = serde_json::json!({ "why": "At its limit.", "account_only": true });
+        assert_eq!(serde_json::to_value(&can).unwrap(), sent);
+        assert_eq!(serde_json::from_value::<AgentCan>(sent).unwrap(), can);
+        can.account_only = false;
+        let older = serde_json::json!({ "why": "At its limit." });
+        assert_eq!(serde_json::to_value(&can).unwrap(), older);
+        assert_eq!(serde_json::from_value::<AgentCan>(older).unwrap(), can);
     }
 }
 

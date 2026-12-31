@@ -1,6 +1,6 @@
 # 96. A settings merge keeps every copy in step
 
-Status: accepted, 2026-12-02
+Status: accepted, 2026-12-02. Amended by [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md): a council an older machine passed on without its members, lenses, gate or seat accounts gets back the held ones, or is refused whole when they may have changed
 
 ## Context
 
@@ -16,6 +16,7 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 - An absent name in `fields` means keep, and an absent flag in `keeps` means store what was sent. The defaults are opposite because of what an older build sends: it sends neither. It cannot hold the queue pair, so its silence there chooses nothing. It sends its value for each of the other four that it can hold, so its silence there means those values, and the numbering machine flags the ones it cannot hold. A later optional field of the project's factory settings that older builds cannot hold goes in `fields`; one they already send goes in `keeps`.
 - A machine's key that the copy lacks, where the held copy has the same stamp for that machine, is put back, for the same reason.
 - The merged `seq` is the higher of the two, plus one unless the result equals every copy at that `seq`, with each family's `seen` as read. A result that is only the lower copy's settings also takes a new number, so a store holding the top copy still takes the lower copy's edits.
+- When part of a peer's copy is refused, the result never takes that copy's `seq`, because it does not hold what the copy holds. A result equal to the held copy keeps the held `seq`, so nothing is stored or sent. Any other result takes a number above both. Otherwise the peer would number its own copy again to win, this machine would refuse it again, and the two would pass copies back and forth without end.
 - When both copies hold a schedule, the later `fired` holds, and a difference only in `fired` or `armed` raises no "setting overwritten" item.
 - A lesson never raises a "setting overwritten" item, and when both copies hold it, its `exported` is the OR of the two.
 - Numbered ids are forgotten relative to the newest id held, not to `seq`, so every copy forgets the same ones.
@@ -36,4 +37,5 @@ Copies of the shared settings meet in `merge`, and a copy from a peer is merged 
 - `crates/foundryd/src/coordinator/merge.rs`: `vouch`
 - `crates/foundryd/src/coordinator/merge.rs`: `known`
 - `crates/foundryd/src/coordinator/merge.rs`: `merge`
+- `crates/foundryd/src/coordinator/merge.rs`: `number_after_a_refusal`
 - `crates/foundryd/src/coordinator/merge.rs`: `forget_old`

@@ -61,6 +61,7 @@ pub fn held() -> AgentHeld {
         build: AgentCan {
             can: true,
             why: None,
+            account_only: false,
         },
         signed_in: None,
     }
