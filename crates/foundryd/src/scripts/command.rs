@@ -563,3 +563,6 @@ mod tests {
 
 #[cfg(test)]
 mod script_tests;
+
+#[cfg(test)]
+mod log_tests;
