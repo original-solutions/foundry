@@ -215,6 +215,14 @@ pub fn github_repo(url: &str) -> Option<String> {
     (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
 }
 
+pub(crate) fn named_repo(name: &str) -> Option<String> {
+    github_repo(&format!("{GITHUB_WEB}{name}"))
+}
+
+pub(crate) fn github_path(url: &str) -> Option<&str> {
+    url.strip_prefix(GITHUB_WEB)
+}
+
 pub(crate) fn repo_owner(repo: &str) -> &str {
     repo.split_once('/').map_or(repo, |(owner, _)| owner)
 }

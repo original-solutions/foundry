@@ -1,7 +1,6 @@
 use foundry_proto::director_thread::CloseReason;
 
 use super::director::for_github_lines;
-use crate::git_auth::GITHUB_WEB;
 
 const KEY_LIMIT: usize = 100;
 
@@ -38,7 +37,7 @@ impl std::fmt::Display for Named {
 
 pub fn named(text: &str, repo: &str) -> Option<Named> {
     let text = text.trim();
-    let (of, number) = match text.strip_prefix(GITHUB_WEB) {
+    let (of, number) = match super::github_path(text) {
         Some(path) => {
             let path = path.split(['?', '#']).next().unwrap_or(path);
             let mut parts = path.trim_end_matches('/').splitn(4, '/');
@@ -54,7 +53,7 @@ pub fn named(text: &str, repo: &str) -> Option<Named> {
             None => (repo.to_owned(), text),
         },
     };
-    let of = super::github_repo(&format!("{GITHUB_WEB}{of}"))?;
+    let of = super::named_repo(&of)?;
     let digits = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
     let number = digits
         .then(|| number.parse().ok())

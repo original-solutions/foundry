@@ -89,7 +89,7 @@ pub(crate) async fn issue_director_comment(
         &repo,
         NOT_POSTED,
         move |hosts, repo| {
-            let tracker = own.hiding(hosts);
+            let tracker = own.tracker(hosts);
             let known = tracker.issue_labels(repo, &[issue])?;
             if !known.contains_key(&issue) {
                 return Ok(Some(format!(
@@ -163,7 +163,7 @@ pub(crate) async fn issue_director_close(
         project,
         &repo,
         NOT_CLOSED,
-        move |hosts, repo| close(&own.hiding(hosts), &own, repo, issue, &closing, &runs),
+        move |hosts, repo| close(&own.tracker(hosts), &own, repo, issue, &closing, &runs),
     )
     .await?;
     let releases = closed.map_err(conflict)?;
@@ -205,7 +205,7 @@ impl Own {
         })
     }
 
-    fn hiding(&self, hosts: &Hosts) -> Hiding {
+    fn tracker(&self, hosts: &Hosts) -> Hiding {
         Hiding::new(hosts.clone(), self.hider.clone())
     }
 

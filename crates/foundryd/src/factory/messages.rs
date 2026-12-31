@@ -519,10 +519,7 @@ fn within_bytes(text: &str) -> String {
     if text.len() <= INSTRUCTION_LIMIT {
         return instruction_text(text, None);
     }
-    let end = (0..=INSTRUCTION_LIMIT)
-        .rev()
-        .find(|at| text.is_char_boundary(*at))
-        .unwrap_or(0);
+    let end = text.floor_char_boundary(INSTRUCTION_LIMIT);
     format!(
         "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} bytes.]",
         instruction_text(&text[..end], None)
