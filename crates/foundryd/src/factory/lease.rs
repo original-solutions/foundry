@@ -937,9 +937,33 @@ mod tests {
 
     fn reason_of(state: &LeaseState) -> String {
         match state {
-            LeaseState::Unknown { reason } => reason.to_string(),
+            LeaseState::Unknown { reason } => match OWN.get() {
+                LeaseRef::GitHub => reason.to_string(),
+                LeaseRef::Tracker(_) => reason
+                    .strip_suffix(&format!(" ({})", own()))
+                    .unwrap_or_else(|| panic!("{reason:?} does not name its ref"))
+                    .to_string(),
+            },
             other => panic!("not Unknown: {other:?}"),
         }
+    }
+
+    thread_local! {
+        static OWN: Cell<LeaseRef> = const { Cell::new(LeaseRef::GitHub) };
+    }
+
+    fn own() -> String {
+        OWN.get().name()
+    }
+
+    fn linear() -> TrackerIssues {
+        TrackerIssues::new("https://roadmap.example.com", "FAC").unwrap()
+    }
+
+    #[derive(Clone, Copy)]
+    struct Kind {
+        on: LeaseRef,
+        settled: bool,
     }
 
     const NOT_WRITTEN: &str = "the lease ref holds a commit foundryd did not write";
@@ -993,11 +1017,45 @@ mod tests {
             let tree = git_text(&path, &["hash-object", "-t", "tree", "-w", "--stdin"]);
             let main = git_text(&path, &["commit-tree", &tree, "-m", "main"]);
             git_text(&path, &["update-ref", "refs/heads/main", &main]);
-            Remote {
+            let remote = Remote {
                 _dir: dir,
                 path,
                 main,
+            };
+            if OWN.get() != LeaseRef::GitHub {
+                remote.put_issues(&linear());
             }
+            remote
+        }
+
+        fn put_issues(&self, issues: &TrackerIssues) -> String {
+            self.put(
+                ISSUES_REF,
+                &format!(
+                    "foundry issues\n\ntracker: {}\nscope: {}\nmade: {}\n",
+                    issues.address(),
+                    issues.scope(),
+                    Uuid::new_v4()
+                ),
+            )
+        }
+
+        fn put(&self, name: &str, message: &str) -> String {
+            let tree = git_text(&self.path, &["hash-object", "-t", "tree", "-w", "--stdin"]);
+            let sha = git_text(&self.path, &["commit-tree", &tree, "-m", message]);
+            git_text(&self.path, &["update-ref", name, &sha]);
+            sha
+        }
+
+        fn delete(&self, name: &str) {
+            git_text(&self.path, &["update-ref", "-d", name]);
+        }
+
+        fn sha_at(&self, name: &str) -> Option<String> {
+            let out = git_out(&self.path, &["rev-parse", "--verify", "--quiet", name]);
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
         }
 
         fn url(&self) -> String {
@@ -1005,10 +1063,7 @@ mod tests {
         }
 
         fn lease_sha(&self) -> Option<String> {
-            let out = git_out(&self.path, &["rev-parse", "--verify", "--quiet", REF]);
-            out.status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            self.sha_at(&own())
         }
 
         fn sha(&self) -> String {
@@ -1065,16 +1120,16 @@ mod tests {
                 &self.path,
                 &["commit-tree", &tree, "-p", &parent, "-m", message],
             );
-            git_text(&self.path, &["update-ref", REF, &sha]);
+            git_text(&self.path, &["update-ref", &own(), &sha]);
             (parent, tree, blob)
         }
 
         fn set_lease(&self, sha: &str) {
-            git_text(&self.path, &["update-ref", REF, sha]);
+            git_text(&self.path, &["update-ref", &own(), sha]);
         }
 
         fn delete_lease(&self) {
-            git_text(&self.path, &["update-ref", "-d", REF]);
+            git_text(&self.path, &["update-ref", "-d", &own()]);
         }
     }
 
@@ -1149,6 +1204,7 @@ mod tests {
         dir: tempfile::TempDir,
         next: Cell<usize>,
         source: std::cell::RefCell<Option<AuthSource>>,
+        kind: Cell<Kind>,
     }
 
     impl Rig {
@@ -1158,6 +1214,10 @@ mod tests {
                 dir: tempfile::tempdir().unwrap(),
                 next: Cell::new(0),
                 source: std::cell::RefCell::default(),
+                kind: Cell::new(Kind {
+                    on: OWN.get(),
+                    settled: true,
+                }),
             }
         }
 
@@ -1185,6 +1245,22 @@ mod tests {
             self.build(MachineId::random(), fake.clone(), fake, true, Some(dir))
         }
 
+        fn wrapped(&self) -> (PathBuf, PathBuf) {
+            let n = self.next.get();
+            self.next.set(n + 1);
+            let root = self.dir.path();
+            let marks = root.join(format!("marks-{n}"));
+            fs::create_dir_all(&marks).unwrap();
+            let wrapper = root.join(format!("git-{n}"));
+            fs::write(marks.join("needfilter"), "").unwrap();
+            fs::write(&wrapper, wrapper_script(&marks)).unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until("the fake git can be started", || {
+                Command::new(&wrapper).arg("--probe").status().is_ok()
+            });
+            (marks, wrapper)
+        }
+
         fn build(
             &self,
             me: MachineId,
@@ -1194,23 +1270,14 @@ mod tests {
             reuse: Option<PathBuf>,
         ) -> Machine {
             let n = self.next.get();
-            self.next.set(n + 1);
+            let (marks, wrapper) = self.wrapped();
             let root = self.dir.path();
-            let marks = root.join(format!("marks-{n}"));
             let data = root.join(format!("data-{n}"));
-            fs::create_dir_all(&marks).unwrap();
             fs::create_dir_all(&data).unwrap();
             let auth = token.then(|| {
                 let secrets = MemorySecrets::default();
                 secrets.set("github:tester", TOKEN).unwrap();
                 GitAuth::for_login(&secrets, "tester", &data).unwrap()
-            });
-            let wrapper = root.join(format!("git-{n}"));
-            fs::write(marks.join("needfilter"), "").unwrap();
-            fs::write(&wrapper, wrapper_script(&marks)).unwrap();
-            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-            wait_until("the fake git can be started", || {
-                Command::new(&wrapper).arg("--probe").status().is_ok()
             });
             let dir = reuse.unwrap_or_else(|| root.join(format!("lease-{n}")));
             let lease = match self.source.borrow_mut().take() {
@@ -1232,6 +1299,19 @@ mod tests {
                 ),
             }
             .with_git(wrapper);
+            let Kind { on, settled } = self.kind.get();
+            let lease = match on {
+                LeaseRef::GitHub => lease,
+                LeaseRef::Tracker(connection) => lease.on_tracker(connection, linear()),
+            };
+            if settled && let Some(sha) = self.remote.sha_at(ISSUES_REF) {
+                let mut state = lease.shared.state();
+                state
+                    .others
+                    .see(&[(ISSUES_REF.to_owned(), sha.clone())], fake.now());
+                state.says = Some((sha, Some(linear())));
+                fake.advance(TAKE_OVER_AFTER);
+            }
             Machine {
                 me,
                 fake,
@@ -1274,7 +1354,8 @@ if [ $push = yes ]; then
   if [ -e "$M/reject" ]; then
     for last; do :; done
     from=${{last%%:*}}
-    printf '!\t%s:refs/factory/lease\t[remote rejected] (push declined due to repository rule violations)\n' "$from"
+    to=${{last#*:}}
+    printf '!\t%s:%s\t[remote rejected] (push declined due to repository rule violations)\n' "$from" "$to"
     exit 1
   fi
   if [ -e "$M/fail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
@@ -1593,7 +1674,7 @@ exec git "$@"
         use super::*;
 
         #[test]
-        fn a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds() {
+        pub(super) fn a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds() {
             let rig = Rig::new();
             let a = rig.machine();
             a.mark("landlinger");
@@ -1673,7 +1754,7 @@ exec git "$@"
         assert_eq!(b.tick(0), a.held_by(1));
         for machine in [&a, &b] {
             let refs = git_text(&machine.dir, &["for-each-ref", "--format=%(refname)"]);
-            assert!(refs.lines().all(|name| name == REF), "{refs}");
+            assert!(refs.lines().all(|name| name == own()), "{refs}");
             let remotes = git_text(&machine.dir, &["config", "--get-regexp", r"^remote\."]);
             let mut keys: Vec<&str> = remotes
                 .lines()
@@ -1802,7 +1883,7 @@ exec git "$@"
         let a = rig.machine();
         assert_eq!(a.tick(0), held(1));
         let locks = [
-            a.dir.join("refs/factory/lease.lock"),
+            a.dir.join(format!("{}.lock", own())),
             a.dir.join("shallow.lock"),
             a.dir.join("packed-refs.lock"),
             a.dir.join("objects/pack/tmp_pack_Abc123"),
@@ -2015,7 +2096,7 @@ exec git "$@"
         let a = rig.machine();
         git_text(
             &rig.remote.path,
-            &["update-ref", "refs/x/refs/factory/lease", &rig.remote.main],
+            &["update-ref", &format!("refs/x/{}", own()), &rig.remote.main],
         );
         assert_eq!(a.tick(0), held(1));
         assert_eq!(rig.remote.fields().generation, 1);
@@ -2088,12 +2169,12 @@ exec git "$@"
                 &rig.remote.path,
                 &[
                     "update-ref",
-                    &format!("refs/{namespace}/refs/factory/lease"),
+                    &format!("refs/{namespace}/{}", own()),
                     &rig.remote.main,
                 ],
             );
             assert_eq!(reason_of(&a.tick(0)), NOT_TAKEN);
-            let ref_name = format!("refs/{namespace}/refs/factory/lease");
+            let ref_name = format!("refs/{namespace}/{}", own());
             assert_eq!(
                 git_text(&rig.remote.path, &["rev-parse", &ref_name]),
                 rig.remote.main
@@ -2178,7 +2259,7 @@ exec git "$@"
         for file in &left {
             assert!(!file.exists(), "{} is still there", file.display());
         }
-        assert_eq!(git_text(&a.dir, &["rev-parse", REF]), rig.remote.sha());
+        assert_eq!(git_text(&a.dir, &["rev-parse", &own()]), rig.remote.sha());
         let has = git_out(&a.dir, &["cat-file", "-e", &rig.remote.sha()]);
         assert!(has.status.success());
         a.advance(secs(60));
@@ -2466,4 +2547,84 @@ exec git "$@"
             "{calls}"
         );
     }
+
+    use bounded_children::a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds;
+
+    macro_rules! on_a_tracker {
+        ($($name:ident)*) => {
+            mod on_a_tracker {
+                use super::*;
+
+                $(
+                    #[test]
+                    fn $name() {
+                        OWN.set(LeaseRef::Tracker(Uuid::new_v4()));
+                        super::$name();
+                    }
+                )*
+            }
+        };
+    }
+
+    on_a_tracker! {
+        a_first_take_of_a_missing_ref_is_at_once_at_one_more_than_the_highest_generation_seen
+        a_holder_renews_after_60_seconds_keeping_the_generation_and_counting_the_renewal
+        two_machines_racing_for_a_missing_ref_leave_one_holder_and_the_loser_stops_at_once
+        a_takeover_comes_after_the_commit_is_seen_unchanged_for_180_seconds
+        a_ref_deleted_under_a_holder_is_taken_again_at_a_higher_generation
+        a_machine_that_saw_a_generation_elsewhere_takes_a_deleted_ref_above_it
+        a_restart_finding_its_own_id_renews_the_lease_at_once
+        a_holder_that_lost_a_push_race_fails_its_check_at_once
+        a_clock_that_jumps_20_minutes_fails_the_check_and_a_tick_renews
+        a_push_whose_answer_comes_at_50_seconds_counts_its_age_from_its_start
+        a_push_still_running_at_30_seconds_is_killed_and_counts_as_failed
+        a_push_that_exits_but_leaves_a_child_on_the_pipes_is_answered_at_30_seconds
+        a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds
+        a_split_where_one_sides_pushes_fail_lets_only_the_other_side_act
+        a_failed_renewal_keeps_the_hold_until_its_age_reaches_120_seconds
+        the_lease_directory_never_holds_a_branch_of_the_repo
+        a_lease_with_no_token_says_so_and_runs_no_git
+        each_git_call_of_a_tick_takes_the_token_current_at_that_call
+        a_source_that_gives_no_token_is_no_token_and_runs_no_git
+        a_released_lease_stops_acting_and_pushes_nothing
+        the_token_is_in_no_argument_reason_or_debug_form
+        stale_lock_files_in_the_lease_directory_do_not_stop_the_next_read
+        a_ref_pointed_at_a_commit_with_history_brings_none_of_it
+        a_generation_of_u64_max_in_a_foreign_message_reads_as_not_written_and_is_taken_above_highest
+        a_renewal_count_of_u64_max_naming_this_machine_is_not_renewed_at_once
+        a_ref_rolled_back_to_an_older_commit_naming_this_machine_is_not_renewed_at_once
+        reads_that_fail_keep_the_hold_until_its_age_and_then_say_the_ref_could_not_be_read
+        a_watcher_whose_takeover_push_fails_says_the_lease_could_not_be_pushed
+        a_takeover_of_a_commit_the_lease_did_not_write_that_fails_to_push_says_so
+        a_live_holder_renewing_is_never_taken_over_by_a_watcher
+        a_watcher_told_a_higher_generation_takes_over_above_it
+        a_commit_foundryd_did_not_write_is_taken_after_180_seconds_above_highest
+        every_git_call_carries_the_token_hardening_and_no_token_argument
+        a_remote_ref_that_only_ends_in_the_lease_name_reads_as_missing
+        a_generation_at_the_largest_valid_count_in_a_forged_commit_is_never_raised
+        a_count_above_the_largest_valid_one_reads_as_not_written_and_the_taker_then_renews
+        a_renewal_count_at_the_largest_valid_count_naming_this_machine_is_not_renewed
+        a_caller_that_has_seen_u64_max_takes_nothing_and_says_so
+        a_branch_named_like_the_lease_ref_is_not_read_as_the_lease
+        a_commit_that_cannot_be_fetched_is_never_taken_over_until_it_is_read
+        a_commit_that_cannot_be_fetched_never_gets_a_generation_of_its_own_or_below
+        a_foreign_commit_leaves_nothing_behind_and_is_not_fetched_again
+        the_lease_directory_is_cleaned_of_what_renewals_leave_behind
+        a_renewing_holder_never_fetches_its_own_commit
+        a_push_the_remote_rejects_while_the_ref_is_unchanged_keeps_the_hold_until_its_age
+        a_takeover_the_remote_rejects_leaves_the_watcher_without_a_hold
+        reads_that_fail_do_not_restart_a_watchers_180_seconds
+        a_read_that_fails_is_not_a_foreign_commit_and_takes_nothing
+        a_foreign_commit_is_read_for_its_own_object_alone_and_still_taken_over
+        a_holder_whose_fetch_fails_over_another_machines_commit_loses_its_hold
+        a_lease_directory_reused_for_another_repo_url_reads_the_new_repo
+        superseded_lease_commits_a_watcher_fetched_are_pruned
+        a_commit_with_an_empty_message_reads_as_foreign_and_is_taken_after_180_seconds
+        a_commit_with_no_body_at_all_reads_as_foreign_and_is_taken_after_180_seconds
+        a_holder_whose_deleted_ref_cannot_be_re_taken_loses_its_hold_at_once
+        a_lease_directory_left_half_made_by_a_failed_config_is_made_again_whole
+        a_holder_reads_its_own_unchanged_commit_from_what_it_pushed_and_keeps_its_hold
+    }
+
+    mod several;
 }
