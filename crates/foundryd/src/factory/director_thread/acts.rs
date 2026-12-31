@@ -14,7 +14,7 @@ use foundry_proto::settings::{SharedSettings, Stamp};
 use serde_json::{Value, json};
 
 use super::conversation::Part;
-use super::message::{MESSAGE_LIMIT, Telling};
+use super::message::MESSAGE_LIMIT;
 use super::sessions::ThreadSessions;
 use super::{DirectorThreadError, replies_in_order};
 use crate::factory::ledger::events::names::STOP_REQUESTED;
@@ -340,22 +340,17 @@ pub struct Acting {
     cards: Arc<dyn Cards>,
     owed: Option<DirectorAction>,
     quiet: Option<(u64, i64)>,
-    telling: Telling,
 }
 
 impl Part for Acting {
-    fn tick(&mut self, threads: &dyn ThreadSessions) {
+    fn tick(&mut self, _: &dyn ThreadSessions) {
         if let Err(error) = self.turn() {
             tracing::warn!("the Director's actions wait: {error}");
-        }
-        if let Err(error) = self.telling.turn(threads) {
-            tracing::warn!("the Director's messages wait: {error}");
         }
     }
 
     fn stop(&mut self, _: &dyn ThreadSessions) {
         self.quiet = None;
-        self.telling.stop();
     }
 }
 
@@ -367,9 +362,7 @@ impl Acting {
         wall: WallClock,
         cards: Arc<dyn Cards>,
     ) -> Self {
-        let telling = Telling::new(me, store.clone(), hide.clone(), wall.clone());
         Self {
-            telling,
             me,
             store,
             hide,

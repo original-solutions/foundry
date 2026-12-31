@@ -1,4 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -10,6 +11,7 @@ use foundry_proto::settings::{SharedSettings, Stamp};
 use serde::{Deserialize, Serialize};
 
 use super::acts::{self, PAUSED, Results};
+use super::conversation::Part;
 use super::sessions::ThreadSessions;
 use super::{DirectorThreadError, replies_in_order};
 use crate::factory::ledger::{Hide, WallClock, format_ts, parse_ts};
@@ -26,6 +28,7 @@ pub const SETUP_TERMINAL: &str =
 pub const PLAIN_SHELL: &str = "That is a plain shell. A message reaches only an agent session.";
 const NO_SESSION: &str = "Foundry knows no session with that id.";
 const NEWER_ANSWER: &str = "The session's machine gave an answer this build does not know, so the message may have been sent.";
+const DROPPED: &str = "The message was dropped before it was sent.";
 const NO_ANSWER: &str = "The message was sent, but the session gave no answer in 24 hours.";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +59,7 @@ pub enum MessageRead {
     Unsure {
         reason: String,
     },
+    Dropped,
     #[serde(other)]
     Unknown,
 }
@@ -70,6 +74,10 @@ pub enum Told {
 
 pub fn key(reply: &Stamp, index: u32) -> String {
     format!("{}-{}-{index}", reply.by, reply.seq)
+}
+
+fn place(action: &DirectorAction) -> (Stamp, u32) {
+    (action.reply, action.index)
 }
 
 pub fn marked(text: &str) -> String {
@@ -124,8 +132,19 @@ impl Wait {
                 }
             }
             Told::Read(MessageRead::Answered { text }) => return Step::Done(Some(text)),
+            Told::Read(MessageRead::Dropped) => return Step::Refused(DROPPED.to_owned()),
             Told::Read(MessageRead::Refused { reason }) | Told::Refused(reason) => {
-                return Step::Refused(reason);
+                self.reason = reason;
+                return if self.sent {
+                    Step::Unknown(format!(
+                        "The message was sent, but its answer was lost. {}",
+                        self.reason
+                    ))
+                } else if self.maybe {
+                    self.doubt()
+                } else {
+                    Step::Refused(self.reason.clone())
+                };
             }
             Told::Read(MessageRead::Unsure { reason }) => return Step::Unknown(reason),
             Told::Read(MessageRead::Unknown) => return Step::Unknown(NEWER_ANSWER.to_owned()),
@@ -145,53 +164,134 @@ impl Wait {
         let Some(stopped) = stopped else {
             return Step::Wait;
         };
-        if self.maybe {
-            Step::Unknown(format!(
-                "It is not known whether the message was sent. {}",
-                self.reason
-            ))
-        } else {
+        if !self.maybe {
             Step::Refused(format!("{stopped} {}", self.reason).trim().to_owned())
+        } else if answer && waited < ANSWER_WITHIN {
+            Step::Wait
+        } else {
+            self.doubt()
         }
+    }
+
+    fn doubt(&self) -> Step {
+        Step::Unknown(format!(
+            "It is not known whether the message was sent. {}",
+            self.reason
+        ))
     }
 }
 
-pub(super) struct Telling {
+struct Due {
+    action: DirectorAction,
+    answer: bool,
+    stopped: Option<&'static str>,
+    waited: Duration,
+    machine: MachineId,
+    ask: MessageAsk,
+}
+
+fn told_together(threads: &dyn ThreadSessions, due: &[Due]) -> Vec<Told> {
+    let mut sessions: HashMap<SessionId, Vec<usize>> = HashMap::new();
+    for (at, due) in due.iter().enumerate() {
+        sessions.entry(due.ask.session).or_default().push(at);
+    }
+    let one_by_one = |places: Vec<usize>| {
+        let mut unheard = None;
+        let told = |at: usize| {
+            let Due { machine, ask, .. } = &due[at];
+            let told = unheard
+                .clone()
+                .map_or_else(|| threads.message(*machine, ask), Told::NotSent);
+            if let Told::MaybeSent(reason) = &told {
+                unheard = Some(reason.clone());
+            }
+            (at, told)
+        };
+        places.into_iter().map(told).collect::<Vec<_>>()
+    };
+    let mut heard: Vec<(usize, Told)> = std::thread::scope(|scope| {
+        let asked: Vec<_> = sessions
+            .into_values()
+            .map(|places| scope.spawn(|| one_by_one(places)))
+            .collect();
+        asked
+            .into_iter()
+            .flat_map(|asked| asked.join().unwrap_or_else(|panic| resume_unwind(panic)))
+            .collect()
+    });
+    heard.sort_by_key(|(at, _)| *at);
+    heard.into_iter().map(|(_, told)| told).collect()
+}
+
+pub struct Telling {
     me: MachineId,
     store: Arc<Mutex<Store>>,
     hide: Hide,
     wall: WallClock,
     waits: HashMap<(Stamp, u32), Wait>,
-    quiet: Option<(u64, i64)>,
+    open: Vec<DirectorAction>,
+    read: Option<(u64, i64)>,
+}
+
+impl Part for Telling {
+    fn tick(&mut self, threads: &dyn ThreadSessions) {
+        if let Err(error) = self.turn(threads) {
+            tracing::warn!("the Director's messages wait: {error}");
+        }
+    }
+
+    fn stop(&mut self, _: &dyn ThreadSessions) {
+        self.read = None;
+        self.open.clear();
+        self.waits.clear();
+    }
 }
 
 impl Telling {
-    pub(super) fn new(
-        me: MachineId,
-        store: Arc<Mutex<Store>>,
-        hide: Hide,
-        wall: WallClock,
-    ) -> Self {
+    pub fn new(me: MachineId, store: Arc<Mutex<Store>>, hide: Hide, wall: WallClock) -> Self {
         Self {
             me,
             store,
             hide,
             wall,
             waits: HashMap::new(),
-            quiet: None,
+            open: Vec::new(),
+            read: None,
         }
     }
 
-    pub(super) fn stop(&mut self) {
-        self.quiet = None;
-        self.waits.clear();
-    }
-
-    pub(super) fn turn(&mut self, threads: &dyn ThreadSessions) -> Result<(), DirectorThreadError> {
+    pub fn turn(&mut self, threads: &dyn ThreadSessions) -> Result<(), DirectorThreadError> {
         let revision = self.lock().thread_revision()?;
-        if self.quiet == Some(revision) {
+        if self.read != Some(revision) {
+            self.open = self.read_open()?;
+            let open: HashSet<_> = self.open.iter().map(place).collect();
+            self.waits.retain(|place, _| open.contains(place));
+            self.read = Some(revision);
+        }
+        if self.open.is_empty() {
             return Ok(());
         }
+        let paused = self.lock().settings()?.director.paused;
+        let mut due = Vec::new();
+        for action in std::mem::take(&mut self.open) {
+            due.extend(self.due(action, paused)?);
+        }
+        let told = told_together(threads, &due);
+        for (due, told) in due.into_iter().zip(told) {
+            let place = place(&due.action);
+            let wait = self.waits.entry(place).or_insert_with(Wait::taken_over);
+            match wait.step(told, due.answer, due.stopped, due.waited) {
+                Step::Wait => self.open.push(due.action),
+                step => {
+                    self.end(due.action, step)?;
+                    self.waits.remove(&place);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_open(&mut self) -> Result<Vec<DirectorAction>, DirectorThreadError> {
         let (thread, actions, settings) = {
             let store = self.lock();
             (
@@ -201,114 +301,108 @@ impl Telling {
             )
         };
         let mut results = Results::of(actions);
+        let mut open = Vec::new();
         let mut earlier = false;
-        let mut waits = false;
         for reply in &replies_in_order(thread) {
             for (index, act) in (0..).zip(&reply.actions) {
                 if results.state(reply, index).ended() {
                     continue;
                 }
-                let begun = results.held(reply, index).cloned();
-                if !matches!(act, DirectorAct::Message { .. }) {
+                let DirectorAct::Message { session, .. } = act else {
                     earlier = true;
                     continue;
+                };
+                let action = match results.held(reply, index).cloned() {
+                    Some(begun) => begun,
+                    None if earlier => continue,
+                    None => {
+                        let asked = self.begin(&settings, reply, index, act, *session, &results)?;
+                        results.hold(asked.clone());
+                        asked
+                    }
+                };
+                if !action.state.ended() {
+                    open.push(action);
                 }
-                if earlier && begun.is_none() {
-                    waits = true;
-                    continue;
-                }
-                let action = self.tell(threads, &settings, reply, index, act, begun, &results)?;
-                waits |= !action.state.ended();
-                results.hold(action);
             }
         }
-        if !waits && !earlier {
-            self.quiet = Some(revision);
-        }
-        Ok(())
+        Ok(open)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one action with everything that decides it"
-    )]
-    fn tell(
+    fn begin(
         &mut self,
-        threads: &dyn ThreadSessions,
         settings: &SharedSettings,
         reply: &DirectorReply,
         index: u32,
         act: &DirectorAct,
-        begun: Option<DirectorAction>,
+        session: SessionId,
         results: &Results,
     ) -> Result<DirectorAction, DirectorThreadError> {
+        let action = DirectorAction {
+            message: reply.message,
+            reply: reply.place,
+            index,
+            at: format_ts((self.wall)()),
+            act: act.clone(),
+            before: None,
+            answer: None,
+            state: DirectorActionState::Asked,
+        };
+        let refusal = match acts::refusal(settings, reply, results) {
+            Some(reason) => Some(reason),
+            None => self.owner(session)?.err(),
+        };
+        if let Some(reason) = refusal {
+            return self.end(action, Step::Refused(reason.to_owned()));
+        }
+        acts::write(&self.store, self.me, action.clone())?;
+        self.waits.insert(place(&action), Wait::fresh());
+        Ok(action)
+    }
+
+    fn due(
+        &self,
+        action: DirectorAction,
+        paused: bool,
+    ) -> Result<Option<Due>, DirectorThreadError> {
         let DirectorAct::Message {
             session,
             text,
             answer,
-        } = act
+        } = action.act.clone()
         else {
-            unreachable!("only a message is told");
+            return Ok(None);
         };
-        let place = (reply.place, index);
-        let now = (self.wall)();
-        let fresh = begun.is_none();
-        let action = match begun {
-            Some(begun) => begun,
-            None => {
-                let action = DirectorAction {
-                    message: reply.message,
-                    reply: reply.place,
-                    index,
-                    at: format_ts(now),
-                    act: act.clone(),
-                    before: None,
-                    answer: None,
-                    state: DirectorActionState::Asked,
-                };
-                let refusal = acts::refusal(settings, reply, results).map(str::to_owned);
-                if let Some(reason) = refusal {
-                    return self.end(action, Step::Refused(reason));
-                }
-                action
+        let machine = match self.owner(session)? {
+            Ok(machine) => machine,
+            Err(reason) => {
+                self.end(action, Step::Unknown(reason.to_owned()))?;
+                return Ok(None);
             }
         };
-        let machine = match self.owner(*session)? {
-            Ok(machine) => machine,
-            Err(reason) if fresh => return self.end(action, Step::Refused(reason.to_owned())),
-            Err(reason) => return self.end(action, Step::Unknown(reason.to_owned())),
-        };
-        if fresh {
-            acts::write(&self.store, self.me, action.clone())?;
-            self.waits.insert(place, Wait::fresh());
-        }
+        let now = (self.wall)();
         let waited = Duration::from_millis(now.saturating_sub(parse_ts(&action.at).unwrap_or(now)));
         let stopped = if waited >= DELIVER_WITHIN {
             Some("The message was dropped after it waited 30 minutes.")
-        } else if settings.director.paused {
+        } else if paused {
             Some(PAUSED)
         } else {
             None
         };
-        let told = threads.message(
+        Ok(Some(Due {
+            answer,
+            stopped,
+            waited,
             machine,
-            &MessageAsk {
-                key: key(&reply.place, index),
-                session: *session,
-                text: text.clone(),
-                answer: *answer,
+            ask: MessageAsk {
+                key: key(&action.reply, action.index),
+                session,
+                text,
+                answer,
                 send: stopped.is_none(),
             },
-        );
-        let wait = self.waits.entry(place).or_insert_with(Wait::taken_over);
-        match wait.step(told, *answer, stopped, waited) {
-            Step::Wait => Ok(action),
-            step => {
-                let ended = self.end(action, step)?;
-                self.waits.remove(&place);
-                Ok(ended)
-            }
-        }
+            action,
+        }))
     }
 
     fn end(

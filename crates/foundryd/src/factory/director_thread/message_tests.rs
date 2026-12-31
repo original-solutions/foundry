@@ -367,9 +367,9 @@ mod told {
         );
         rig.asks(2, &[item(session(8), "Third.", false)]);
         rig.threads
-            .on_message(waiting("The session is working."))
-            .on_message(read(MessageRead::Sent))
-            .on_message(read(MessageRead::Sent));
+            .on_message_to(session(7), waiting("The session is working."))
+            .on_message_to(session(8), read(MessageRead::Sent))
+            .on_message_to(session(8), read(MessageRead::Sent));
         rig.tick();
         assert_eq!(
             rig.states(),
@@ -379,6 +379,105 @@ mod told {
                 DirectorActionState::Done
             ]
         );
+    }
+
+    #[test]
+    fn sessions_are_asked_at_the_same_time_so_a_silent_machine_holds_up_no_other() {
+        let mut rig = Rig::new();
+        rig.has_session(8);
+        rig.asks(
+            1,
+            &[
+                item(session(7), "First.", false),
+                item(session(8), "Second.", false),
+            ],
+        );
+        rig.threads
+            .answers_only_when_asked_together(2)
+            .on_message(read(MessageRead::Sent))
+            .on_message(read(MessageRead::Sent));
+        rig.tick();
+        assert_eq!(
+            rig.states(),
+            [DirectorActionState::Done, DirectorActionState::Done]
+        );
+    }
+
+    #[test]
+    fn a_session_that_leaves_one_message_in_doubt_is_asked_for_no_other_that_turn() {
+        let mut rig = Rig::new();
+        rig.asks(
+            1,
+            &[
+                item(session(7), "First.", false),
+                item(session(7), "Second.", false),
+            ],
+        );
+        rig.hears(Told::MaybeSent(
+            "Its machine did not answer in time.".into(),
+        ));
+        let texts = |rig: &Rig| -> Vec<String> {
+            let told = rig.threads.told_to();
+            told.into_iter().map(|(_, ask)| ask.text).collect()
+        };
+        assert_eq!(texts(&rig), ["First."]);
+        rig.pass(30 * MINUTES);
+        rig.threads.on_message(Told::MaybeSent(
+            "Its machine did not answer in time.".into(),
+        ));
+        rig.tick();
+        assert_eq!(
+            rig.states(),
+            [
+                unknown(
+                    "It is not known whether the message was sent. Its machine did not answer in time."
+                ),
+                refused(
+                    "The message was dropped after it waited 30 minutes. Its machine did not answer in time."
+                )
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wait_changes_no_record_and_a_change_to_the_thread_is_read_at_once() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "What is left?", true)]);
+        rig.hears(read(MessageRead::Sent));
+        let revision = |rig: &Rig| rig.store.lock().unwrap().thread_revision().unwrap();
+        let before = revision(&rig);
+        rig.hears(read(MessageRead::Sent));
+        rig.hears(read(MessageRead::Sent));
+        assert_eq!(revision(&rig), before);
+        rig.asks(2, &[item(session(7), "And push.", false)]);
+        rig.hears(answered("Nothing."));
+        assert_eq!(rig.states()[0], DirectorActionState::Done);
+        rig.hears(read(MessageRead::Sent));
+        assert_eq!(
+            rig.states(),
+            [DirectorActionState::Done, DirectorActionState::Done]
+        );
+        let asked = rig.threads.told_to().len();
+        rig.tick();
+        assert_eq!(rig.threads.told_to().len(), asked);
+    }
+
+    #[test]
+    fn a_message_that_waits_is_no_work_the_next_turn_waits_for() {
+        let working = |rig: &Rig| {
+            let store = rig.store.lock().unwrap();
+            let results = Results::of(store.director_actions().unwrap());
+            acts::working(&store.director_thread().unwrap(), &results)
+        };
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "What is left?", true)]);
+        assert!(working(&rig));
+        rig.hears(waiting("The session is working."));
+        assert_eq!(rig.states(), [DirectorActionState::Asked]);
+        assert!(!working(&rig));
+        let stop = r#"{"do": "stop", "run": "tom__foundry__13__1"}"#.to_owned();
+        rig.asks(2, &[stop]);
+        assert!(working(&rig));
     }
 
     #[test]
@@ -518,6 +617,54 @@ mod refusals {
     }
 
     #[test]
+    fn a_refusal_after_the_message_was_or_may_have_been_sent_is_unknown() {
+        for (heard, says) in [
+            (
+                read(MessageRead::Sent),
+                "The message was sent, but its answer was lost.",
+            ),
+            (
+                read(MessageRead::Typed),
+                "It is not known whether the message was sent.",
+            ),
+            (
+                Told::MaybeSent("Its machine did not answer in time.".into()),
+                "It is not known whether the message was sent.",
+            ),
+        ] {
+            for refusal in [
+                read(MessageRead::Refused {
+                    reason: "That session has ended.".into(),
+                }),
+                Told::Refused("That session has ended.".into()),
+            ] {
+                let mut rig = Rig::new();
+                rig.asks(1, &[item(session(7), "Rebase it.", true)]);
+                rig.hears(heard.clone());
+                rig.hears(refusal);
+                assert_eq!(
+                    rig.states(),
+                    [unknown(&format!("{says} That session has ended."))]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_message_its_machine_says_it_dropped_is_refused_even_after_a_doubt() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "Rebase it.", true)]);
+        rig.hears(Told::MaybeSent(
+            "Its machine did not answer in time.".into(),
+        ));
+        rig.hears(read(MessageRead::Dropped));
+        assert_eq!(
+            rig.states(),
+            [refused("The message was dropped before it was sent.")]
+        );
+    }
+
+    #[test]
     fn a_machine_that_says_it_still_waits_settles_the_doubt() {
         let mut rig = Rig::new();
         rig.asks(1, &[item(session(7), "Rebase it.", false)]);
@@ -571,6 +718,38 @@ mod a_takeover {
     }
 
     #[test]
+    fn hears_an_answer_that_is_still_due_after_the_machine_was_away() {
+        let mut first = Rig::new();
+        first.asks(1, &[item(session(7), "What is left?", true)]);
+        first.hears(read(MessageRead::Sent));
+        let mut next = first.taken_over();
+        next.pass(60 * MINUTES);
+        next.hears(Told::NotSent("Its machine is offline.".into()));
+        next.hears(Told::MaybeSent(
+            "Its machine did not answer in time.".into(),
+        ));
+        assert_eq!(next.states(), [DirectorActionState::Asked]);
+        next.hears(answered("Nothing."));
+        assert_eq!(next.records()[0].answer.as_deref(), Some("Nothing."));
+    }
+
+    #[test]
+    fn gives_up_on_a_machine_that_stays_away_for_a_day() {
+        let mut first = Rig::new();
+        first.asks(1, &[item(session(7), "What is left?", true)]);
+        first.hears(read(MessageRead::Sent));
+        let mut next = first.taken_over();
+        next.pass(24 * 60 * MINUTES);
+        next.hears(Told::NotSent("Its machine is offline.".into()));
+        assert_eq!(
+            next.states(),
+            [unknown(
+                "It is not known whether the message was sent. Its machine is offline."
+            )]
+        );
+    }
+
+    #[test]
     fn does_not_know_whether_it_was_sent_until_the_machine_says() {
         let mut first = Rig::new();
         first.asks(1, &[item(session(7), "Rebase it.", false)]);
@@ -602,7 +781,7 @@ fn an_action_of_another_kind_is_done_while_a_message_waits() {
             None
         }
     }
-    let rig = Rig::new();
+    let mut rig = Rig::new();
     let mut acting = Acting::new(
         rig.store.clone(),
         rig.id,
@@ -618,7 +797,8 @@ fn an_action_of_another_kind_is_done_while_a_message_waits() {
         ],
     );
     for _ in 0..5 {
-        super::super::conversation::Part::tick(&mut acting, &*rig.threads);
+        acting.turn().unwrap();
+        rig.tick();
     }
     let states = rig.states();
     assert_eq!(states.len(), 2);

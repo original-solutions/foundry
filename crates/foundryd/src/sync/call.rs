@@ -301,6 +301,8 @@ pub enum CallError {
     /// there, and what it changed shows once the link is back.
     #[error("the link to {0} went down before it answered; the call may have run there")]
     Lost(String),
+    #[error("{0} sent an answer that cannot be read; the call may have run there")]
+    Unread(String),
     /// The owner refused the link, or this machine cannot make the call; the reason says why.
     #[error("{0}")]
     Refused(String),
@@ -401,10 +403,7 @@ impl Peers {
         };
         drop(send);
         let Some(body) = hex::decode(&body) else {
-            return Err(CallError::Refused(format!(
-                "{} sent an answer that cannot be read",
-                peer.name
-            )));
+            return Err(CallError::Unread(peer.name));
         };
         self.synced(owner, version).await;
         Ok(Answer {

@@ -376,6 +376,7 @@ pub(super) async fn message(
             MessageRead::Answered { text }
         }
         Heard::Refused(reason) => MessageRead::Refused { reason },
+        Heard::Dropped => MessageRead::Dropped,
         Heard::Unsure(reason) => MessageRead::Unsure { reason },
     };
     Ok(Json(read).into_response())

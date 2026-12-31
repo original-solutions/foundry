@@ -874,7 +874,7 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
         | CallError::Down(_) => StatusCode::SERVICE_UNAVAILABLE,
         // Sent, so it may have run: not the 503 of a call that changed nothing.
         CallError::Lost(_) => StatusCode::GATEWAY_TIMEOUT,
-        CallError::Refused(_) => StatusCode::BAD_GATEWAY,
+        CallError::Unread(_) | CallError::Refused(_) => StatusCode::BAD_GATEWAY,
     };
     let message = redact(&refused.to_string());
     tracing::info!("api: a call for another machine was not carried: {message}");
@@ -884,7 +884,9 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
             axum::Json(serde_json::json!({ "error": message, "reason": "offline" })),
         )
             .into_response(),
-        CallError::Older(_) | CallError::Lost(_) | CallError::Refused(_) => error(status, message),
+        CallError::Older(_) | CallError::Lost(_) | CallError::Unread(_) | CallError::Refused(_) => {
+            error(status, message)
+        }
     }
 }
 
@@ -904,6 +906,7 @@ mod tests {
             (CallError::Older(name()), 503),
             (CallError::Down(name()), 503),
             (CallError::Lost(name()), 504),
+            (CallError::Unread(name()), 502),
             (CallError::Refused("no".into()), 502),
         ];
         for (refused, status) in cases {

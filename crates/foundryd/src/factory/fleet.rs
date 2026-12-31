@@ -127,9 +127,11 @@ fn not_answered(error: &CallError) -> WorkerError {
     let said = redact(&error.to_string());
     match error {
         CallError::NotListed(_) | CallError::Older(_) => WorkerError::Failed(said),
-        CallError::Offline(_) | CallError::Down(_) | CallError::Lost(_) | CallError::Refused(_) => {
-            WorkerError::Unreachable(said)
-        }
+        CallError::Offline(_)
+        | CallError::Down(_)
+        | CallError::Lost(_)
+        | CallError::Unread(_)
+        | CallError::Refused(_) => WorkerError::Unreachable(said),
     }
 }
 
@@ -931,7 +933,7 @@ impl ThreadSessions for FleetThreads {
                     CallError::Offline(_) | CallError::Down(_) | CallError::Refused(_) => {
                         Told::NotSent(said)
                     }
-                    CallError::Lost(_) => Told::MaybeSent(said),
+                    CallError::Lost(_) | CallError::Unread(_) => Told::MaybeSent(said),
                 }
             }
             Ok(Ok(answer)) => thread_answered(answer)
@@ -3808,6 +3810,7 @@ mod tests {
             }
             for answer in [
                 Err(CallError::Lost("mac".into())),
+                Err(CallError::Unread("mac".into())),
                 Ok(says(500, &json!({"error": "the disk is full"}))),
                 Ok(says(200, &json!("nonsense"))),
             ] {

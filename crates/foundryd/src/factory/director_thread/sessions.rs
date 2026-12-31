@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use serde::{Deserialize, Serialize};
@@ -134,11 +135,14 @@ pub struct FakeThreads {
     machine: MachineId,
     conversation: WorkspaceId,
     state: Mutex<FakeState>,
+    met: Condvar,
 }
 
 #[derive(Debug, Default)]
 struct FakeState {
     told: VecDeque<Told>,
+    told_by: BTreeMap<SessionId, VecDeque<Told>>,
+    meeting: usize,
     told_to: Vec<(MachineId, MessageAsk)>,
     calls: Vec<ThreadCall>,
     place: VecDeque<Result<MachineId, NotPlaced>>,
@@ -157,6 +161,7 @@ impl Default for FakeThreads {
             machine: MachineId::random(),
             conversation: WorkspaceId::random(),
             state: Mutex::default(),
+            met: Condvar::new(),
         }
     }
 }
@@ -213,6 +218,20 @@ impl FakeThreads {
 
     pub fn on_message(&self, answer: Told) -> &Self {
         self.lock().told.push_back(answer);
+        self
+    }
+
+    pub fn on_message_to(&self, session: SessionId, answer: Told) -> &Self {
+        self.lock()
+            .told_by
+            .entry(session)
+            .or_default()
+            .push_back(answer);
+        self
+    }
+
+    pub fn answers_only_when_asked_together(&self, count: usize) -> &Self {
+        self.lock().meeting = count;
         self
     }
 
@@ -302,7 +321,23 @@ impl ThreadSessions for FakeThreads {
     fn message(&self, machine: MachineId, ask: &MessageAsk) -> Told {
         let mut state = self.lock();
         state.told_to.push((machine, ask.clone()));
-        state.told.pop_front().unwrap_or_else(|| {
+        if state.meeting > 0 {
+            state.meeting -= 1;
+            self.met.notify_all();
+            let (held, waited) = self
+                .met
+                .wait_timeout_while(state, Duration::from_secs(10), |state| state.meeting > 0)
+                .unwrap();
+            if waited.timed_out() {
+                return Told::MaybeSent("No other call was made meanwhile.".to_owned());
+            }
+            state = held;
+        }
+        let own = state
+            .told_by
+            .get_mut(&ask.session)
+            .and_then(VecDeque::pop_front);
+        own.or_else(|| state.told.pop_front()).unwrap_or_else(|| {
             Told::Read(MessageRead::Waiting {
                 reason: "The session is working.".to_owned(),
             })

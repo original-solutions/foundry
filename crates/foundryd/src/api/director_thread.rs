@@ -151,7 +151,9 @@ async fn message(
                 | CallError::Older(_)
                 | CallError::Down(_),
             ) => Err(not_reached()),
-            Err(unsure @ (CallError::Lost(_) | CallError::Refused(_))) => Ok(not_carried(&unsure)),
+            Err(unsure @ (CallError::Lost(_) | CallError::Unread(_) | CallError::Refused(_))) => {
+                Ok(not_carried(&unsure))
+            }
         };
     }
     let id = DirectorMessageId(Uuid::new_v4());
