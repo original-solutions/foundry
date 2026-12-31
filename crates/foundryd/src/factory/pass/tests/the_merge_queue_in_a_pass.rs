@@ -1,6 +1,6 @@
 use super::a_council_pass_the_factory_may_merge::council_passed;
 use super::*;
-use crate::factory::github::Tracker;
+use crate::factory::github::CodeHost;
 use crate::factory::github::fake::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
 use crate::factory::github::read::{
     BranchRules, ChangedFile, CheckState, CheckStatus, ChecksRule, Mergeable, RefJob, RefRun,

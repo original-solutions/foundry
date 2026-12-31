@@ -1,9 +1,11 @@
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use foundry_proto::hex;
 use foundry_proto::ids::{MachineId, ProjectId};
 use uuid::Uuid;
 
@@ -11,9 +13,19 @@ use crate::clock::Clock;
 use crate::factory::worker::{Guard, LeaseLost};
 use crate::git_auth::GitAuth;
 use crate::lock::lock;
-use crate::process;
+
+pub mod issues;
+mod repo;
+
+use issues::TrackerIssues;
+pub use repo::AuthSource;
+use repo::{Auth, Listing, Pushed, Repo, Written, remove_promisor_marks};
 
 pub const REF: &str = "refs/factory/lease";
+
+pub const LEASES: &str = "refs/factory/leases/";
+
+pub const ISSUES_REF: &str = "refs/factory/issues";
 
 pub const RENEW_AFTER: Duration = Duration::from_secs(60);
 
@@ -23,18 +35,51 @@ pub const TAKE_OVER_AFTER: Duration = Duration::from_secs(180);
 
 pub const PUSH_LIMIT: Duration = Duration::from_secs(30);
 
-const OUTPUT_LIMIT: usize = 1024 * 1024;
-
 pub const MAX_COUNT: u64 = i64::MAX as u64;
 
 const SUBJECT: &str = "foundry factory lease";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaseRef {
+    GitHub,
+    Tracker(Uuid),
+}
+
+impl LeaseRef {
+    pub fn name(self) -> String {
+        match self {
+            LeaseRef::GitHub => REF.to_owned(),
+            LeaseRef::Tracker(connection) => format!("{LEASES}{connection}"),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Side {
+    GitHub,
+    Tracker {
+        connection: Uuid,
+        issues: TrackerIssues,
+    },
+}
+
+impl Side {
+    fn on(&self) -> LeaseRef {
+        match self {
+            Side::GitHub => LeaseRef::GitHub,
+            Side::Tracker { connection, .. } => LeaseRef::Tracker(*connection),
+        }
+    }
+}
+
+type Mark = [u8; 16];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseState {
     Held { generation: u64 },
     HeldBy { machine: MachineId, generation: u64 },
     NoToken,
-    Unknown { reason: &'static str },
+    Unknown { reason: Cow<'static, str> },
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,29 +87,87 @@ struct Parsed {
     holder: MachineId,
     generation: u64,
     renewals: u64,
+    settled: Option<Mark>,
 }
 
 impl Parsed {
     fn from_message(message: &str) -> Option<Parsed> {
-        let (subject, body) = message.split_once("\n\n")?;
-        if subject.trim() != SUBJECT {
-            return None;
-        }
-        let field = |name: &str| {
-            body.lines()
-                .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
-                .map(str::trim)
-        };
-        let generation: u64 = field("generation")?.parse().ok()?;
-        let renewals: u64 = field("renewals")?.parse().ok()?;
+        let written = Written::under(SUBJECT, message)?;
+        let generation: u64 = written.field("generation")?.parse().ok()?;
+        let renewals: u64 = written.field("renewals")?.parse().ok()?;
         if generation > MAX_COUNT || renewals > MAX_COUNT {
             return None;
         }
         Some(Parsed {
-            holder: MachineId(field("holder")?.parse::<Uuid>().ok()?),
+            holder: MachineId(written.field("holder")?.parse::<Uuid>().ok()?),
             generation,
             renewals,
+            settled: written
+                .field("settled")
+                .and_then(hex::decode)
+                .and_then(|mark| mark.try_into().ok()),
         })
+    }
+}
+
+#[derive(Debug, Default)]
+struct Others(BTreeMap<String, (String, Duration)>);
+
+impl Others {
+    fn see(&mut self, refs: &[(String, String)], now: Duration) {
+        let before = std::mem::take(&mut self.0);
+        for (name, sha) in refs {
+            let since = match before.get(name) {
+                Some((seen, since)) if seen == sha => *since,
+                _ => now,
+            };
+            self.0.insert(name.clone(), (sha.clone(), since));
+        }
+    }
+
+    fn fresh(&self, at: Duration) -> Vec<String> {
+        self.0
+            .iter()
+            .filter(|(_, (_, since))| at.saturating_sub(*since) < TAKE_OVER_AFTER)
+            .map(|(name, _)| name.clone())
+            .collect()
+    }
+
+    fn mark(&self) -> Option<Mark> {
+        if self.0.is_empty() {
+            return None;
+        }
+        let listed: String = self
+            .0
+            .iter()
+            .map(|(name, (sha, _))| format!("{name} {sha}\n"))
+            .collect();
+        let digest = ring::digest::digest(&ring::digest::SHA256, listed.as_bytes());
+        digest.as_ref().first_chunk().copied()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Bar {
+    TakenByATracker,
+    TrackerLeasesFresh,
+    IssuesGone,
+    AnotherTracker(Option<TrackerIssues>),
+    IssuesUnread,
+    GitHubLeaseFresh,
+}
+
+impl Bar {
+    fn reason(&self) -> Cow<'static, str> {
+        match self {
+            Bar::TakenByATracker => "this repo takes its issues from a tracker, because refs/factory/issues is there".into(),
+            Bar::TrackerLeasesFresh => "waiting until every lease under refs/factory/leases/ has gone 3 minutes with no renewal".into(),
+            Bar::IssuesGone => "refs/factory/issues is gone, so this project's tracker does not feed the repo".into(),
+            Bar::AnotherTracker(Some(says)) => format!("refs/factory/issues names another tracker: {says}").into(),
+            Bar::AnotherTracker(None) => "refs/factory/issues holds a commit foundryd did not write".into(),
+            Bar::IssuesUnread => issues::NOT_READ.into(),
+            Bar::GitHubLeaseFresh => "waiting until refs/factory/lease has gone 3 minutes with no renewal".into(),
+        }
     }
 }
 
@@ -98,6 +201,9 @@ struct State {
     note: Notes,
     highest: u64,
     released: bool,
+    others: Others,
+    says: Option<(String, Option<TrackerIssues>)>,
+    bar: Option<Bar>,
 }
 
 struct Shared {
@@ -131,40 +237,6 @@ impl Shared {
     }
 }
 
-#[derive(Debug)]
-enum Outcome {
-    Exit { code: Option<i32>, stdout: String },
-    TimedOut,
-    NotStarted,
-}
-
-struct Ran {
-    started: Duration,
-    outcome: Outcome,
-}
-
-impl Ran {
-    fn ok_raw(&self) -> Option<&str> {
-        match &self.outcome {
-            Outcome::Exit {
-                code: Some(0),
-                stdout,
-            } => Some(stdout),
-            _ => None,
-        }
-    }
-
-    fn ok_stdout(&self) -> Option<&str> {
-        match &self.outcome {
-            Outcome::Exit {
-                code: Some(0),
-                stdout,
-            } => Some(stdout.trim()),
-            _ => None,
-        }
-    }
-}
-
 enum Found {
     Missing,
     Present {
@@ -173,6 +245,11 @@ enum Found {
         fetched: bool,
     },
     Failed,
+}
+
+struct Read {
+    listing: Option<Listing>,
+    own: Found,
 }
 
 enum Plan {
@@ -185,27 +262,11 @@ enum Plan {
     },
 }
 
-enum Pushed {
-    Landed,
-    Refused,
-    Failed,
-}
-
-pub type AuthSource = Arc<dyn Fn() -> Option<GitAuth> + Send + Sync>;
-
-enum Auth {
-    None,
-    Fixed(GitAuth),
-    Source(AuthSource),
-}
-
 pub struct Lease {
     project: ProjectId,
-    url: String,
-    auth: Auth,
+    side: Side,
+    repo: Repo,
     me: MachineId,
-    dir: PathBuf,
-    git: PathBuf,
     shared: Arc<Shared>,
     ticking: Mutex<()>,
 }
@@ -215,7 +276,8 @@ impl fmt::Debug for Lease {
         f.debug_struct("Lease")
             .field("project", &self.project)
             .field("me", &self.me)
-            .field("dir", &self.dir)
+            .field("on", &self.side.on())
+            .field("dir", &self.repo.dir)
             .finish_non_exhaustive()
     }
 }
@@ -267,11 +329,9 @@ impl Lease {
     ) -> Lease {
         Lease {
             project,
-            url,
-            auth,
+            side: Side::GitHub,
+            repo: Repo::new(url, auth, dir, clock.clone()),
             me,
-            dir,
-            git: PathBuf::from("git"),
             shared: Arc::new(Shared {
                 clock,
                 state: Mutex::new(State {
@@ -281,6 +341,9 @@ impl Lease {
                     note: Notes::default(),
                     highest: 0,
                     released: false,
+                    others: Others::default(),
+                    says: None,
+                    bar: None,
                 }),
             }),
             ticking: Mutex::new(()),
@@ -290,8 +353,24 @@ impl Lease {
     #[cfg(test)]
     #[cfg(not(macos_check))]
     fn with_git(mut self, program: impl Into<PathBuf>) -> Self {
-        self.git = program.into();
+        self.repo.git = program.into();
         self
+    }
+
+    pub fn on_tracker(mut self, connection: Uuid, issues: TrackerIssues) -> Self {
+        self.side = Side::Tracker { connection, issues };
+        self
+    }
+
+    fn own(&self) -> String {
+        self.side.on().name()
+    }
+
+    fn named(&self, reason: &'static str) -> Cow<'static, str> {
+        match self.side {
+            Side::GitHub => reason.into(),
+            Side::Tracker { .. } => format!("{reason} ({})", self.own()).into(),
+        }
     }
 
     pub fn guard(&self) -> LeaseGuard {
@@ -311,13 +390,13 @@ impl Lease {
         {
             let mut state = self.shared.state();
             state.highest = state.highest.max(highest_seen_generation.min(MAX_COUNT));
-            if !matches!(self.auth, Auth::None) && state.released {
+            if !matches!(*self.repo.auth, Auth::None) && state.released {
                 drop(state);
                 return self.report();
             }
             state.note = Notes::default();
         }
-        let held = match &self.auth {
+        let held = match &*self.repo.auth {
             Auth::None => false,
             Auth::Fixed(_) => true,
             Auth::Source(source) => source().is_some(),
@@ -325,7 +404,7 @@ impl Lease {
         if !held {
             return LeaseState::NoToken;
         }
-        let read = self.read_ref();
+        let read = self.read();
         let now = self.shared.clock.now();
         if let Plan::Push {
             generation,
@@ -337,7 +416,7 @@ impl Lease {
             if forget {
                 self.forget();
             }
-            self.push(generation, renewals, expect.as_deref());
+            self.push(&read, generation, renewals, expect.as_deref());
         }
         self.collect();
         self.report()
@@ -347,18 +426,21 @@ impl Lease {
         if !self.shared.state().note.wrote {
             return;
         }
+        let own = self.own();
         let complete = self
-            .git(&["rev-parse", "--verify", "--quiet", REF], true)
+            .repo
+            .git(&["rev-parse", "--verify", "--quiet", &own], true)
             .ok_stdout()
             .is_none_or(|_| {
-                self.git(&["cat-file", "-e", &format!("{REF}^{{tree}}")], true)
+                self.repo
+                    .git(&["cat-file", "-e", &format!("{own}^{{tree}}")], true)
                     .ok_stdout()
                     .is_some()
             });
         if complete {
-            remove_promisor_marks(&self.dir);
+            remove_promisor_marks(&self.repo.dir);
         }
-        self.git(
+        self.repo.git(
             &[
                 "-c",
                 "gc.autoDetach=false",
@@ -380,7 +462,12 @@ impl Lease {
         let state = self.shared.state();
         if state.note.read_failed {
             return LeaseState::Unknown {
-                reason: "the lease ref could not be read",
+                reason: self.named("the lease ref could not be read"),
+            };
+        }
+        if let Some(bar) = &state.bar {
+            return LeaseState::Unknown {
+                reason: bar.reason(),
             };
         }
         if let Some(Seen {
@@ -399,12 +486,22 @@ impl Lease {
             None if !state.has_read => "the lease ref has not been read",
             None => "the lease ref is missing and could not be taken",
         };
-        LeaseState::Unknown { reason }
+        LeaseState::Unknown {
+            reason: self.named(reason),
+        }
     }
 
-    fn observe(&self, read: &Found, now: Duration) {
+    fn observe(&self, read: &Read, now: Duration) {
         let mut state = self.shared.state();
-        match read {
+        if let Some(listing) = &read.listing {
+            let around = self.around(listing);
+            state.others.see(&around, now);
+            state.bar = self.bar(&state, read, listing);
+            if state.bar.is_some() {
+                state.hold = None;
+            }
+        }
+        match &read.own {
             Found::Failed => state.note.read_failed = true,
             Found::Missing => {
                 state.has_read = true;
@@ -433,10 +530,53 @@ impl Lease {
         }
     }
 
-    fn decide(&self, read: &Found, now: Duration) -> Plan {
+    fn around(&self, listing: &Listing) -> Vec<(String, String)> {
+        match self.side {
+            Side::GitHub => listing.under(LEASES),
+            Side::Tracker { .. } => [ISSUES_REF, REF]
+                .into_iter()
+                .filter_map(|name| Some((name.to_owned(), listing.sha(name)?.to_owned())))
+                .collect(),
+        }
+    }
+
+    fn bar(&self, state: &State, read: &Read, listing: &Listing) -> Option<Bar> {
+        let there = listing.sha(ISSUES_REF);
+        let waiting = match &self.side {
+            Side::GitHub if there.is_some() => return Some(Bar::TakenByATracker),
+            Side::GitHub => Bar::TrackerLeasesFresh,
+            Side::Tracker { issues: ours, .. } => {
+                let Some(sha) = there else {
+                    return Some(Bar::IssuesGone);
+                };
+                match &state.says {
+                    Some((read, says)) if read == sha => {
+                        if says.as_ref() != Some(ours) {
+                            return Some(Bar::AnotherTracker(says.clone()));
+                        }
+                    }
+                    _ => return Some(Bar::IssuesUnread),
+                }
+                Bar::GitHubLeaseFresh
+            }
+        };
+        let settled = match &read.own {
+            Found::Present {
+                parsed: Some(parsed),
+                ..
+            } => parsed.settled.is_some() && parsed.settled == state.others.mark(),
+            _ => false,
+        };
+        (!settled && !state.others.fresh(listing.started).is_empty()).then_some(waiting)
+    }
+
+    fn decide(&self, read: &Read, now: Duration) -> Plan {
         self.observe(read, now);
         let mut state = self.shared.state();
-        match read {
+        if state.bar.is_some() {
+            return Plan::Nothing;
+        }
+        match &read.own {
             Found::Failed => Plan::Nothing,
             Found::Missing => {
                 state.hold = None;
@@ -497,64 +637,59 @@ impl Lease {
         }
     }
 
-    fn push(&self, generation: u64, renewals: u64, expect: Option<&str>) {
-        let Some(tree) = self
-            .git(&["hash-object", "-t", "tree", "-w", "--stdin"], true)
-            .ok_stdout()
-            .map(str::to_owned)
-        else {
-            self.shared.state().note.push_failed = true;
-            return;
-        };
-        let message = format!(
+    fn push(&self, read: &Read, generation: u64, renewals: u64, expect: Option<&str>) {
+        let own = self.own();
+        let settled = self.shared.state().others.mark();
+        let mut message = format!(
             "{SUBJECT}\n\nholder: {}\ngeneration: {generation}\nrenewals: {renewals}\n",
             self.me
         );
-        let Some(commit) = self
-            .git(&["commit-tree", &tree, "-m", &message], true)
-            .ok_stdout()
-            .map(str::to_owned)
-        else {
+        if let Some(mark) = settled {
+            message.push_str(&format!("settled: {}\n", hex::encode(&mark)));
+        }
+        let Some(commit) = self.repo.commit(&message) else {
             self.shared.state().note.push_failed = true;
             return;
         };
         self.shared.state().note.wrote = true;
-        let lease = format!("--force-with-lease={REF}:{}", expect.unwrap_or(""));
-        let target = format!("{commit}:{REF}");
-        let ran = self.git(
-            &["push", "--porcelain", &lease, "--", &self.url, &target],
-            true,
-        );
-        match pushed(&ran.outcome) {
+        let (started, pushed) = self.repo.push(&own, Some(&commit), expect);
+        match pushed {
             Pushed::Landed => {
-                self.git(&["update-ref", REF, &commit], true);
+                self.repo.git(&["update-ref", &own, &commit], true);
                 let now = self.shared.clock.now();
+                {
+                    let mut state = self.shared.state();
+                    state.highest = state.highest.max(generation);
+                    state.has_read = true;
+                    state.seen = Some(Seen {
+                        sha: commit.clone(),
+                        since: now,
+                        lease: Some(Parsed {
+                            holder: self.me,
+                            generation,
+                            renewals,
+                            settled,
+                        }),
+                        fetched: true,
+                    });
+                }
+                if !self.may_hold(read, &commit) {
+                    return;
+                }
                 let mut state = self.shared.state();
-                state.highest = state.highest.max(generation);
-                state.has_read = true;
-                state.seen = Some(Seen {
-                    sha: commit.clone(),
-                    since: now,
-                    lease: Some(Parsed {
-                        holder: self.me,
-                        generation,
-                        renewals,
-                    }),
-                    fetched: true,
-                });
                 if !state.released {
                     state.hold = Some(Hold {
                         generation,
-                        started: ran.started,
+                        started,
                         sha: commit,
                     });
                 }
             }
             Pushed::Refused => {
                 let held = self.shared.state().hold.take();
-                let read = self.read_ref();
+                let read = self.read();
                 self.observe(&read, self.shared.clock.now());
-                let unchanged = match (&read, expect) {
+                let unchanged = match (&read.own, expect) {
                     (Found::Present { sha, .. }, Some(expect)) => sha == expect,
                     (Found::Missing, None) => true,
                     _ => false,
@@ -562,7 +697,7 @@ impl Lease {
                 if unchanged {
                     let mut state = self.shared.state();
                     state.note.push_failed = true;
-                    if !state.released {
+                    if !state.released && state.bar.is_none() {
                         state.hold = held;
                     }
                 }
@@ -571,46 +706,81 @@ impl Lease {
         }
     }
 
-    fn read_ref(&self) -> Found {
-        remove_stale(&self.dir);
-        if !self.dir.join("HEAD").exists() {
-            let init = self.git(
-                &[
-                    "init",
-                    "--bare",
-                    "--quiet",
-                    "--template=",
-                    &self.dir.to_string_lossy(),
-                ],
-                false,
-            );
-            if init.ok_stdout().is_none() || !self.configure() {
-                let _ = std::fs::remove_dir_all(&self.dir);
-                return Found::Failed;
+    fn may_hold(&self, read: &Read, commit: &str) -> bool {
+        if matches!(self.side, Side::GitHub) {
+            let now = self.shared.clock.now();
+            let in_time = read
+                .listing
+                .as_ref()
+                .is_some_and(|listing| now.saturating_sub(listing.started) < TAKE_OVER_AFTER);
+            if !in_time {
+                self.shared.state().hold = None;
+            }
+            return in_time;
+        }
+        let again = self.read();
+        self.observe(&again, self.shared.clock.now());
+        let mut state = self.shared.state();
+        match &again.own {
+            Found::Failed => false,
+            Found::Present { sha, .. } if sha == commit => state.bar.is_none(),
+            _ => {
+                state.hold = None;
+                false
             }
         }
-        let listed = self.git(&["ls-remote", "--exit-code", "--", &self.url, REF], true);
-        let sha = match &listed.outcome {
-            Outcome::Exit { code: Some(2), .. } => return Found::Missing,
-            Outcome::Exit {
-                code: Some(0),
-                stdout,
-            } => {
-                let named = stdout.lines().find_map(|line| {
-                    let mut parts = line.split_whitespace();
-                    let sha = parts.next()?;
-                    (parts.next()? == REF).then_some(sha)
-                });
-                match named {
-                    Some(sha) if sha.len() >= 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
-                        sha.to_owned()
-                    }
-                    Some(_) => return Found::Failed,
-                    None => return Found::Missing,
-                }
-            }
-            _ => return Found::Failed,
+    }
+
+    fn read(&self) -> Read {
+        let failed = Read {
+            listing: None,
+            own: Found::Failed,
         };
+        if !self.repo.prepare() {
+            return failed;
+        }
+        let own = self.own();
+        let all = format!("{LEASES}*");
+        let beside = match self.side {
+            Side::GitHub => &all,
+            Side::Tracker { .. } => REF,
+        };
+        let Some(listing) = self.repo.list(&[&own, ISSUES_REF, beside]) else {
+            return failed;
+        };
+        if matches!(self.side, Side::Tracker { .. })
+            && let Some(sha) = listing.sha(ISSUES_REF)
+        {
+            self.read_issues(sha);
+        }
+        let own = match listing.sha(&own) {
+            Some(sha) => self.read_own(&own, sha),
+            None => Found::Missing,
+        };
+        Read {
+            listing: Some(listing),
+            own,
+        }
+    }
+
+    fn read_issues(&self, sha: &str) {
+        if self
+            .shared
+            .state()
+            .says
+            .as_ref()
+            .is_some_and(|(read, _)| read == sha)
+        {
+            return;
+        }
+        let says = self
+            .repo
+            .throwaway("issues", |repo| issues::read(repo, sha));
+        self.shared.state().says = says.map(|says| (sha.to_owned(), says));
+    }
+
+    fn read_own(&self, own: &str, sha: &str) -> Found {
+        let sha = sha.to_owned();
         let known = self
             .shared
             .state()
@@ -627,20 +797,18 @@ impl Lease {
         }
         let commit = format!("{sha}^{{commit}}");
         let have = self
+            .repo
             .git(&["cat-file", "-e", &commit], true)
             .ok_stdout()
             .is_some();
-        let mut fetched = have || self.fetch(&sha);
-        let mut parsed = None;
-        if fetched {
-            match self.git(&["cat-file", "commit", &sha], true).ok_raw() {
-                Some(commit) => {
-                    let message = commit.split_once("\n\n").map_or("", |(_, message)| message);
-                    parsed = Parsed::from_message(message);
-                }
-                None => fetched = false,
-            }
+        if !have {
+            self.shared.state().note.wrote = true;
         }
+        let message = (have || self.repo.fetch(own, &sha))
+            .then(|| self.repo.message(&sha))
+            .flatten();
+        let parsed = message.as_deref().and_then(Parsed::from_message);
+        let fetched = message.is_some();
         if fetched && parsed.is_none() {
             self.forget();
         }
@@ -651,158 +819,19 @@ impl Lease {
         }
     }
 
-    fn configure(&self) -> bool {
-        let settings = [
-            ("core.repositoryformatversion", "1"),
-            ("extensions.partialClone", "lease"),
-            ("remote.lease.promisor", "true"),
-            ("remote.lease.partialclonefilter", "tree:0"),
-        ];
-        settings.iter().all(|(key, value)| {
-            self.git(&["config", key, value], true)
-                .ok_stdout()
-                .is_some()
-        })
-    }
-
     fn forget(&self) {
-        self.git(&["update-ref", "-d", REF], true);
-        let _ = std::fs::remove_file(self.dir.join("shallow"));
-        remove_promisor_marks(&self.dir);
-        self.git(
+        self.repo.git(&["update-ref", "-d", &self.own()], true);
+        let _ = std::fs::remove_file(self.repo.dir.join("shallow"));
+        remove_promisor_marks(&self.repo.dir);
+        self.repo.git(
             &["-c", "gc.autoDetach=false", "gc", "--prune=now", "--quiet"],
             true,
         );
-    }
-
-    fn fetch(&self, sha: &str) -> bool {
-        self.shared.state().note.wrote = true;
-        let refspec = format!("+{REF}:{REF}");
-        let fetch = self.git(
-            &[
-                "-c",
-                &format!("remote.lease.url={}", self.url),
-                "fetch",
-                "--no-tags",
-                "--no-auto-gc",
-                "--depth=1",
-                "--filter=tree:0",
-                "--quiet",
-                "--",
-                "lease",
-                &refspec,
-            ],
-            true,
-        );
-        fetch.ok_stdout().is_some()
-            && self
-                .git(&["rev-parse", "--verify", "--quiet", REF], true)
-                .ok_stdout()
-                == Some(sha)
-    }
-
-    fn git(&self, args: &[&str], in_repo: bool) -> Ran {
-        let mut command = Command::new(&self.git);
-        match &self.auth {
-            Auth::None => {
-                return Ran {
-                    started: self.shared.clock.now(),
-                    outcome: Outcome::NotStarted,
-                };
-            }
-            Auth::Fixed(auth) => auth.apply(&mut command),
-            Auth::Source(source) => match source() {
-                Some(auth) => auth.apply(&mut command),
-                None => {
-                    return Ran {
-                        started: self.shared.clock.now(),
-                        outcome: Outcome::NotStarted,
-                    };
-                }
-            },
-        }
-        if in_repo {
-            crate::git_auth::in_repo(&mut command, &self.dir);
-            command.current_dir(&self.dir);
-        }
-        crate::git_auth::allow_local_remote(&mut command, &self.url);
-        command
-            .args(args)
-            .env("GIT_AUTHOR_NAME", "foundryd")
-            .env("GIT_AUTHOR_EMAIL", "foundryd@localhost")
-            .env("GIT_COMMITTER_NAME", "foundryd")
-            .env("GIT_COMMITTER_EMAIL", "foundryd@localhost")
-            .env("GIT_TERMINAL_PROMPT", "0");
-        let clock = &self.shared.clock;
-        let started = clock.now();
-        let ended = |outcome| Ran { started, outcome };
-        match process::run_bounded(&mut command, PUSH_LIMIT, OUTPUT_LIMIT, clock.as_ref(), None) {
-            process::Ran::Exit { code, stdout, .. } => ended(Outcome::Exit {
-                code,
-                stdout: String::from_utf8_lossy(&stdout).into_owned(),
-            }),
-            process::Ran::TimedOut => ended(Outcome::TimedOut),
-            process::Ran::NotStarted(_) => ended(Outcome::NotStarted),
-        }
-    }
-}
-
-fn remove_promisor_marks(dir: &Path) {
-    if let Ok(packs) = std::fs::read_dir(dir.join("objects/pack")) {
-        for pack in packs.flatten() {
-            if pack.path().extension().is_some_and(|ext| ext == "promisor") {
-                let _ = std::fs::remove_file(pack.path());
-            }
-        }
     }
 }
 
 fn raised(n: u64) -> Option<u64> {
     n.checked_add(1).filter(|raised| *raised <= MAX_COUNT)
-}
-
-fn remove_stale(dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if kind.is_dir() {
-            let bucket = dir.ends_with("objects")
-                && name.len() == 2
-                && name.chars().all(|c| c.is_ascii_hexdigit());
-            if !bucket {
-                remove_stale(&path);
-            }
-        } else if kind.is_file()
-            && (name.ends_with(".lock")
-                || (name.starts_with("tmp_") && dir.ends_with("objects/pack")))
-        {
-            let _ = std::fs::remove_file(&path);
-        }
-    }
-}
-
-fn pushed(outcome: &Outcome) -> Pushed {
-    let Outcome::Exit { code, stdout } = outcome else {
-        return Pushed::Failed;
-    };
-    let flag = stdout.lines().find_map(|line| {
-        let mut parts = line.split('\t');
-        let flag = parts.next()?;
-        let (_, to) = parts.next()?.rsplit_once(':')?;
-        (to == REF && flag.chars().count() == 1).then(|| flag.chars().next())?
-    });
-    match (code, flag) {
-        (Some(0), Some('*' | '+' | ' ' | '=')) => Pushed::Landed,
-        (_, Some('!')) => Pushed::Refused,
-        _ => Pushed::Failed,
-    }
 }
 
 #[derive(Clone)]
@@ -937,9 +966,33 @@ mod tests {
 
     fn reason_of(state: &LeaseState) -> String {
         match state {
-            LeaseState::Unknown { reason } => reason.to_string(),
+            LeaseState::Unknown { reason } => match OWN.get() {
+                LeaseRef::GitHub => reason.to_string(),
+                LeaseRef::Tracker(_) => reason
+                    .strip_suffix(&format!(" ({})", own()))
+                    .unwrap_or_else(|| panic!("{reason:?} does not name its ref"))
+                    .to_string(),
+            },
             other => panic!("not Unknown: {other:?}"),
         }
+    }
+
+    thread_local! {
+        static OWN: Cell<LeaseRef> = const { Cell::new(LeaseRef::GitHub) };
+    }
+
+    fn own() -> String {
+        OWN.get().name()
+    }
+
+    fn linear() -> TrackerIssues {
+        TrackerIssues::new("https://roadmap.example.com", "FAC").unwrap()
+    }
+
+    #[derive(Clone, Copy)]
+    struct Kind {
+        on: LeaseRef,
+        settled: bool,
     }
 
     const NOT_WRITTEN: &str = "the lease ref holds a commit foundryd did not write";
@@ -993,11 +1046,45 @@ mod tests {
             let tree = git_text(&path, &["hash-object", "-t", "tree", "-w", "--stdin"]);
             let main = git_text(&path, &["commit-tree", &tree, "-m", "main"]);
             git_text(&path, &["update-ref", "refs/heads/main", &main]);
-            Remote {
+            let remote = Remote {
                 _dir: dir,
                 path,
                 main,
+            };
+            if OWN.get() != LeaseRef::GitHub {
+                remote.put_issues(&linear());
             }
+            remote
+        }
+
+        fn put_issues(&self, issues: &TrackerIssues) -> String {
+            self.put(
+                ISSUES_REF,
+                &format!(
+                    "foundry issues\n\ntracker: {}\nscope: {}\nmade: {}\n",
+                    issues.address(),
+                    issues.scope(),
+                    Uuid::new_v4()
+                ),
+            )
+        }
+
+        fn put(&self, name: &str, message: &str) -> String {
+            let tree = git_text(&self.path, &["hash-object", "-t", "tree", "-w", "--stdin"]);
+            let sha = git_text(&self.path, &["commit-tree", &tree, "-m", message]);
+            git_text(&self.path, &["update-ref", name, &sha]);
+            sha
+        }
+
+        fn delete(&self, name: &str) {
+            git_text(&self.path, &["update-ref", "-d", name]);
+        }
+
+        fn sha_at(&self, name: &str) -> Option<String> {
+            let out = git_out(&self.path, &["rev-parse", "--verify", "--quiet", name]);
+            out.status
+                .success()
+                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
         }
 
         fn url(&self) -> String {
@@ -1005,10 +1092,7 @@ mod tests {
         }
 
         fn lease_sha(&self) -> Option<String> {
-            let out = git_out(&self.path, &["rev-parse", "--verify", "--quiet", REF]);
-            out.status
-                .success()
-                .then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            self.sha_at(&own())
         }
 
         fn sha(&self) -> String {
@@ -1065,16 +1149,16 @@ mod tests {
                 &self.path,
                 &["commit-tree", &tree, "-p", &parent, "-m", message],
             );
-            git_text(&self.path, &["update-ref", REF, &sha]);
+            git_text(&self.path, &["update-ref", &own(), &sha]);
             (parent, tree, blob)
         }
 
         fn set_lease(&self, sha: &str) {
-            git_text(&self.path, &["update-ref", REF, sha]);
+            git_text(&self.path, &["update-ref", &own(), sha]);
         }
 
         fn delete_lease(&self) {
-            git_text(&self.path, &["update-ref", "-d", REF]);
+            git_text(&self.path, &["update-ref", "-d", &own()]);
         }
     }
 
@@ -1149,6 +1233,7 @@ mod tests {
         dir: tempfile::TempDir,
         next: Cell<usize>,
         source: std::cell::RefCell<Option<AuthSource>>,
+        kind: Cell<Kind>,
     }
 
     impl Rig {
@@ -1158,6 +1243,10 @@ mod tests {
                 dir: tempfile::tempdir().unwrap(),
                 next: Cell::new(0),
                 source: std::cell::RefCell::default(),
+                kind: Cell::new(Kind {
+                    on: OWN.get(),
+                    settled: true,
+                }),
             }
         }
 
@@ -1185,6 +1274,22 @@ mod tests {
             self.build(MachineId::random(), fake.clone(), fake, true, Some(dir))
         }
 
+        fn wrapped(&self) -> (PathBuf, PathBuf) {
+            let n = self.next.get();
+            self.next.set(n + 1);
+            let root = self.dir.path();
+            let marks = root.join(format!("marks-{n}"));
+            fs::create_dir_all(&marks).unwrap();
+            let wrapper = root.join(format!("git-{n}"));
+            fs::write(marks.join("needfilter"), "").unwrap();
+            fs::write(&wrapper, wrapper_script(&marks)).unwrap();
+            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+            wait_until("the fake git can be started", || {
+                Command::new(&wrapper).arg("--probe").status().is_ok()
+            });
+            (marks, wrapper)
+        }
+
         fn build(
             &self,
             me: MachineId,
@@ -1194,23 +1299,14 @@ mod tests {
             reuse: Option<PathBuf>,
         ) -> Machine {
             let n = self.next.get();
-            self.next.set(n + 1);
+            let (marks, wrapper) = self.wrapped();
             let root = self.dir.path();
-            let marks = root.join(format!("marks-{n}"));
             let data = root.join(format!("data-{n}"));
-            fs::create_dir_all(&marks).unwrap();
             fs::create_dir_all(&data).unwrap();
             let auth = token.then(|| {
                 let secrets = MemorySecrets::default();
                 secrets.set("github:tester", TOKEN).unwrap();
                 GitAuth::for_login(&secrets, "tester", &data).unwrap()
-            });
-            let wrapper = root.join(format!("git-{n}"));
-            fs::write(marks.join("needfilter"), "").unwrap();
-            fs::write(&wrapper, wrapper_script(&marks)).unwrap();
-            fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
-            wait_until("the fake git can be started", || {
-                Command::new(&wrapper).arg("--probe").status().is_ok()
             });
             let dir = reuse.unwrap_or_else(|| root.join(format!("lease-{n}")));
             let lease = match self.source.borrow_mut().take() {
@@ -1232,6 +1328,19 @@ mod tests {
                 ),
             }
             .with_git(wrapper);
+            let Kind { on, settled } = self.kind.get();
+            let lease = match on {
+                LeaseRef::GitHub => lease,
+                LeaseRef::Tracker(connection) => lease.on_tracker(connection, linear()),
+            };
+            if settled && let Some(sha) = self.remote.sha_at(ISSUES_REF) {
+                let mut state = lease.shared.state();
+                state
+                    .others
+                    .see(&[(ISSUES_REF.to_owned(), sha.clone())], fake.now());
+                state.says = Some((sha, Some(linear())));
+                fake.advance(TAKE_OVER_AFTER);
+            }
             Machine {
                 me,
                 fake,
@@ -1267,21 +1376,26 @@ for a in "$@"; do
   if [ "$a" = push ]; then push=yes; fi
   if [ "$a" = fetch ] && [ -e "$M/fetchfail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   if [ "$a" = fetch ] || [ "$a" = ls-remote ]; then
+    if [ -e "$M/flood" ]; then
+      yes "$(printf '%040d\trefs/heads/one-of-many' 0)" | head -c 1200000
+      exit 0
+    fi
     if [ -e "$M/readfail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   fi
 done
 if [ $push = yes ]; then
+  if [ -e "$M/hold" ]; then touch "$M/pushing"; while [ ! -e "$M/go" ]; do sleep 0.0119; done; fi
   if [ -e "$M/reject" ]; then
     for last; do :; done
     from=${{last%%:*}}
-    printf '!\t%s:refs/factory/lease\t[remote rejected] (push declined due to repository rule violations)\n' "$from"
+    to=${{last#*:}}
+    printf '!\t%s:%s\t[remote rejected] (push declined due to repository rule violations)\n' "$from" "$to"
     exit 1
   fi
   if [ -e "$M/fail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   if [ -e "$M/linger" ]; then sleep 47.3192 & echo $! > "$M/gpid"; exit 0; fi
   if [ -e "$M/landlinger" ]; then git "$@"; st=$?; sleep 47.3194 & echo $! > "$M/gpid"; exit $st; fi
   if [ -e "$M/hang" ]; then sleep 47.3191 & echo $! > "$M/gpid"; echo $$ > "$M/pid"; touch "$M/hung"; while :; do sleep 0.0173; done; fi
-  if [ -e "$M/hold" ]; then touch "$M/pushing"; while [ ! -e "$M/go" ]; do sleep 0.0119; done; fi
   if [ -e "$M/after" ]; then
     git "$@"; st=$?
     echo $$ > "$M/pid"; touch "$M/landed"
@@ -1593,7 +1707,7 @@ exec git "$@"
         use super::*;
 
         #[test]
-        fn a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds() {
+        pub(super) fn a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds() {
             let rig = Rig::new();
             let a = rig.machine();
             a.mark("landlinger");
@@ -1673,7 +1787,7 @@ exec git "$@"
         assert_eq!(b.tick(0), a.held_by(1));
         for machine in [&a, &b] {
             let refs = git_text(&machine.dir, &["for-each-ref", "--format=%(refname)"]);
-            assert!(refs.lines().all(|name| name == REF), "{refs}");
+            assert!(refs.lines().all(|name| name == own()), "{refs}");
             let remotes = git_text(&machine.dir, &["config", "--get-regexp", r"^remote\."]);
             let mut keys: Vec<&str> = remotes
                 .lines()
@@ -1802,7 +1916,7 @@ exec git "$@"
         let a = rig.machine();
         assert_eq!(a.tick(0), held(1));
         let locks = [
-            a.dir.join("refs/factory/lease.lock"),
+            a.dir.join(format!("{}.lock", own())),
             a.dir.join("shallow.lock"),
             a.dir.join("packed-refs.lock"),
             a.dir.join("objects/pack/tmp_pack_Abc123"),
@@ -2015,7 +2129,7 @@ exec git "$@"
         let a = rig.machine();
         git_text(
             &rig.remote.path,
-            &["update-ref", "refs/x/refs/factory/lease", &rig.remote.main],
+            &["update-ref", &format!("refs/x/{}", own()), &rig.remote.main],
         );
         assert_eq!(a.tick(0), held(1));
         assert_eq!(rig.remote.fields().generation, 1);
@@ -2088,12 +2202,12 @@ exec git "$@"
                 &rig.remote.path,
                 &[
                     "update-ref",
-                    &format!("refs/{namespace}/refs/factory/lease"),
+                    &format!("refs/{namespace}/{}", own()),
                     &rig.remote.main,
                 ],
             );
             assert_eq!(reason_of(&a.tick(0)), NOT_TAKEN);
-            let ref_name = format!("refs/{namespace}/refs/factory/lease");
+            let ref_name = format!("refs/{namespace}/{}", own());
             assert_eq!(
                 git_text(&rig.remote.path, &["rev-parse", &ref_name]),
                 rig.remote.main
@@ -2178,7 +2292,7 @@ exec git "$@"
         for file in &left {
             assert!(!file.exists(), "{} is still there", file.display());
         }
-        assert_eq!(git_text(&a.dir, &["rev-parse", REF]), rig.remote.sha());
+        assert_eq!(git_text(&a.dir, &["rev-parse", &own()]), rig.remote.sha());
         let has = git_out(&a.dir, &["cat-file", "-e", &rig.remote.sha()]);
         assert!(has.status.success());
         a.advance(secs(60));
@@ -2466,4 +2580,84 @@ exec git "$@"
             "{calls}"
         );
     }
+
+    use bounded_children::a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds;
+
+    macro_rules! on_a_tracker {
+        ($($name:ident)*) => {
+            mod on_a_tracker {
+                use super::*;
+
+                $(
+                    #[test]
+                    fn $name() {
+                        OWN.set(LeaseRef::Tracker(Uuid::new_v4()));
+                        super::$name();
+                    }
+                )*
+            }
+        };
+    }
+
+    on_a_tracker! {
+        a_first_take_of_a_missing_ref_is_at_once_at_one_more_than_the_highest_generation_seen
+        a_holder_renews_after_60_seconds_keeping_the_generation_and_counting_the_renewal
+        two_machines_racing_for_a_missing_ref_leave_one_holder_and_the_loser_stops_at_once
+        a_takeover_comes_after_the_commit_is_seen_unchanged_for_180_seconds
+        a_ref_deleted_under_a_holder_is_taken_again_at_a_higher_generation
+        a_machine_that_saw_a_generation_elsewhere_takes_a_deleted_ref_above_it
+        a_restart_finding_its_own_id_renews_the_lease_at_once
+        a_holder_that_lost_a_push_race_fails_its_check_at_once
+        a_clock_that_jumps_20_minutes_fails_the_check_and_a_tick_renews
+        a_push_whose_answer_comes_at_50_seconds_counts_its_age_from_its_start
+        a_push_still_running_at_30_seconds_is_killed_and_counts_as_failed
+        a_push_that_exits_but_leaves_a_child_on_the_pipes_is_answered_at_30_seconds
+        a_push_that_lands_but_leaves_a_child_on_the_pipes_holds_at_30_seconds
+        a_split_where_one_sides_pushes_fail_lets_only_the_other_side_act
+        a_failed_renewal_keeps_the_hold_until_its_age_reaches_120_seconds
+        the_lease_directory_never_holds_a_branch_of_the_repo
+        a_lease_with_no_token_says_so_and_runs_no_git
+        each_git_call_of_a_tick_takes_the_token_current_at_that_call
+        a_source_that_gives_no_token_is_no_token_and_runs_no_git
+        a_released_lease_stops_acting_and_pushes_nothing
+        the_token_is_in_no_argument_reason_or_debug_form
+        stale_lock_files_in_the_lease_directory_do_not_stop_the_next_read
+        a_ref_pointed_at_a_commit_with_history_brings_none_of_it
+        a_generation_of_u64_max_in_a_foreign_message_reads_as_not_written_and_is_taken_above_highest
+        a_renewal_count_of_u64_max_naming_this_machine_is_not_renewed_at_once
+        a_ref_rolled_back_to_an_older_commit_naming_this_machine_is_not_renewed_at_once
+        reads_that_fail_keep_the_hold_until_its_age_and_then_say_the_ref_could_not_be_read
+        a_watcher_whose_takeover_push_fails_says_the_lease_could_not_be_pushed
+        a_takeover_of_a_commit_the_lease_did_not_write_that_fails_to_push_says_so
+        a_live_holder_renewing_is_never_taken_over_by_a_watcher
+        a_watcher_told_a_higher_generation_takes_over_above_it
+        a_commit_foundryd_did_not_write_is_taken_after_180_seconds_above_highest
+        every_git_call_carries_the_token_hardening_and_no_token_argument
+        a_remote_ref_that_only_ends_in_the_lease_name_reads_as_missing
+        a_generation_at_the_largest_valid_count_in_a_forged_commit_is_never_raised
+        a_count_above_the_largest_valid_one_reads_as_not_written_and_the_taker_then_renews
+        a_renewal_count_at_the_largest_valid_count_naming_this_machine_is_not_renewed
+        a_caller_that_has_seen_u64_max_takes_nothing_and_says_so
+        a_branch_named_like_the_lease_ref_is_not_read_as_the_lease
+        a_commit_that_cannot_be_fetched_is_never_taken_over_until_it_is_read
+        a_commit_that_cannot_be_fetched_never_gets_a_generation_of_its_own_or_below
+        a_foreign_commit_leaves_nothing_behind_and_is_not_fetched_again
+        the_lease_directory_is_cleaned_of_what_renewals_leave_behind
+        a_renewing_holder_never_fetches_its_own_commit
+        a_push_the_remote_rejects_while_the_ref_is_unchanged_keeps_the_hold_until_its_age
+        a_takeover_the_remote_rejects_leaves_the_watcher_without_a_hold
+        reads_that_fail_do_not_restart_a_watchers_180_seconds
+        a_read_that_fails_is_not_a_foreign_commit_and_takes_nothing
+        a_foreign_commit_is_read_for_its_own_object_alone_and_still_taken_over
+        a_holder_whose_fetch_fails_over_another_machines_commit_loses_its_hold
+        a_lease_directory_reused_for_another_repo_url_reads_the_new_repo
+        superseded_lease_commits_a_watcher_fetched_are_pruned
+        a_commit_with_an_empty_message_reads_as_foreign_and_is_taken_after_180_seconds
+        a_commit_with_no_body_at_all_reads_as_foreign_and_is_taken_after_180_seconds
+        a_holder_whose_deleted_ref_cannot_be_re_taken_loses_its_hold_at_once
+        a_lease_directory_left_half_made_by_a_failed_config_is_made_again_whole
+        a_holder_reads_its_own_unchanged_commit_from_what_it_pushed_and_keeps_its_hold
+    }
+
+    mod several;
 }

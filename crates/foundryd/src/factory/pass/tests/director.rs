@@ -3581,7 +3581,7 @@ mod sending {
         }
     }
 
-    fn hand(rig: &mut Rig, gh: Arc<dyn crate::factory::github::Tracker>) -> Hand {
+    fn hand(rig: &mut Rig, gh: impl Into<crate::factory::github::Hosts>) -> Hand {
         let hand = Hand {
             hub: rig.hub.clone(),
             faults: Arc::default(),
@@ -3617,7 +3617,7 @@ mod sending {
         )
     }
 
-    fn sendable_with(rig: &mut Rig, gh: Arc<dyn crate::factory::github::Tracker>) -> (RunId, Hand) {
+    fn sendable_with(rig: &mut Rig, gh: impl Into<crate::factory::github::Hosts>) -> (RunId, Hand) {
         sendable_as(rig, gh, me())
     }
 
@@ -3637,7 +3637,7 @@ mod sending {
 
     fn sendable_as(
         rig: &mut Rig,
-        gh: Arc<dyn crate::factory::github::Tracker>,
+        gh: impl Into<crate::factory::github::Hosts>,
         owner: MachineId,
     ) -> (RunId, Hand) {
         sendable_after(rig, gh, owner, Vec::new())
@@ -3645,7 +3645,7 @@ mod sending {
 
     fn sendable_after(
         rig: &mut Rig,
-        gh: Arc<dyn crate::factory::github::Tracker>,
+        gh: impl Into<crate::factory::github::Hosts>,
         owner: MachineId,
         mut before: Vec<Event>,
     ) -> (RunId, Hand) {

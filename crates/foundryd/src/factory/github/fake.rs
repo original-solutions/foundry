@@ -29,8 +29,8 @@ use super::write::{
     CANDIDATES, IssueComment, OwnComment, QueueRefGone, Retried, SquashMerge, queue_branch,
 };
 use super::{
-    CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider, NoPoster,
-    OtherKind, Poster, TextCheck, Tracker, TrackerError, forward_tracker,
+    CodeHost, CommentBody, Commenting, CouncilPoster, CouncilPosting, DirectorPoster, Gh, Hider,
+    IssueHost, NoPoster, OtherKind, Poster, TextCheck, TrackerError, forward_tracker,
 };
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::Approval;
@@ -187,9 +187,25 @@ impl TextChecked {
     }
 }
 
-impl Tracker for TextChecked {
-    forward_tracker!(fake_ref => ALL except text_check, default_branch, branch_tip, file_at);
+impl IssueHost for TextChecked {
+    forward_tracker!(fake_ref => ISSUES except text_check);
     forward_tracker!(fake_ref => retry_stuck);
+
+    fn text_check(
+        &self,
+        _: &str,
+        _: u64,
+        since: &str,
+        instructors: &[String],
+        _: &[String],
+    ) -> Result<TextCheck, TrackerError> {
+        lock(&self.checked).push((since.to_owned(), instructors.to_vec()));
+        self.check.clone()
+    }
+}
+
+impl CodeHost for TextChecked {
+    forward_tracker!(fake_ref => CODE except default_branch, branch_tip, file_at);
 
     fn default_branch(&self, _: &str) -> Result<String, TrackerError> {
         Ok("main".into())
@@ -203,18 +219,6 @@ impl Tracker for TextChecked {
     fn file_at(&self, _: &str, path: &str, sha: &str) -> Result<String, TrackerError> {
         assert_eq!((path, sha), (".dw/config.yml", CONFIG_TIP));
         self.config.clone().ok_or_else(not_found)
-    }
-
-    fn text_check(
-        &self,
-        _: &str,
-        _: u64,
-        since: &str,
-        instructors: &[String],
-        _: &[String],
-    ) -> Result<TextCheck, TrackerError> {
-        lock(&self.checked).push((since.to_owned(), instructors.to_vec()));
-        self.check.clone()
     }
 }
 
@@ -1987,7 +1991,7 @@ impl FakeGitHub {
     }
 }
 
-impl Tracker for FakeGitHub {
+impl IssueHost for FakeGitHub {
     fn label_writes(&self, repo: &str) -> u64 {
         self.lock()
             .repos
@@ -2226,6 +2230,183 @@ impl Tracker for FakeGitHub {
         })
     }
 
+    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
+        self.write(
+            Op::SetState,
+            format!("{issue} {}", state.label()),
+            repo,
+            |at| at.move_to(issue, state),
+        )
+    }
+
+    fn set_issue_label(
+        &self,
+        repo: &str,
+        issue: u64,
+        label: &str,
+        on: bool,
+    ) -> Result<(), TrackerError> {
+        self.write(
+            Op::SetIssueLabel,
+            format!("{issue} {label} {on}"),
+            repo,
+            |at| at.set_label(issue, label, on),
+        )
+    }
+
+    fn retry_stuck(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
+        self.call(Op::RetryStuck, format!("{issue} {since}"), || {
+            self.quietly(|| self.retry_stuck_of(repo, issue, since))
+        })
+    }
+
+    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
+        self.write(Op::Assign, format!("{issue} {login}"), repo, |at| {
+            let known = at.issue_mut(issue)?;
+            if !known.assignees.iter().any(|a| a == login) {
+                known.assignees.push(login.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
+        self.write(Op::Unassign, format!("{issue} {login}"), repo, |at| {
+            at.issue_mut(issue)?.assignees.retain(|a| a != login);
+            Ok(())
+        })
+    }
+
+    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        self.read(Op::IssueComments, issue.to_string(), repo, |at| {
+            if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
+                return Err(not_found());
+            }
+            Ok(at.comments.get(&issue).cloned().unwrap_or_default())
+        })
+    }
+
+    fn instructor_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+    ) -> Result<InstructorComments, TrackerError> {
+        self.read(Op::InstructorComments, issue.to_string(), repo, |at| {
+            let history = &at.issue(issue)?.history;
+            let mut comments: Vec<(u64, InstructorComment)> = at
+                .comments
+                .get(&issue)
+                .into_iter()
+                .flatten()
+                .filter_map(|comment| {
+                    let author = comment.author.clone()?;
+                    let (typename, at_ms) = at
+                        .typed
+                        .get(&comment.id)
+                        .cloned()
+                        .unwrap_or_else(|| ("User".into(), comment.id * 1_000));
+                    let edit = at.comment_edits.get(&comment.id);
+                    let kept =
+                        read::is_instructor_comment(&author, &typename, &comment.body, instructors)
+                            && edit.is_none_or(|(editor, _)| {
+                                read::is_instructor(Some(editor), instructors)
+                            });
+                    kept.then(|| {
+                        (
+                            at_ms,
+                            InstructorComment {
+                                author,
+                                written_at: utc(at_ms),
+                                edited_at: edit.map(|(_, at)| at.clone()),
+                                body: comment.body.clone(),
+                            },
+                        )
+                    })
+                })
+                .collect();
+            comments.sort_by_key(|(at_ms, _)| *at_ms);
+            let comments: Vec<InstructorComment> =
+                comments.into_iter().map(|(_, comment)| comment).collect();
+            let body_edited_at = comments.first().and_then(|oldest| {
+                read::instructors_body_edit(
+                    &history.user_content_edits,
+                    history.last_edited_at.as_deref(),
+                    history.editor.as_ref(),
+                    &oldest.written_at,
+                    instructors,
+                )
+            });
+            Ok(InstructorComments {
+                comments,
+                body_edited_at,
+            })
+        })
+    }
+
+    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
+        self.read(Op::LabelNames, String::new(), repo, |at| {
+            Ok(at.labels.clone())
+        })
+    }
+
+    fn create_label(&self, repo: &str, name: &str, _: &str, _: &str) -> Result<(), TrackerError> {
+        self.write(Op::CreateLabel, name.to_owned(), repo, |at| {
+            if at.labels.iter().any(|known| known == name) {
+                return Err(TrackerError::Other {
+                    kind: OtherKind::Failed,
+                    message: format!("label with name \"{name}\" already exists"),
+                });
+            }
+            at.labels.push(name.to_owned());
+            Ok(())
+        })
+    }
+
+    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError> {
+        self.call(Op::EnsureLabels, String::new(), || {
+            self.quietly(|| super::write::ensure_labels(self, repo))
+        })
+    }
+
+    fn create_issue_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        self.call(
+            Op::CreateIssueComment,
+            format!("{issue} {}", body.text()),
+            || self.add_own_comment(repo, issue, body),
+        )
+    }
+
+    fn edit_issue_comment(
+        &self,
+        repo: &str,
+        id: u64,
+        body: &CommentBody,
+    ) -> Result<(), TrackerError> {
+        self.write(
+            Op::EditIssueComment,
+            format!("{id} {}", body.text()),
+            repo,
+            |at| {
+                let comment = at
+                    .comments
+                    .values_mut()
+                    .flatten()
+                    .find(|comment| comment.id == id)
+                    .ok_or_else(not_found)?;
+                comment.body = body.text().to_owned();
+                Ok(())
+            },
+        )
+    }
+}
+
+impl CodeHost for FakeGitHub {
     fn pr_feedback(
         &self,
         repo: &str,
@@ -2546,120 +2727,6 @@ impl Tracker for FakeGitHub {
         })
     }
 
-    fn set_state(&self, repo: &str, issue: u64, state: State) -> Result<(), TrackerError> {
-        self.write(
-            Op::SetState,
-            format!("{issue} {}", state.label()),
-            repo,
-            |at| at.move_to(issue, state),
-        )
-    }
-
-    fn set_issue_label(
-        &self,
-        repo: &str,
-        issue: u64,
-        label: &str,
-        on: bool,
-    ) -> Result<(), TrackerError> {
-        self.write(
-            Op::SetIssueLabel,
-            format!("{issue} {label} {on}"),
-            repo,
-            |at| at.set_label(issue, label, on),
-        )
-    }
-
-    fn retry_stuck(&self, repo: &str, issue: u64, since: &str) -> Result<Retried, TrackerError> {
-        self.call(Op::RetryStuck, format!("{issue} {since}"), || {
-            self.quietly(|| self.retry_stuck_of(repo, issue, since))
-        })
-    }
-
-    fn assign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
-        self.write(Op::Assign, format!("{issue} {login}"), repo, |at| {
-            let known = at.issue_mut(issue)?;
-            if !known.assignees.iter().any(|a| a == login) {
-                known.assignees.push(login.to_owned());
-            }
-            Ok(())
-        })
-    }
-
-    fn unassign(&self, repo: &str, issue: u64, login: &str) -> Result<(), TrackerError> {
-        self.write(Op::Unassign, format!("{issue} {login}"), repo, |at| {
-            at.issue_mut(issue)?.assignees.retain(|a| a != login);
-            Ok(())
-        })
-    }
-
-    fn issue_comments(&self, repo: &str, issue: u64) -> Result<Vec<IssueComment>, TrackerError> {
-        self.read(Op::IssueComments, issue.to_string(), repo, |at| {
-            if !at.issues.contains_key(&issue) && !at.pulls.contains_key(&issue) {
-                return Err(not_found());
-            }
-            Ok(at.comments.get(&issue).cloned().unwrap_or_default())
-        })
-    }
-
-    fn instructor_comments(
-        &self,
-        repo: &str,
-        issue: u64,
-        instructors: &[String],
-    ) -> Result<InstructorComments, TrackerError> {
-        self.read(Op::InstructorComments, issue.to_string(), repo, |at| {
-            let history = &at.issue(issue)?.history;
-            let mut comments: Vec<(u64, InstructorComment)> = at
-                .comments
-                .get(&issue)
-                .into_iter()
-                .flatten()
-                .filter_map(|comment| {
-                    let author = comment.author.clone()?;
-                    let (typename, at_ms) = at
-                        .typed
-                        .get(&comment.id)
-                        .cloned()
-                        .unwrap_or_else(|| ("User".into(), comment.id * 1_000));
-                    let edit = at.comment_edits.get(&comment.id);
-                    let kept =
-                        read::is_instructor_comment(&author, &typename, &comment.body, instructors)
-                            && edit.is_none_or(|(editor, _)| {
-                                read::is_instructor(Some(editor), instructors)
-                            });
-                    kept.then(|| {
-                        (
-                            at_ms,
-                            InstructorComment {
-                                author,
-                                written_at: utc(at_ms),
-                                edited_at: edit.map(|(_, at)| at.clone()),
-                                body: comment.body.clone(),
-                            },
-                        )
-                    })
-                })
-                .collect();
-            comments.sort_by_key(|(at_ms, _)| *at_ms);
-            let comments: Vec<InstructorComment> =
-                comments.into_iter().map(|(_, comment)| comment).collect();
-            let body_edited_at = comments.first().and_then(|oldest| {
-                read::instructors_body_edit(
-                    &history.user_content_edits,
-                    history.last_edited_at.as_deref(),
-                    history.editor.as_ref(),
-                    &oldest.written_at,
-                    instructors,
-                )
-            });
-            Ok(InstructorComments {
-                comments,
-                body_edited_at,
-            })
-        })
-    }
-
     fn typed_comments(
         &self,
         repo: &str,
@@ -2686,31 +2753,6 @@ impl Tracker for FakeGitHub {
                     }
                 })
                 .collect())
-        })
-    }
-
-    fn label_names(&self, repo: &str) -> Result<Vec<String>, TrackerError> {
-        self.read(Op::LabelNames, String::new(), repo, |at| {
-            Ok(at.labels.clone())
-        })
-    }
-
-    fn create_label(&self, repo: &str, name: &str, _: &str, _: &str) -> Result<(), TrackerError> {
-        self.write(Op::CreateLabel, name.to_owned(), repo, |at| {
-            if at.labels.iter().any(|known| known == name) {
-                return Err(TrackerError::Other {
-                    kind: OtherKind::Failed,
-                    message: format!("label with name \"{name}\" already exists"),
-                });
-            }
-            at.labels.push(name.to_owned());
-            Ok(())
-        })
-    }
-
-    fn ensure_labels(&self, repo: &str) -> Result<Vec<State>, TrackerError> {
-        self.call(Op::EnsureLabels, String::new(), || {
-            self.quietly(|| super::write::ensure_labels(self, repo))
         })
     }
 
@@ -2807,19 +2849,6 @@ impl Tracker for FakeGitHub {
         })
     }
 
-    fn create_issue_comment(
-        &self,
-        repo: &str,
-        issue: u64,
-        body: &CommentBody,
-    ) -> Result<(), TrackerError> {
-        self.call(
-            Op::CreateIssueComment,
-            format!("{issue} {}", body.text()),
-            || self.add_own_comment(repo, issue, body),
-        )
-    }
-
     fn create_pr_comment(
         &self,
         repo: &str,
@@ -2838,29 +2867,6 @@ impl Tracker for FakeGitHub {
                     .entry(pr)
                     .or_default()
                     .push(body.text().to_owned());
-                Ok(())
-            },
-        )
-    }
-
-    fn edit_issue_comment(
-        &self,
-        repo: &str,
-        id: u64,
-        body: &CommentBody,
-    ) -> Result<(), TrackerError> {
-        self.write(
-            Op::EditIssueComment,
-            format!("{id} {}", body.text()),
-            repo,
-            |at| {
-                let comment = at
-                    .comments
-                    .values_mut()
-                    .flatten()
-                    .find(|comment| comment.id == id)
-                    .ok_or_else(not_found)?;
-                comment.body = body.text().to_owned();
                 Ok(())
             },
         )
@@ -3218,7 +3224,7 @@ mod fake_tracker_as_gh {
     use std::sync::Arc;
 
     use super::FakeTracker;
-    use crate::factory::github::{Answer, Gh, Hiding, Tracker, TrackerError};
+    use crate::factory::github::{Answer, CodeHost, Gh, Hiding, IssueHost, TrackerError};
     use crate::factory::lifecycle::State;
 
     fn args(parts: &[&str]) -> Vec<String> {
@@ -3240,7 +3246,7 @@ mod fake_tracker_as_gh {
             ["api", "repos/o/r"],
             Answer::ok("{\"default_branch\":\"trunk\"}"),
         );
-        let tracker: &dyn Tracker = &fake;
+        let tracker: &dyn CodeHost = &fake;
         assert_eq!(tracker.default_branch("o/r").unwrap(), "trunk");
     }
 
@@ -3264,8 +3270,8 @@ mod fake_tracker_as_gh {
         }
     }
 
-    impl Tracker for Labelled {
-        crate::factory::github::forward_tracker!(fake => ALL except label_names);
+    impl IssueHost for Labelled {
+        crate::factory::github::forward_tracker!(fake => ISSUES except label_names);
         crate::factory::github::forward_tracker!(fake => retry_stuck);
 
         fn label_names(&self, _: &str) -> Result<Vec<String>, TrackerError> {
@@ -3274,6 +3280,10 @@ mod fake_tracker_as_gh {
                 .map(|state| state.label().to_string())
                 .collect())
         }
+    }
+
+    impl CodeHost for Labelled {
+        crate::factory::github::forward_tracker!(fake => CODE);
     }
 
     #[test]
@@ -3296,9 +3306,9 @@ mod fake_github {
     use super::{FakeGitHub, FakeIssue, FakePull, Op, approval_history};
     use crate::factory::github::read::ApprovalIssue;
     use crate::factory::github::{
-        Activity, Blocker, ChangedFile, CheckState, CheckStatus, Claim, Commenting,
-        FactoryIdentity, Feedback, FeedbackKind, Hiding, MARKER, OtherKind, Retried, STATUS_MARKER,
-        Tracker, TrackerError, newest_claim,
+        Activity, Blocker, ChangedFile, CheckState, CheckStatus, Claim, CodeHost, Commenting,
+        FactoryIdentity, Feedback, FeedbackKind, Hiding, IssueHost, MARKER, OtherKind, Retried,
+        STATUS_MARKER, TrackerError, newest_claim,
     };
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
@@ -3741,7 +3751,7 @@ mod fake_github {
     fn a_pull_request_it_opens_is_listed_on_its_head_and_the_next_one_gets_a_new_number() {
         let hub = hub();
         hub.put_pull(REPO, FakePull::new(7, "fac/6-1", HEAD));
-        Tracker::put_file(
+        CodeHost::put_file(
             &hub,
             REPO,
             TIP,
@@ -4064,7 +4074,7 @@ mod fake_github_typed_calls {
     use crate::factory::github::read::{
         Activity, ApprovalIssue, Comment, FactoryIdentity, Feedback, FeedbackKind,
     };
-    use crate::factory::github::{Commenting, MARKER, Tracker, TrackerError};
+    use crate::factory::github::{CodeHost, Commenting, IssueHost, MARKER, TrackerError};
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 
@@ -4508,7 +4518,7 @@ mod merge_from_the_board {
     use std::sync::Arc;
 
     use super::{FakeGitHub, FakePull, Op};
-    use crate::factory::github::{OtherKind, Tracker, TrackerError};
+    use crate::factory::github::{CodeHost, OtherKind, TrackerError};
 
     const REPO: &str = "o/r";
     const HEAD: &str = "89abcdef0123456789abcdef0123456789abcdef";
@@ -4739,7 +4749,7 @@ mod fake_github_issue_labels {
     use std::sync::Arc;
 
     use super::{FakeGitHub, FakeIssue, Op};
-    use crate::factory::github::Tracker;
+    use crate::factory::github::IssueHost;
 
     const REPO: &str = "o/r";
 
@@ -5263,7 +5273,7 @@ mod merge_queue {
         assert_eq!(at(CANDIDATE).state, RefCheckState::Failed);
     }
 
-    type Ask = Box<dyn Fn(&dyn Tracker) -> String>;
+    type Ask = Box<dyn Fn(&dyn CodeHost) -> String>;
 
     struct Case {
         name: &'static str,

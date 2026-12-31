@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use foundry_proto::factory::RunId;
 
 use crate::factory::github::{
-    Commenting, FactoryIdentity, MergedHold, MergedPull, Tracker, TrackerError, own_comments,
+    Commenting, FactoryIdentity, IssueHost, MergedHold, MergedPull, TrackerError, own_comments,
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::lifecycle::State;
@@ -132,7 +132,7 @@ fn tell_and_move(
         if !said {
             tracker.post_comment(repo, issue, &comment(pr))?;
         }
-        Tracker::set_state(tracker, repo, issue, State::Proposed)
+        IssueHost::set_state(tracker, repo, issue, State::Proposed)
     })
 }
 

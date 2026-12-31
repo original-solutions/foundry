@@ -7,7 +7,7 @@ use std::path::Path;
 use foundry_proto::factory::CouncilRole;
 use serde_yaml_ng::{Mapping, Value};
 
-use super::github::{Tracker, TrackerError};
+use super::github::{CodeHost, TrackerError};
 
 /// Where the coordinator reads a project's config, on the default branch.
 pub const PATH: &str = ".dw/config.yml";
@@ -644,7 +644,7 @@ fn fail(errors: Vec<ConfigError>) -> ConfigErrors {
 
 /// The project's config at commit `head` of `branch`, read as the factory's pass reads it.
 /// `Ok(Err(why))` is a file that is missing or does not load; `Err` is a tracker error.
-pub fn read_at<G: Tracker + ?Sized>(
+pub fn read_at<G: CodeHost + ?Sized>(
     tracker: &G,
     repo: &str,
     branch: &str,
@@ -661,14 +661,14 @@ pub fn read_at<G: Tracker + ?Sized>(
 /// The instructors in `repo`'s config at the tip of its default branch, the config the
 /// factory's pass reads ([`read_at`]). `Ok(Err(why))` is a file that is missing or does not
 /// load; `Err` is a tracker error.
-pub fn instructors<G: Tracker + ?Sized>(
+pub fn instructors<G: CodeHost + ?Sized>(
     tracker: &G,
     repo: &str,
 ) -> Result<Result<Vec<String>, String>, TrackerError> {
     Ok(read_default(tracker, repo)?.map(|config| config.instructors))
 }
 
-pub fn read_default<G: Tracker + ?Sized>(
+pub fn read_default<G: CodeHost + ?Sized>(
     tracker: &G,
     repo: &str,
 ) -> Result<Result<ProjectConfig, String>, TrackerError> {

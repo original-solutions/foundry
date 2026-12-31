@@ -7,7 +7,7 @@ use crate::factory::github::read::{
     BranchRules, CheckState, CheckStatus, ChecksRule, LatestReview, MergedPull, RulesetView,
     RunPull, WorkflowRun,
 };
-use crate::factory::github::{FakeGitHub, Tracker};
+use crate::factory::github::{CodeHost, FakeGitHub};
 use crate::factory::ledger::steps::{Ruled, Ruling};
 use crate::factory::merged_hold::{self, Judged};
 use crate::factory::queue::entry::{Answer, Asked, Facts, Mode, judge, project, read};
