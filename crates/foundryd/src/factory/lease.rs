@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use foundry_proto::hex;
 use foundry_proto::ids::{MachineId, ProjectId};
 use uuid::Uuid;
 
@@ -18,7 +19,7 @@ mod repo;
 
 use issues::TrackerIssues;
 pub use repo::AuthSource;
-use repo::{Auth, Listing, Pushed, Repo, remove_promisor_marks};
+use repo::{Auth, Listing, Pushed, Repo, Written, remove_promisor_marks};
 
 pub const REF: &str = "refs/factory/lease";
 
@@ -53,6 +54,26 @@ impl LeaseRef {
     }
 }
 
+#[derive(Clone, Debug)]
+enum Side {
+    GitHub,
+    Tracker {
+        connection: Uuid,
+        issues: TrackerIssues,
+    },
+}
+
+impl Side {
+    fn on(&self) -> LeaseRef {
+        match self {
+            Side::GitHub => LeaseRef::GitHub,
+            Side::Tracker { connection, .. } => LeaseRef::Tracker(*connection),
+        }
+    }
+}
+
+type Mark = [u8; 16];
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LeaseState {
     Held { generation: u64 },
@@ -66,30 +87,25 @@ struct Parsed {
     holder: MachineId,
     generation: u64,
     renewals: u64,
-    settled: Option<u128>,
+    settled: Option<Mark>,
 }
 
 impl Parsed {
     fn from_message(message: &str) -> Option<Parsed> {
-        let (subject, body) = message.split_once("\n\n")?;
-        if subject.trim() != SUBJECT {
-            return None;
-        }
-        let field = |name: &str| {
-            body.lines()
-                .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
-                .map(str::trim)
-        };
-        let generation: u64 = field("generation")?.parse().ok()?;
-        let renewals: u64 = field("renewals")?.parse().ok()?;
+        let written = Written::under(SUBJECT, message)?;
+        let generation: u64 = written.field("generation")?.parse().ok()?;
+        let renewals: u64 = written.field("renewals")?.parse().ok()?;
         if generation > MAX_COUNT || renewals > MAX_COUNT {
             return None;
         }
         Some(Parsed {
-            holder: MachineId(field("holder")?.parse::<Uuid>().ok()?),
+            holder: MachineId(written.field("holder")?.parse::<Uuid>().ok()?),
             generation,
             renewals,
-            settled: field("settled").and_then(|mark| u128::from_str_radix(mark, 16).ok()),
+            settled: written
+                .field("settled")
+                .and_then(hex::decode)
+                .and_then(|mark| mark.try_into().ok()),
         })
     }
 }
@@ -117,7 +133,7 @@ impl Others {
             .collect()
     }
 
-    fn mark(&self) -> Option<u128> {
+    fn mark(&self) -> Option<Mark> {
         if self.0.is_empty() {
             return None;
         }
@@ -127,9 +143,7 @@ impl Others {
             .map(|(name, (sha, _))| format!("{name} {sha}\n"))
             .collect();
         let digest = ring::digest::digest(&ring::digest::SHA256, listed.as_bytes());
-        let mut mark = [0; 16];
-        mark.copy_from_slice(&digest.as_ref()[..16]);
-        Some(u128::from_be_bytes(mark))
+        digest.as_ref().first_chunk().copied()
     }
 }
 
@@ -151,7 +165,7 @@ impl Bar {
             Bar::IssuesGone => "refs/factory/issues is gone, so this project's tracker does not feed the repo".into(),
             Bar::AnotherTracker(Some(says)) => format!("refs/factory/issues names another tracker: {says}").into(),
             Bar::AnotherTracker(None) => "refs/factory/issues holds a commit foundryd did not write".into(),
-            Bar::IssuesUnread => "refs/factory/issues could not be read".into(),
+            Bar::IssuesUnread => issues::NOT_READ.into(),
             Bar::GitHubLeaseFresh => "waiting until refs/factory/lease has gone 3 minutes with no renewal".into(),
         }
     }
@@ -250,8 +264,7 @@ enum Plan {
 
 pub struct Lease {
     project: ProjectId,
-    on: LeaseRef,
-    issues: Option<TrackerIssues>,
+    side: Side,
     repo: Repo,
     me: MachineId,
     shared: Arc<Shared>,
@@ -263,7 +276,7 @@ impl fmt::Debug for Lease {
         f.debug_struct("Lease")
             .field("project", &self.project)
             .field("me", &self.me)
-            .field("on", &self.on)
+            .field("on", &self.side.on())
             .field("dir", &self.repo.dir)
             .finish_non_exhaustive()
     }
@@ -316,8 +329,7 @@ impl Lease {
     ) -> Lease {
         Lease {
             project,
-            on: LeaseRef::GitHub,
-            issues: None,
+            side: Side::GitHub,
             repo: Repo::new(url, auth, dir, clock.clone()),
             me,
             shared: Arc::new(Shared {
@@ -346,15 +358,18 @@ impl Lease {
     }
 
     pub fn on_tracker(mut self, connection: Uuid, issues: TrackerIssues) -> Self {
-        self.on = LeaseRef::Tracker(connection);
-        self.issues = Some(issues);
+        self.side = Side::Tracker { connection, issues };
         self
     }
 
+    fn own(&self) -> String {
+        self.side.on().name()
+    }
+
     fn named(&self, reason: &'static str) -> Cow<'static, str> {
-        match self.on {
-            LeaseRef::GitHub => reason.into(),
-            LeaseRef::Tracker(_) => format!("{reason} ({})", self.on.name()).into(),
+        match self.side {
+            Side::GitHub => reason.into(),
+            Side::Tracker { .. } => format!("{reason} ({})", self.own()).into(),
         }
     }
 
@@ -411,7 +426,7 @@ impl Lease {
         if !self.shared.state().note.wrote {
             return;
         }
-        let own = self.on.name();
+        let own = self.own();
         let complete = self
             .repo
             .git(&["rev-parse", "--verify", "--quiet", &own], true)
@@ -516,9 +531,9 @@ impl Lease {
     }
 
     fn around(&self, listing: &Listing) -> Vec<(String, String)> {
-        match self.on {
-            LeaseRef::GitHub => listing.under(LEASES),
-            LeaseRef::Tracker(_) => [ISSUES_REF, REF]
+        match self.side {
+            Side::GitHub => listing.under(LEASES),
+            Side::Tracker { .. } => [ISSUES_REF, REF]
                 .into_iter()
                 .filter_map(|name| Some((name.to_owned(), listing.sha(name)?.to_owned())))
                 .collect(),
@@ -526,12 +541,12 @@ impl Lease {
     }
 
     fn bar(&self, state: &State, read: &Read, listing: &Listing) -> Option<Bar> {
-        let issues = listing.sha(ISSUES_REF);
-        let waiting = match &self.issues {
-            None if issues.is_some() => return Some(Bar::TakenByATracker),
-            None => Bar::TrackerLeasesFresh,
-            Some(ours) => {
-                let Some(sha) = issues else {
+        let there = listing.sha(ISSUES_REF);
+        let waiting = match &self.side {
+            Side::GitHub if there.is_some() => return Some(Bar::TakenByATracker),
+            Side::GitHub => Bar::TrackerLeasesFresh,
+            Side::Tracker { issues: ours, .. } => {
+                let Some(sha) = there else {
                     return Some(Bar::IssuesGone);
                 };
                 match &state.says {
@@ -623,14 +638,14 @@ impl Lease {
     }
 
     fn push(&self, read: &Read, generation: u64, renewals: u64, expect: Option<&str>) {
-        let own = self.on.name();
+        let own = self.own();
         let settled = self.shared.state().others.mark();
         let mut message = format!(
             "{SUBJECT}\n\nholder: {}\ngeneration: {generation}\nrenewals: {renewals}\n",
             self.me
         );
         if let Some(mark) = settled {
-            message.push_str(&format!("settled: {mark:032x}\n"));
+            message.push_str(&format!("settled: {}\n", hex::encode(&mark)));
         }
         let Some(commit) = self.repo.commit(&message) else {
             self.shared.state().note.push_failed = true;
@@ -692,7 +707,7 @@ impl Lease {
     }
 
     fn may_hold(&self, read: &Read, commit: &str) -> bool {
-        if self.on == LeaseRef::GitHub {
+        if matches!(self.side, Side::GitHub) {
             let now = self.shared.clock.now();
             let in_time = read
                 .listing
@@ -724,16 +739,16 @@ impl Lease {
         if !self.repo.prepare() {
             return failed;
         }
-        let own = self.on.name();
+        let own = self.own();
         let all = format!("{LEASES}*");
-        let beside = match self.on {
-            LeaseRef::GitHub => &all,
-            LeaseRef::Tracker(_) => REF,
+        let beside = match self.side {
+            Side::GitHub => &all,
+            Side::Tracker { .. } => REF,
         };
         let Some(listing) = self.repo.list(&[&own, ISSUES_REF, beside]) else {
             return failed;
         };
-        if self.issues.is_some()
+        if matches!(self.side, Side::Tracker { .. })
             && let Some(sha) = listing.sha(ISSUES_REF)
         {
             self.read_issues(sha);
@@ -805,7 +820,7 @@ impl Lease {
     }
 
     fn forget(&self) {
-        self.repo.git(&["update-ref", "-d", &self.on.name()], true);
+        self.repo.git(&["update-ref", "-d", &self.own()], true);
         let _ = std::fs::remove_file(self.repo.dir.join("shallow"));
         remove_promisor_marks(&self.repo.dir);
         self.repo.git(
@@ -1361,10 +1376,15 @@ for a in "$@"; do
   if [ "$a" = push ]; then push=yes; fi
   if [ "$a" = fetch ] && [ -e "$M/fetchfail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   if [ "$a" = fetch ] || [ "$a" = ls-remote ]; then
+    if [ -e "$M/flood" ]; then
+      yes "$(printf '%040d\trefs/heads/one-of-many' 0)" | head -c 1200000
+      exit 0
+    fi
     if [ -e "$M/readfail" ]; then echo 'fatal: unable to access' >&2; exit 128; fi
   fi
 done
 if [ $push = yes ]; then
+  if [ -e "$M/hold" ]; then touch "$M/pushing"; while [ ! -e "$M/go" ]; do sleep 0.0119; done; fi
   if [ -e "$M/reject" ]; then
     for last; do :; done
     from=${{last%%:*}}
@@ -1376,7 +1396,6 @@ if [ $push = yes ]; then
   if [ -e "$M/linger" ]; then sleep 47.3192 & echo $! > "$M/gpid"; exit 0; fi
   if [ -e "$M/landlinger" ]; then git "$@"; st=$?; sleep 47.3194 & echo $! > "$M/gpid"; exit $st; fi
   if [ -e "$M/hang" ]; then sleep 47.3191 & echo $! > "$M/gpid"; echo $$ > "$M/pid"; touch "$M/hung"; while :; do sleep 0.0173; done; fi
-  if [ -e "$M/hold" ]; then touch "$M/pushing"; while [ ! -e "$M/go" ]; do sleep 0.0119; done; fi
   if [ -e "$M/after" ]; then
     git "$@"; st=$?
     echo $$ > "$M/pid"; touch "$M/landed"

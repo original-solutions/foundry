@@ -7,14 +7,14 @@ use uuid::Uuid;
 use crate::clock::Clock;
 use crate::lock::lock;
 
-use super::repo::{Auth, AuthSource, Listing, Pushed, Repo};
+use super::repo::{Auth, AuthSource, Listing, Pushed, Repo, Written};
 use super::{ISSUES_REF, LEASES, Others};
 
 const SUBJECT: &str = "foundry issues";
 
 const LONGEST: usize = 500;
 
-const NOT_READ: &str = "refs/factory/issues could not be read";
+pub(super) const NOT_READ: &str = "refs/factory/issues could not be read";
 
 const NOT_PUSHED: &str = "refs/factory/issues could not be pushed";
 
@@ -60,15 +60,8 @@ impl TrackerIssues {
     }
 
     fn from_message(message: &str) -> Option<TrackerIssues> {
-        let (subject, body) = message.split_once("\n\n")?;
-        if subject.trim() != SUBJECT {
-            return None;
-        }
-        let field = |name: &str| {
-            body.lines()
-                .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
-        };
-        TrackerIssues::new(field("tracker")?, field("scope")?)
+        let written = Written::under(SUBJECT, message)?;
+        TrackerIssues::new(written.field("tracker")?, written.field("scope")?)
     }
 }
 

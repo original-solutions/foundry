@@ -179,6 +179,24 @@ mod the_ref {
     }
 
     #[test]
+    fn a_push_whose_lease_another_machine_then_takes_gives_no_hold() {
+        let rig = Rig::new();
+        rig.remote.put_issues(&linear());
+        let connection = Uuid::new_v4();
+        let a = rig.settled_tracker(connection);
+        let b = rig.settled_tracker(connection);
+        a.mark("after");
+        let ticking = a.spawn_tick(0);
+        wait_for(&a.at("landed"));
+        rig.remote.delete(&lease_of(connection));
+        assert_eq!(b.tick(0), held(1));
+        a.mark("go");
+        assert_eq!(answer(&ticking), b.held_by(1));
+        assert!(a.check().is_err());
+        assert_eq!(b.check(), Ok(1));
+    }
+
+    #[test]
     fn a_tracker_lease_the_rules_refuse_says_which_ref_could_not_be_pushed() {
         let rig = Rig::new();
         rig.remote.put_issues(&linear());
@@ -537,6 +555,46 @@ mod a_github_project {
             a.advance(RENEW_AFTER);
             assert_eq!(a.tick(0), held(1));
         }
+    }
+
+    #[test]
+    fn a_refused_renewal_does_not_give_back_the_hold_once_the_issues_ref_is_there() {
+        let rig = Rig::new();
+        let a = rig.github();
+        assert_eq!(a.tick(0), held(1));
+        let before = rig.remote.sha_at(REF);
+        a.advance(RENEW_AFTER);
+        a.mark("hold");
+        a.mark("reject");
+        let ticking = a.spawn_tick(0);
+        wait_for(&a.at("pushing"));
+        rig.remote.put_issues(&linear());
+        a.mark("go");
+        assert_eq!(why(&answer(&ticking)), TO_A_TRACKER);
+        assert!(a.check().is_err());
+        assert_eq!(rig.remote.sha_at(REF), before);
+    }
+
+    #[test]
+    fn a_list_of_refs_too_long_to_read_whole_is_a_failed_read() {
+        let rig = Rig::new();
+        let a = rig.github();
+        a.mark("flood");
+        assert_eq!(why(&a.tick(0)), NOT_READ);
+        assert!(a.check().is_err());
+        assert!(!git_calls(&a).contains(&"push".to_owned()));
+        assert_eq!(rig.remote.sha_at(REF), None);
+
+        let made = rig.remote.put_issues(&linear());
+        let settings = rig.settings();
+        fs::write(settings.marks.join("flood"), "").unwrap();
+        assert_eq!(
+            settings.issues.remove(),
+            Removed::Failed {
+                reason: "refs/factory/issues could not be read".into()
+            }
+        );
+        assert_eq!(rig.remote.sha_at(ISSUES_REF), Some(made));
     }
 
     #[test]

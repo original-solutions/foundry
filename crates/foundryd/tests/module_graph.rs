@@ -4102,8 +4102,8 @@ mod rules_still_copied_after_171 {
             strings_per_file(|text| text == "--porcelain")
                 .into_keys()
                 .collect::<BTreeSet<_>>(),
-            set(&["factory/lease.rs", "workspaces/git.rs"]),
-            "ask Inner::worktrees; lease.rs reads the answer of a push"
+            set(&["factory/lease/repo.rs", "workspaces/git.rs"]),
+            "ask Inner::worktrees; lease/repo.rs reads the answer of a push"
         );
     }
 }

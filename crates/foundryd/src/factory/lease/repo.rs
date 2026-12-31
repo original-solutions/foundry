@@ -82,6 +82,24 @@ impl Listing {
     }
 }
 
+pub(super) struct Written<'a> {
+    body: &'a str,
+}
+
+impl<'a> Written<'a> {
+    pub(super) fn under(subject: &str, message: &'a str) -> Option<Written<'a>> {
+        let (first, body) = message.split_once("\n\n")?;
+        (first.trim() == subject).then_some(Written { body })
+    }
+
+    pub(super) fn field(&self, name: &str) -> Option<&'a str> {
+        self.body
+            .lines()
+            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
+            .map(str::trim)
+    }
+}
+
 pub(super) struct Repo {
     pub(super) url: String,
     pub(super) auth: Arc<Auth>,
