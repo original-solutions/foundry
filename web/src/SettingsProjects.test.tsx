@@ -1935,6 +1935,16 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     expect(acts()).toBeNull();
   });
 
+  it("says it, link included, for a project that builds only on its Vims host", async () => {
+    const vimsHost = (on: boolean): Record<string, ProjectHost> => ({ p2: { kind: "vims", on, paused: false, login: "ops", template: "tpl", gate_template: "" } });
+    await open({ credential: LOGIN, app_to_install: SLUG }, { factory: { ...both, p2: { ...both.p2, on: false } }, projectHost: vimsHost(true) });
+    await go("foundry");
+    expect(acts()?.textContent).toContain("Factory acts as ops.");
+    expect(install()?.getAttribute("href")).toBe(HREF);
+    act(() => setGiven({ projectHost: vimsHost(false) }));
+    expect(acts()).toBeNull();
+  });
+
   it("does not show acting as a login as a problem, and still shows any other", async () => {
     await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] });
     expect(line().textContent).toBe("1 building");

@@ -522,7 +522,7 @@ function ActsAsLine({ repo, status }: { repo: string; status: FactoryStatus | un
   );
 }
 
-function SettingRow({ project: p, saved, status, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; status: FactoryStatus | undefined; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
+function SettingRow({ project: p, saved, factoryOn, status, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; factoryOn: boolean; status: FactoryStatus | undefined; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
   const { values, defaults, valueOf, hasDefault, lockOf, followLock, isChanged, isStale, followsIn, override, toDefault } = draft;
   const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
   const inherited = followsIn(p.id, setting, values);
@@ -534,7 +534,7 @@ function SettingRow({ project: p, saved, status, setting, draft, state, machines
       <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
         <p className="text-[15px] font-semibold text-(--set-text)">{SETTING_LABEL[setting]}</p>
         <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
-        {setting === "login" && saved.on && <ActsAsLine repo={p.repo} status={status} />}
+        {setting === "login" && factoryOn && <ActsAsLine repo={p.repo} status={status} />}
         {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
         {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} />}
         <ProjectNote projectId={p.id} keys={keys} draft={draft} />
@@ -635,7 +635,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
           </thead>
           <tbody className="@max-xl:block">
             {SETTINGS.map((setting) => (
-              <SettingRow key={setting} project={p} saved={saved} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
+              <SettingRow key={setting} project={p} saved={saved} factoryOn={saved.on || savedHost?.on === true} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
           </tbody>
         </table>

@@ -591,7 +591,7 @@ describe("what each problem asks of the reader", () => {
     const install = within(held).getByRole("link", { name: "Install the GitHub App" });
     expect([install.getAttribute("href"), install.getAttribute("target"), install.getAttribute("rel")]).toEqual(["https://github.com/apps/acme%2Ffoundry/installations/new", "_blank", "noreferrer"]);
     const login = await card({ credential: { kind: "login", login: "bot" } });
-    expect(login.textContent).toContain("To act as a bot, not as bot, store the GitHub App of the repo's owner on the machine that coordinates with foundryd secret set github-app:<owner>.");
+    expect(login.textContent).toContain("To act as a bot, not as bot, store the GitHub App of the repo's owner on the machine that coordinates with foundryd secret set github-app:<owner>. If it is already stored, check that GitHub answers and accepts its key, and that the App is on the repo.");
     expect(within(login).getByText("foundryd secret set github-app:<owner>").tagName).toBe("CODE");
     expect(login.textContent).not.toContain("Install the GitHub App");
     expect(within(login).queryByRole("link")).toBeNull();
