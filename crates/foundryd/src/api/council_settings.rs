@@ -464,6 +464,8 @@ mod tests {
 
     const SHUT: SeatsOpen = SeatsOpen { antigravity: false };
 
+    mod council_decisions;
+
     fn whole() -> Value {
         serde_json::json!({
             "correctness": {},

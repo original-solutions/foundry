@@ -1,0 +1,518 @@
+use foundry_proto::factory::{
+    AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentModel, ClaudeCode,
+    GatewayKeys, GatewayUrlSource, IdentityKey, MachineHeld, Plan, Provider,
+};
+use foundry_proto::ids::AccountId;
+use foundry_proto::record::{MachineSample, Record};
+use foundry_proto::settings::{Machine, SeatAgent};
+
+use super::*;
+use crate::factory::worker::StoreView;
+use crate::sessions::account_choice::Refusal;
+
+struct Fleet {
+    settings: SharedSettings,
+    machines: Vec<(MachineId, MachineHeld, bool)>,
+    accounts: Vec<AccountRecord>,
+}
+
+impl Fleet {
+    fn new() -> Self {
+        Self {
+            settings: SharedSettings::default(),
+            machines: Vec::new(),
+            accounts: Vec::new(),
+        }
+    }
+
+    fn machine(&mut self, name: &str, held: MachineHeld) -> MachineId {
+        let id = self.unlisted(held);
+        self.settings.machines.push(Machine {
+            id,
+            name: name.to_owned(),
+            address: format!("http://{name}:4400"),
+            key: Default::default(),
+        });
+        id
+    }
+
+    fn unlisted(&mut self, held: MachineHeld) -> MachineId {
+        let id = MachineId::random();
+        self.machines.push((id, held, true));
+        id
+    }
+
+    fn account(
+        &mut self,
+        owner: MachineId,
+        provider: Provider,
+        email: &str,
+        status: AccountStatus,
+    ) -> IdentityKey {
+        self.of_kind(owner, provider, AccountKind::Subscription, email, status)
+    }
+
+    fn of_kind(
+        &mut self,
+        owner: MachineId,
+        provider: Provider,
+        kind: AccountKind,
+        email: &str,
+        status: AccountStatus,
+    ) -> IdentityKey {
+        let id = AccountId::random();
+        let identity = IdentityKey::new("org", email);
+        self.accounts.push(AccountRecord {
+            id,
+            owner,
+            provider,
+            kind,
+            identity: identity.clone(),
+            email: email.to_owned(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{id}"),
+            default_login: false,
+            status,
+            at_limit: None,
+            removed: false,
+        });
+        identity
+    }
+
+    fn view(&self) -> StoreView {
+        let mut view = StoreView::builder();
+        for (id, held, online) in &self.machines {
+            view = view.held(*id, held.clone());
+            if *online {
+                view = view.online(*id);
+            }
+        }
+        for record in &self.accounts {
+            view = view.account(record.clone());
+        }
+        view.build()
+    }
+
+    fn ready(&self, list: &[CouncilSeat]) -> Vec<MachineId> {
+        let list: Vec<&CouncilSeat> = list.iter().collect();
+        ready_on(&list, &self.settings, &self.view())
+            .into_iter()
+            .collect()
+    }
+
+    fn answers(&self, members: &[CouncilSeat]) -> bool {
+        can_answer(members, &self.settings, &self.view())
+    }
+}
+
+fn can(provider: Provider) -> AgentHeld {
+    AgentHeld {
+        provider,
+        version: Some("9.0.0".into()),
+        models: Vec::new(),
+        seat: AgentCan {
+            can: true,
+            why: None,
+        },
+        build: AgentCan::default(),
+        signed_in: None,
+    }
+}
+
+fn cannot(provider: Provider, why: &str) -> AgentHeld {
+    AgentHeld {
+        seat: AgentCan {
+            can: false,
+            why: Some(why.to_owned()),
+        },
+        ..can(provider)
+    }
+}
+
+fn runs(agents: Vec<AgentHeld>) -> MachineHeld {
+    MachineHeld {
+        claude: Some(ClaudeCode {
+            version: Some("9.0.0".into()),
+        }),
+        agents,
+        sandbox: Some(true),
+        ..MachineHeld::default()
+    }
+}
+
+fn gateway(url: GatewayUrlSource, key: bool, management: bool) -> Option<GatewayKeys> {
+    Some(GatewayKeys {
+        key,
+        management,
+        url,
+    })
+}
+
+fn behind_a_gateway(agents: Vec<AgentHeld>) -> MachineHeld {
+    MachineHeld {
+        gateway: gateway(GatewayUrlSource::Stored, true, false),
+        ..runs(agents)
+    }
+}
+
+fn claude(model: &str) -> CouncilSeat {
+    CouncilSeat {
+        model: Some(model.to_owned()),
+        ..CouncilSeat::default()
+    }
+}
+
+fn codex(model: &str) -> CouncilSeat {
+    CouncilSeat {
+        codex: Some(AgentModel {
+            model: model.to_owned(),
+            effort: "high".into(),
+        }),
+        ..CouncilSeat::default()
+    }
+}
+
+fn on(provider: Provider, model: &str) -> CouncilSeat {
+    CouncilSeat {
+        agent: Some(SeatAgent {
+            provider,
+            model: model.to_owned(),
+            effort: Some("high".into()),
+        }),
+        ..CouncilSeat::default()
+    }
+}
+
+fn with(seat: CouncilSeat, account: &IdentityKey) -> CouncilSeat {
+    CouncilSeat {
+        account: Some(account.clone()),
+        ..seat
+    }
+}
+
+mod answering {
+    use super::*;
+
+    fn one_machine() -> Fleet {
+        let mut fleet = Fleet::new();
+        fleet.settings.factory.get_or_insert_default().model = "opus".into();
+        fleet.machine("mac", behind_a_gateway(Vec::new()));
+        fleet
+    }
+
+    #[test]
+    fn no_member_and_one_member_cannot_answer() {
+        let fleet = one_machine();
+        assert!(!fleet.answers(&[]));
+        assert!(!fleet.answers(&[claude("opus")]));
+    }
+
+    #[test]
+    fn two_members_on_one_model_cannot_answer() {
+        assert!(!one_machine().answers(&[claude("opus"), claude("opus")]));
+    }
+
+    #[test]
+    fn a_member_that_names_no_model_is_on_the_fleets() {
+        let fleet = one_machine();
+        assert!(!fleet.answers(&[CouncilSeat::default(), claude("opus")]));
+        assert!(fleet.answers(&[CouncilSeat::default(), claude("fable")]));
+    }
+
+    #[test]
+    fn two_members_on_different_models_can_answer() {
+        assert!(one_machine().answers(&[claude("opus"), claude("fable")]));
+    }
+
+    #[test]
+    fn a_third_member_on_a_model_already_there_changes_nothing() {
+        assert!(one_machine().answers(&[claude("opus"), claude("opus"), claude("fable")]));
+    }
+
+    #[test]
+    fn members_on_different_models_cannot_answer_while_they_are_not_ready() {
+        assert!(!one_machine().answers(&[claude("opus"), codex("gpt-5.5")]));
+    }
+}
+
+mod readiness {
+    use super::*;
+
+    #[test]
+    fn a_machine_that_is_not_listed_or_not_read_does_not_count() {
+        let mut fleet = Fleet::new();
+        fleet.unlisted(behind_a_gateway(Vec::new()));
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+        let unread = Machine {
+            id: MachineId::random(),
+            name: "new".into(),
+            address: "http://new:4400".into(),
+            key: Default::default(),
+        };
+        fleet.settings.machines.push(unread);
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+    }
+
+    #[test]
+    fn accounts_on_two_different_machines_are_not_ready_and_on_one_they_are() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(Vec::new()));
+        let vps = fleet.machine("vps", runs(Vec::new()));
+        let one = fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::Ready);
+        let two = fleet.account(vps, Provider::Claude, "two@a.dev", AccountStatus::Ready);
+        let list = [with(claude("opus"), &one), with(claude("fable"), &two)];
+        assert_eq!(fleet.ready(&list), []);
+        assert!(!fleet.answers(&list));
+        fleet.account(vps, Provider::Claude, "one@a.dev", AccountStatus::Ready);
+        assert_eq!(fleet.ready(&list), [vps]);
+        assert!(fleet.answers(&list));
+    }
+
+    #[test]
+    fn no_machine_that_runs_every_agent_is_not_ready() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Codex)]));
+        let vps = fleet.machine("vps", behind_a_gateway(vec![can(Provider::Grok)]));
+        for owner in [mac, vps] {
+            fleet.of_kind(
+                owner,
+                Provider::Codex,
+                AccountKind::ApiKey,
+                "key",
+                AccountStatus::Ready,
+            );
+            fleet.account(owner, Provider::Grok, "grok", AccountStatus::Ready);
+        }
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), [mac]);
+        assert_eq!(fleet.ready(&[on(Provider::Grok, "grok-5")]), [vps]);
+        assert_eq!(
+            fleet.ready(&[codex("gpt-5.5"), on(Provider::Grok, "grok-5")]),
+            []
+        );
+    }
+
+    #[test]
+    fn a_machine_whose_agent_cannot_take_a_seat_does_not_run_it() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine(
+            "mac",
+            behind_a_gateway(vec![cannot(Provider::Codex, "Codex 0.1.0 is too old.")]),
+        );
+        fleet.of_kind(
+            mac,
+            Provider::Codex,
+            AccountKind::ApiKey,
+            "key",
+            AccountStatus::Ready,
+        );
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), []);
+    }
+
+    #[test]
+    fn a_machine_whose_claude_code_is_too_old_does_not_run_claude() {
+        let mut fleet = Fleet::new();
+        let old = MachineHeld {
+            claude: Some(ClaudeCode {
+                version: Some("1.0.0".into()),
+            }),
+            ..behind_a_gateway(vec![can(Provider::Codex)])
+        };
+        let mac = fleet.machine("mac", old);
+        fleet.of_kind(
+            mac,
+            Provider::Codex,
+            AccountKind::ApiKey,
+            "key",
+            AccountStatus::Ready,
+        );
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), [mac]);
+    }
+
+    #[test]
+    fn a_machine_with_no_sandbox_runs_no_agent() {
+        let mut fleet = Fleet::new();
+        let held = MachineHeld {
+            sandbox: Some(false),
+            ..behind_a_gateway(Vec::new())
+        };
+        fleet.machine("mac", held);
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+    }
+
+    #[test]
+    fn a_claude_entry_with_no_account_needs_an_account_or_a_gateway() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(Vec::new()));
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+        fleet.account(mac, Provider::Codex, "codex@a.dev", AccountStatus::Ready);
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+        fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::Ready);
+        assert_eq!(fleet.ready(&[claude("opus")]), [mac]);
+    }
+
+    #[test]
+    fn a_gateway_counts_with_its_address_and_either_key() {
+        for (keys, counts) in [
+            (gateway(GatewayUrlSource::Stored, true, false), true),
+            (gateway(GatewayUrlSource::Install, false, true), true),
+            (gateway(GatewayUrlSource::Stored, false, false), false),
+            (gateway(GatewayUrlSource::None, true, true), false),
+            (None, false),
+        ] {
+            let mut fleet = Fleet::new();
+            fleet.machine(
+                "mac",
+                MachineHeld {
+                    gateway: keys,
+                    ..runs(Vec::new())
+                },
+            );
+            assert_eq!(
+                fleet.ready(&[claude("opus")]).len() == 1,
+                counts,
+                "{keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_gateway_serves_claude_alone() {
+        let mut fleet = Fleet::new();
+        fleet.machine(
+            "mac",
+            behind_a_gateway(vec![can(Provider::Codex), can(Provider::Grok)]),
+        );
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), []);
+        assert_eq!(fleet.ready(&[on(Provider::Grok, "grok-5")]), []);
+    }
+
+    #[test]
+    fn a_codex_entry_with_no_account_is_not_run_on_a_plan() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
+        let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), []);
+        assert_eq!(fleet.ready(&[with(codex("gpt-5.5"), &plan)]), [mac]);
+        fleet.of_kind(
+            mac,
+            Provider::Codex,
+            AccountKind::ApiKey,
+            "key",
+            AccountStatus::Ready,
+        );
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), [mac]);
+    }
+
+    #[test]
+    fn an_antigravity_entry_is_ready_where_its_seat_can_run() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(vec![can(Provider::Antigravity)]));
+        let list = [on(Provider::Antigravity, "gemini-3.5-pro")];
+        assert_eq!(fleet.ready(&list), [mac]);
+        fleet.machines[0].1 = runs(vec![cannot(Provider::Antigravity, "Not signed in.")]);
+        assert_eq!(fleet.ready(&list), []);
+    }
+
+    #[test]
+    fn an_account_signed_out_everywhere_is_not_ready() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
+        let vps = fleet.machine("vps", behind_a_gateway(Vec::new()));
+        let one = fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::SignedOut);
+        fleet.account(vps, Provider::Claude, "one@a.dev", AccountStatus::SignedOut);
+        assert_eq!(fleet.ready(&[with(claude("opus"), &one)]), []);
+        assert_eq!(fleet.ready(&[claude("opus")]).len(), 2);
+    }
+
+    #[test]
+    fn an_account_counts_while_it_is_signed_in_and_at_limit_still_counts() {
+        for (status, counts) in [
+            (AccountStatus::Ready, true),
+            (AccountStatus::AtLimit, true),
+            (AccountStatus::SignedOut, false),
+            (AccountStatus::Failed, false),
+            (AccountStatus::Unknown, false),
+        ] {
+            let mut fleet = Fleet::new();
+            let mac = fleet.machine("mac", runs(Vec::new()));
+            let one = fleet.account(mac, Provider::Claude, "one@a.dev", status);
+            for list in [[with(claude("opus"), &one)], [claude("opus")]] {
+                assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?} {list:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_account_of_another_provider_or_one_taken_away_does_not_count() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(Vec::new()));
+        let one = fleet.account(mac, Provider::Codex, "one@a.dev", AccountStatus::Ready);
+        let list = [with(claude("opus"), &one)];
+        assert_eq!(fleet.ready(&list), []);
+        fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::Ready);
+        assert_eq!(fleet.ready(&list), [mac]);
+        let mut disabled = fleet.settings.clone();
+        disabled
+            .accounts
+            .providers
+            .entry(Provider::Claude)
+            .or_default()
+            .disabled
+            .insert(one.clone());
+        let shown = std::mem::replace(&mut fleet.settings, disabled);
+        assert_eq!(fleet.ready(&list), []);
+        fleet.settings = shown;
+        fleet.accounts[1].removed = true;
+        assert_eq!(fleet.ready(&list), []);
+    }
+
+    #[test]
+    fn a_grok_account_at_limit_still_counts_though_its_machine_refuses_a_seat() {
+        for (status, refusal, counts) in [
+            (AccountStatus::AtLimit, Refusal::AtLimit, true),
+            (AccountStatus::SignedOut, Refusal::GrokSignedOut, false),
+        ] {
+            let mut fleet = Fleet::new();
+            let why = refusal.sentence("label", "mac");
+            let mac = fleet.machine("mac", runs(vec![cannot(Provider::Grok, &why)]));
+            let label = fleet.account(mac, Provider::Grok, "label", status);
+            let seat = on(Provider::Grok, "grok-5");
+            for list in [[seat.clone()], [with(seat, &label)]] {
+                assert_eq!(fleet.ready(&list).len() == 1, counts, "{status:?} {list:?}");
+            }
+            fleet.machines[0].1 = runs(vec![cannot(Provider::Grok, "Grok needs `bwrap`.")]);
+            assert_eq!(fleet.ready(&[on(Provider::Grok, "grok-5")]), []);
+        }
+    }
+
+    #[test]
+    fn a_machine_that_is_busy_paused_or_offline_still_counts() {
+        let mut fleet = Fleet::new();
+        let busy = fleet.machine("busy", behind_a_gateway(Vec::new()));
+        let paused = fleet.machine("paused", behind_a_gateway(Vec::new()));
+        let offline = fleet.machine("offline", behind_a_gateway(Vec::new()));
+        fleet.settings.paused.insert(paused);
+        fleet.machines[2].2 = false;
+        let mut view = StoreView::builder();
+        for (id, held, online) in &fleet.machines {
+            view = view.held(*id, held.clone()).sample(Record {
+                owner: *id,
+                version: 3,
+                deleted: false,
+                body: MachineSample {
+                    load_per_core: 40.0,
+                    sessions: 99,
+                    ..MachineSample::fixture()
+                },
+            });
+            if *online {
+                view = view.online(*id);
+            }
+        }
+        assert_eq!(
+            ready_on(&[&claude("opus")], &fleet.settings, &view.build()),
+            BTreeSet::from([busy, paused, offline])
+        );
+    }
+}

@@ -1,0 +1,606 @@
+use foundry_proto::factory::IdentityKey;
+use foundry_proto::ids::LensId;
+use foundry_proto::settings::{AddedLens, CouncilGate};
+use serde_json::json;
+
+use super::*;
+
+const RELOAD: &str = "These seats changed in a newer version of this page. Reload it.";
+
+fn grok() -> Value {
+    json!({ "agent": { "provider": "grok", "model": "grok-4.5", "effort": "high" } })
+}
+
+fn codex() -> Value {
+    json!({ "codex": { "model": "gpt-5.5", "effort": "high" } })
+}
+
+fn on_grok() -> CouncilSeat {
+    CouncilSeat {
+        agent: Some(SeatAgent {
+            provider: Provider::Grok,
+            model: "grok-4.5".into(),
+            effort: Some("high".into()),
+        }),
+        ..CouncilSeat::default()
+    }
+}
+
+fn on_codex() -> CouncilSeat {
+    CouncilSeat {
+        codex: Some(AgentModel {
+            model: "gpt-5.5".into(),
+            effort: "high".into(),
+        }),
+        ..CouncilSeat::default()
+    }
+}
+
+fn on_claude(model: &str) -> CouncilSeat {
+    CouncilSeat {
+        model: Some(model.into()),
+        ..CouncilSeat::default()
+    }
+}
+
+fn account() -> IdentityKey {
+    IdentityKey::new("org-1", "one@example.com")
+}
+
+fn with_account(seat: CouncilSeat) -> CouncilSeat {
+    CouncilSeat {
+        account: Some(account()),
+        ..seat
+    }
+}
+
+fn budget() -> AddedLens {
+    AddedLens {
+        id: LensId::random(),
+        name: "Budget".into(),
+        question: "What does this cost to run?".into(),
+    }
+}
+
+fn whole_council() -> CouncilSettings {
+    let mut council = CouncilSettings::default();
+    council.members = vec![on_claude("opus"), on_grok()];
+    council.lenses = vec![budget()];
+    council
+}
+
+async fn saved(served: &Served, body: Value) -> CouncilSettings {
+    let (status, answer) = served.post(&body).await;
+    assert_eq!(status, 200, "{body} answered {answer}");
+    let council = served.settings().council;
+    assert_eq!(
+        answer["settings"],
+        serde_json::to_value(&council).unwrap(),
+        "{body}"
+    );
+    council
+}
+
+fn message(text: &str, field: &str) -> (String, Value) {
+    (text.to_owned(), json!(field))
+}
+
+mod members {
+    use super::*;
+
+    #[tokio::test]
+    async fn members_save_in_order_and_read_back_with_the_seats_untouched() {
+        let served = Served::new().await;
+        let seats = served.settings().council.seats().to_vec();
+        let council = saved(
+            &served,
+            json!({ "members": [{ "model": "opus", "effort": "high" }, codex(), grok(), {}] }),
+        )
+        .await;
+        let first = CouncilSeat {
+            effort: Some("high".into()),
+            ..on_claude("opus")
+        };
+        assert_eq!(
+            council.members,
+            [first, on_codex(), on_grok(), CouncilSeat::default()]
+        );
+        assert_eq!(council.seats(), seats);
+    }
+
+    #[tokio::test]
+    async fn a_member_without_a_model_and_an_effort_of_its_own_is_refused() {
+        let served = Served::new().await;
+        let agent = |provider: &str, rest: Value| {
+            let mut agent = rest;
+            agent["provider"] = json!(provider);
+            json!({ "agent": agent })
+        };
+        for (provider, words) in [
+            (
+                "codex",
+                "Choose a Codex model and an effort for this member.",
+            ),
+            ("grok", "Choose a Grok model and an effort for this member."),
+        ] {
+            for rest in [
+                json!({}),
+                json!({ "model": "some-model" }),
+                json!({ "effort": "high" }),
+                json!({ "model": " ", "effort": "high" }),
+            ] {
+                let member = agent(provider, rest);
+                let (error, field) = served.refused(json!({ "members": [{}, member] })).await;
+                assert_eq!(error, words, "{member}");
+                assert!(
+                    field.as_str().unwrap().starts_with("members_1_"),
+                    "{field} for {member}"
+                );
+            }
+        }
+        assert_eq!(
+            served
+                .refused(json!({ "members": [{ "codex": { "model": "gpt-5.5" } }] }))
+                .await,
+            message(
+                "Choose a Codex model and an effort for this member.",
+                "members_0_codex"
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn a_member_has_no_lens_and_runs_on_one_agent() {
+        let served = Served::new().await;
+        let (error, _) = served
+            .refused(json!({ "members": [{ "lens": "intent" }] }))
+            .await;
+        assert_eq!(
+            error,
+            "a council member takes model, effort, codex, agent and account only; members_0 \
+             sends \"lens\""
+        );
+        let mut both = grok();
+        both["codex"] = codex()["codex"].clone();
+        assert_eq!(
+            served.refused(json!({ "members": [both] })).await,
+            message(
+                "A member runs on one agent. Send agent or codex, not both.",
+                "members_0_agent"
+            )
+        );
+        let (_, field) = served.refused(json!({ "members": {} })).await;
+        assert_eq!(field, json!("members"));
+        served.refused(json!({ "members": ["opus"] })).await;
+    }
+
+    #[tokio::test]
+    async fn left_out_members_stay_and_an_explicit_empty_list_clears_them() {
+        let served = Served::new().await;
+        let held = whole_council();
+        served.hold(held.clone());
+        let seats = json!({ "seats": [{ "lens": "intent", "model": "opus" }] });
+        let council = saved(&served, seats).await;
+        assert_eq!(council.members, held.members);
+        assert_eq!(council.lenses, held.lenses);
+        assert_eq!(council.seats().len(), 1);
+
+        let council = saved(&served, whole()).await;
+        assert_eq!(council.members, held.members);
+        assert_eq!(council.lenses, held.lenses);
+        assert_eq!(council.seats().len(), 3);
+
+        let council = saved(&served, json!({ "members": [] })).await;
+        assert_eq!(council.members, []);
+        assert_eq!(council.lenses, held.lenses);
+
+        served.hold(held.clone());
+        let council = saved(&served, json!({ "members": null, "lenses": null })).await;
+        assert_eq!(council.members, []);
+        assert_eq!(council.lenses, []);
+    }
+
+    #[tokio::test]
+    async fn everything_saves_in_one_edit() {
+        let served = Served::new().await;
+        let council = saved(
+            &served,
+            json!({
+                "seats": [{ "lens": "intent" }, { "lens": "correctness" }],
+                "members": [{ "model": "opus" }],
+                "lenses": [{ "name": "Budget", "question": "What does this cost to run?" }],
+                "gate": "off",
+            }),
+        )
+        .await;
+        assert_eq!(council.seats().len(), 2);
+        assert_eq!(council.members, [on_claude("opus")]);
+        assert_eq!(council.lenses.len(), 1);
+        assert!(council.gate.is_off());
+    }
+}
+
+mod lenses {
+    use super::*;
+
+    fn sent(lens: &AddedLens) -> Value {
+        json!({ "id": lens.id, "name": lens.name, "question": lens.question })
+    }
+
+    #[tokio::test]
+    async fn a_lens_is_added_its_question_edited_and_it_is_removed_under_one_id() {
+        let served = Served::new().await;
+        let added = saved(
+            &served,
+            json!({ "lenses": [{ "name": " Budget ", "question": "What does this cost?" }] }),
+        )
+        .await
+        .lenses;
+        assert_eq!(added.len(), 1);
+        assert_eq!(added[0].name, "Budget");
+        assert_eq!(added[0].question, "What does this cost?");
+
+        let mut edited = added[0].clone();
+        edited.question = "Who pays for this?".into();
+        let body =
+            json!({ "lenses": [sent(&edited), { "name": "Tone", "question": "Is it kind?" }] });
+        let both = saved(&served, body).await.lenses;
+        assert_eq!(both[0], edited);
+        assert_eq!(both[1].name, "Tone");
+        assert_ne!(both[1].id, both[0].id);
+
+        let left = saved(&served, json!({ "lenses": [sent(&both[1])] })).await;
+        assert_eq!(left.lenses, both[1..]);
+        assert_eq!(saved(&served, json!({ "lenses": [] })).await.lenses, []);
+    }
+
+    #[tokio::test]
+    async fn a_name_another_lens_has_is_refused() {
+        let served = Served::new().await;
+        served.hold(whole_council());
+        let held = served.settings().council.lenses[0].clone();
+        for name in [
+            "Budget",
+            " budget ",
+            "Correctness",
+            "shipping risk",
+            "INTENT",
+        ] {
+            let body = json!({ "lenses": [sent(&held), { "name": name, "question": "Why?" }] });
+            assert_eq!(
+                served.refused(body).await,
+                message("A lens with this name exists.", "lenses_1_name"),
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_built_in_lens_can_be_neither_edited_nor_removed() {
+        let served = Served::new().await;
+        for lens in CouncilLens::ALL {
+            let body = json!({ "lenses": [
+                { "id": lens.as_str(), "name": "Mine", "question": "Mine?" }
+            ] });
+            assert_eq!(
+                served.refused(body).await,
+                message(
+                    "Correctness, Shipping risk and Intent cannot be changed.",
+                    "lenses_0_id"
+                )
+            );
+        }
+        let council = saved(&served, json!({ "lenses": [] })).await;
+        assert_eq!(council.seats().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_lens_keeps_its_id_and_its_name() {
+        let served = Served::new().await;
+        served.hold(whole_council());
+        let mut held = served.settings().council.lenses[0].clone();
+        held.name = "Money".into();
+        assert_eq!(
+            served.refused(json!({ "lenses": [sent(&held)] })).await,
+            message(
+                "A lens keeps its name. Remove it and add another.",
+                "lenses_0_name"
+            )
+        );
+        let unknown = budget();
+        for id in [json!(unknown.id), json!("nonsense"), json!(7)] {
+            let body = json!({ "lenses": [{ "id": id, "name": "Tone", "question": "Kind?" }] });
+            assert_eq!(
+                served.refused(body).await,
+                message("The council has no lens with this id.", "lenses_0_id")
+            );
+        }
+        let held = served.settings().council.lenses[0].clone();
+        let twice = json!({ "lenses": [sent(&held), sent(&held)] });
+        let (_, field) = served.refused(twice).await;
+        assert_eq!(field, json!("lenses_1_id"));
+    }
+
+    #[tokio::test]
+    async fn a_lens_needs_a_name_and_a_question_of_a_fair_length() {
+        let served = Served::new().await;
+        let long = |n: usize| "é".repeat(n);
+        let name = "A lens needs a name of up to 60 characters.";
+        let question = "A lens needs a question of up to 2000 characters.";
+        for (lens, words, field) in [
+            (json!({ "question": "Why?" }), name, "lenses_0_name"),
+            (
+                json!({ "name": " ", "question": "Why?" }),
+                name,
+                "lenses_0_name",
+            ),
+            (
+                json!({ "name": long(61), "question": "Why?" }),
+                name,
+                "lenses_0_name",
+            ),
+            (
+                json!({ "name": "a\nb", "question": "Why?" }),
+                name,
+                "lenses_0_name",
+            ),
+            (json!({ "name": "Tone" }), question, "lenses_0_question"),
+            (
+                json!({ "name": "Tone", "question": "" }),
+                question,
+                "lenses_0_question",
+            ),
+            (
+                json!({ "name": "Tone", "question": long(2001) }),
+                question,
+                "lenses_0_question",
+            ),
+        ] {
+            assert_eq!(
+                served.refused(json!({ "lenses": [lens] })).await,
+                message(words, field),
+                "{lens}"
+            );
+        }
+        let most = json!({ "lenses": [{ "name": long(60), "question": long(2000) }] });
+        assert_eq!(saved(&served, most).await.lenses.len(), 1);
+        served.refused(json!({ "lenses": "Tone" })).await;
+        served.refused(json!({ "lenses": ["Tone"] })).await;
+        let extra = json!({ "lenses": [{ "name": "A", "question": "B?", "agent": "grok" }] });
+        served.refused(extra).await;
+    }
+
+    #[tokio::test]
+    async fn a_lens_a_seat_uses_is_not_removed_until_the_seat_goes() {
+        let served = Served::new().await;
+        let lens = budget();
+        let mut council = CouncilSettings::of(vec![
+            LensSeat {
+                lens: CouncilLens::Intent,
+                seat: CouncilSeat::default(),
+            },
+            LensSeat {
+                lens: CouncilLens::Added(lens.id),
+                seat: CouncilSeat::default(),
+            },
+        ]);
+        council.lenses = vec![lens];
+        served.hold(council);
+        assert_eq!(
+            served.refused(json!({ "lenses": [] })).await,
+            message(
+                "A seat uses the lens Budget. Change the seat first.",
+                "lenses"
+            )
+        );
+        let both = json!({ "seats": [{ "lens": "intent" }], "lenses": [] });
+        assert_eq!(saved(&served, both).await.lenses, []);
+    }
+
+    #[tokio::test]
+    async fn a_seat_on_an_added_lens_is_refused_until_reviews_can_run_one() {
+        let served = Served::new().await;
+        served.hold(whole_council());
+        let id = served.settings().council.lenses[0].id;
+        assert_eq!(
+            served
+                .refused(json!({ "seats": [{ "lens": "intent" }, { "lens": id }] }))
+                .await,
+            message(
+                "A seat on an added lens is not available in this version yet.",
+                "seats_1_lens"
+            )
+        );
+        assert_eq!(
+            served
+                .refused(json!({ "seats": [{ "lens": "budget" }] }))
+                .await,
+            message(
+                "A seat's lens is one of correctness, shipping_risk or intent.",
+                "seats_0_lens"
+            )
+        );
+    }
+}
+
+mod gate {
+    use super::*;
+
+    #[tokio::test]
+    async fn off_is_always_taken_and_no_other_default_is() {
+        let served = Served::new().await;
+        for off in [json!("off"), json!(""), json!(null)] {
+            assert!(saved(&served, json!({ "gate": off })).await.gate.is_off());
+        }
+        for (gate, words) in [
+            (
+                json!("advises"),
+                "The council's gate cannot be turned on in this version yet.",
+            ),
+            (
+                json!("decides"),
+                "The default cannot be Decides. Choose it on a project.",
+            ),
+            (
+                json!("sometimes"),
+                "The council's gate is off, advises or decides.",
+            ),
+            (
+                json!(true),
+                "The council's gate is off, advises or decides.",
+            ),
+        ] {
+            assert_eq!(
+                served.refused(json!({ "gate": gate })).await,
+                message(words, "gate"),
+                "{gate}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_left_out_gate_stays_and_an_explicit_empty_one_clears_it() {
+        let served = Served::new().await;
+        let mut held = whole_council();
+        held.gate = CouncilGate::Advises;
+        served.hold(held);
+        assert_eq!(saved(&served, whole()).await.gate, CouncilGate::Advises);
+        assert_eq!(
+            saved(&served, json!({ "members": [] })).await.gate,
+            CouncilGate::Advises
+        );
+        assert!(saved(&served, json!({ "gate": "" })).await.gate.is_off());
+    }
+}
+
+mod accounts {
+    use super::*;
+
+    const NOT_YET: &str = "An account for one seat is not available in this version yet.";
+    const NOT_YET_MEMBER: &str = "An account for one member is not available in this version yet.";
+
+    #[tokio::test]
+    async fn an_account_on_a_seat_or_a_member_is_refused_until_a_seat_can_run_on_it() {
+        let served = Served::new().await;
+        let mut seat = grok();
+        seat["account"] = json!(account());
+        let member = seat.clone();
+        seat["lens"] = json!("intent");
+        assert_eq!(
+            served.refused(json!({ "seats": [seat] })).await,
+            message(NOT_YET, "seats_0_account")
+        );
+        assert_eq!(
+            served.refused(json!({ "members": [member] })).await,
+            message(NOT_YET_MEMBER, "members_0_account")
+        );
+        let mut each = whole();
+        each["intent"] = json!({ "account": account() });
+        assert_eq!(
+            served.refused(each).await,
+            message(NOT_YET, "intent_account")
+        );
+        let (_, field) = served
+            .refused(json!({ "members": [{ "account": 7 }] }))
+            .await;
+        assert_eq!(field, json!("members_0_account"));
+    }
+
+    #[tokio::test]
+    async fn seats_that_leave_the_account_out_are_refused_while_a_stored_seat_has_one() {
+        let served = Served::new().await;
+        served.hold(CouncilSettings::default().with(CouncilLens::Intent, with_account(on_grok())));
+        let mut part = whole();
+        part["intent"] = json!({ "account": "" });
+        for body in [
+            whole(),
+            part,
+            json!({ "seats": [{ "lens": "intent" }] }),
+            json!({ "seats": [{ "lens": "intent", "account": "" }, { "lens": "correctness" }] }),
+        ] {
+            assert_eq!(
+                served.refused(body.clone()).await,
+                message(RELOAD, "seats"),
+                "{body}"
+            );
+        }
+        let council = saved(&served, json!({ "members": [{}] })).await;
+        assert_eq!(council.seats()[2].seat, with_account(on_grok()));
+
+        for none in [json!(""), json!(null)] {
+            served.hold(
+                CouncilSettings::default().with(CouncilLens::Intent, with_account(on_grok())),
+            );
+            let mut seat = grok();
+            seat["lens"] = json!("intent");
+            seat["account"] = none;
+            let council = saved(&served, json!({ "seats": [seat] })).await;
+            assert_eq!(council.seats()[0].seat, on_grok());
+        }
+    }
+
+    #[tokio::test]
+    async fn members_that_leave_the_account_out_are_refused_while_a_stored_member_has_one() {
+        let served = Served::new().await;
+        let mut held = CouncilSettings::default();
+        held.members = vec![with_account(on_grok())];
+        served.hold(held.clone());
+        assert_eq!(
+            served.refused(json!({ "members": [grok()] })).await,
+            message(
+                "These members changed in a newer version of this page. Reload it.",
+                "members"
+            )
+        );
+        assert_eq!(saved(&served, whole()).await.members, held.members);
+        assert_eq!(saved(&served, json!({ "members": [] })).await.members, []);
+    }
+
+    #[tokio::test]
+    async fn changing_an_agent_clears_the_account() {
+        let served = Served::new().await;
+        let mut held =
+            CouncilSettings::default().with(CouncilLens::Intent, with_account(on_grok()));
+        held.members = vec![with_account(on_grok())];
+        served.hold(held.clone());
+        let mut moved = codex();
+        moved["account"] = json!(account());
+        let mut seat = moved.clone();
+        seat["lens"] = json!("intent");
+        let council = saved(&served, json!({ "seats": [seat], "members": [moved] })).await;
+        assert_eq!(council.seats()[0].seat, on_codex());
+        assert_eq!(council.members, [on_codex()]);
+
+        served.hold(held.clone());
+        let mut each = whole();
+        for lens in CouncilLens::ALL {
+            each[lens.as_str()] = json!({ "account": "" });
+        }
+        each["intent"] = json!({ "account": account() });
+        let council = saved(&served, each).await;
+        assert_eq!(council.seats()[2].seat, CouncilSeat::default());
+
+        served.hold(held);
+        let mut same = grok();
+        same["account"] = json!(account());
+        assert_eq!(
+            served.refused(json!({ "members": [same] })).await,
+            message(NOT_YET_MEMBER, "members_0_account")
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_edit_that_names_nothing_or_something_else_is_refused() {
+    let served = Served::new().await;
+    served.refused(json!({})).await;
+    let mut unknown = json!({ "members": [] });
+    unknown["person"] = json!(true);
+    assert_eq!(
+        served.refused(unknown).await.0,
+        "the council settings have no seat \"person\""
+    );
+    let mut part = json!({ "members": [] });
+    part["intent"] = json!({});
+    served.refused(part).await;
+}
