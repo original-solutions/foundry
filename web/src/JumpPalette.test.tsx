@@ -1296,7 +1296,7 @@ describe("settings in the palette", () => {
     const { dialog, input, router } = await showSettings();
     fireEvent.change(input, { target: { value: "catch-up" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/notifications"));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/browser"));
     expect(router.state.location.hash).toBe("away");
     await waitFor(() => expect(dialog.isConnected).toBe(false));
   });

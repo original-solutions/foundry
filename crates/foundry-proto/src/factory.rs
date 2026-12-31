@@ -11,6 +11,7 @@ use crate::director_thread::{
     place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
+use crate::script::HeldScript;
 use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 use crate::tracker::TrackerConnection;
@@ -2498,6 +2499,12 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub checks_unable: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Vec<HeldScript>>")
+    )]
+    pub scripts: Vec<HeldScript>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

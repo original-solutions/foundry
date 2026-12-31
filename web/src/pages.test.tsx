@@ -29,6 +29,7 @@ const machines = fleet([sample(ME, 2, { load: 0.5 }), sample(OTHER, 9, { load: 0
 function shell(): ShellValue {
   return {
     openJump: vi.fn(),
+    openKeys: vi.fn(),
     openCreate: vi.fn(),
     openSchedule: vi.fn(),
     openChanges: vi.fn(),
