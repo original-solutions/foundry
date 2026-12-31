@@ -2016,7 +2016,7 @@ mod script_new_and_try {
             new.current_dir(work.path());
             ran(new)
         };
-        for name in ["../up", "Upper", "factory", ""] {
+        for name in ["../up", "Upper", "council", ""] {
             let (code, _, err) = new(name);
             assert_eq!(code, Some(1), "{name}");
             assert!(err.contains("name: must be"), "{name}: {err}");

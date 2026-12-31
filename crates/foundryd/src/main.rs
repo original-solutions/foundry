@@ -123,6 +123,39 @@ enum SecretCommand {
 #[derive(Subcommand)]
 enum PluginCommand {
     #[command(
+        about = "Write a new script in a folder of that name here: Python that sets a badge when \
+            a pull request opens"
+    )]
+    New {
+        #[arg(help = "Its name: lowercase letters, digits and -, at most 40 characters")]
+        name: String,
+    },
+    #[command(
+        about = "Run a script once on a sample event, and print what each place would show",
+        long_about = "Run a script once on a sample event, and print what each place would show, \
+            its settings page, its log, and each field of its answer that breaks a rule. It needs \
+            no install and no daemon. The script itself runs as you, so what it does outside \
+            Foundry is real. It gets the secrets set for its name on this machine."
+    )]
+    Try {
+        #[arg(help = "The folder that holds its `plugin.json`")]
+        folder: PathBuf,
+        #[arg(
+            long,
+            conflicts_with = "action",
+            help = "The event to give it, such as `gate.failed` [default: the first one its `plugin.json` names]"
+        )]
+        event: Option<String>,
+        #[arg(long, help = "The id of the action to press, instead of an event")]
+        action: Option<String>,
+        #[arg(
+            long,
+            value_name = "ID=VALUE",
+            help = "A setting's value for this start, in place of its default; can be given again"
+        )]
+        set: Vec<String>,
+    },
+    #[command(
         about = "Keep a check or a script on this machine, by its digest",
         long_about = "Keep a check or a script on this machine, by its digest. Shows its name, \
             version, command, secrets and what keeping it agrees to, and copies its folder after \
@@ -388,6 +421,18 @@ fn main() -> ExitCode {
             command: LessonsCommand::WriteHere { choice },
         } => foundryd::lessons::write_here_command(choice == "on"),
         Command::Plugin { command } => match command {
+            PluginCommand::New { name } => scripts::new::new_command(&name),
+            PluginCommand::Try {
+                folder,
+                event,
+                action,
+                set,
+            } => scripts::trial::try_command(&scripts::trial::Ask {
+                folder,
+                event,
+                action,
+                set,
+            }),
             PluginCommand::Add { folder, yes } => scripts::command::add_command(&folder, yes),
             PluginCommand::List => scripts::command::list_command(),
             PluginCommand::Remove { name, yes } => scripts::command::remove_command(&name, yes),

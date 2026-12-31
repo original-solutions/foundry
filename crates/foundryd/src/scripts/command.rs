@@ -13,7 +13,7 @@ use crate::secrets::{self, Secrets, plugin_prefix, plugin_secret};
 const AGREED: &str = "This check is given the code, the issue's text and the secrets you set for \
                       it. What it finds is posted on the pull request, and it can put any of \
                       these there.";
-const NO_SANDBOX: &str =
+pub(super) const NO_SANDBOX: &str =
     "This script runs as you, with no sandbox. It can read and change anything you can.";
 const AGREED_NETWORK: &str = "It can also send them to anyone.";
 
@@ -52,6 +52,10 @@ fn ran(
                 &mut io::stdout().lock(),
             )
         });
+    ended(command, done)
+}
+
+pub(super) fn ended(command: &str, done: Result<(), String>) -> ExitCode {
     match done {
         Ok(()) => ExitCode::SUCCESS,
         Err(why) => {
@@ -192,7 +196,7 @@ fn agreed(question: &str, input: &mut dyn BufRead, out: &mut dyn Write) -> Resul
     Ok(answer.eq_ignore_ascii_case("y") || answer.eq_ignore_ascii_case("yes"))
 }
 
-fn say(out: &mut dyn Write, text: &str) -> Result<(), String> {
+pub(super) fn say(out: &mut dyn Write, text: &str) -> Result<(), String> {
     out.write_all(text.as_bytes())
         .and_then(|()| out.flush())
         .map_err(|error| format!("the output cannot be written: {error}"))

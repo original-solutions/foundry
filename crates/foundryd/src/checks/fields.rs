@@ -10,6 +10,9 @@ pub(crate) struct Fields {
     map: Map<String, Value>,
 }
 
+pub(crate) const NAME_RULE: &str = "lowercase letters, digits and -, starting with a letter or a digit, at most 40 characters, \
+     and not review-gate or council";
+
 impl Fields {
     pub(crate) fn of_file(file: &str, bytes: &[u8]) -> Result<Self, String> {
         let map = serde_json::from_slice(bytes)
@@ -67,12 +70,7 @@ impl Fields {
     }
 
     pub(crate) fn name(&self) -> Result<String, String> {
-        self.needed(
-            "name",
-            "lowercase letters, digits and -, starting with a letter or a digit, at most 40 \
-             characters, and not review-gate or council",
-            |value| owned(value, is_plugin_name),
-        )
+        self.needed("name", NAME_RULE, |value| owned(value, is_plugin_name))
     }
 
     pub(crate) fn version(&self) -> Result<String, String> {
