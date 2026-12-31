@@ -52,7 +52,7 @@ Preconditions:
 
 - `Desktop alerts` needs the browser's permission prompt, which a headless browser cannot answer: it reads `Browser permission blocked`, from the start or after one click on the switch, and stays so for the session. With the permission granted no line shows. `not supported` and a granted permission were not seen.
 - `Meta+Comma` opens settings in the automated browser (it reports a Mac platform), from `/` after clicking link `Foundry` in banner. `Control+Comma` did nothing there; the shortcut is the Mac one in that browser. On the first-run screen the task box is focused on load, so pressing it straight after opening the page does nothing: the shortcut is ignored while a field has focus. Click a plain link first. The Flow board focuses no field on load, so there it works at once.
-- Each switch is a button with role `switch`, not a checkbox. Read `checked`, not `selected`.
+- Each switch is a checkbox input with role `switch`, not a button. Find it by that role and read its `checked` state: it has no `aria-checked` attribute.
 - `Desktop alerts` also reads checked only while permission is `allowed`. A stored `on` with permission not granted shows unchecked.
 - Except for `When nobody is watching`, nothing here is sent to the daemon. State lives in this browser's localStorage (`foundry.notify`, `foundry.theme`, `foundry.labs`), so a new profile starts at the defaults and another browser is unaffected.
 - No `Save` bar outside `When nobody is watching`: unlike the fleet categories, a change to a browser setting saves on click. A reload is the only persistence check.
