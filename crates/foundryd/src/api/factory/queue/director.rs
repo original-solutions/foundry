@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::super::{Refused, View, logins_of, on_tracker};
-use super::{IssuePost, IssueRoute, issue_ids, issue_route};
+use super::{IssuePost, IssueRoute, issue_ids, issue_route, taken};
 use crate::api::actions::conflict;
 use crate::api::{ApiError, blocking};
 use crate::factory::director_comments::{self, Closing, Named};
@@ -27,7 +27,7 @@ use crate::factory::lifecycle::State as LifecycleState;
 use crate::factory::lifecycle::depends_on;
 use crate::factory::runs::progress::read_progress;
 use crate::lock::lock;
-use crate::store::StoreError;
+use crate::store::{Store, StoreError};
 
 const NOT_CLOSED: &str = "the issue was not closed";
 
@@ -141,23 +141,11 @@ pub(crate) async fn issue_director_close(
         ask.why.as_deref(),
     )
     .map_err(bad)?;
-    let (store, looked) = (view.store.clone(), repo.clone());
-    let runs = blocking(move || -> Result<Runs, StoreError> {
-        let live = issue_runs(&store, &looked, issue)?
-            .first()
-            .map(|run| run.id.to_string());
-        let store = lock(&store);
-        let mut pulls = Vec::new();
-        for run in store.runs_of_issue(&looked, issue)? {
-            let seen = read_progress(&events(&store, &run)?);
-            pulls.extend(seen.opened);
-            pulls.extend(seen.left.iter().map(|pull| pull.pr));
-        }
-        pulls.sort_unstable();
-        pulls.dedup();
-        Ok(Runs { live, pulls })
-    })
-    .await??;
+    let runs = Runs {
+        store: view.store.clone(),
+        repo: repo.clone(),
+        issue,
+    };
     let own = Own::read(&view, &settings, project, &repo, marker).await?;
     let closed = on_tracker(
         &view,
@@ -165,19 +153,95 @@ pub(crate) async fn issue_director_close(
         project,
         &repo,
         NOT_CLOSED,
-        move |hosts, repo| close(&own.tracker(hosts), &own, repo, issue, &closing, &runs),
+        move |hosts, _| match close(&own.tracker(hosts), &own, &closing, &runs) {
+            Ok(releases) => Ok(Ok(releases)),
+            Err(Unclosed::Answered(answer)) => Ok(Err(answer)),
+            Err(Unclosed::Tracker(refused)) => Err(refused),
+        },
     )
     .await?;
-    let releases = closed.map_err(conflict)?;
+    let releases = closed?;
     let mut done = Map::new();
     done.insert("closed".to_owned(), Value::from(true));
     done.insert("releases".to_owned(), Value::from(releases));
     view.answer_made(Value::Object(done)).await
 }
 
+enum Unclosed {
+    Answered(ApiError),
+    Tracker(Refused),
+}
+
+impl Unclosed {
+    fn why(why: impl Into<String>) -> Self {
+        Self::Answered(conflict(why.into()))
+    }
+}
+
+impl From<TrackerError> for Unclosed {
+    fn from(error: TrackerError) -> Self {
+        Self::Tracker(error.into())
+    }
+}
+
+impl From<StoreError> for Unclosed {
+    fn from(error: StoreError) -> Self {
+        Self::Answered(error.into())
+    }
+}
+
 struct Runs {
-    live: Option<String>,
-    pulls: Vec<u64>,
+    store: Arc<Mutex<Store>>,
+    repo: String,
+    issue: IssueKey,
+}
+
+impl Runs {
+    fn pulls(&self) -> Result<Vec<u64>, StoreError> {
+        let store = lock(&self.store);
+        let mut pulls = Vec::new();
+        for run in store.runs_of_issue(&self.repo, self.issue)? {
+            let seen = read_progress(&events(&store, &run)?);
+            pulls.extend(seen.opened);
+            pulls.extend(seen.left.iter().map(|pull| pull.pr));
+        }
+        pulls.sort_unstable();
+        pulls.dedup();
+        Ok(pulls)
+    }
+
+    fn live(&self, tracker: &Hiding) -> Result<Option<String>, Unclosed> {
+        if let Some(run) = issue_runs(&self.store, &self.repo, self.issue)?.first() {
+            return Ok(Some(format!(
+                "run {} of the issue is live, so {NOT_CLOSED}: {}",
+                run.id,
+                once_free(run.state)
+            )));
+        }
+        let now = tracker.issue_labels(&self.repo, &[self.issue])?;
+        Ok(now
+            .get(&self.issue)
+            .and_then(|now| taken(&now.labels))
+            .map(|state| {
+                format!(
+                    "the issue carries {}, so a run of it is live and {NOT_CLOSED}: {}",
+                    state.label(),
+                    once_free(Some(state))
+                )
+            }))
+    }
+}
+
+fn once_free(state: Option<LifecycleState>) -> &'static str {
+    match state {
+        Some(LifecycleState::Building) => "stop the run first",
+        Some(LifecycleState::PrOpen) => {
+            "the run ends once the factory sees its pull request merged or closed, so ask again then"
+        }
+        _ => {
+            "only a building run can be stopped, so ask again once the run is building or has ended"
+        }
+    }
 }
 
 struct Own {
@@ -220,75 +284,70 @@ impl Own {
 fn close(
     tracker: &Hiding,
     own: &Own,
-    repo: &str,
-    issue: IssueKey,
     closing: &Closing,
     runs: &Runs,
-) -> Result<Result<Vec<String>, String>, Refused> {
+) -> Result<Vec<String>, Unclosed> {
+    let (repo, issue) = (runs.repo.as_str(), runs.issue);
     let Some(now) = tracker.issue_labels(repo, &[issue])?.remove(&issue) else {
-        return Ok(Err(format!(
+        return Err(Unclosed::why(format!(
             "issue {} is not on GitHub, so {NOT_CLOSED}",
             issue.shown()
         )));
     };
     let told = own.posted(tracker, repo, issue)?;
     if now.closed && told {
-        return Ok(Ok(releases(tracker, repo, issue)?));
+        return Ok(releases(tracker, repo, issue)?);
     }
     let refused = if now.closed {
         Some(format!("issue {} is already closed", issue.shown()))
     } else {
-        not_closed(
-            tracker,
-            repo,
-            issue,
-            &now.labels,
-            closing.other.as_ref(),
-            runs,
-        )?
+        not_closed(tracker, closing.other.as_ref(), runs)?
     };
     if let Some(why) = refused {
-        return Ok(Err(if told { format!("{why}. {TOLD}") } else { why }));
+        return Err(Unclosed::why(if told {
+            format!("{why}. {TOLD}")
+        } else {
+            why
+        }));
     }
     let releases = releases(tracker, repo, issue)?;
     if !told {
+        if let Some(why) = runs.live(tracker)? {
+            return Err(Unclosed::why(why));
+        }
         tracker.post_marked(repo, issue, &own.marker, &closing.comment())?;
+    }
+    if let Some(why) = runs.live(tracker).map_err(after_the_comment)? {
+        return Err(Unclosed::why(format!("{why}. {TOLD}")));
     }
     tracker
         .close_not_planned(repo, issue)
-        .map_err(|error| Refused {
-            error,
+        .map_err(|error| after_the_comment(error.into()))?;
+    Ok(releases)
+}
+
+fn after_the_comment(unclosed: Unclosed) -> Unclosed {
+    match unclosed {
+        Unclosed::Tracker(refused) => Unclosed::Tracker(Refused {
             after: format!("; the reason was posted as a comment, but {NOT_CLOSED}"),
-        })?;
-    Ok(Ok(releases))
+            ..refused
+        }),
+        answered => answered,
+    }
 }
 
 fn not_closed(
     tracker: &Hiding,
-    repo: &str,
-    issue: IssueKey,
-    labels: &[String],
     other: Option<&Named>,
     runs: &Runs,
-) -> Result<Option<String>, TrackerError> {
-    if let Some(run) = &runs.live {
-        return Ok(Some(format!(
-            "run {run} of the issue is live, so {NOT_CLOSED}: stop the run first"
-        )));
-    }
-    if let Some(taken) = [LifecycleState::Triage, LifecycleState::Building]
-        .into_iter()
-        .find(|state| labels.iter().any(|label| label == state.label()))
-    {
-        return Ok(Some(format!(
-            "the issue carries {}, so a run of it is live and {NOT_CLOSED}: stop the run first",
-            taken.label()
-        )));
-    }
-    if let Some(pull) = open_pull(tracker, repo, issue, &runs.pulls)? {
+) -> Result<Option<String>, Unclosed> {
+    if let Some(pull) = open_pull(tracker, &runs.repo, runs.issue, &runs.pulls()?)? {
         return Ok(Some(format!(
             "pull request {pull} of the issue is open, so {NOT_CLOSED}: a person closes the pull request first"
         )));
+    }
+    if let Some(why) = runs.live(tracker)? {
+        return Ok(Some(why));
     }
     if let Some(other) = other
         && !exists(tracker, other)?

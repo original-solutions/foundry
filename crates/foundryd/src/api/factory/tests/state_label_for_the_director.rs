@@ -19,7 +19,7 @@ fn path() -> String {
     )
 }
 
-fn held(machine: &Served, generation: u64) {
+pub(super) fn held(machine: &Served, generation: u64) {
     machine.hold(
         LeaseState::Held { generation },
         Arc::new(AlwaysHeld(generation)),
@@ -101,7 +101,7 @@ async fn asks(machine: &Served, label: &str) -> (u16, Value) {
     machine.post(&path(), Some(json!({"label": label}))).await
 }
 
-fn error_of(answer: &Value) -> String {
+pub(super) fn error_of(answer: &Value) -> String {
     answer["error"].as_str().unwrap_or_default().to_owned()
 }
 

@@ -1,4 +1,4 @@
-use super::state_label_for_the_director::holder;
+use super::state_label_for_the_director::{error_of, held, holder};
 use super::*;
 use crate::factory::github::fake::{FakeIssue, FakePull, Op};
 use crate::factory::github::{Blocker, IssueHost};
@@ -230,7 +230,7 @@ async fn a_close_is_refused_while_a_run_was_just_taken() {
     refused(
         &fleet[0],
         duplicate(),
-        "the issue carries factory:triage, so a run of it is live and the issue was not closed: stop the run first",
+        "the issue carries factory:triage, so a run of it is live and the issue was not closed: only a building run can be stopped, so ask again once the run is building or has ended",
     )
     .await;
     assert!(!closed(&fleet[0]));
@@ -273,6 +273,185 @@ async fn a_close_is_refused_while_an_ended_runs_pull_request_is_open() {
     )
     .await;
     assert!(!closed(&fleet[0]));
+    let mut shut = FakePull::new(42, "b", "c");
+    shut.pull.open = false;
+    fleet[0].hub.put_pull(REPO, shut);
+    let (status, answer) = closes(&fleet[0], duplicate()).await;
+    assert_eq!(status, 200, "{answer}");
+    assert!(closed(&fleet[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_is_refused_while_a_pull_request_a_run_left_is_open() {
+    let fleet = one().await;
+    building_run(&fleet[0], 3);
+    let cause = Cause::new(CauseStep::Gate, "test");
+    let ledger = fleet[0].ledger(3);
+    let left = Event::PrLeft {
+        pr: 43,
+        url: format!("https://github.com/{REPO}/pull/43"),
+    };
+    ledger.write(&run_id(), &left, &cause).unwrap();
+    ledger
+        .finish(&run_id(), Outcome::Stuck, None, None, &cause, None)
+        .unwrap();
+    fleet[0].hub.put_pull(REPO, FakePull::new(43, "b", "c"));
+    refused(
+        &fleet[0],
+        duplicate(),
+        "pull request 43 of the issue is open, so the issue was not closed: a person closes the pull request first",
+    )
+    .await;
+    assert!(!closed(&fleet[0]));
+}
+
+fn moved(machine: &Served, from: State, to: State) {
+    machine
+        .ledger(3)
+        .write(
+            &run_id(),
+            &Event::StateChanged { from, to },
+            &Cause::new(CauseStep::Pass, "test"),
+        )
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_of_a_run_at_its_pull_request_never_says_to_stop_the_run() {
+    let fleet = one().await;
+    building_run(&fleet[0], 3);
+    moved(&fleet[0], State::Building, State::PrOpen);
+    let mut pull = FakePull::new(41, "b", "c");
+    pull.closes = vec![ISSUE];
+    fleet[0].hub.put_pull(REPO, pull.clone());
+    refused(
+        &fleet[0],
+        duplicate(),
+        "pull request 41 of the issue is open, so the issue was not closed: a person closes the pull request first",
+    )
+    .await;
+    pull.pull.open = false;
+    fleet[0].hub.put_pull(REPO, pull);
+    refused(
+        &fleet[0],
+        duplicate(),
+        &format!(
+            "run {} of the issue is live, so the issue was not closed: the run ends once the factory sees its pull request merged or closed, so ask again then",
+            run_id()
+        ),
+    )
+    .await;
+    assert!(!closed(&fleet[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_close_of_a_run_that_is_not_building_says_when_to_ask_again() {
+    let fleet = one().await;
+    building_run(&fleet[0], 3);
+    moved(&fleet[0], State::Building, State::Triage);
+    refused(
+        &fleet[0],
+        duplicate(),
+        &format!(
+            "run {} of the issue is live, so the issue was not closed: only a building run can be stopped, so ask again once the run is building or has ended",
+            run_id()
+        ),
+    )
+    .await;
+}
+
+fn run_starts_before(machine: &Served, op: Op) {
+    let ledger = machine.ledger(3);
+    machine.hub.before(op, move |_| {
+        let claimed = Event::Claimed {
+            machine: "machine-0".into(),
+            github_user: "softfac-bot".into(),
+        };
+        ledger
+            .write(&run_id(), &claimed, &Cause::new(CauseStep::Pass, "claimed"))
+            .unwrap();
+    });
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_starts_during_a_close_stops_it_before_the_comment() {
+    let fleet = one().await;
+    run_starts_before(&fleet[0], Op::Snapshot);
+    let (status, answer) = closes(&fleet[0], duplicate()).await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(
+        error_of(&answer).contains("of the issue is live"),
+        "{answer}"
+    );
+    assert!(said(&fleet[0]).is_empty());
+    assert!(!closed(&fleet[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_starts_after_the_comment_keeps_the_issue_open() {
+    let fleet = one().await;
+    run_starts_before(&fleet[0], Op::CreateIssueComment);
+    let (status, answer) = closes(&fleet[0], duplicate()).await;
+    assert_eq!(status, 409, "{answer}");
+    assert!(
+        error_of(&answer).contains("of the issue is live"),
+        "{answer}"
+    );
+    assert!(error_of(&answer).ends_with("The reason was already posted as a comment."));
+    assert_eq!(said(&fleet[0]).len(), 1);
+    assert!(!closed(&fleet[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_label_the_pass_sets_during_a_close_stops_it() {
+    for (op, comments) in [(Op::Snapshot, 0), (Op::CreateIssueComment, 1)] {
+        let fleet = one().await;
+        fleet[0].hub.before(op, |hub| {
+            hub.set_state(REPO, ISSUE.into(), State::Building).unwrap();
+        });
+        let (status, answer) = closes(&fleet[0], duplicate()).await;
+        assert_eq!(status, 409, "{answer}");
+        assert!(
+            error_of(&answer).starts_with(
+                "the issue carries factory:building, so a run of it is live and the issue was not closed: stop the run first"
+            ),
+            "{answer}"
+        );
+        assert_eq!(said(&fleet[0]).len(), comments);
+        assert!(!closed(&fleet[0]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_without_the_lease_carries_both_calls_to_the_holder() {
+    let fleet = fleet(2, &format!("https://github.com/{REPO}"), on()).await;
+    let (holder, other) = (&fleet[0], &fleet[1]);
+    held(holder, 3);
+    holder.write_status(holding(3, 4));
+    for machine in [holder, other] {
+        put(machine, ISSUE, &["factory:stuck"], "");
+        put(machine, 12, &[], "");
+    }
+    until(|| other.statuses().len() == 1).await;
+    let (status, answer) = comments(other, "Use the queue.").await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(said(holder).len(), 1);
+    let mut ask = duplicate();
+    ask["key"] = json!("4-machine-0-2");
+    let (status, answer) = other.post(&path("director-close"), Some(ask)).await;
+    assert_eq!(status, 200, "{answer}");
+    assert_eq!(said(holder).len(), 2);
+    assert!(closed(holder));
+    assert_eq!(other.hub.calls(), [], "only the holder calls GitHub");
+    assert!(said(other).is_empty());
+    assert_eq!(
+        holder.heard.lock().unwrap().clone(),
+        ["director-comment", "director-close"].map(|route| (
+            path(route),
+            true,
+            Some("application/json".to_owned())
+        ))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
