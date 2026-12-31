@@ -2,7 +2,6 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, WorkspaceId};
-use foundry_proto::messages::CREATE_LOGIN_SINCE;
 use foundry_proto::settings::SharedSettings;
 
 use super::RunProject;
@@ -15,12 +14,11 @@ use crate::factory::placing;
 use crate::factory::receipt;
 use crate::factory::release_manager::{self, Candidate, Placed};
 use crate::factory::worker::{
-    CreateWorkspace, FleetView, Guard, LeaseLost, ReleaseManagerRead, ReleaseManagerResult,
-    ReleaseManagerStart, ReleaseManagerState, Target, Worker, WorkerError,
+    FleetView, Guard, LeaseLost, ReleaseManagerRead, ReleaseManagerResult, ReleaseManagerStart,
+    ReleaseManagerState, Target, Worker, WorkerError,
 };
 use crate::lock::lock;
 use crate::secrets::if_read;
-use crate::workspaces::{Checkout, FactoryTag, Setup};
 
 pub const TAG: &str = "release-manager";
 pub const GRACE: Duration = Duration::from_secs(60);
@@ -143,24 +141,13 @@ impl Asker<'_> {
             Err(refused) => return Ok(Asking::NoMachine(refused.reasons.join("; "))),
         };
         let target = Target::Machine(machine);
-        let request = CreateWorkspace {
-            project: self.project.id,
+        let request = self.project.read_only_workspace(
+            self.view,
+            target,
             name,
-            checkout: Checkout::Commit {
-                sha: commit.clone(),
-            },
-            setup: Setup::None,
-            tag: FactoryTag {
-                project: self.project.id,
-                run: format!("{TAG}-{commit}"),
-            },
-            turn_mode: Default::default(),
-            login: self
-                .view
-                .protocol(target)
-                .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
-                .then(|| login.clone()),
-        };
+            &commit,
+            format!("{TAG}-{commit}"),
+        );
         self.guard.check()?;
         let workspace = match self.worker.create(target, request) {
             Ok(workspace) => workspace,

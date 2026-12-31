@@ -10,9 +10,9 @@ use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::factory::{IdentityKey, Provider};
-use foundry_proto::ids::{AccountId, MachineId};
+use foundry_proto::ids::{AccountId, MachineId, TerminalId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
@@ -303,6 +303,14 @@ async fn start(
     started(&sign_ins, &body).await
 }
 
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct SignInStarted {
+    #[cfg_attr(test, ts(type = "string"))]
+    pub(super) sign_in: Uuid,
+    pub(super) terminal: TerminalId,
+}
+
 async fn started(sign_ins: &SignIns, body: &[u8]) -> Response {
     let asked = match sign_in_asked(body) {
         Ok(asked) => asked,
@@ -315,10 +323,10 @@ async fn started(sign_ins: &SignIns, body: &[u8]) -> Response {
         Asked::Grok { label, device_auth } => sign_ins.start_grok(&label, device_auth).await,
     };
     match started {
-        Ok((sign_in, terminal)) => Json(serde_json::json!({
-            "sign_in": sign_in,
-            "terminal": terminal,
-        }))
+        Ok((sign_in, terminal)) => Json(SignInStarted {
+            sign_in: sign_in.0,
+            terminal,
+        })
         .into_response(),
         Err(SignInError::GrokUnset) => grok_shut().into_response(),
         Err(cause @ SignInError::Order(NotOrdered::Refused(_))) => {

@@ -603,14 +603,17 @@ impl FactoryRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct RunEvent {
     pub run: RunId,
     pub generation: u64,
     pub ts: String,
     pub ms: u64,
     pub event: String,
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "Record<string, unknown>"))]
     pub data: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(type = "Record<string, unknown>"))]
     pub cause: Option<Value>,
 }
 

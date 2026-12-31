@@ -7,7 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router, middleware};
 
-use super::accounts::{refused, still_open};
+use super::accounts::{SignInStarted, refused, still_open};
 use super::{Api, carry, error, parse_id};
 use crate::accounts::Cancelled;
 use crate::github_sign_in::{SignInError, SignIns};
@@ -42,11 +42,7 @@ async fn start(State(sign_ins): State<Arc<SignIns>>, Path(id): Path<String>) -> 
         return answer;
     }
     match sign_ins.start().await {
-        Ok((sign_in, terminal)) => Json(serde_json::json!({
-            "sign_in": sign_in,
-            "terminal": terminal,
-        }))
-        .into_response(),
+        Ok((sign_in, terminal)) => Json(SignInStarted { sign_in, terminal }).into_response(),
         Err(cause @ SignInError::NoGh) => error(StatusCode::SERVICE_UNAVAILABLE, cause.to_string()),
         Err(cause) => {
             tracing::warn!(error = %cause, "a GitHub sign-in could not start");
