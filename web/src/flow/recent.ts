@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import type { FactoryStatus } from "../api";
+import type { FactoryStatus, IssueKey } from "../api";
+import { readIssue } from "../factory";
 import { createListeners } from "../listeners";
 import { readStored, readStoredJson, store, unstore } from "../storage";
 import { endedIn, followed, idOf } from "./changes";
@@ -14,7 +15,7 @@ export interface RecentEntry {
   title: string;
   viewedColumn: Column;
   project?: string;
-  issue?: number;
+  issue?: IssueKey;
 }
 
 export type RecentEnd = "merged" | "closed" | "gone";
@@ -23,13 +24,15 @@ export type Recent = { entry: RecentEntry; card: FlowCard; movedFrom?: Column } 
 
 const NONE: RecentEntry[] = [];
 
+const isIssue = (value: unknown): value is IssueKey => typeof value === "number" || (typeof value === "string" && typeof readIssue(value) === "string");
+
 function entryOf(value: unknown): RecentEntry[] {
   if (typeof value !== "object" || value === null) return [];
   const { key, id, title, viewedColumn, project, issue } = value as Record<string, unknown>;
   const column = COLUMNS.find((each) => each === viewedColumn);
   if (typeof key !== "string" || typeof id !== "string" || typeof title !== "string" || column === undefined) return [];
   if (project !== undefined && typeof project !== "string") return [];
-  if (issue !== undefined && typeof issue !== "number") return [];
+  if (issue !== undefined && !isIssue(issue)) return [];
   return [{ key, id, title, viewedColumn: column, ...(project !== undefined && { project }), ...(issue !== undefined && { issue }) }];
 }
 

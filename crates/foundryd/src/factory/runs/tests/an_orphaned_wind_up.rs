@@ -45,7 +45,7 @@ fn wind_up(rig: &Rig, run: &RunId) -> Result<(), RunError> {
         .ctx()
         .tracker()
         .unwrap()
-        .issue(rig.ctx().repo(), ISSUE)
+        .issue(rig.ctx().repo(), ISSUE.into())
         .unwrap();
     wind_up_orphaned(
         &rig.ctx(),

@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(test)]
 #[cfg(not(macos_check))]
 use foundry_proto::factory::FactoryRecord;
-use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, RunEvent, RunId};
+use foundry_proto::factory::{CouncilSettleRecord, FactoryBody, IssueKey, RunEvent, RunId};
 use foundry_proto::ids::MachineId;
 use serde_json::Value;
 
@@ -436,7 +436,7 @@ impl Ledger {
 
     pub fn settle_council(&self, asked: &[CouncilSettleRecord]) -> Result<usize, StoreError> {
         let mut store = self.lock();
-        let issues: BTreeSet<(&str, u64)> = asked
+        let issues: BTreeSet<(&str, IssueKey)> = asked
             .iter()
             .map(|settle| (settle.run.repo(), settle.run.issue()))
             .collect();
@@ -2466,10 +2466,10 @@ mod tests {
             [run(8), second.clone()]
         );
         assert_eq!(
-            ids(ledger.issue_runs("rawphp/softfac", 9).unwrap()),
+            ids(ledger.issue_runs("rawphp/softfac", 9.into()).unwrap()),
             Vec::<RunId>::new()
         );
-        assert_eq!(ledger.next_attempt("rawphp/softfac", 8).unwrap(), 3);
+        assert_eq!(ledger.next_attempt("rawphp/softfac", 8.into()).unwrap(), 3);
         let summaries = ledger.summaries("rawphp/softfac").unwrap();
         assert_eq!(summaries.len(), 3);
         assert!(summaries[2].finished);

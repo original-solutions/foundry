@@ -59,7 +59,7 @@ fn a_vims_claim_of_an_attempt_that_is_not_finishing_stays_foreign() {
     assert_eq!(
         report.foreign,
         vec![ForeignClaim {
-            issue: 5,
+            issue: 5.into(),
             title: "Issue 5".into(),
             state: "triage".into(),
         }]

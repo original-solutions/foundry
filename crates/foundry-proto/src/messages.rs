@@ -134,7 +134,8 @@ pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
 pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 pub const DIRECTOR_ACTS_SINCE: u16 = 88;
-pub const QUEUE_NOTE_SINCE: u16 = 89;
+pub const ISSUE_KEYS_SINCE: u16 = 89;
+pub const QUEUE_NOTE_SINCE: u16 = 90;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2393,6 +2394,17 @@ mod trackers {
 }
 
 #[cfg(test)]
+mod issue_keys {
+    use super::*;
+
+    #[test]
+    fn an_issues_key_with_a_prefix_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ISSUE_KEYS_SINCE, DIRECTOR_ACTS_SINCE + 1);
+        const { assert!(PROTOCOL >= ISSUE_KEYS_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod director_sight {
     use super::*;
 
@@ -2499,8 +2511,9 @@ mod director_acts {
     use super::*;
 
     #[test]
-    fn the_directors_actions_came_after_its_sight() {
+    fn the_directors_actions_are_newer_than_what_it_sees() {
         assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_ACTS_SINCE) };
     }
 }
 
@@ -2510,7 +2523,7 @@ mod queue_note {
 
     #[test]
     fn a_note_to_the_merge_queue_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(QUEUE_NOTE_SINCE, DIRECTOR_ACTS_SINCE + 1);
+        assert_eq!(QUEUE_NOTE_SINCE, ISSUE_KEYS_SINCE + 1);
         assert_eq!(PROTOCOL, QUEUE_NOTE_SINCE);
     }
 }

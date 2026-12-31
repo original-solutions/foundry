@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
-import { issueUrl, parseRun } from "./factory";
+import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
 import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { DirectorAct, RulingEnd } from "./generated/wire";
@@ -210,7 +210,7 @@ function About({ entry }: { entry: DirectorEventEntry }) {
   return (
     <>
       {entry.project !== undefined && <span>{entry.project_name ?? "a removed project"}</span>}
-      {entry.issue !== undefined && <span className="tabular-nums">{`#${entry.issue}`}</span>}
+      {entry.issue !== undefined && <span className="tabular-nums">{issueShown(entry.issue)}</span>}
       {entry.run !== undefined && <span className="tabular-nums">{`run ${parseRun(entry.run)?.attempt ?? entry.run}`}</span>}
     </>
   );
@@ -263,9 +263,12 @@ const linkLook = "min-w-0 break-all text-sky-300 hover:underline";
 function Target({ act }: { act: DirectorAct }) {
   if (act.do === "label") {
     const [owner, repo] = act.repo.split("/");
+    const href = issueUrl({ owner, repo, issue: act.issue });
+    const named = inRepo(act.repo, act.issue);
+    if (!href) return <span className="min-w-0 break-all">{named}</span>;
     return (
-      <a href={issueUrl({ owner, repo, issue: act.issue })} target="_blank" rel="noreferrer" className={linkLook}>
-        {`${act.repo}#${act.issue}`}
+      <a href={href} target="_blank" rel="noreferrer" className={linkLook}>
+        {named}
       </a>
     );
   }
@@ -274,7 +277,7 @@ function Target({ act }: { act: DirectorAct }) {
   const run = parseRun(act.run);
   return (
     <Link to="/" search={{ card: act.run }} className={linkLook}>
-      {run ? `${run.owner}/${run.repo}#${run.issue}, run ${run.attempt}` : act.run}
+      {run ? `${inRepo(`${run.owner}/${run.repo}`, run.issue)}, run ${run.attempt}` : act.run}
     </Link>
   );
 }

@@ -1,10 +1,11 @@
 import { useSyncExternalStore } from "react";
-import { type FactoryStatus, type FactoryWaiting, setIssueLabels } from "../api";
+import { type FactoryStatus, type FactoryWaiting, type IssueKey, setIssueLabels } from "../api";
+import { byIssue, issueShown } from "../factory";
 import { createListeners } from "../listeners";
 
 export type LabelChange = { priority?: "high" | "normal"; postponed?: boolean };
 
-export type LabelAsk = { project: string; issue: number; change: LabelChange };
+export type LabelAsk = { project: string; issue: IssueKey; change: LabelChange };
 
 type Held = LabelAsk & { id: number; answered: boolean; timer?: ReturnType<typeof setTimeout> };
 
@@ -77,7 +78,7 @@ function lock(key: string, madeAt: number) {
 
 function send(ask: LabelAsk): Promise<void> {
   const key = `${ask.project}#${ask.issue}`;
-  const busy = () => new Error(`#${ask.issue} still has an earlier change with no answer; try again once it lands`);
+  const busy = () => new Error(`${issueShown(ask.issue)} still has an earlier change with no answer; try again once it lands`);
   if (stalled.has(key)) return Promise.reject(busy());
   const madeAt = Date.now();
   const before = queues.get(key);
@@ -157,7 +158,7 @@ export function labelled(statuses: Record<string, FactoryStatus> | undefined, as
     if (status === undefined) continue;
     const mine = asks.filter((ask) => ask.project === project);
     const ready = status.ready.map((entry) => mine.filter((ask) => ask.issue === entry.issue).reduce((now, ask) => apply(now, ask.change), entry));
-    ready.sort((a, b) => Number(a.high_priority !== true) - Number(b.high_priority !== true) || a.issue - b.issue);
+    ready.sort((a, b) => Number(a.high_priority !== true) - Number(b.high_priority !== true) || byIssue(a.issue, b.issue));
     out[project] = { ...status, ready };
   }
   return out;

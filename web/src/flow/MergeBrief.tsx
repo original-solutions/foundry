@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useContext } from "react";
 import { type Project, type PullFile, type ReadyPull, runPull } from "../api";
 import { splitPath } from "../changes";
+import { issueShown } from "../factory";
 import { couldNot, plural } from "../labels";
 import { pollEvery } from "../poll";
 import { CHECKS_EVERY, checksPending, SHIPPING_STALE } from "../shippingRead";
@@ -126,7 +127,7 @@ function Unlocks({ unlocked }: { unlocked: Unlocked[] }) {
       <ul aria-label={said} className="flex flex-col gap-1 text-xs leading-[17px]">
         {unlocked.slice(0, NAMED).map(({ card, also }) => (
           <li key={card.key} className="flex gap-2">
-            <span className={`shrink-0 text-(--flow-muted) ${MONO}`}>#{card.issue}</span>
+            <span className={`shrink-0 text-(--flow-muted) ${MONO}`}>{card.issue !== undefined && issueShown(card.issue)}</span>
             <span className="min-w-0 flex-1 break-words">{titleOf(card)}</span>
             {also.length > 0 && <span className="shrink-0 text-(--flow-warn)">{`still after ${also.join(", ")}`}</span>}
           </li>

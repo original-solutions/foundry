@@ -598,6 +598,23 @@ describe("DirectorPage actions", () => {
     expect(within(shown[0]).getByText(/^Release Manager:/).className).not.toContain("line-clamp");
   });
 
+  it("names an issue with a prefixed key by that key, with no link to GitHub", async () => {
+    await openPage(
+      threadOf(
+        said(1, asked, "Unblock them."),
+        acted({
+          actions: [
+            { act: { do: "label", repo: "acme/foundry", issue: "ISS-16", label: "factory:ready" }, state: "done" },
+            { act: { do: "stop", run: "acme__foundry__ISS-17__1" }, state: "done" },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual(["Label factory:readyacme/foundry ISS-16Done", "Stopacme/foundry ISS-17, run 1Done"]);
+    expect(within(shown[0]).queryByRole("link")).toBeNull();
+  });
+
   it("names an action it was not given, and one a newer Foundry wrote, with no link", async () => {
     await openPage(
       threadOf(

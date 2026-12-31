@@ -22,7 +22,7 @@ The checks behind Retry, Resume, Send answer and Stop are in the API's route han
 ## Consequences
 
 - A new check on a card's button applies to the Director with no further change.
-- One action is done at a time, and the next message waits until the last reply's actions have ended. A note to a merge queue is the exception: other actions go on while it waits for its reply ([ADR 0202](0202-a-note-to-the-merge-queue-is-held-on-its-record.md)).
+- One action is done at a time, and the next message waits until the last reply's actions have ended. A note to a merge queue is the exception: other actions go on while it waits for its reply ([ADR 0203](0203-a-note-to-the-merge-queue-is-held-on-its-record.md)).
 - `unknown` can be shown for an action that was in fact done. A person looks at the run. This is chosen over doing it twice.
 - The Director cannot approve an issue. One that no instructor has approved, or whose text changed since, needs a person to add `factory:ready` on GitHub.
 

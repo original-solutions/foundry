@@ -2464,7 +2464,7 @@ mod tests {
             let peer = MachineId::random();
             let held = || {
                 lock(&peers.inner.store)
-                    .council_settles_of_issue("acme/app", 7)
+                    .council_settles_of_issue("acme/app", 7.into())
                     .unwrap()
                     .into_iter()
                     .map(|settle| settle.finding)

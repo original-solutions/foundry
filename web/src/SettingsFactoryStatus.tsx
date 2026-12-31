@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
 import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
 import { Dismissed, DismissButton, type DismissedRow } from "./Dismissal";
-import { workspaceName } from "./factory";
+import { issueShown, workspaceName } from "./factory";
 import { poolLine, readFactory, type Problem, type Shown, type Standing, type Todo } from "./factoryReadout";
 import { liveMachines, machineName, shortId, type FleetState, type LiveMachine, type MachineView } from "./fleet";
 import { useTelemetry } from "./FleetView";
@@ -111,7 +111,7 @@ function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => str
           {problem.list === "foreign" && (
             <List label="Foreign claims" level={6}>
               {(problem.claims ?? []).map((claim) => (
-                <li key={claim.issue}>{`#${claim.issue} ${claim.title} · ${claim.state}`}</li>
+                <li key={claim.issue}>{`${issueShown(claim.issue)} ${claim.title} · ${claim.state}`}</li>
               ))}
             </List>
           )}
@@ -141,7 +141,7 @@ function Card({ shown, name, known }: { shown: Shown } & Names) {
 
 function problemWords(problem: Problem, shown: Shown): string {
   if (problem.line) return problem.line;
-  if (problem.claims) return `Foreign claims: ${problem.claims.map((claim) => `#${claim.issue}`).join(", ")}`;
+  if (problem.claims) return `Foreign claims: ${problem.claims.map((claim) => issueShown(claim.issue)).join(", ")}`;
   return `Workspaces still to be removed: ${(shown.status?.to_remove ?? []).map((w) => w.name).join(", ")}`;
 }
 

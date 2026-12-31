@@ -202,9 +202,9 @@ use std::time::Duration;
 
 use foundry_proto::factory::{
     ActingAs, DirectorState, DirectorStop, FactoryBody, FactoryStatus, FinishedRun, ForeignClaim,
-    GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueRef, LiveRun,
-    NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode, Waiting,
-    WaitingDirector,
+    GateInfraDetail, HeldResume, HeldResumeState, HeldUp, HeldUpKind, HostKind, IssueKey, IssueRef,
+    LiveRun, NotHolding, ResumeState, RunEvent, RunId, RunOnHost, RunOutcome, StuckCode, TurnMode,
+    Waiting, WaitingDirector,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::{NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -477,7 +477,7 @@ pub struct Memo {
     /// The ready issues' blockers as last read, by issue number. A blocked verdict is reused
     /// while the issue's `updatedAt` in the snapshot is the one it was read at, for
     /// [`BLOCKERS_EVERY`]. An issue that leaves the ready list loses its entry.
-    blockers: BTreeMap<u64, KeptRead<BlockerRead>>,
+    blockers: BTreeMap<IssueKey, KeptRead<BlockerRead>>,
     /// What the run steps keep from one pass to the next, by run: each run's context shares
     /// it. A run that is no longer unfinished loses its entry.
     reads: Arc<Mutex<RunReads>>,
@@ -485,13 +485,13 @@ pub struct Memo {
     /// issue in `triage` or `building` that no run holds last showed, by issue number: reused while the issue's
     /// `updatedAt` in the snapshot is the one they were read at, for [`RUN_READS_BACKSTOP`]. An
     /// issue that leaves both listings loses its entry.
-    claims: BTreeMap<u64, KeptRead<Option<Claim>>>,
+    claims: BTreeMap<IssueKey, KeptRead<Option<Claim>>>,
     /// Passes in a row on which a step of a project on a host waited on a refusal for quota,
     /// credit or a member's limit.
     waiting_passes: u32,
     /// Passes in a row on which the project's host did not answer.
     silent_passes: u32,
-    held_said: BTreeSet<(u64, u32)>,
+    held_said: BTreeSet<(IssueKey, u32)>,
     stuck_polls: BTreeMap<RunId, stuck_comments::StuckPoll>,
 }
 
@@ -530,7 +530,7 @@ impl Memo {
         *lock(&self.issues) = issues;
     }
 
-    fn kept_blocked(&self, repo: &str, issue: u64, now: Duration) -> Option<String> {
+    fn kept_blocked(&self, repo: &str, issue: IssueKey, now: Duration) -> Option<String> {
         let snapped = self.snapshot.as_ref()?.issue(issue)?;
         let kept = self.blockers.get(&issue)?;
         if !kept.holds(&snapped.updated_at, now, BLOCKERS_EVERY) {
@@ -541,7 +541,7 @@ impl Memo {
 
     /// The claim kept for `issue`, when the snapshot holds the issue at the `updatedAt` its
     /// comments were read at, less than [`RUN_READS_BACKSTOP`] before `now`: `None` reads them.
-    fn kept_claim(&self, issue: u64, now: Duration) -> Option<Option<Claim>> {
+    fn kept_claim(&self, issue: IssueKey, now: Duration) -> Option<Option<Claim>> {
         let snapped = self.snapshot.as_ref()?.issue(issue)?;
         let kept = self.claims.get(&issue)?;
         kept.holds(&snapped.updated_at, now, RUN_READS_BACKSTOP)
@@ -550,7 +550,7 @@ impl Memo {
 
     /// Keeps the claim a read of `issue`'s comments found, beside the issue's `updatedAt` in
     /// the snapshot. An issue the snapshot does not hold keeps nothing, and loses what it had.
-    fn keep_claim(&mut self, issue: u64, claim: &Option<Claim>, now: Duration) {
+    fn keep_claim(&mut self, issue: IssueKey, claim: &Option<Claim>, now: Duration) {
         let snapped = self.snapshot.as_ref().and_then(|s| s.issue(issue));
         match snapped {
             Some(snapped) => {
@@ -1311,7 +1311,7 @@ struct Pass<'a, 'w> {
     report: PassReport,
     memo: &'a mut Memo,
     /// Each issue's title, from the listings read.
-    titles: BTreeMap<u64, String>,
+    titles: BTreeMap<IssueKey, String>,
     notes: BTreeMap<RunId, String>,
     /// The pass's hold on the book, taken before the lease was checked.
     ticket: Ticket,
@@ -1598,7 +1598,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         self.report.runs.push((run.clone(), said));
     }
 
-    fn title(&self, issue: u64) -> String {
+    fn title(&self, issue: IssueKey) -> String {
         // The listings read name the runs in `ready`, `triage` and `building`; a run in
         // `pr-open` is named from the snapshot, which holds every open issue the pass read.
         self.titles
@@ -2586,7 +2586,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         if let Some(why) = &only_host {
             self.results.idle = Some(world.tracker.hide(why));
         }
-        let to_remove: BTreeSet<u64> = world
+        let to_remove: BTreeSet<IssueKey> = world
             .worker
             .host()
             .filter(|_| !issues.is_empty())
@@ -3150,7 +3150,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         // moved the count, so the next pass searches, but GitHub's search index can lag a label
         // change, and an answer without it shows the run from the refresh after, at most
         // `SNAPSHOT_EVERY` later (P2d's "Risks").
-        let mut newest: BTreeMap<u64, &RunId> = BTreeMap::new();
+        let mut newest: BTreeMap<IssueKey, &RunId> = BTreeMap::new();
         for run in self.memo.finished.keys().chain(&unfinished) {
             let slot = newest.entry(run.issue()).or_insert(run);
             if run.attempt() > slot.attempt() {
@@ -3268,8 +3268,9 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let repo = &world.project.repo;
             let listing = self.listing(state);
-            let listed: BTreeSet<u64> = listing.items.iter().map(|issue| issue.number).collect();
-            let mut labelled: BTreeSet<u64> = listing
+            let listed: BTreeSet<IssueKey> =
+                listing.items.iter().map(|issue| issue.number).collect();
+            let mut labelled: BTreeSet<IssueKey> = listing
                 .items
                 .iter()
                 .filter(|issue| !postponed(&issue.labels))
@@ -3279,12 +3280,12 @@ impl<'a, 'w> Pass<'a, 'w> {
                 // A cut listing leaves issues out. Those this kind's runs are on are read
                 // together, 100 to a call, and judged as the listing judges them: open and
                 // carrying the label, and not postponed.
-                let missing: Vec<u64> = of_kind
+                let missing: Vec<IssueKey> = of_kind
                     .iter()
                     .map(|done| done.run.run.issue())
                     .chain(left_waiting.iter().map(|record| record.run.issue()))
                     .filter(|issue| !listed.contains(issue))
-                    .collect::<BTreeSet<u64>>()
+                    .collect::<BTreeSet<IssueKey>>()
                     .into_iter()
                     .collect();
                 let read = world.tracker.issue_labels(repo, &missing)?;
@@ -3560,7 +3561,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn stuck_hold(
         &mut self,
-        issue: u64,
+        issue: IssueKey,
         known: &[Known],
         refreshed: &mut bool,
     ) -> Result<Option<String>, Ended> {
@@ -3596,7 +3597,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn announce_hold(
         &mut self,
-        issue: u64,
+        issue: IssueKey,
         hold: &stuck_rounds::Hold,
         rounds: u64,
         hours: u64,
@@ -3617,7 +3618,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     fn say_once(
         &self,
-        issue: u64,
+        issue: IssueKey,
         what: &str,
         body: &str,
         marked: impl Fn(&str) -> bool,
@@ -3629,7 +3630,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Err(error) => {
                 tracing::warn!(
                     project = %project.id,
-                    issue,
+                    %issue,
                     "factory: an issue's comments could not be read, so its {what} waits for the next pass: {error}"
                 );
                 return Ok(false);
@@ -3649,7 +3650,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Ok(false) => {
                 tracing::warn!(
                     project = %project.id,
-                    issue,
+                    %issue,
                     "factory: an issue's {what} would lose its marker once hidden (the secret store may be unreadable), so it is not posted and the next pass tries again"
                 );
                 Ok(false)
@@ -3657,7 +3658,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             Err(error) => {
                 tracing::warn!(
                     project = %project.id,
-                    issue,
+                    %issue,
                     "factory: an issue's {what} could not be posted, so the next pass reads its comments again: {error}"
                 );
                 Ok(false)
@@ -3715,7 +3716,7 @@ pub(crate) fn postponed(labels: &[String]) -> bool {
 pub(crate) fn read_blockers(
     tracker: &dyn super::github::IssueHost,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     body: &str,
 ) -> Result<BlockerRead, TrackerError> {
     let linked = tracker.open_blockers(repo, issue)?;
@@ -3735,7 +3736,7 @@ pub(crate) fn read_blockers(
 fn up_next_director(
     records: &[StoredDirector],
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     next: impl FnOnce() -> Option<u32>,
 ) -> Option<WaitingDirector> {
     let readied: Vec<_> = records
@@ -3784,9 +3785,9 @@ pub(crate) fn blocked_by(repo: &str, blockers: &[super::github::Blocker], suffix
         .map(|blocker| {
             let suffix = if blocker.readable { suffix } else { UNREADABLE };
             if blocker.repo.eq_ignore_ascii_case(repo) {
-                format!("#{}{suffix}", blocker.number)
+                format!("{:#}{suffix}", blocker.number)
             } else {
-                format!("{}#{}{suffix}", blocker.repo, blocker.number)
+                format!("{}{suffix}", blocker.number.in_repo(&blocker.repo))
             }
         })
         .collect();

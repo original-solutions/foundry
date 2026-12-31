@@ -4,6 +4,7 @@ import { Dialog } from "radix-ui";
 import { archiveWorkspace, type Blockers, type FileChange } from "./api";
 import { changesQuery } from "./changesRead";
 import { splitPath } from "./changes";
+import { issueShown } from "./factory";
 import { Stop } from "./FactoryStop";
 import { FleetViewContext } from "./FleetView";
 import { builtByFactory, rows, runStage, type FactoryRun, type MachineView, type WorkspaceView } from "./fleet";
@@ -215,10 +216,10 @@ function FactoryPart({ run, live, onArchive }: { run: FactoryRun; live: boolean;
       <p className="flex flex-wrap items-baseline gap-x-2 text-xs">
         {run.url && run.issue !== undefined ? (
           <a href={run.url} target="_blank" rel="noreferrer" className="text-sky-300 hover:underline">
-            #{run.issue}
+            {issueShown(run.issue)}
           </a>
         ) : (
-          <span className="text-neutral-200">{run.run}</span>
+          <span className="text-neutral-200">{typeof run.issue === "string" ? run.issue : run.run}</span>
         )}
         {stage && <span className="text-neutral-300">{stage.label}</span>}
       </p>

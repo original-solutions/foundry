@@ -122,6 +122,24 @@ mod a_build_name_read_back {
     }
 
     #[test]
+    fn of_a_prefixed_key_is_its_run() {
+        let run = RunId::new(REPO, "ISS-123".parse::<IssueKey>().unwrap(), 1).unwrap();
+        assert_eq!(build_name(&run), "fac/ISS-123-1");
+        assert_eq!(run_of_build_name(REPO, "fac/ISS-123-1"), Some(run));
+        for name in [
+            "fac/iss-123-1",
+            "fac/ISS-0123-1",
+            "fac/ISS123-1",
+            "fac/ISS-123",
+            "fac/ISS-123-1-s2",
+            "fac/ISS-1-2-3",
+            "fac/release-manager",
+        ] {
+            assert_eq!(run_of_build_name(REPO, name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn a_factory_workspace_is_any_name_a_run_gives_one() {
         let run = RunId::new(REPO, 8, 1).unwrap();
         for name in [
@@ -3033,12 +3051,12 @@ mod the_text_of_a_building_run {
         let mut rig = Rig::new();
         rig.project.bot = Some(APP_BOT.into());
         rig.sim.set_approval(edited_by_the_bot());
-        assert_eq!(text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(), None);
+        assert_eq!(text_stop(&rig.ctx(), ISSUE.into(), &seen()).unwrap(), None);
 
         let rig = Rig::new();
         rig.sim.set_approval(edited_by_the_bot());
         assert_eq!(
-            text_stop(&rig.ctx(), ISSUE, &seen()).unwrap(),
+            text_stop(&rig.ctx(), ISSUE.into(), &seen()).unwrap(),
             Some((StuckCode::TextChangedDuringBuild, CHANGED_DURING_BUILD))
         );
     }
@@ -3099,7 +3117,9 @@ mod the_text_of_a_building_run {
                 ..seen()
             };
             assert_eq!(
-                text_stop(&rig.ctx(), ISSUE, &seen).unwrap().is_none(),
+                text_stop(&rig.ctx(), ISSUE.into(), &seen)
+                    .unwrap()
+                    .is_none(),
                 stands,
                 "{accepted} {editor}"
             );

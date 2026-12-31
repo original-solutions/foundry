@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { FactoryStatus } from "../api";
+import type { FactoryStatus, IssueKey } from "../api";
 import { runParts } from "../factory";
 import { readStoredJson, storeJson } from "../storage";
 import { type Column, COLUMN_NAMES, COLUMNS, type FlowBoard, type FlowCard, fromFactory, liveOf } from "./place";
@@ -16,7 +16,7 @@ interface Spot {
   place: Place;
   title: string;
   project?: string;
-  issue?: number;
+  issue?: IssueKey;
   factory?: true;
 }
 
@@ -40,7 +40,7 @@ export interface Change {
   key?: string;
   title: string;
   project?: string;
-  issue?: number;
+  issue?: IssueKey;
   from?: Place;
   to: Outcome;
   tag: string;

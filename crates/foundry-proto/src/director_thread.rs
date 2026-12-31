@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::factory::{GivenAnswer, RunId};
+use crate::factory::{GivenAnswer, IssueKey, RunId};
 use crate::ids::{MachineId, ProjectId};
 use crate::settings::Stamp;
 
@@ -22,7 +22,7 @@ pub struct DirectorEvent {
     pub project: Option<ProjectId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub issue: Option<u64>,
+    pub issue: Option<IssueKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub run: Option<RunId>,
@@ -145,8 +145,7 @@ pub enum DirectorAct {
     },
     Label {
         repo: String,
-        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
-        issue: u64,
+        issue: IssueKey,
         label: String,
     },
     QueueNote {
@@ -293,7 +292,7 @@ mod tests {
             place: place(7, 1),
             at: "2026-12-22T09:00:00.000Z".into(),
             project: Some(ProjectId(Uuid::from_u128(9))),
-            issue: Some(1991),
+            issue: Some(1991.into()),
             run: Some(RunId::new("acme/app", 1991, 1).unwrap()),
             event: DirectorEventKind::DraftMade,
             text: "Use the lease generation.".into(),
@@ -727,7 +726,7 @@ pub(crate) mod director_acts {
             (
                 DirectorAct::Label {
                     repo: "original-solutions/foundry".into(),
-                    issue: 12,
+                    issue: 12.into(),
                     label: "factory:ready".into(),
                 },
                 json!({"do": "label", "repo": "original-solutions/foundry", "issue": 12, "label": "factory:ready"}),

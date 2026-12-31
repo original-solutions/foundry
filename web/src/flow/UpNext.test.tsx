@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { ComponentProps, ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type FactoryStatus, type FactoryWaiting, type Project, setIssueLabels } from "../api";
-import type { IssueRef } from "../generated/wire";
+import type { IssueKey, IssueRef } from "../generated/wire";
 import { emptyState, type MachineView } from "../fleet";
 import { ME, settings } from "../test-fixtures";
 import { withBoard, withFleet } from "../test-utils";
@@ -20,7 +20,7 @@ const projects: Project[] = [{ id: "p1", name: "demo", repo: "https://github.com
 
 const studio: MachineView = { id: ME, name: "foundry-studio", listed: true, status: "online", sample: null, workspaces: [] };
 
-function entry(issue: number, extra: Partial<FactoryWaiting> = {}): FlowCard {
+function entry(issue: IssueKey, extra: Partial<FactoryWaiting> = {}): FlowCard {
   const ready: FactoryWaiting = { issue, title: `issue ${issue}`, reason: "ready", run: null, ...extra };
   const blocked = (ready.blocked_by ?? []).length > 0;
   return {
@@ -42,7 +42,7 @@ function entry(issue: number, extra: Partial<FactoryWaiting> = {}): FlowCard {
   };
 }
 
-const after = (...numbers: number[]): { blocked_by: IssueRef[] } => ({ blocked_by: numbers.map((number) => ({ number })) });
+const after = (...numbers: IssueKey[]): { blocked_by: IssueRef[] } => ({ blocked_by: numbers.map((number) => ({ number })) });
 
 const claimable = (count: number, from = 1) => Array.from({ length: count }, (_, at) => entry(from + at));
 
@@ -790,7 +790,7 @@ describe("the names of what an entry unlocks", () => {
   it("shows five lines, then the rest in place", () => {
     on();
     const onPick = vi.fn();
-    show([entry(1), ...claimable(7, 10).map((card) => entry(card.issue!, after(1)))], { onPick });
+    show([entry(1), ...claimable(7, 10).map((card) => entry(card.issue as number, after(1)))], { onPick });
     expect(lines("p1#1")).toHaveLength(5);
     expect(within(article("p1#1")).getByText("unlocks 7")).toBeDefined();
     fireEvent.click(within(article("p1#1")).getByRole("button", { name: "2 more" }));
@@ -802,7 +802,7 @@ describe("the names of what an entry unlocks", () => {
 
   it("shows exactly five with no button", () => {
     on();
-    show([entry(1), ...claimable(5, 10).map((card) => entry(card.issue!, after(1)))]);
+    show([entry(1), ...claimable(5, 10).map((card) => entry(card.issue as number, after(1)))]);
     expect(lines("p1#1")).toHaveLength(5);
     expect(within(article("p1#1")).queryByRole("button", { name: /more$/ })).toBeNull();
   });
@@ -820,6 +820,17 @@ describe("the names of what an entry unlocks", () => {
     expect(onPick).not.toHaveBeenCalled();
     fireEvent.click(within(article("p1#1")).getByRole("heading"));
     expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it("names an issue with a prefixed key by that key, with no link, and still moves the focus to the first line it adds", () => {
+    on();
+    const unlinked = (issue: IssueKey, extra?: Partial<FactoryWaiting>): FlowCard => ({ ...entry(issue, extra), issueUrl: undefined });
+    show([unlinked("ISS-1"), ...["ISS-2", "ISS-3", "ISS-4", "ISS-5", "ISS-6", "ISS-7"].map((key) => unlinked(key, after("ISS-1")))]);
+    expect(names("p1#ISS-1")?.getAttribute("aria-label")).toBe("Unlocked by ISS-1");
+    expect(lines("p1#ISS-1")[0]).toBe("ISS-2issue ISS-2");
+    expect(names("p1#ISS-1")?.querySelector("a")).toBeNull();
+    fireEvent.click(within(article("p1#ISS-1")).getByRole("button", { name: "1 more" }));
+    expect(document.activeElement?.textContent).toBe("ISS-7");
   });
 
   it("changes neither the order, the THEN rows nor the groups", () => {

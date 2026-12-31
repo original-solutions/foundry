@@ -4,7 +4,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::Response;
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{SharedSettings, Stamp};
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,9 @@ use serde_json::{Map, Value};
 use super::{Carry, Refused, View, ledger_here, on_tracker, run_named, to_json, to_lease_holder};
 use crate::api::actions::conflict;
 use crate::api::{ApiError, blocking, on_store, parse_id};
-use crate::factory::github::write::{ApprovedText, approved_text, create_label_if_missing};
+use crate::factory::github::write::{
+    ApprovedText, approved_text, create_label_if_missing, create_pull_label_if_missing,
+};
 use crate::factory::github::{Hosts, PullSummary, TrackerError};
 use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::list::issue_runs;
@@ -163,7 +165,7 @@ struct IssuePost<'a> {
     holder_does: &'a str,
 }
 
-fn issue_ids(id: &str, issue: &str) -> Result<(ProjectId, u64), ApiError> {
+fn issue_ids(id: &str, issue: &str) -> Result<(ProjectId, IssueKey), ApiError> {
     let project = parse_id(id, "project", ProjectId)?;
     let issue = issue
         .parse()
@@ -175,7 +177,7 @@ async fn issue_route(
     view: &View,
     headers: &HeaderMap,
     body: &[u8],
-    (project, issue): (ProjectId, u64),
+    (project, issue): (ProjectId, IssueKey),
     post: IssuePost<'_>,
 ) -> Result<IssueRoute, ApiError> {
     let settings = on_store(&view.store, |store| store.settings()).await?;
@@ -287,7 +289,7 @@ async fn issue_state_label_here(
     settings: &SharedSettings,
     project: ProjectId,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     state: LifecycleState,
 ) -> Result<Response, ApiError> {
     let (store, looked) = (view.store.clone(), repo.to_owned());
@@ -348,7 +350,7 @@ async fn issue_state_label_here(
 fn last_approval(
     store: &Mutex<Store>,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
 ) -> Result<Option<String>, StoreError> {
     let store = lock(store);
     for run in store.runs_of_issue(repo, issue)?.iter().rev() {
@@ -363,7 +365,7 @@ fn last_approval(
 fn not_approved(
     hosts: &Hosts,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     approved_at: Option<&str>,
 ) -> Result<Option<String>, TrackerError> {
     let ready = LifecycleState::Ready.label();
@@ -394,7 +396,7 @@ async fn issue_labels_here(
     settings: &SharedSettings,
     project: ProjectId,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     change: LabelChange,
 ) -> Result<Response, ApiError> {
     let LabelChange {
@@ -853,8 +855,8 @@ async fn queue_add(
                 return Ok(LabelOff::Lost(lost));
             }
             hosts
-                .issues
-                .set_issue_label(repo, pr, queue_records::OUT_LABEL, false)
+                .code
+                .set_pull_label(repo, pr, queue_records::OUT_LABEL, false)
                 .map_err(not_added)?;
             Ok(LabelOff::Done)
         },
@@ -914,30 +916,28 @@ async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Resp
         run.repo(),
         NOT_TAKEN_OUT,
         move |hosts, repo| {
-            let tracker = hosts.issues.as_ref();
+            let host = hosts.code.as_ref();
             let not_taken_out = |error| Refused {
                 error,
                 after: format!(", so {NOT_TAKEN_OUT}"),
             };
-            let known = tracker.label_names(repo).map_err(not_taken_out)?;
+            let known = host.pull_label_names(repo).map_err(not_taken_out)?;
             if let Err(lost) = guard.check() {
                 return Ok(Err(lost));
             }
-            create_label_if_missing(
-                tracker,
+            create_pull_label_if_missing(
+                host,
                 repo,
                 &known,
                 queue_records::OUT_LABEL,
                 queue_records::OUT_LABEL_COLOR,
                 queue_records::OUT_LABEL_DESCRIPTION,
-                str::eq_ignore_ascii_case,
             )
             .map_err(not_taken_out)?;
             if let Err(lost) = guard.check() {
                 return Ok(Err(lost));
             }
-            tracker
-                .set_issue_label(repo, pr, queue_records::OUT_LABEL, true)
+            host.set_pull_label(repo, pr, queue_records::OUT_LABEL, true)
                 .map_err(not_taken_out)?;
             Ok(Ok(()))
         },

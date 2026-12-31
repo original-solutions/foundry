@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::state::TerminalState;
 
@@ -19,7 +19,7 @@ use crate::factory::config::ProjectConfig;
 use crate::factory::github::CheckStatus;
 use crate::factory::messages::Ended;
 use crate::factory::runs::progress::{build_name, names_a_factory_workspace};
-use crate::factory::text::{code_span, command_line, short_sha};
+use crate::factory::text::{code_span, command_line, digits, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
@@ -67,6 +67,15 @@ pub fn is_shadow(run: &RunId, name: &str) -> bool {
 
 pub fn worker_run(run: &RunId, k: u32) -> String {
     format!("{}-{}-a{k}", run.issue(), run.attempt())
+}
+
+pub fn read_worker_run(run: &str, kind: char) -> Option<(IssueKey, u32, u32)> {
+    let (rest, k) = run.rsplit_once('-')?;
+    let (issue, attempt) = rest.rsplit_once('-')?;
+    let issue: IssueKey = issue.parse().ok()?;
+    let attempt: u32 = digits(attempt)?;
+    let k: u32 = digits(k.strip_prefix(kind)?)?;
+    (issue.number() > 0 && attempt > 0 && k > 0).then_some((issue, attempt, k))
 }
 
 pub fn director_name(run: &RunId) -> String {
@@ -1616,6 +1625,30 @@ pub(in crate::factory) mod tests {
             // Outside a table, `|` needs no escape.
             assert_eq!(command_code("a | b"), "`a | b`");
             assert_eq!(command_code("two\nlines"), "`two lines`");
+        }
+    }
+
+    mod a_prefixed_key {
+        use super::*;
+        use foundry_proto::factory::IssueKey;
+
+        #[test]
+        fn every_workspace_of_its_run_carries_the_key_and_is_known_for_what_it_is() {
+            let key: IssueKey = "ISS-123".parse().unwrap();
+            let run = RunId::new("rawphp/softfac", key, 1).unwrap();
+            assert_eq!(build_name(&run), "fac/ISS-123-1");
+            assert_eq!(name(&run, 2), "fac/ISS-123-1-g2");
+            assert_eq!(review_name(&run, 2), "fac/ISS-123-1-v2");
+            assert_eq!(arbiter_name(&run, 2), "fac/ISS-123-1-a2");
+            assert_eq!(shadow_name(&run, 2), "fac/ISS-123-1-s2");
+            assert_eq!(director_name(&run), "fac/ISS-123-1-d1");
+            assert!(is_directors(&director_name(&run)));
+            assert!(is_directors(&arbiter_name(&run, 2)));
+            assert!(!is_directors(&build_name(&run)));
+            assert!(!is_directors(&shadow_name(&run, 2)));
+            assert!(is_shadow(&run, &shadow_name(&run, 2)));
+            assert!(!is_shadow(&run, &build_name(&run)));
+            assert!(!is_shadow(&run, &arbiter_name(&run, 2)));
         }
     }
 
