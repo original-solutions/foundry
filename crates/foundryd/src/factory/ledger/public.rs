@@ -7,6 +7,7 @@ use super::events::{Event, Outcome, cause_reason, causes};
 use super::format_ts;
 use super::steps::{CouncilEnd, CouncilKind, Step};
 use crate::factory::council::all_answered;
+use crate::factory::lifecycle::State;
 use crate::factory::pull_url;
 use crate::factory::runs::StuckStop;
 use crate::factory::runs::directing::REVIEW_KIND;
@@ -122,7 +123,7 @@ pub struct Moment<'a> {
 
 type Reads = fn(&Moment<'_>) -> Option<Given>;
 
-pub const TABLE: [(PublicEvent, Reads); 15] = [
+pub const TABLE: [(PublicEvent, Reads); 16] = [
     (PublicEvent::RunClaimed, claimed),
     (PublicEvent::RunNeedsInfo, asked),
     (PublicEvent::RunStuck, stuck),
@@ -136,6 +137,7 @@ pub const TABLE: [(PublicEvent, Reads); 15] = [
     (PublicEvent::ReviewPassed, council_passed),
     (PublicEvent::ReviewPassed, review_carried),
     (PublicEvent::ReviewFindings, review_failing),
+    (PublicEvent::ReviewFindings, review_open_at_the_stop),
     (PublicEvent::PullRequestReady, ready),
     (PublicEvent::PullRequestMerged, merged),
 ];
@@ -262,17 +264,20 @@ fn gate_failing(now: &Moment<'_>) -> Option<Given> {
 }
 
 fn gate_failed_for_the_last_time(now: &Moment<'_>) -> Option<Given> {
+    given_by_the_stop(now, PublicEvent::GateFailed)
+}
+
+fn review_open_at_the_stop(now: &Moment<'_>) -> Option<Given> {
+    given_by_the_stop(now, PublicEvent::ReviewFindings)
+}
+
+fn given_by_the_stop(now: &Moment<'_>, public: PublicEvent) -> Option<Given> {
     let Some(Step::StuckStop { decision }) = &now.step else {
         return None;
     };
-    let attempt = now.before.attempt;
-    let gate_failed = match stop_code(decision)? {
-        StuckCode::GateRetriesUsedUp | StuckCode::ChecksRetriesUsedUp => true,
-        StuckCode::ReviewRoundsSpent => now.before.receipts_failed.contains(&attempt),
-        _ => false,
-    };
-    (gate_failed && !now.before.gate_failed.contains(&attempt))
-        .then(|| Given::at(now.before.heads.get(&attempt).cloned()))
+    let before = now.before;
+    (before.owed_at_a_stop(stop_code(decision).as_ref()) == Some(public))
+        .then(|| Given::at(before.heads.get(&before.attempt).cloned()))
 }
 
 fn review_failing(now: &Moment<'_>) -> Option<Given> {
@@ -338,11 +343,26 @@ struct Before {
     asked: BTreeMap<u32, (u32, String)>,
     councils: BTreeMap<u32, Council>,
     gate_failed: BTreeSet<u32>,
-    receipts_failed: BTreeSet<u32>,
+    review_failed: BTreeSet<u32>,
+    latest: Latest,
     passed: Option<String>,
     prs: BTreeSet<u64>,
     pr: Option<u64>,
     stop: Option<StuckCode>,
+}
+
+#[derive(Default)]
+struct Latest {
+    commands: BTreeMap<String, i32>,
+    checks_failed: bool,
+    receipt_failed: bool,
+    review_open: bool,
+}
+
+impl Latest {
+    fn gate_failed(&self) -> bool {
+        self.checks_failed || self.receipt_failed || self.commands.values().any(|code| *code != 0)
+    }
 }
 
 struct Council {
@@ -370,17 +390,75 @@ impl Before {
     }
 
     fn on(&mut self, attempt: u32, head: String) {
-        self.attempt = self.attempt.max(attempt);
-        self.heads.insert(attempt, head);
+        self.reach(attempt);
+        let moved = self
+            .heads
+            .insert(attempt, head.clone())
+            .is_some_and(|last| !last.eq_ignore_ascii_case(&head));
+        if moved && attempt == self.attempt {
+            self.latest = Latest::default();
+        }
+    }
+
+    fn reach(&mut self, attempt: u32) {
+        if attempt > self.attempt {
+            self.attempt = attempt;
+            self.latest = Latest::default();
+        }
+    }
+
+    fn latest_on(&mut self, k: u32, head: Option<&str>) -> Option<&mut Latest> {
+        let (attempt, asked) = self.asked.get(&k)?;
+        (*attempt == self.attempt && head.is_none_or(|head| asked.eq_ignore_ascii_case(head)))
+            .then_some(&mut self.latest)
+    }
+
+    fn owed_at_a_stop(&self, code: Option<&StuckCode>) -> Option<PublicEvent> {
+        let retries_used_up = matches!(
+            code,
+            Some(StuckCode::GateRetriesUsedUp | StuckCode::ChecksRetriesUsedUp)
+        );
+        if self.latest.review_open && !retries_used_up {
+            (!self.review_failed.contains(&self.attempt)).then_some(PublicEvent::ReviewFindings)
+        } else {
+            ((retries_used_up || self.latest.gate_failed())
+                && !self.gate_failed.contains(&self.attempt))
+            .then_some(PublicEvent::GateFailed)
+        }
     }
 
     fn take(&mut self, known: Option<Event>, step: Option<Step>) {
-        if let Some(
-            Event::PrOpened { pr, .. } | Event::PrAdopted { pr, .. } | Event::PrLeft { pr, .. },
-        ) = known
-        {
-            self.prs.insert(pr);
-            self.pr = Some(pr);
+        match known {
+            Some(
+                Event::PrOpened { pr, .. } | Event::PrAdopted { pr, .. } | Event::PrLeft { pr, .. },
+            ) => {
+                self.prs.insert(pr);
+                self.pr = Some(pr);
+            }
+            Some(Event::GateCommand {
+                attempt,
+                command,
+                exit_code,
+                ..
+            }) => {
+                self.reach(attempt);
+                if attempt == self.attempt {
+                    self.latest.commands.insert(command, exit_code);
+                }
+            }
+            Some(Event::ChecksRead { sha, checks }) => {
+                let read = self.heads.get(&self.attempt);
+                if read.is_some_and(|head| head.eq_ignore_ascii_case(&sha))
+                    && checks.iter().any(|check| check.state == "failed")
+                {
+                    self.latest.checks_failed = true;
+                }
+            }
+            Some(Event::StateChanged {
+                to: State::Building,
+                ..
+            }) => self.passed = None,
+            _ => {}
         }
         if let Some(step) = step {
             self.take_step(step);
@@ -445,28 +523,51 @@ impl Before {
                 open,
                 ..
             } => {
-                if let Some(council) = self.councils.values_mut().rev().find(|council| {
+                if let Some((&k, council)) = self.councils.iter_mut().rev().find(|(_, council)| {
                     council.review == review
                         && council.end.is_some()
                         && council.head.eq_ignore_ascii_case(&head)
                 }) {
+                    let any_open = !open.is_empty();
                     council.open = Some(open);
+                    if let Some(latest) = self.latest_on(k, None) {
+                        latest.review_open = any_open;
+                    }
                 }
             }
             Step::GateReceiptFailed { k } => {
-                if let Some((attempt, _)) = self.asked.get(&k) {
-                    self.receipts_failed.insert(*attempt);
+                if let Some(latest) = self.latest_on(k, None) {
+                    latest.receipt_failed = true;
+                }
+            }
+            Step::ReviewSaved {
+                k, status, head, ..
+            } => {
+                if let Some(latest) = self.latest_on(k, Some(&head)) {
+                    latest.review_open = status == "open";
                 }
             }
             Step::GateFailing { attempt, kind } => {
-                self.attempt = self.attempt.max(attempt);
-                if is_gate_kind(&kind) {
+                self.reach(attempt);
+                if kind == REVIEW_KIND {
+                    self.review_failed.insert(attempt);
+                } else if is_gate_kind(&kind) {
                     self.gate_failed.insert(attempt);
                     self.passed = None;
                 }
             }
-            Step::GatePassed { sha, .. } => self.passed = Some(sha),
-            Step::StuckStop { decision } => self.stop = stop_code(&decision),
+            Step::GatePassed { sha, .. } => {
+                self.passed = Some(sha);
+                self.latest = Latest::default();
+            }
+            Step::StuckStop { decision } => {
+                self.stop = stop_code(&decision);
+                match self.owed_at_a_stop(self.stop.as_ref()) {
+                    Some(PublicEvent::ReviewFindings) => self.review_failed.insert(self.attempt),
+                    Some(_) => self.gate_failed.insert(self.attempt),
+                    None => false,
+                };
+            }
             _ => {}
         }
     }
