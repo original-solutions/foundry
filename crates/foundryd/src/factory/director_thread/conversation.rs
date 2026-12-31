@@ -20,7 +20,9 @@ use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
     names_conversation,
 };
-use super::sight::{Eyes, GitHub, HELD_UP_FILE, ISSUES_FILE, QUEUES_FILE, SESSIONS_FILE};
+use super::sight::{
+    Eyes, GitHub, GitHubReads, HELD_UP_FILE, ISSUES_FILE, QUEUES_FILE, SESSIONS_FILE, Titles,
+};
 use super::{DirectorThread, DirectorThreadError, Happened, settled};
 use crate::clock::Clock;
 use crate::factory::github::IssueSnapshot;
@@ -138,11 +140,10 @@ impl Conversation {
         wall: WallClock,
         issues: Issues,
         online: Online,
-        github: GitHub,
-        clock: Arc<dyn Clock>,
+        hub: GitHubReads,
     ) -> Self {
         Self {
-            eyes: Eyes::new(me, store.clone(), hide.clone(), github, clock),
+            eyes: Eyes::new(me, store.clone(), hide.clone(), hub),
             thread: DirectorThread::new(store.clone(), me, hide.clone(), wall.clone()),
             me,
             store,
@@ -606,17 +607,13 @@ impl Conversation {
             file(PROJECTS_FILE, &built.projects),
             file(THREAD_FILE, &cut(&[entries])),
             file(RECORDS_FILE, &cut(&records)),
-            file(STATUS_FILE, &self.statuses(settings, &sight.untitled)?),
+            file(STATUS_FILE, &self.statuses(settings, &sight.titles)?),
         ];
         files.extend(sight.files.iter().map(|(name, text)| file(name, text)));
         Ok(files)
     }
 
-    fn statuses(
-        &self,
-        settings: &SharedSettings,
-        untitled: &HashSet<(String, u64)>,
-    ) -> Result<String, StoreError> {
+    fn statuses(&self, settings: &SharedSettings, titles: &Titles) -> Result<String, StoreError> {
         let online = (self.online)();
         let on: HashSet<_> = status::factory_on(settings).map(|one| one.id).collect();
         let (mut names, mut lines) = (Vec::new(), Vec::new());
@@ -625,9 +622,9 @@ impl Conversation {
             if let Some((_, status)) = status::believed(&statuses, &online, self.me) {
                 names.push(project.name.as_str());
                 lines.push(vec![if on.contains(&project.id) {
-                    status_line(project, status, untitled)
+                    status_line(project, status, titles)
                 } else {
-                    status_line(project, &switched_off(status), untitled)
+                    status_line(project, &switched_off(status), titles)
                 }]);
             }
         }
@@ -896,28 +893,22 @@ fn ruling_in_flight(events: &[RunEvent]) -> bool {
         })
 }
 
-fn switched_off(last: &FactoryStatus) -> FactoryStatus {
+pub(super) fn switched_off(last: &FactoryStatus) -> FactoryStatus {
     FactoryStatus {
         holds: false,
         not_holding: None,
         idle: Some("its factory is off".into()),
         runs: Vec::new(),
+        queue: None,
         ..last.clone()
     }
 }
 
-fn status_line(
-    project: &settings::Project,
-    status: &FactoryStatus,
-    untitled: &HashSet<(String, u64)>,
-) -> String {
-    let titled = |run: &RunId, title: &str| {
-        (!untitled.contains(&(run.repo().to_owned(), run.issue()))).then(|| title.to_owned())
-    };
+fn status_line(project: &settings::Project, status: &FactoryStatus, titles: &Titles) -> String {
     let runs = status.runs.iter().map(|live| {
         json!({
             "run": live.run,
-            "title": titled(&live.run, &live.title),
+            "title": titles.of(&live.run, &live.title),
             "step": live.step,
             "pr_url": live.pr_url,
             "activity": live.activity,
@@ -936,7 +927,7 @@ fn status_line(
     let finished = status.finished.iter().map(|done| {
         json!({
             "run": done.run,
-            "title": titled(&done.run, &done.title),
+            "title": titles.of(&done.run, &done.title),
             "outcome": done.outcome,
             "pr_end": done.pr_end,
             "pr_url": done.pr_url,
@@ -1101,8 +1092,10 @@ pub async fn run(driver: Driver) {
         driver.wall.clone(),
         driver.issues.clone(),
         driver.online.clone(),
-        driver.github.clone(),
-        driver.clock.clone(),
+        GitHubReads {
+            github: driver.github.clone(),
+            clock: driver.clock.clone(),
+        },
     );
     let handing_off = HandingOff {
         hand_off: HandOff::new(driver.me, driver.hide.clone()),
@@ -1191,7 +1184,7 @@ mod tests {
         FakeThreads, NotPlaced, ThreadCall, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
         ThreadStart, ThreadState, ThreadTranscript,
     };
-    use crate::factory::director_thread::sight::{Account, GitHub};
+    use crate::factory::director_thread::sight::{Account, GitHub, GitHubReads};
     use crate::factory::director_thread::{DirectorThread, settled};
     use crate::factory::github::{IssueSnapshot, SnapshotIssue};
     use crate::factory::ledger::testing::{T0, hiding, open_store, shown};
@@ -1361,8 +1354,10 @@ mod tests {
                     wall.clone(),
                     answering(&reads),
                     hearing(&online),
-                    hub_of(&github),
-                    crate::clock::system(),
+                    GitHubReads {
+                        github: hub_of(&github),
+                        clock: crate::clock::system(),
+                    },
                 ),
                 sessions: FakeThreads::default(),
                 store,
@@ -1414,8 +1409,10 @@ mod tests {
                 self.wall.clone(),
                 answering(&self.reads),
                 hearing(&self.online),
-                hub_of(&self.github),
-                self.eyes_clock.clone(),
+                GitHubReads {
+                    github: hub_of(&self.github),
+                    clock: self.eyes_clock.clone(),
+                },
             );
         }
 

@@ -1023,6 +1023,7 @@ mod the_issues_the_director_is_told {
     use crate::factory::director_thread::DirectorThread;
     use crate::factory::director_thread::conversation::{Conversation, Issues};
     use crate::factory::director_thread::sessions::{FakeThreads, ThreadCall};
+    use crate::factory::director_thread::sight::GitHubReads;
 
     const REPO: &str = "rawphp/softfac";
 
@@ -1073,8 +1074,10 @@ mod the_issues_the_director_is_told {
             wall,
             issues,
             online,
-            Arc::new(|_, _| None),
-            crate::clock::system(),
+            GitHubReads {
+                github: Arc::new(|_, _| None),
+                clock: crate::clock::system(),
+            },
         )
         .tick(&sessions);
         sessions

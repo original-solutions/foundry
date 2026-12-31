@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{Request, State};
+use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -51,6 +51,11 @@ pub fn router() -> Router<Api> {
     Router::new().merge(worker())
 }
 
+const THREAD_MESSAGE_ROUTES: [&str; 2] = [
+    "/api/machines/{id}/director-thread/start",
+    "/api/machines/{id}/director-thread/send",
+];
+
 fn worker() -> Router<Api> {
     let mut router = Router::new();
     for path in carry::WORKER_ROUTES
@@ -58,7 +63,13 @@ fn worker() -> Router<Api> {
         .chain(carry::RELEASE_MANAGER_ROUTES)
         .chain([carry::BASE_MERGE_ROUTE, carry::LAST_MESSAGES_ROUTE])
     {
-        router = router.route(path, post(serve).fallback(no_route));
+        let served = post(serve).fallback(no_route);
+        let served = if THREAD_MESSAGE_ROUTES.contains(&path) {
+            served.layer(DefaultBodyLimit::max(carry::CARRIED_FILE))
+        } else {
+            served
+        };
+        router = router.route(path, served);
     }
     router.route_layer(middleware::from_fn(only_carried))
 }

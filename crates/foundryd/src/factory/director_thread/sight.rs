@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use foundry_proto::factory::{FactoryStatus, HeldUp, HeldUpKind, MergeQueue, RunId, Target};
@@ -9,7 +8,9 @@ use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::settings::SharedSettings;
 use serde_json::{Value, json};
 
-use super::conversation::{Issues, LEFT_OUT_NAMES_BYTES, NOTE_BYTES, cut_with_note, json};
+use super::conversation::{
+    Issues, LEFT_OUT_NAMES_BYTES, NOTE_BYTES, cut_with_note, json, switched_off,
+};
 use super::sessions::ThreadSessions;
 use crate::clock::Clock;
 use crate::factory::github::{Commenting, FactoryIdentity, SnapshotIssue, TrackerError};
@@ -19,7 +20,7 @@ use crate::factory::ledger::read;
 use crate::factory::lifecycle::approval::Approval;
 use crate::factory::lifecycle::state::State;
 use crate::factory::pass::read_blockers;
-use crate::factory::{Watched, config, status, watched};
+use crate::factory::{Watched, config, github_repo, status, watched};
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
 use crate::sync::as_seen;
@@ -33,11 +34,14 @@ const TEXT_BYTES: usize = 64 * 1024;
 const COMMENTS_BYTES: usize = 64 * 1024;
 const READERS: usize = 8;
 const READ_FOR: Duration = Duration::from_secs(20);
+const LOOK_AGAIN: Duration = Duration::from_millis(100);
+const NO_TIME: &str = "there was no time to read it for this message; ask again";
 const KEEP: Duration = Duration::from_secs(5 * 60);
 const KEEP_FAILED: Duration = Duration::from_secs(30);
 
 pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
 pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> Option<Account> + Send + Sync>;
+type Key = (String, u64);
 type Reading = (Arc<dyn Commenting>, FactoryIdentity, Vec<String>);
 type Instructors = HashMap<String, (Duration, Result<Vec<String>, String>)>;
 
@@ -55,17 +59,29 @@ pub(super) struct Sight {
     pub files: Vec<(&'static str, String)>,
     pub counts: Counts,
     pub held: HashMap<ProjectId, Vec<(RunId, HeldUpKind)>>,
-    pub untitled: HashSet<(String, u64)>,
+    pub titles: Titles,
+}
+
+#[derive(Default)]
+pub(super) struct Titles {
+    approved: HashMap<Key, String>,
+    open: HashMap<String, HashSet<u64>>,
 }
 
 pub(super) struct Eyes {
     me: MachineId,
     store: Arc<Mutex<Store>>,
     hide: Hide,
+    reader: Arc<Reader>,
+}
+
+struct Reader {
+    hide: Hide,
     github: GitHub,
     clock: Arc<dyn Clock>,
-    issues: Mutex<HashMap<(String, u64), Kept>>,
+    issues: Mutex<HashMap<Key, Kept>>,
     instructors: Mutex<Instructors>,
+    busy: Arc<()>,
 }
 
 struct Kept {
@@ -87,10 +103,21 @@ enum Seen {
     NotRead(String),
 }
 
+#[derive(Clone)]
 struct Wanted {
     project: String,
     watched: Watched,
     issue: SnapshotIssue,
+}
+
+enum Job {
+    Account,
+    Issue(Arc<Reading>),
+}
+
+enum Found {
+    Account(String, Result<Reading, String>),
+    Issue(usize, Seen),
 }
 
 struct Believed {
@@ -102,6 +129,17 @@ struct Believed {
 
 struct Lines {
     named: Vec<(String, String)>,
+}
+
+impl Titles {
+    pub(super) fn of(&self, run: &RunId, title: &str) -> Option<String> {
+        let (repo, number) = key(run.repo(), run.issue());
+        let open = self.open.get(&repo);
+        self.approved.get(&(repo, number)).cloned().or_else(|| {
+            open.is_some_and(|open| !open.contains(&number))
+                .then(|| title.to_owned())
+        })
+    }
 }
 
 impl Lines {
@@ -137,22 +175,30 @@ impl Lines {
     }
 }
 
+pub struct GitHubReads {
+    pub github: GitHub,
+    pub clock: Arc<dyn Clock>,
+}
+
 impl Eyes {
     pub(super) fn new(
         me: MachineId,
         store: Arc<Mutex<Store>>,
         hide: Hide,
-        github: GitHub,
-        clock: Arc<dyn Clock>,
+        GitHubReads { github, clock }: GitHubReads,
     ) -> Self {
         Self {
             me,
             store,
+            reader: Arc::new(Reader {
+                hide: hide.clone(),
+                github,
+                clock,
+                issues: Mutex::default(),
+                instructors: Mutex::default(),
+                busy: Arc::default(),
+            }),
             hide,
-            github,
-            clock,
-            issues: Mutex::default(),
-            instructors: Mutex::default(),
         }
     }
 
@@ -172,13 +218,13 @@ impl Eyes {
             self.queues(&believed, &mut counts)?,
             self.sessions(settings, &live, online, &said, &mut counts)?,
         );
-        let stuck: HashSet<(String, u64)> = believed
+        let stuck: HashSet<Key> = believed
             .iter()
             .filter_map(|one| one.factory.as_ref())
             .flat_map(|status| &status.held_up)
-            .map(|held| (held.run.repo().to_owned(), held.run.issue()))
+            .map(|held| key(held.run.repo(), held.run.issue()))
             .collect();
-        let (issues, untitled) = self.open_issues(settings, snapshots, &stuck, &mut counts);
+        let (issues, titles) = self.open_issues(settings, snapshots, &stuck, &mut counts);
         Ok(Sight {
             files: vec![
                 (HELD_UP_FILE, held_up),
@@ -195,7 +241,7 @@ impl Eyes {
                     Some((one.id, runs.collect()))
                 })
                 .collect(),
-            untitled,
+            titles,
         })
     }
 
@@ -204,6 +250,7 @@ impl Eyes {
         settings: &SharedSettings,
         online: &BTreeSet<MachineId>,
     ) -> Result<Vec<Believed>, StoreError> {
+        let on: HashSet<ProjectId> = status::factory_on(settings).map(|one| one.id).collect();
         let store = lock(&self.store);
         settings
             .projects
@@ -218,8 +265,13 @@ impl Eyes {
                         .get(&project.id)
                         .map(|factory| factory.merge_queue)
                         .unwrap_or_default(),
-                    factory: status::believed(&statuses, online, self.me)
-                        .map(|(_, status)| status.clone()),
+                    factory: status::believed(&statuses, online, self.me).map(|(_, status)| {
+                        if on.contains(&project.id) {
+                            status.clone()
+                        } else {
+                            switched_off(status)
+                        }
+                    }),
                 })
             })
             .collect()
@@ -321,7 +373,7 @@ impl Eyes {
     }
 
     fn shown(&self, text: &str) -> String {
-        capped(&(self.hide)(text), TEXT_BYTES)
+        shown(&self.hide, text)
     }
 
     fn held_up(
@@ -443,16 +495,29 @@ impl Eyes {
         &self,
         settings: &SharedSettings,
         snapshots: &Issues,
-        stuck: &HashSet<(String, u64)>,
+        stuck: &HashSet<Key>,
         counts: &mut Counts,
-    ) -> (String, HashSet<(String, u64)>) {
+    ) -> (String, Titles) {
+        let read: HashMap<String, _> = settings
+            .projects
+            .iter()
+            .filter_map(|project| github_repo(&project.repo))
+            .map(|repo| (repo.clone(), snapshots(&repo)))
+            .collect();
+        let mut titles = Titles::default();
+        for (repo, snapshot) in &read {
+            if let Some(snapshot) = snapshot.as_ref().filter(|snapshot| !snapshot.cut) {
+                let open = snapshot.issues.iter().map(|issue| issue.number).collect();
+                titles.open.insert(repo.to_ascii_lowercase(), open);
+            }
+        }
         let mut notes = Vec::new();
         let mut wanted = Vec::new();
         for one in watched(settings) {
             let project = settings
                 .project(one.project)
                 .map_or_else(|| one.repo.clone(), |project| project.name.clone());
-            let Some(snapshot) = snapshots(&one.repo) else {
+            let Some(snapshot) = read.get(&one.repo).and_then(Option::as_ref) else {
                 notes.push((
                     one.repo.clone(),
                     json!({"project": project, "not_read": "Foundry has not read this project's issues from GitHub"}),
@@ -482,11 +547,11 @@ impl Eyes {
                     }),
             );
         }
-        wanted.sort_by_key(|one| !stuck.contains(&(one.watched.repo.clone(), one.issue.number)));
-        self.forget(&wanted);
-        let seen = self.seen(settings, &wanted);
+        wanted.sort_by_key(|one| !stuck.contains(&one.key()));
+        let wanted: Arc<[Wanted]> = wanted.into();
+        self.reader.forget(&wanted);
+        let seen = self.reader.seen(settings, &wanted);
         let mut lines = Lines::new();
-        let mut untitled = HashSet::new();
         for (one, seen) in wanted.iter().zip(&seen).rev() {
             let (repo, issue) = (&one.watched.repo, &one.issue);
             counts.issues += 1;
@@ -501,7 +566,9 @@ impl Eyes {
                     comments,
                     comments_left_out,
                 } => {
-                    line["title"] = json!(self.shown(&issue.title));
+                    let title = self.shown(&issue.title);
+                    line["title"] = json!(title);
+                    titles.approved.insert(one.key(), title);
                     line["labels"] = json!(issue.labels);
                     line["blocked_by"] = json!(blockers);
                     line["body"] = json!(self.shown(&issue.body));
@@ -519,77 +586,123 @@ impl Eyes {
                     line["not_read"] = json!(self.shown(why));
                 }
             }
-            if !matches!(seen, Seen::Approved { .. }) {
-                untitled.insert((repo.clone(), issue.number));
-            }
             lines.push(issue_name(repo, issue.number), &line);
         }
         for (name, note) in notes {
             lines.push(name, &note);
         }
-        (lines.text(), untitled)
+        (lines.text(), titles)
     }
+}
 
+impl Wanted {
+    fn key(&self) -> Key {
+        key(&self.watched.repo, self.issue.number)
+    }
+}
+
+impl Reader {
     fn forget(&self, wanted: &[Wanted]) {
-        let open: HashSet<(&str, u64)> = wanted
-            .iter()
-            .map(|one| (one.watched.repo.as_str(), one.issue.number))
-            .collect();
-        lock(&self.issues).retain(|(repo, number), _| open.contains(&(repo.as_str(), *number)));
+        let open: HashSet<Key> = wanted.iter().map(Wanted::key).collect();
+        lock(&self.issues).retain(|key, _| open.contains(key));
     }
 
-    fn seen(&self, settings: &SharedSettings, wanted: &[Wanted]) -> Vec<Seen> {
+    fn seen(self: &Arc<Self>, settings: &SharedSettings, wanted: &Arc<[Wanted]>) -> Vec<Seen> {
         let until = self.clock.now() + READ_FOR;
-        let mut trackers = HashMap::new();
-        for one in wanted {
-            trackers
-                .entry(one.watched.repo.as_str())
-                .or_insert_with(|| self.tracker(settings, &one.watched));
+        let settings = Arc::new(settings.clone());
+        let mut of_repo: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (at, one) in wanted.iter().enumerate() {
+            of_repo.entry(&one.watched.repo).or_default().push(at);
         }
-        let next = AtomicUsize::new(0);
-        let found: Mutex<HashMap<usize, Seen>> = Mutex::default();
-        std::thread::scope(|scope| {
-            for _ in 0..READERS.min(wanted.len()) {
-                scope.spawn(|| {
-                    loop {
-                        let at = next.fetch_add(1, Ordering::Relaxed);
-                        let Some(one) = wanted.get(at) else {
-                            return;
-                        };
-                        let seen = match &trackers[one.watched.repo.as_str()] {
-                            Ok((tracker, identity, instructors)) => {
-                                self.issue(&**tracker, identity, instructors, one, until)
-                            }
-                            Err(why) => Seen::NotRead(why.clone()),
-                        };
-                        lock(&found).insert(at, seen);
-                    }
-                });
+        let mut jobs: BTreeMap<usize, Job> = of_repo
+            .values()
+            .map(|issues| (issues[0], Job::Account))
+            .collect();
+        let mut seen: BTreeMap<usize, Seen> = BTreeMap::new();
+        let (tells, hears) = mpsc::channel();
+        while seen.len() < wanted.len() && self.clock.now() < until {
+            while Arc::strong_count(&self.busy) <= READERS
+                && let Some((at, job)) = jobs.pop_first()
+            {
+                self.start(job, at, &settings, wanted, tells.clone());
             }
-        });
-        let mut found = lock(&found);
+            let first = hears.recv_timeout(LOOK_AGAIN).ok();
+            for found in first.into_iter().chain(hears.try_iter()) {
+                match found {
+                    Found::Issue(at, one) => {
+                        seen.insert(at, one);
+                    }
+                    Found::Account(repo, reading) => {
+                        let reading = reading.map(Arc::new);
+                        for at in of_repo.remove(repo.as_str()).unwrap_or_default() {
+                            match &reading {
+                                Err(why) => {
+                                    seen.insert(at, Seen::NotRead(why.clone()));
+                                }
+                                Ok(reading) => match self.kept(reading, &wanted[at]) {
+                                    Some(kept) => {
+                                        seen.insert(at, kept);
+                                    }
+                                    None => {
+                                        jobs.insert(at, Job::Issue(reading.clone()));
+                                    }
+                                },
+                            }
+                        }
+                    }
+                }
+            }
+        }
         (0..wanted.len())
             .map(|at| {
-                found
-                    .remove(&at)
-                    .unwrap_or_else(|| Seen::NotRead("the read did not finish".to_owned()))
+                seen.remove(&at)
+                    .unwrap_or_else(|| Seen::NotRead(NO_TIME.to_owned()))
             })
             .collect()
+    }
+
+    fn start(
+        self: &Arc<Self>,
+        job: Job,
+        at: usize,
+        settings: &Arc<SharedSettings>,
+        wanted: &Arc<[Wanted]>,
+        tells: mpsc::Sender<Found>,
+    ) {
+        let (reader, settings, wanted) = (self.clone(), settings.clone(), wanted.clone());
+        let busy = self.busy.clone();
+        std::thread::spawn(move || {
+            let one = &wanted[at];
+            let found = match job {
+                Job::Account => Found::Account(
+                    one.watched.repo.clone(),
+                    reader.tracker(&settings, &one.watched),
+                ),
+                Job::Issue(reading) => Found::Issue(at, reader.issue(&reading, one)),
+            };
+            drop(busy);
+            let _ = tells.send(found);
+        });
+    }
+
+    fn shown(&self, text: &str) -> String {
+        shown(&self.hide, text)
     }
 
     fn tracker(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
         let (tracker, identity) = (self.github)(watched, settings)
             .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())?;
+        let now = self.clock.now();
         let kept = lock(&self.instructors).get(&watched.repo).cloned();
         let instructors = match kept {
-            Some((at, kept)) if self.clock.now().saturating_sub(at) < keep_for(kept.is_ok()) => {
-                kept
-            }
+            Some((at, kept)) if now.saturating_sub(at) < keep_for(kept.is_ok()) => kept,
             _ => {
                 let read = config::instructors(&*tracker, &watched.repo)
                     .unwrap_or_else(|error| Err(error.to_string()));
-                lock(&self.instructors)
-                    .insert(watched.repo.clone(), (self.clock.now(), read.clone()));
+                let mut all = lock(&self.instructors);
+                if all.get(&watched.repo).is_none_or(|(at, _)| *at <= now) {
+                    all.insert(watched.repo.clone(), (now, read.clone()));
+                }
                 read
             }
         };
@@ -598,42 +711,38 @@ impl Eyes {
         Ok((tracker, identity, instructors))
     }
 
-    fn issue(
-        &self,
-        tracker: &dyn Commenting,
-        identity: &FactoryIdentity,
-        instructors: &[String],
-        one: &Wanted,
-        until: Duration,
-    ) -> Seen {
-        let key = (one.watched.repo.clone(), one.issue.number);
-        if let Some(kept) = lock(&self.issues).get(&key)
-            && kept.updated_at == one.issue.updated_at
-            && kept.instructors == instructors
-            && kept.identity == *identity
-            && self.clock.now().saturating_sub(kept.at)
-                < keep_for(!matches!(kept.seen, Seen::NotRead(_)))
-        {
-            return kept.seen.clone();
-        }
-        if self.clock.now() >= until {
-            return Seen::NotRead(
-                "there was no time to read it for this message; ask again".to_owned(),
+    fn kept(&self, (_, identity, instructors): &Reading, one: &Wanted) -> Option<Seen> {
+        let now = self.clock.now();
+        lock(&self.issues)
+            .get(&one.key())
+            .filter(|kept| {
+                kept.updated_at == one.issue.updated_at
+                    && kept.instructors == *instructors
+                    && kept.identity == *identity
+                    && now.saturating_sub(kept.at)
+                        < keep_for(!matches!(kept.seen, Seen::NotRead(_)))
+            })
+            .map(|kept| kept.seen.clone())
+    }
+
+    fn issue(&self, (tracker, identity, instructors): &Reading, one: &Wanted) -> Seen {
+        let at = self.clock.now();
+        let seen = self
+            .read(&**tracker, identity, instructors, one)
+            .unwrap_or_else(|error| Seen::NotRead(error.to_string()));
+        let mut all = lock(&self.issues);
+        if all.get(&one.key()).is_none_or(|kept| kept.at <= at) {
+            all.insert(
+                one.key(),
+                Kept {
+                    updated_at: one.issue.updated_at.clone(),
+                    instructors: instructors.clone(),
+                    identity: identity.clone(),
+                    at,
+                    seen: seen.clone(),
+                },
             );
         }
-        let seen = self
-            .read(tracker, identity, instructors, one)
-            .unwrap_or_else(|error| Seen::NotRead(error.to_string()));
-        lock(&self.issues).insert(
-            key,
-            Kept {
-                updated_at: one.issue.updated_at.clone(),
-                instructors: instructors.to_vec(),
-                identity: identity.clone(),
-                at: self.clock.now(),
-                seen: seen.clone(),
-            },
-        );
         seen
     }
 
@@ -696,6 +805,14 @@ fn reasons(held: &HeldUp, whole: Option<String>) -> (String, Option<String>) {
     }
 }
 
+fn shown(hide: &Hide, text: &str) -> String {
+    capped(&hide(text), TEXT_BYTES)
+}
+
+fn key(repo: &str, number: u64) -> Key {
+    (repo.to_ascii_lowercase(), number)
+}
+
 fn capped(text: &str, most: usize) -> String {
     if text.len() <= most {
         return text.to_owned();
@@ -706,10 +823,10 @@ fn capped(text: &str, most: usize) -> String {
 }
 
 fn issue_name(repo: &str, number: u64) -> String {
-    format!("{repo}#{number}")
+    format!("{}#{number}", repo.to_ascii_lowercase())
 }
 
-fn run_name(run: &RunId) -> String {
+pub(super) fn run_name(run: &RunId) -> String {
     format!(
         "{}, attempt {}",
         issue_name(run.repo(), run.issue()),

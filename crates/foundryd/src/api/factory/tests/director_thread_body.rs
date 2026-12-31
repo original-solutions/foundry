@@ -13,10 +13,11 @@ async fn answered(at: std::net::SocketAddr, path: &str, bytes: usize) -> String 
     let (mut from, mut to) = to.into_split();
     let sends = tokio::spawn(async move {
         let _ = to.write_all(&vec![b'x'; bytes]).await;
+        to
     });
     let mut said = Vec::new();
     let _ = from.read_to_end(&mut said).await;
-    sends.abort();
+    drop(sends);
     let said = String::from_utf8_lossy(&said);
     said.split(' ').nth(1).unwrap_or_default().to_owned()
 }

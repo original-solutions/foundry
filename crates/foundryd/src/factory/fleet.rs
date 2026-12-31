@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use serde::{Deserialize, Serialize};
@@ -693,6 +694,7 @@ fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, Wor
     Ok(ReleaseManagerRead { state, ..read })
 }
 
+const LAST_MESSAGES_FOR: Duration = Duration::from_secs(10);
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
@@ -762,25 +764,32 @@ impl FleetThreads {
     }
 
     fn ask(&self, machine: MachineId, call: &str, body: Value) -> Result<Answer, WorkerError> {
-        let answer = self.worker.answered(Request {
-            path: format!("/api/machines/{machine}/director-thread/{call}"),
+        thread_answered(self.worker.answered(Request {
+            path: thread_path(machine, call),
             body: Some(body),
-        })?;
-        if success(&answer) {
-            return Ok(answer);
-        }
-        let said = reason(&answer);
-        Err(match answer.status {
-            _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
-            409 => WorkerError::Held(said),
-            404 | 410 => WorkerError::Gone(said),
-            _ => WorkerError::Failed(said),
-        })
+        })?)
     }
 
     fn started(&self, machine: MachineId, body: Value) -> Result<ThreadSession, WorkerError> {
         thread_answer(&self.ask(machine, "start", body)?)
     }
+}
+
+fn thread_path(machine: MachineId, call: &str) -> String {
+    format!("/api/machines/{machine}/director-thread/{call}")
+}
+
+fn thread_answered(answer: Answer) -> Result<Answer, WorkerError> {
+    if success(&answer) {
+        return Ok(answer);
+    }
+    let said = reason(&answer);
+    Err(match answer.status {
+        _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
+        409 => WorkerError::Held(said),
+        404 | 410 => WorkerError::Gone(said),
+        _ => WorkerError::Failed(said),
+    })
 }
 
 fn thread_answer<T: serde::de::DeserializeOwned>(answer: &Answer) -> Result<T, WorkerError> {
@@ -879,20 +888,37 @@ impl ThreadSessions for FleetThreads {
         machine: MachineId,
         sessions: &[SessionId],
     ) -> Result<LastMessages, WorkerError> {
-        let body = serde_json::json!({ "sessions": sessions });
-        thread_answer(&self.ask(machine, "last-messages", body)?)
+        let asked = self.worker.call_within(
+            LAST_MESSAGES_FOR,
+            Request {
+                path: thread_path(machine, "last-messages"),
+                body: Some(serde_json::json!({ "sessions": sessions })),
+            },
+        );
+        thread_answer(&thread_answered(asked?)?)
     }
 }
 
 impl FleetWorker {
     /// A `POST` of `body` to the worker route `path`, answered by its owner.
     fn call(&self, request: Request) -> Result<Answer, CallError> {
+        self.runtime.block_on(self.sent(&request))
+    }
+
+    async fn sent(&self, request: &Request) -> Result<Answer, CallError> {
         let bytes = request
             .body
-            .map(|b| b.to_string().into_bytes())
+            .as_ref()
+            .map(|body| body.to_string().into_bytes())
             .unwrap_or_default();
+        self.reach.carrier.call(&request.path, &bytes).await
+    }
+
+    fn call_within(&self, time: Duration, request: Request) -> Result<Answer, WorkerError> {
         self.runtime
-            .block_on(self.reach.carrier.call(&request.path, &bytes))
+            .block_on(async { tokio::time::timeout(time, self.sent(&request)).await })
+            .map_err(|_| WorkerError::Unreachable("its machine did not answer in time".into()))?
+            .map_err(|error| not_answered(&error))
     }
 
     fn answered(&self, request: Request) -> Result<Answer, WorkerError> {

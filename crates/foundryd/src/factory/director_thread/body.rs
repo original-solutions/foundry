@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
-use super::sight::{Counts, HELD_UP_FILE, ISSUES_FILE, QUEUES_FILE, SESSIONS_FILE};
+use super::sight::{Counts, HELD_UP_FILE, ISSUES_FILE, QUEUES_FILE, SESSIONS_FILE, run_name};
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorReply,
     DirectorSummary, RulingEnd, in_thread_order,
@@ -219,10 +219,6 @@ fn line(text: &str) -> String {
     sanitize(text, false).trim().to_string()
 }
 
-fn named(run: &RunId) -> String {
-    format!("{}#{}, attempt {}", run.repo(), run.issue(), run.attempt())
-}
-
 fn entry(heading: &str, text: &str) -> String {
     if text.is_empty() {
         return format!("### {heading}\n\n");
@@ -240,14 +236,14 @@ impl Project<'_> {
         .into_iter()
         .flat_map(|(what, runs)| {
             runs.iter()
-                .map(move |run| format!("{what}: {}", named(run)))
+                .map(move |run| format!("{what}: {}", run_name(run)))
         })
         .chain(self.held.iter().map(|(run, kind)| {
             let what = match kind {
                 HeldUpKind::Stuck => "Stuck",
                 HeldUpKind::NeedsInfo => "Needs info",
             };
-            format!("{what}: {}", named(run))
+            format!("{what}: {}", run_name(run))
         }))
         .collect()
     }
@@ -389,7 +385,7 @@ fn change(event: &DirectorEvent, names: &HashMap<ProjectId, &str>) -> String {
     let run = event
         .run
         .as_ref()
-        .map(named)
+        .map(run_name)
         .or_else(|| event.issue.map(|issue| format!("#{issue}")));
     let place: Vec<String> = [project, run, Some(line(&event.at))]
         .into_iter()
