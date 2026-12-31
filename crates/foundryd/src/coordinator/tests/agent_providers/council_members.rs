@@ -546,3 +546,101 @@ fn each_side_of_an_overwritten_council_from_an_older_machine_takes_the_held_extr
     assert_eq!(item.kept, with("haiku"));
     assert_eq!(item.lost, with("sonnet"));
 }
+
+#[test]
+fn an_overwritten_item_an_older_machine_passes_back_gets_each_sides_own_extras() {
+    let mut held = numbered(&base(), &set(on_account("opus", "tom")), id(A));
+    held.council.members = members(&["opus"]).members;
+    held.council.lenses = lenses().lenses;
+    let mut lost = on_account("sonnet", "ann");
+    lost.members = members(&["haiku", "sonnet"]).members;
+    lost.lenses = lenses().lenses;
+    lost.gate = CouncilGate::Advises;
+    let stamp = |by| Stamp {
+        seq: held.seq,
+        by: id(by),
+    };
+    let (kept_stamp, lost_stamp) = (stamp(A), stamp(B));
+    let mut kept = held.council.clone();
+    kept.gate = CouncilGate::Decides;
+    held.overwritten.insert(
+        SettingKey::Council,
+        Overwritten {
+            kept: Some(SettingValue::Council(kept)),
+            lost: Some(SettingValue::Council(lost)),
+            lost_stamp,
+        },
+    );
+    held.stamps
+        .insert(StampKey::Overwritten(SettingKey::Council), kept_stamp);
+    let mut older = without_extras(&held);
+    let item = older.overwritten.get_mut(&SettingKey::Council).unwrap();
+    for side in [&mut item.kept, &mut item.lost] {
+        let Some(SettingValue::Council(council)) = side else {
+            panic!("not a council: {side:?}");
+        };
+        *council = CouncilSettings::of(council.seats().to_vec()).without_accounts();
+    }
+    let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE), (id(B), BELOW_MEMBERS)]);
+    let (out, refused) = with_copy_among(&held, BELOW_MEMBERS, older, &speaks);
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(out, held);
+}
+
+mod a_refused_council_settles {
+    use super::*;
+
+    fn passed_back_and_forth(
+        mut at_c: SharedSettings,
+        mut at_b: SharedSettings,
+    ) -> (SharedSettings, SharedSettings) {
+        let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE), (id(B), BELOW_MEMBERS)]);
+        let mut seqs = Vec::new();
+        for _ in 0..20 {
+            let (next, refused) = with_copy_among(&at_c, BELOW_MEMBERS, at_b.clone(), &speaks);
+            assert_eq!(refused, BTreeSet::from([SettingKey::Council]));
+            at_c = next;
+            at_b = merged(&at_b, &without_extras(&at_c));
+            seqs.push((at_c.seq, at_b.seq));
+        }
+        assert!(seqs[2..].iter().all(|seq| *seq == seqs[2]), "{seqs:?}");
+        (at_c, at_b)
+    }
+
+    #[test]
+    fn copies_passed_between_it_and_an_older_machine_stop_changing() {
+        let stale = numbered(&base(), &set(seats("opus")), id(A));
+        let at_a = numbered(&stale, &set(seats("haiku")), id(A));
+        let relayed = without_extras(&at_a);
+        for (at_b, max_runs) in [
+            (relayed.clone(), None),
+            (numbered(&relayed, &set_factory(7), id(B)), Some(7)),
+        ] {
+            let (at_c, at_b) = passed_back_and_forth(stale.clone(), at_b);
+            assert_eq!(at_c.council, seats("opus"));
+            assert_eq!(at_b.council, seats("haiku"));
+            assert_eq!(at_c.factory, max_runs.map(factory_settings));
+            let linked = with_copy(&at_c, COUNCIL_MEMBERS_SINCE, at_a.clone());
+            assert_eq!(linked.council, seats("haiku"));
+            assert_eq!(linked.factory, at_c.factory);
+            assert!(linked.overwritten.is_empty(), "{:?}", linked.overwritten);
+            assert!(linked.seq > at_c.seq);
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_changes_nothing_leaves_the_held_number_and_any_other_takes_its_own() {
+        let stale = numbered(&base(), &set(seats("opus")), id(A));
+        let relayed = without_extras(&numbered(&stale, &set(seats("haiku")), id(A)));
+        let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE)]);
+        let (first, _) = with_copy_among(&stale, BELOW_MEMBERS, relayed.clone(), &speaks);
+        assert_ne!(first.seen, stale.seen);
+        assert_eq!(first.seq, relayed.seq + 1);
+        let later = SharedSettings {
+            seq: first.seq + 5,
+            ..relayed
+        };
+        let (again, _) = with_copy_among(&first, BELOW_MEMBERS, later, &speaks);
+        assert_eq!(again, first);
+    }
+}

@@ -642,7 +642,17 @@ pub(super) fn with_copy_among(
             restore_council_extras(&mut merged, side);
         }
     }
+    if !refused.is_empty() {
+        number_after_a_refusal(held, copy.seq, &mut merged);
+    }
     (merged, refused)
+}
+
+fn number_after_a_refusal(held: &SharedSettings, copy_seq: u64, merged: &mut SharedSettings) {
+    merged.seq = held.seq;
+    if merged != held {
+        merged.seq = held.seq.max(copy_seq).saturating_add(1);
+    }
 }
 
 struct Relayed<'a> {
