@@ -62,7 +62,7 @@ impl crate::sync::Dialer for NoDial {
     }
 }
 
-fn daemon(data: &std::path::Path) -> Daemon {
+pub(super) fn daemon(data: &std::path::Path) -> Daemon {
     let me = me();
     let store = Arc::new(Mutex::new(Store::open(data.join("foundry.db")).unwrap()));
     let peers = crate::sync::Peers::new(me, store.clone(), Arc::new(NoDial));

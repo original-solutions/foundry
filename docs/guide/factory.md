@@ -56,7 +56,7 @@ The project's repo must be a `https://github.com/<owner>/<repo>` URL. If it is n
 
 The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's factory on](../install.md#turn-a-projects-factory-on) lists what it must hold. If the file does not load, the project stays idle, and its section under **Status** in Settings → Factory says so with the reason (see [What each project shows](#what-each-project-shows)), as does a **Factory idle** card on the Flow board.
 
-With `review: review-gate` in that file, or `review_gate: true` and no `review` key, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, also sticks the run as no progress. A round with other, fewer or added ids goes back to the build session. `review: council` and `review: shadow` are in [Review with the council](#review-with-the-council).
+With `review: review-gate` in that file, or `review_gate: true` and no `review` key, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, goes back once more, with a message that says the last push did not close them. The next round in a row with those same ids sticks the run as no progress. A round with other, fewer or added ids goes back to the build session. `review: council` and `review: shadow` are in [Review with the council](#review-with-the-council).
 
 ## Review with the council
 
@@ -95,7 +95,7 @@ A finding that needs no fix can be settled instead, which closes it for good: se
 These stops make the run stuck:
 
 - `review-rounds-spent`: findings are still open after `limits.review_rounds` reviews.
-- `review-no-progress`: a review left open exactly the findings the last one sent back.
+- `review-no-progress`: a review left open exactly the findings that each of the last two sent back.
 - `review-no-change`: a new run came back to a commit the council had already reviewed, and a finding from that review is still open.
 - `gate-no-change`: after findings went back, the build session reported the same commit again.
 - `gate-could-not-run`: the gate kept failing to run, for example because no machine could take the workspace the gate session and the council share, or its machine went offline during the gate session.
@@ -285,7 +285,16 @@ Store an App's key as [Set up the factory](../install.md#a-github-app-key) descr
 
 Pull requests and comments made with the App show on GitHub as the App's bot, `<slug>[bot]`, such as `original-solutions-foundry[bot]`, not as a person. Where a project uses the App, the factory makes its own comments, label moves and ready-for-review marks with it. A label the App's bot applies counts as the factory's own. Sessions do not use the App and still use the acting login's token: a run's session opens the run's pull request, pushes and comments with it, so that pull request and the session's comments show as the login.
 
-To see which credential a project uses, read the **GitHub credential** line in the project's section under **Status** in Settings → Factory, or the project's line in `foundryd status`.
+To see which credential a project uses, read the **GitHub credential** line in the project's section under **Status** in Settings → Factory, the line in the project's **GitHub login** row in Settings → Projects, or the project's line in `foundryd status`.
+
+When a project acts as a login while the coordinator holds the GitHub App of the repo's owner, and GitHub answered that the App is not on the repo, Foundry links to GitHub's install page for that App in two places:
+
+- **Install GitHub App ↗** in the project's **GitHub login** row in Settings → Projects.
+- **Install the GitHub App** under the project's `GitHub credential: login …` line in **Needs a look** in Settings → Factory.
+
+Add the repo there. An owner of the organisation may have to approve it. The factory acts as the App's bot from the first pass that finds the App on the repo, which can take a few minutes, and the link goes away then.
+
+There is no link when the coordinator holds no App for the repo's owner: store the App's key first. There is also none while Foundry could not check the App, such as when GitHub refused its key or did not answer, unless GitHub had already said that the App is not on the repo. Settings → Factory cannot tell these two apart, so its card covers both: it gives the command that stores the App, and says what to check if the App is already stored. In that case, see that GitHub answers and accepts its key, and that the App is on the repo.
 
 ## Settings for the whole fleet
 
@@ -314,7 +323,7 @@ A project whose factory is off reads `Factory off`. With it on and something to 
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
 - `Idle: this coordinator holds no token for site-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes, or on the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
-- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
+- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. Under a login is what to do to act as the App's bot: a link to where the App is installed, when the coordinator holds the App of the repo's owner and it is not on the repo, else the command that stores the App and what to check if it is already stored. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
 - **Factory idle**: when the project's factory is idle with a reason, or the machine holding the lease has had no word for 10 minutes, such as `The factory of docs-site has had no word for 10 minutes from studio, which holds its lease at generation 3`, a **Factory idle** card on the Flow board says so, then what to do, with the command to run when there is one.
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.

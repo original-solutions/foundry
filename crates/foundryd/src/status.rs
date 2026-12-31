@@ -777,6 +777,7 @@ mod tests {
             unreadable: vec![],
             gate_infra_detail: vec![],
             director_token_missing: vec![],
+            app_to_install: None,
             queue: None,
         });
         serde_json::json!({

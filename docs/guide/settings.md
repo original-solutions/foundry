@@ -28,7 +28,7 @@ Under each category, a line shows its current values, so you can check a setting
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
 
-Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**). A page's parts sit under small headings with a rule beneath, such as **Side by side** and **Coordinator order** on **Machines**.
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
 
 On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, each category with its line of values, every machine with its mark and Vims with its login, and one tap opens any of them.
 
@@ -42,9 +42,9 @@ If you try to leave the page, or close the tab, with changes not saved, Foundry 
 
 Each field on **Director** and **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Lens** and **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching** in **Notifications**.
 
-This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
 ## Factory
 
@@ -113,7 +113,7 @@ The page reads `One vendor: these seats can share blind spots.` when two or more
 
 **Settings → Projects** is where you manage projects. A project is a repo and a name, shared by every machine. Five settings are set once for every project, and any project can override any of them:
 
-- **GitHub login**. The account the project's claims and pull requests act as. The list offers the logins your machines hold a token for. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. To name stand-ins, for when the coordinator holds no token for the first login, type them in the [Projects dialog](factory.md#turn-a-projects-factory-on).
+- **GitHub login**. The account the project's claims and pull requests act as. The list offers the logins your machines hold a token for. Where the coordinator holds the GitHub App of the repo's owner and the App is installed on the repo, the factory's own GitHub calls go through the App instead. A line in the project's row says which App or login the factory acts as. It shows while **Factory** is on, or **Overflow to Vims** is on for a project whose **Factory** was never turned on, and the project's newest status holds the lease and has a credential; otherwise there is no line. When it acts as a login and the coordinator holds that App but the App is not on the repo, the line also has the link **Install GitHub App ↗**, which opens GitHub's page for installing it. There is no link when the coordinator holds no App for the repo's owner, or while Foundry could not check the App, unless GitHub had already said that the App is not on the repo, as [Which GitHub credential a project uses](factory.md#which-github-credential-a-project-uses) describes. To name stand-ins, for when the coordinator holds no token for the first login, type them in the [Projects dialog](factory.md#turn-a-projects-factory-on).
 - **Factory**. **Enabled** or **Disabled**. Enabled, the factory builds the project's labelled issues. Disabling it stops the project from claiming new issues, and runs already going carry on. There is no separate pause.
 - **Priority**. **High**, **Normal** or **Low**: the project's share of the fleet beside the others'. A free machine goes to the project furthest below its share, so High takes about twice Normal's share, and Low about half. A machine on an older Foundry that saves the project's setting can put its priority back to Normal, so check it once every machine is updated.
 - **Model** and **Effort**. What a new run of the project starts with. The defaults are the ones on [Factory](#factory). Council seats and builds on Codex keep the models set for them, and the Director always uses `fable`.
@@ -257,40 +257,42 @@ The band says when no machine has it on: `No machine writes lessons. Run foundry
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the machines side by side, the coordinator order, a GitHub token for every machine, **Add machine**, the install of a waiting release, and the agent CLI updates. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the limits every machine shares, the machines in coordinator order, **Add machine**, the release, the agent CLI updates, the other hosts, and a GitHub token for every machine. Each machine's own settings are on its page.
 
-![Settings → Machines with one machine in the coordinator order, the Add machine button and Install the waiting release](images/settings-machines.png)
+![Settings → Machines with the All machines limits above the machines in coordinator order, the legend, and the release line](images/settings-machines.png)
 
-### Compare the machines
+### Set limits for every machine
 
-**Side by side** is a table with one column per machine, in coordinator order. Each machine's name opens its page, and is marked `coordinator`, `offline` or `paused` when one applies. Read across a row to see where the machines differ:
+**All machines**, at the top of the list, holds the limits every machine follows: **Max sessions**, **Max load / core** and **Min free disk**. Change one with **−** and **+**, or type it, then save from the bar. An empty box reads `none`: the fleet sets no such limit. [Set a machine's limits](#set-a-machines-limits) says what each one does, and how one machine takes its own.
 
-- **Version**, with a waiting release, such as `0.64.0 · v0.65.0 waiting`.
-- **Max sessions**, **Max load per core** and **Min free disk (GB)**, or `none` for a machine with no limits. A paused machine reads `0 · paused`.
-- One row for each GitHub login any machine holds: `default`, `held`, `not held`, or `default, no token`.
-- **Gateway key**, **Gateway management key** and each integration token, such as **Vims token**: `Set` or `Not set`.
+A limit you set here applies at once to every machine without its own value for it. **Max sessions** 0 pauses every such machine. The controls are locked, with the reason under the list, until the machine that coordinates runs a Foundry new enough to keep these limits. A machine on an older Foundry does not follow them when it places work, so update every machine first.
 
-The login, key and token rows count the machines that hold them, such as `2/3`, in amber while only some do. A machine that has not reported reads `unknown`, and an offline machine's column, dimmed, shows what it last reported.
+### Read the machines
 
-To change a value, click its cell. The machine's page opens at the control that changes it, with the field focused and the row lit for a moment: a limit at its field, a waiting release at **Install**, a key or integration token at its field, and a GitHub login at **Add token** with the login already typed, so only the token is left to paste. While that machine's **Kept on this machine** section is locked, a login, key or token cell lands on the banner that says why.
+Each row is one machine, in coordinator order. Click it to open the machine's page.
+
+- **Name and status**: `Coordinator`, `Online`, `Paused`, `Coordinator, paused`, `Offline`, or `Unknown` until the page has heard from it.
+- **Its limits.** A line running through the column means the machine follows the fleet's limit. A branch mark with a number means the machine has its own.
+- **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk.
+- **AI providers**: how many of the agent providers have a working sign-in there, such as `3 / 4`. Point at the bars for each one's state. **AI accounts** opens [their page](#ai-accounts).
 
 ### Change the coordinator order
 
-**Coordinator order** lists the machines in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and **Coordinator** marks the one that does now. Each name opens the machine's page.
+The machines are listed in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and its row reads `Coordinator`.
 
-With two or more machines, click a machine's ↑ or ↓ to swap it with its neighbour. The change is sent at once. The arrows wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
+With two or more machines, drag a machine by the handle at its left onto the place it should take. With a keyboard, focus the handle and press `↑` or `↓`. The change is sent at once. The handles wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
 
 ### Store a token on every machine
 
-**Token on every machine** stores one GitHub login's token on the machines you choose, so you type it once and not on each machine's page. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
+Under **GitHub tokens**, **Store a token** opens **Token on every machine**. It stores one GitHub login's token on the machines you choose, so you type it once and not on each machine's page. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
 
 1. Type the **Login** and the **Token**. A login that is not letters, digits, `-` and `_`, at most 39 characters, says so, and nothing can be sent.
 2. Under the fields is one box per machine, in coordinator order. Every machine that can be changed starts ticked, except one that already holds the login, in any letter case, which reads `already holds a token`. A machine that is offline reads so and cannot be ticked. One whose Foundry is too old for the fleet to link to reads `offline` too. Tick or untick any other machine; your choice stays while you keep typing.
 3. Click **Add token on 3 machines**, which names how many are ticked.
 
-Foundry stores the token on each chosen machine separately, one after another in the order shown. Beside each machine, `Storing…` shows while its turn runs, then `Token stored.` or the reason it was not saved. One machine failing does not stop the rest. A machine that held the login in another letter case keeps the spelling it holds. When the last machine answers, the token field clears, whatever the answers, and the login stays. Leaving the page clears the token too, and machines not yet reached get nothing.
+Foundry stores the token on each chosen machine separately, one after another in the order shown. Beside each machine, `Storing…` shows while its turn runs, then `Token stored.` or the reason it was not saved. One machine failing does not stop the rest. A machine that held the login in another letter case keeps the spelling it holds. When the last machine answers, the token field clears, whatever the answers, and the login stays. The dialog stays open until then, so you see every answer. Only leaving or reloading the page stops the machines not yet reached.
 
-To give one machine a different token, or to add one machine's token alone, use **Add token** on that machine's page.
+To give one machine a different token, or to add one machine's token alone, use **Add login** on that machine's page.
 
 ### Add a machine
 
@@ -311,7 +313,7 @@ Each machine looks for a newer release on its own and keeps it waiting until you
 
 **Install the waiting release** lists each machine with a release waiting, ticked, and the release for it. The machine serving the page reads `this machine, last`. Untick any you want to leave out and click **Install**. Each machine installs its release and restarts, and its terminals keep running. The machine serving the page goes last, so its restart cuts off no other install. Each row then says what became of its install, such as **Restarting**, `Running v0.9.1` or `Refused: it will not run this release`, and **Done** puts the list back. **Install** waits while an install is still out, or while the machine serving the page restarts, and says so.
 
-With nothing waiting, the list says `No machine has a release waiting.` [Updates](../install.md#updates) has the rules.
+With nothing waiting, **Release** says whether every machine runs the same release. [Updates](../install.md#updates) has the rules.
 
 ### Update agent CLIs
 
@@ -319,20 +321,25 @@ A machine can also report that one of its agent CLIs, such as Claude Code or Cod
 
 **Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. If a second try fails exactly as the first did and the page heard nothing of it, the row stays on **Updating…**: reload the page to see the failure and send it again. An offline machine's row reads `Offline` and cannot be ticked.
 
-With nothing waiting, the list says `Every agent CLI is up to date, as far as each machine has checked.`
+The section shows only while an update waits.
+
+### Other hosts
+
+**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its page under [Integrations](#integrations).
 
 ### A machine's page
 
-A machine's page has its name as its title, and these sections, in this order:
+A machine's page lists the other machines at its left, on a wide screen, so you can go from one to the next. Beside them it has, in this order:
 
-- **New work**: the **Take new work** switch, which [pauses the machine](#pause-a-machine).
+- **Its name and status**, the **Take new work** switch, which [pauses the machine](#pause-a-machine), and **Reset to fleet defaults**.
+- **Placement limits**: each limit's fleet default, and the machine's own value where it has one.
+- **AI accounts**: how each agent provider is signed in on this machine. **Sign in** or **Manage accounts** starts a sign-in here, and **Manage priority** opens [AI accounts](#ai-accounts).
 - **Update**, only while a release or an agent CLI update waits on the machine.
-- **In the shared settings**: its name and its limits.
-- **Model gateway**: whether the machine's sessions go through a gateway.
-- **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store.
-- **Remove from the fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
+- **On this machine**: the factory runs and sessions there now. A run that needs you reads `stuck` or `needs info`.
+- **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
+- **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
-![A machine's page with three limits typed and the bar at the foot listing the 3 changes, with Discard and Save 3 changes](images/settings-machine.png)
+![A machine's page: its name and switch, three placement limits with one overridden, what each control does, its AI accounts, and under them what runs on it](images/settings-machine.png)
 
 Under **Update**, while a release waits, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back. Each agent CLI with an update has its own row there, with its own **Update** button.
 
@@ -340,9 +347,9 @@ A machine the fleet does not have says so, with a link back to **Settings → Ma
 
 ### Rename a machine
 
-Type the new name in **Name**, then click **Save 1 change** in the bar. The new name shows on every machine once the fleet has it.
+Click the pencil beside the machine's name, type the new one, then click **Save 1 change** in the bar. The new name shows on every machine once the fleet has it.
 
-A machine that has not joined the machine list yet cannot be renamed or given limits. The page says so, and its fields are locked.
+A machine that has not joined the machine list yet cannot be renamed or given limits. The page says so, and its controls are locked.
 
 ### Set a machine's limits
 
@@ -352,9 +359,11 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-Set one, two or all three, then save them from the bar. A limit left blank is no limit, and its box says **No limit**. **Clear limits** empties the fields, and the bar shows that as one change, `Limits … → none`. Emptying all three by hand does the same. Foundry refuses a value that does not fit, such as a fraction of a session or a load of 0, and a save that sets no limit at all, such as Min free disk 0 on its own, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one.
 
-The machine's card then shows the limits that are set, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free` or `At most 0 sessions`, or **No limits**. A machine still on an older Foundry shows a limit left blank as the number Foundry stores for it, on its card, in its limit boxes and in a **Setting overwritten** item, until that machine is updated: `4294967295` sessions, a load per core of `1.7976931348623157e+308` (a 309-digit number in the item), and `0 GB disk free`. Each of those still means no limit, and that machine places work as if the limit were blank. Update every machine before you leave a limit blank if you do not want people to see those numbers.
+A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+
+The machine's card then shows the limits in effect, its own and the fleet's together, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. A machine still on an older Foundry does not know the fleet's limits, so it places work by the machine's own alone, and its pages show only the machine's own limits, or **No limits**. A much older Foundry, from before a limit could be left blank, shows a blank limit as the number Foundry stores for it: `4294967295` sessions, a load per core of `1.7976931348623157e+308`, and `0 GB disk free`. Each means the machine has no value of its own.
 
 ### Pause a machine
 
@@ -362,45 +371,47 @@ Pause a machine when runs placed on it keep failing, for example because its ser
 
 When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
-The machine's card on the machines board then says **Paused**, Side by side marks it `paused`, and its entry under **Machines** in Settings shows a `paused` chip.
+The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet, and its entry under **Machines** in Settings shows a `paused` chip.
 
 To resume, turn the switch on. It reads **Taking work**.
 
-**Max sessions** 0 also stops new runs, review-gate rounds, Director sessions and rulings on the machine, and tasks you let Foundry choose a machine for, but every project's gates still come. To keep gates off too, turn off the switch. The marks above also show for a machine whose Max sessions is 0, and its page says **Paused (Max sessions 0)** beside its limits, whatever the switch says. To resume such a machine, set **Max sessions** back to what it was, or click **Clear limits** and save. Foundry does not remember the limit from before, so note it first.
+**Max sessions** 0 also stops new runs, review-gate rounds, Director sessions and rulings on the machine, and tasks you let Foundry choose a machine for, but every project's gates still come. To keep gates off too, turn off the switch. The marks above also show for a machine whose Max sessions is 0, and its page says `Paused at 0` beside **Max sessions**, whatever the switch says. To resume such a machine, set **Max sessions** back to what it was, or click **Use default** and save, unless the fleet's own limit is 0. Foundry does not remember the limit from before, so note it first.
 
 ### Route a machine through a gateway
 
-Under **Model gateway**, **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set under **Kept on this machine**. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
+Under **Kept on this machine**, click **Change** beside **Model gateway**. **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set in the same section. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
 
 ### What a machine keeps
 
 Under **Kept on this machine**, the page shows what the machine holds in its own secret store. Unlike its name and limits, these stay on that machine, and you change them one at a time, with no bar.
 
-![A machine's page scrolled to Kept on this machine: two GitHub logins, one marked default and one with Make default, the Sign in with GitHub button and the line under it, the Add token form, the gateway key and the gateway management key both Set, and the Vims token Not set](images/settings-machine-kept.png)
+![A machine's page scrolled to Kept on this machine: a row each for the GitHub login, the gateway key, the gateway management key, the Vims token, the notification webhook and the model gateway, with the state and the button of each](images/settings-machine-kept.png)
 
-- **GitHub logins**. Each login the machine holds a token for, with `default` beside the machine's default login, which a project turned on with a blank login takes while this machine is the coordinator, unless it follows a **Default GitHub login** set in [Projects](#projects). **Make default** makes another login the default. A default login with no token reads `default, no token held`.
-- To add an account, click **Sign in with GitHub**. A dialog opens a terminal on that machine running GitHub CLI's own sign-in, which shows a one-time code and a link. Open the link in your browser, type the code and approve. GitHub signs in the account your browser is signed in to, so open the link in a private window to use another one. You make and paste no token, and the `gh` login you use yourself is not touched. The machine needs `gh` installed.
+Each row says what the machine holds, `set`, `not set` or `unknown`, and its button opens the form that changes it.
+
+- **GitHub login**. Each login the machine holds a token for, the default first. With more than one, they are listed with `default` beside the machine's default login, which a project turned on with a blank login takes while this machine is the coordinator, unless it follows a **Default GitHub login** set in [Projects](#projects). **Make default** makes another login the default. A default login with no token reads `default, no token held`.
+- To add an account, click **Add login**, then **Sign in with GitHub**. A dialog opens a terminal on that machine running GitHub CLI's own sign-in, which shows a one-time code and a link. Open the link in your browser, type the code and approve. GitHub signs in the account your browser is signed in to, so open the link in a private window to use another one. You make and paste no token, and the `gh` login you use yourself is not touched. The machine needs `gh` installed.
   - When it ends, the dialog says `Signed in as docs-bot on studio.`, and the machine holds that login's token. Signing in again as the same account replaces its token. The login is stored as GitHub spells it. If the machine already holds it in another case, that entry gets the new token too, and both are listed. A token you paste later replaces only the entry for the spelling you type, or one of them when you type neither, so paste it once for each spelling listed, or sign in again to replace both.
   - Foundry uses the access the account already has and gives it no more. So the dialog also lists each project whose GitHub repo the account cannot push to, and each it could not check. The sign-in stands either way. If the repo belongs to an organisation, an owner may need to give this account access or approve GitHub CLI.
   - If it fails, the dialog says why and what to do. Closing the dialog before the end cancels the sign-in and stores nothing, unless the machine is already storing the token: then the login is kept and shows in the list. A sign-in left open ends after 15 minutes. If GitHub gives the account a token that expires, nothing is stored, because Foundry does not refresh one: make a token by hand instead.
-- To add a token you made by hand, type the **Login** and the **Token** below that, then click **Add token**. The page says `Token stored for docs-bot.` Both fields clear when you send, whatever the answer, and the token is shown nowhere. `foundryd secret set github:<login>` on the machine does the same.
-- **Keys**. The **Session keys** line says how the machine's sessions get their model keys:
+- To add a token you made by hand, click **Add login**, type the **Login** and the **Token**, then click **Add token**. The page says `Token stored for docs-bot.` Both fields clear when you send, whatever the answer, and the token is shown nowhere. `foundryd secret set github:<login>` on the machine does the same.
+- **Session keys**, the line under the rows, says how the machine's sessions get their model keys:
   - `issued by the gateway, epoch 7`: the gateway issues each session its own. The epoch is the one the machine last read from the gateway. It goes up when the gateway's operator revokes every key, and `epoch unknown` means the machine has not read it yet.
   - `issued or static, epoch 7`: the same, but a session the gateway issues no key for can start on the stored gateway key.
   - `static key`: every session uses the stored gateway key.
   - `refused: not-enrolled`: the machine's last request for a key failed, with the reason, such as `not-enrolled` or `unreachable`. The machine's card in **Need you** on the Flow board says what to do. See [When something needs you](board.md#when-something-needs-you).
   - `unknown`: the machine has no gateway, runs an older Foundry, or has not reported what it keeps yet.
-- **Gateway key** and **Gateway management key**, under the same heading, are each `Set` or `Not set`, with `not used` added while the machine's `FOUNDRY_GATEWAY_KEYS` is `issued`, even when the line above says `refused`. Type a new key and click **Set**, or **Replace** for one already set. **Clear**, on a key that is set, asks first: while the machine has a gateway URL, clearing the gateway key means new sessions there do not start until a new key is stored, unless its `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static` and the gateway issues their keys. Sessions that start after a new gateway key use it, unless the gateway issues theirs, and running sessions keep the old one until they end, so revoke the old key at the gateway. A machine with no gateway needs neither. See [A machine with no gateway](machines.md#a-machine-with-no-gateway).
-- **Integration tokens**. **Vims token**, `Set` or `Not set`, stored the same way as a key. It is what lets the machine reach Vims.
-- **Notification webhook**. `Set` or `Not set`, the address Foundry posts to when nobody is watching, an http or https URL. [Notifications](#notifications) says what it sends. Paste it and click **Set**, or **Replace** for one already set. The page says `Stored. Only the acting coordinator posts.` The address is shown nowhere afterwards. `foundryd secret set notify-webhook` on the machine does the same. While Foundry does not know whether the machine holds one, the row reads `unknown`. You can still set it on the machine serving the page. On another machine the row takes no address then, and says why: the machine needs a newer Foundry, has not reported what it keeps yet, or did not report whether it holds a webhook. The last means it could not read the names of its secrets, and an update does not change that. The row clears when a later check reads them.
+- **Gateway key** and **Gateway management key** are each `set` or `not set`, with `not used` added while the machine's `FOUNDRY_GATEWAY_KEYS` is `issued`, even when the line above says `refused`. Click **Set**, or **Replace** for one already set, type the new key and click **Save**. **Clear**, beside **Save** on a key that is set, asks first: while the machine has a gateway URL, clearing the gateway key means new sessions there do not start until a new key is stored, unless its `FOUNDRY_GATEWAY_KEYS` is `issued` or `issued-or-static` and the gateway issues their keys. Sessions that start after a new gateway key use it, unless the gateway issues theirs, and running sessions keep the old one until they end, so revoke the old key at the gateway. A machine with no gateway needs neither. See [A machine with no gateway](machines.md#a-machine-with-no-gateway).
+- **Vims token**, `set` or `not set`, stored the same way as a key. It is what lets the machine reach Vims.
+- **Notification webhook**, `set` or `not set`, the address Foundry posts to when nobody is watching, an http or https URL. [Notifications](#notifications) says what it sends. Click **Set**, or **Replace** for one already set, paste it and click **Save**. The page says `Stored. Only the acting coordinator posts.` The address is shown nowhere afterwards. `foundryd secret set notify-webhook` on the machine does the same. While Foundry does not know whether the machine holds one, the row reads `unknown`. You can still set it on the machine serving the page. On another machine the row takes no address then, and says why: the machine needs a newer Foundry, has not reported what it keeps yet, or did not report whether it holds a webhook. The last means it could not read the names of its secrets, and an update does not change that. The row clears when a later check reads them.
 
 The machine serving the page can always be changed here. Another machine can be changed only while it is online. Otherwise a banner says `build-box is offline. Its tokens and keys can be changed when it is back. What it keeps shows as last reported.`, and the section shows its last values with no controls. A machine whose Foundry is too old for the fleet to link to reads as offline here too. On a machine that is online, a setting its Foundry is too old to take says `Changing this from here needs a newer Foundry on build-box.`, and adds `Install the update above.` when one is waiting.
 
 ### Remove a machine
 
-On the machine's page, click **Remove from fleet**, then **Remove from fleet** again in the dialog. The dialog warns that the machine will be cut off from every machine and cannot join again under its current identity. Its workspaces stay on its own disk.
+On the machine's page, click **Remove from fleet**, then **Remove from fleet** again in the dialog. The dialog warns that the machine will be cut off from every machine and cannot join again under its current identity. Its workspaces stay on its own disk, and sessions already running there carry on, outside the fleet.
 
-You cannot remove the machine serving the UI you have open, so its page has no such section. Open the UI of another machine in the fleet to do it. [Remove a machine](../install.md#remove-a-machine) says what happens to the removed machine.
+You cannot remove the machine serving the UI you have open, so its page has no such button. Open the UI of another machine in the fleet to do it. [Remove a machine](../install.md#remove-a-machine) says what happens to the removed machine.
 
 A removal cannot be undone, and for now a removed machine cannot rejoin.
 

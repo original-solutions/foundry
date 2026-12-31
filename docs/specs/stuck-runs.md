@@ -43,7 +43,6 @@ Out, each with what would bring it back:
 |---|---|
 | Waiting on a red base, or pausing on a gateway outage | A second outage, or red-base stops that B1 does not recover |
 | A review record too large for a pull request comment (2 runs) | Two more within two weeks |
-| The rule that stops a run when the same findings stay open (15 runs) | Two weeks on, the records show that one more attempt would have closed the finding. Then allow one, or send it to B2b's screen |
 | A ruling lost when a worker restarts (1 run) | A second one |
 | Acceptance receipts | A rejection caused by the receipt machinery and not by missing work |
 | Filing a ruling's follow-ups as issues | A named follow-up is lost and the work is done again |
@@ -122,6 +121,15 @@ The same run also hung when it kept its database inside the worktree, and nobody
 
 - **B5. The Director rules on council findings**, with B2 and B3 as for review-gate's. It is filed only if Tom picks the council. Today a disputed council finding waits for a person (council.md, CN5). #2100 stays postponed until B5 is built, and its text changes to keep the rulings and the Director login. The config change goes first and the removal of review-gate second.
 - **B4. The Director may ask the council.** Allowed, never required, and the Director decides. It may ask once per ruling, when it doubts what the code does, and never about a choice that is a person's. It uses the council's read-only seats. Their time has its own limit and is outside the ruling's. When they cannot run, the Director rules without them. A ruling they helped is marked, and is never used to judge the council.
+
+### B9. One more try before the same findings stop a run
+
+This was under "Not now" until the records showed that one more attempt would have closed the finding. They now do. Up to 31 December 2026 runs stopped with `review-no-progress` 45 times, 24 of them since 24 December. In 32 of the 45 the issue's next run got a review, and its first review had closed the finding in 27.
+
+- A review that leaves open exactly the findings the last one sent back goes back to the build session once more. The next review in a row with those same findings stops the run with `review-no-progress`. It holds for review-gate ([P2b-review-stage.md](P2b-review-stage.md), "Stops") and for the council ([council.md](council.md), CN5).
+- The message that sends a repeat back says that the last push did not close the findings, and to finish the fix or dispute it. A session that thought its push was enough never disputed, so no ruling was asked. #2763 stopped that way.
+- `review_rounds` still counts every open review, and still wins.
+- The cost is at most one more fix turn, gate and review for each set of findings that repeats.
 
 ## Beside the merge queue
 

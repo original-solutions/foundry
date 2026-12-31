@@ -614,6 +614,10 @@ impl Host for FleetHost {
         }))
     }
 
+    fn app_to_install(&self, _: &Watched) -> Option<String> {
+        None
+    }
+
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
         let auth = GitAuth::for_login(&*self.secrets, &watched.login, &self.data).ok();
         Arc::new(Lease::new(

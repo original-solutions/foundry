@@ -77,6 +77,7 @@ pub(super) fn directed(rig: &mut Rig, director: &str) -> PassReport {
     let world = World {
         director,
         credential: rig.credential.clone(),
+        app_to_install: rig.app_to_install.clone(),
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),
