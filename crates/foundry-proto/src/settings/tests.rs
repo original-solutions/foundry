@@ -3364,6 +3364,8 @@ pub(crate) mod dismissed {
     }
 }
 
+mod council_members;
+
 pub(crate) mod council {
     use super::*;
     use crate::messages::{COUNCIL_SETTINGS_SINCE, MACHINE_PAUSE_SINCE, PROTOCOL};
@@ -3479,10 +3481,8 @@ pub(crate) mod council {
         assert_eq!(
             read.seats()[2].seat,
             CouncilSeat {
-                agent: None,
-                codex: None,
                 model: Some("sonnet".into()),
-                effort: None,
+                ..CouncilSeat::default()
             }
         );
         assert_eq!(read.seats()[0].seat, CouncilSeat::default());
@@ -3578,6 +3578,7 @@ pub(crate) mod council {
     fn the_council_edit_sets_the_whole_value() {
         let edit = Edit::SetCouncil {
             settings: council_set(),
+            keeps: KeptCouncil::default(),
         };
         assert_eq!(edit.key(), StampKey::Setting(SettingKey::Council));
         assert_eq!(
@@ -4508,5 +4509,58 @@ fn a_save_says_which_settings_it_keeps_and_one_that_says_nothing_keeps_none() {
         let written = serde_json::to_value(&edit).unwrap();
         assert_eq!(written["keeps"], said);
         assert_eq!(serde_json::from_value::<Edit>(written).unwrap(), edit);
+    }
+}
+
+mod seat_accounts {
+    use super::*;
+    use crate::factory::IdentityKey;
+
+    fn seat(lens: CouncilLens, model: &str, account: Option<&str>) -> LensSeat {
+        LensSeat {
+            lens,
+            seat: CouncilSeat {
+                model: Some(model.into()),
+                account: account.map(|name| IdentityKey::new("acme", name)),
+                ..CouncilSeat::default()
+            },
+        }
+    }
+
+    #[test]
+    fn a_seat_gets_back_its_account_only_when_nothing_else_on_it_changed() {
+        use CouncilLens::{Correctness, Intent};
+        let held = CouncilSettings::of(vec![
+            seat(Correctness, "opus", Some("one")),
+            seat(Correctness, "opus", Some("two")),
+            seat(Intent, "opus", Some("three")),
+            seat(Intent, "haiku", None),
+        ]);
+        for (sent, kept) in [
+            (
+                vec![
+                    seat(Correctness, "opus", None),
+                    seat(Correctness, "opus", None),
+                    seat(Correctness, "opus", None),
+                ],
+                vec![
+                    seat(Correctness, "opus", Some("one")),
+                    seat(Correctness, "opus", Some("two")),
+                    seat(Correctness, "opus", None),
+                ],
+            ),
+            (
+                vec![seat(Intent, "sonnet", None), seat(Intent, "haiku", None)],
+                vec![seat(Intent, "sonnet", None), seat(Intent, "haiku", None)],
+            ),
+            (
+                vec![seat(Intent, "opus", Some("mine"))],
+                vec![seat(Intent, "opus", Some("mine"))],
+            ),
+        ] {
+            let mut council = CouncilSettings::of(sent);
+            council.keep_accounts(&held);
+            assert_eq!(council, CouncilSettings::of(kept));
+        }
     }
 }

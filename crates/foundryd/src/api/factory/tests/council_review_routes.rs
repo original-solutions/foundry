@@ -218,15 +218,17 @@ mod unknown_lens {
         let dir = tempfile::tempdir().unwrap();
         let (api, id) = owned(dir.path());
 
-        let later = council(|body| body["seats"][1]["lens"] = "performance".into());
-        let (status, said) = answer(&api, Worker::Council(id), later).await;
+        for lens in ["performance", "6f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9"] {
+            let later = council(|body| body["seats"][1]["lens"] = lens.into());
+            let (status, said) = answer(&api, Worker::Council(id), later).await;
 
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-        assert!(
-            said.contains("a council seat names a lens this build does not know"),
-            "{said}"
-        );
-        assert!(!api.councils.has(id, "9-1-a1", HEAD));
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{lens}");
+            assert!(
+                said.contains("a council seat names a lens this build does not know"),
+                "{lens}: {said}"
+            );
+            assert!(!api.councils.has(id, "9-1-a1", HEAD), "{lens}");
+        }
     }
 }
 

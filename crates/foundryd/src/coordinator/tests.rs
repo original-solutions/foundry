@@ -3872,6 +3872,7 @@ mod project_builder;
 
 mod tracker;
 
+mod project_council_gate;
 mod project_defaults;
 
 mod edits_that_keep_the_rest;
@@ -5081,12 +5082,16 @@ mod council {
                 codex: None,
                 model: Some(model.to_owned()),
                 effort: Some("high".to_owned()),
+                account: None,
             },
         )
     }
 
     fn set(settings: CouncilSettings) -> Edit {
-        Edit::SetCouncil { settings }
+        Edit::SetCouncil {
+            settings,
+            keeps: foundry_proto::settings::KeptCouncil::default(),
+        }
     }
 
     fn held() -> SharedSettings {

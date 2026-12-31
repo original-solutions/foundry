@@ -489,12 +489,14 @@ fn antigravity_seat(version: Option<&str>, signed_in: Option<bool>) -> AgentCan 
             return AgentCan {
                 can: true,
                 why: None,
+                account_only: false,
             };
         }
     };
     AgentCan {
         can: false,
         why: Some(why),
+        account_only: false,
     }
 }
 
@@ -1178,32 +1180,36 @@ fn with_grok_seat(
             (store.accounts()?, store.settings()?)
         };
         let version = grok.version.as_deref().unwrap_or_default();
-        let bwrap = !cfg!(target_os = "linux")
-            || !crate::accounts::lacks_program(&["bwrap".to_owned()], search);
-        let why = no_grok_seat(&accounts, &settings, me, version, bwrap);
-        grok.seat = AgentCan {
-            can: why.is_none(),
-            why,
-        };
+        grok.seat = grok_seat(&accounts, &settings, me, version, has_bwrap(search));
     }
     Ok(agents)
 }
 
-fn no_grok_seat(
+fn has_bwrap(search: Option<&OsStr>) -> bool {
+    !cfg!(target_os = "linux") || !crate::accounts::lacks_program(&["bwrap".to_owned()], search)
+}
+
+fn grok_seat(
     accounts: &[AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
     version: &str,
     bwrap: bool,
-) -> Option<String> {
+) -> AgentCan {
     let machine = account_choice::machine_name(settings, me);
-    if let Some(why) = crate::grok_auth::too_old(version, &machine) {
-        return Some(why);
+    let too_old = crate::grok_auth::too_old(version, &machine);
+    let account = account_choice::grok_seat_account(accounts, settings, me)
+        .err()
+        .map(|(refusal, email)| refusal.sentence(&email, &machine));
+    let no_bwrap = (!bwrap)
+        .then(|| format!("A Grok seat needs `bwrap` on {machine}, and it is not installed."));
+    let account_only = too_old.is_none() && no_bwrap.is_none() && account.is_some();
+    let why = too_old.or(account).or(no_bwrap);
+    AgentCan {
+        can: why.is_none(),
+        why,
+        account_only,
     }
-    if let Err((refusal, email)) = account_choice::grok_seat_account(accounts, settings, me) {
-        return Some(refusal.sentence(&email, &machine));
-    }
-    (!bwrap).then(|| format!("A Grok seat needs `bwrap` on {machine}, and it is not installed."))
 }
 
 fn binary_of(command: &[String], search: Option<&OsStr>) -> Option<Binary> {
@@ -3789,6 +3795,7 @@ pub(crate) mod tests {
                 seat: AgentCan {
                     can: false,
                     why: Some(why),
+                    account_only: false,
                 },
                 build: AgentCan::default(),
                 signed_in,
@@ -3821,6 +3828,7 @@ pub(crate) mod tests {
                 AgentCan {
                     can: false,
                     why: Some(why.to_owned()),
+                    account_only: false,
                 }
             }
 
@@ -3833,6 +3841,7 @@ pub(crate) mod tests {
                 let able = AgentCan {
                     can: true,
                     why: None,
+                    account_only: false,
                 };
 
                 rig.machine
@@ -4161,6 +4170,7 @@ pub(crate) mod tests {
                 seat: AgentCan {
                     can: false,
                     why: Some("No Grok account on this machine.".into()),
+                    account_only: has_bwrap(None),
                 },
                 build: AgentCan::default(),
                 signed_in: None,
@@ -4209,13 +4219,13 @@ pub(crate) mod tests {
                 let settings = on_w1(me);
                 let ready = [account(me, AccountStatus::Ready)];
                 let seat = |accounts: &[AccountRecord], version, bwrap| {
-                    no_grok_seat(accounts, &settings, me, version, bwrap)
+                    grok_seat(accounts, &settings, me, version, bwrap)
                 };
 
-                assert_eq!(seat(&ready, "1.0.116", true), None);
-                assert_eq!(seat(&ready, "1.0.121", true), None);
+                assert_eq!(seat(&ready, "1.0.116", true).why, None);
+                assert_eq!(seat(&ready, "1.0.121", true).why, None);
                 assert_eq!(
-                    seat(&ready, "1.0.115", true).as_deref(),
+                    seat(&ready, "1.0.115", true).why.as_deref(),
                     Some(
                         "Grok on w1 is 1.0.115. Foundry needs 1.0.116 or later. Run `grok update` there."
                     )
@@ -4225,18 +4235,38 @@ pub(crate) mod tests {
                     vec![account(MachineId::random(), AccountStatus::Ready)],
                 ] {
                     assert_eq!(
-                        seat(&none, "1.0.116", true).as_deref(),
+                        seat(&none, "1.0.116", true).why.as_deref(),
                         Some("No Grok account on w1.")
                     );
                 }
                 assert_eq!(
-                    seat(&[account(me, AccountStatus::SignedOut)], "1.0.116", true).as_deref(),
+                    seat(&[account(me, AccountStatus::SignedOut)], "1.0.116", true)
+                        .why
+                        .as_deref(),
                     Some("ada@example.com is signed out on w1.")
                 );
                 assert_eq!(
-                    seat(&ready, "1.0.116", false).as_deref(),
+                    seat(&ready, "1.0.116", false).why.as_deref(),
                     Some("A Grok seat needs `bwrap` on w1, and it is not installed.")
                 );
+            }
+
+            #[test]
+            fn a_seat_waits_on_its_account_alone_when_nothing_else_is_missing() {
+                let me = MachineId::random();
+                let settings = on_w1(me);
+                let limited = [account(me, AccountStatus::AtLimit)];
+                let ready = [account(me, AccountStatus::Ready)];
+                for (accounts, version, bwrap, account_only) in [
+                    (&limited, "1.0.116", true, true),
+                    (&limited, "1.0.116", false, false),
+                    (&limited, "1.0.115", true, false),
+                    (&ready, "1.0.116", true, false),
+                    (&ready, "1.0.116", false, false),
+                ] {
+                    let seat = grok_seat(accounts, &settings, me, version, bwrap);
+                    assert_eq!(seat.account_only, account_only, "{seat:?}");
+                }
             }
 
             fn grok_of(agents: &[AgentHeld]) -> AgentCan {
@@ -4270,6 +4300,7 @@ pub(crate) mod tests {
                 let able = AgentCan {
                     can: true,
                     why: None,
+                    account_only: false,
                 };
                 assert_eq!(with, able);
             }
@@ -4284,6 +4315,7 @@ pub(crate) mod tests {
                             "Grok on this machine is 1.0.115. Foundry needs 1.0.116 or later. Run `grok update` there."
                                 .into(),
                         ),
+                        account_only: false,
                     },
                     ..entry("1.0.115")
                 };
@@ -4445,6 +4477,7 @@ pub(crate) mod tests {
         const CAN: AgentCan = AgentCan {
             can: true,
             why: None,
+            account_only: false,
         };
 
         fn codex(version: &str, models: Vec<AgentHeldModel>) -> AgentHeld {
@@ -4455,6 +4488,7 @@ pub(crate) mod tests {
                 seat: AgentCan {
                     can: true,
                     why: None,
+                    account_only: false,
                 },
                 build: if cfg!(target_os = "linux") {
                     CAN
@@ -4462,6 +4496,7 @@ pub(crate) mod tests {
                     AgentCan {
                         can: false,
                         why: Some(crate::codex_models::NO_BUILD_ON_A_MAC.to_owned()),
+                        account_only: false,
                     }
                 },
                 signed_in: None,
@@ -4522,6 +4557,7 @@ pub(crate) mod tests {
                 seat: AgentCan {
                     can: false,
                     why: Some("codex sandbox exited with code 1: no user namespace".into()),
+                    account_only: false,
                 },
                 ..codex("0.179.0", listed())
             };
@@ -4571,6 +4607,7 @@ pub(crate) mod tests {
                 build: AgentCan {
                     can: false,
                     why: Some("codex sandbox exited with code 1: no namespace 2160".into()),
+                    account_only: false,
                 },
                 ..codex("0.179.0", listed())
             };
@@ -4606,6 +4643,7 @@ pub(crate) mod tests {
                 build: AgentCan {
                     can: false,
                     why: Some("the store is closed".into()),
+                    account_only: false,
                 },
                 ..codex("0.179.0", listed())
             };
