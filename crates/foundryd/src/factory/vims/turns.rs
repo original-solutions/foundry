@@ -32,8 +32,10 @@ use foundry_proto::ids::SessionId;
 use serde_json::Value;
 
 use super::Exec;
+use crate::factory::messages;
 use crate::lessons;
 use crate::sessions::claude;
+use crate::skills::deliver::script_for;
 
 /// Where the workspace keeps a session's files: outside every checkout.
 pub const SESSIONS_DIR: &str = "/workspace/.foundry";
@@ -450,7 +452,8 @@ pub fn launch_exec(
     if let Some(id) = resume {
         flags.extend(["--resume".to_owned(), id.to_owned()]);
     }
-    stdin_exec_of(LAUNCH_SCRIPT, "foundry-turn", (dir, n), flags, stdin, 120).cwd(checkout)
+    let script = script_for(LAUNCH_SCRIPT, messages::builder_of(line));
+    stdin_exec_of(&script, "foundry-turn", (dir, n), flags, stdin, 120).cwd(checkout)
 }
 
 /// The exec that says where turn `n` stands ([`PROBE_SCRIPT`]).

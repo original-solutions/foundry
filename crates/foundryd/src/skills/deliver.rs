@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fs;
 use std::io;
 use std::os::unix::fs::PermissionsExt as _;
@@ -96,8 +97,31 @@ pub(crate) use install_there;
 
 pub const INSTALL_THERE: &str = install_there!();
 
-pub fn hub_not_reached_because(why: &str) -> String {
-    format!("{HUB_NOT_REACHED}{INSTALL_THERE} ({why})")
+pub fn hub_not_reached_because(builder: &str, why: &str) -> String {
+    if builder.is_empty() {
+        format!("{HUB_NOT_REACHED}{INSTALL_THERE} ({why})")
+    } else {
+        format!("{} ({why})", hub_not_reached_for(builder))
+    }
+}
+
+fn hub_not_reached_for(builder: &str) -> String {
+    format!("{HUB_NOT_REACHED}; this project's Build workflow names the skill {builder}")
+}
+
+pub fn script_for<'a>(script: &'a str, builder: &str) -> Cow<'a, str> {
+    if builder.is_empty() {
+        return Cow::Borrowed(script);
+    }
+    let told = concat!(hub_not_reached!(), install_there!());
+    Cow::Owned(
+        script
+            .replace(
+                "skills/factory-build/SKILL.md",
+                &format!("skills/{builder}/SKILL.md"),
+            )
+            .replace(told, &hub_not_reached_for(builder)),
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,21 +148,22 @@ impl HubRefusal {
         }
     }
 
-    pub fn says(&self) -> String {
+    pub fn says(&self, builder: &str) -> String {
+        let required = hub::required(builder);
         match self {
-            Self::NoFactoryBuild => {
-                hub_not_reached_because("this machine's skills hub has no factory-build")
-            }
+            Self::NoFactoryBuild => hub_not_reached_because(
+                builder,
+                &format!("this machine's skills hub has no {required}"),
+            ),
             Self::FactoryBuildUnreadable { file, .. } => {
-                hub_not_reached_because(&format!("{file} could not be read"))
+                hub_not_reached_because(builder, &format!("{file} could not be read"))
             }
-            Self::FactoryBuildOutside => hub_not_reached_because(&format!(
-                "{}/SKILL.md links outside the skills hub",
-                hub::FACTORY_BUILD
-            )),
+            Self::FactoryBuildOutside => hub_not_reached_because(
+                builder,
+                &format!("{required}/SKILL.md links outside the skills hub"),
+            ),
             Self::TooLarge { bytes, files } => format!(
-                "{} is {} and {files} files, over the Vims limit",
-                hub::FACTORY_BUILD,
+                "{required} is {} and {files} files, over the Vims limit",
                 size(*bytes)
             ),
         }
@@ -329,6 +354,7 @@ fn append_dir(builder: &mut tar::Builder<Vec<u8>>, path: &str) -> io::Result<()>
 
 fn build(
     kept: &[Gathered],
+    required: &str,
     lessons: &[(String, String)],
     prompt: &str,
     carrier: &dyn TarLessons,
@@ -352,7 +378,7 @@ fn build(
     );
     for skill in kept {
         let root = format!(".claude/skills/{}", skill.name);
-        let factory = skill.name == hub::FACTORY_BUILD;
+        let factory = skill.name == required;
         let shown = |rel: &str| {
             factory.then(|| {
                 if rel.is_empty() {
@@ -445,16 +471,21 @@ fn fits_ustar(path: &str) -> bool {
             .any(|(at, _)| at <= PREFIX_FIELD && path.len() - at - 1 <= NAME_FIELD)
 }
 
-pub fn hub_has_factory_build(listing: &Listing) -> Result<(), HubRefusal> {
-    if listing.has(hub::FACTORY_BUILD) {
+pub fn hub_has_builder(listing: &Listing, builder: &str) -> Result<(), HubRefusal> {
+    if listing.has(hub::required(builder)) {
         Ok(())
     } else {
         Err(HubRefusal::NoFactoryBuild)
     }
 }
 
-pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, HubRefusal> {
-    hub_has_factory_build(listing)?;
+pub fn hub_tar(
+    listing: &Listing,
+    builder: &str,
+    carrier: &dyn TarLessons,
+) -> Result<HubTar, HubRefusal> {
+    hub_has_builder(listing, builder)?;
+    let required = hub::required(builder);
     let sources: Vec<PathBuf> = listing
         .skills
         .iter()
@@ -465,7 +496,7 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
     for found in &listing.skills {
         let (gathered, lines) = gather(found, &sources, carrier.source_file());
         left_out.extend(lines);
-        if gathered.name == hub::FACTORY_BUILD
+        if gathered.name == required
             && !gathered
                 .items
                 .iter()
@@ -475,13 +506,13 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
                 HubRefusal::FactoryBuildOutside
             } else {
                 HubRefusal::FactoryBuildUnreadable {
-                    file: format!("{}/SKILL.md", hub::FACTORY_BUILD),
+                    file: format!("{required}/SKILL.md"),
                     left_out,
                 }
             });
         }
         if gathered.bytes > SKILL_MAX_BYTES || gathered.files > SKILL_MAX_FILES {
-            if gathered.name == hub::FACTORY_BUILD {
+            if gathered.name == required {
                 return Err(HubRefusal::TooLarge {
                     bytes: gathered.bytes,
                     files: gathered.files,
@@ -514,7 +545,8 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
         let total: u64 = kept.iter().map(|skill| skill.bytes).sum();
         let mut issues = Vec::new();
         if total <= TAR_MAX_BYTES as u64 {
-            let (tar, factory_failed) = build(&kept, &texts, &prompt, carrier, &mut issues);
+            let (tar, factory_failed) =
+                build(&kept, required, &texts, &prompt, carrier, &mut issues);
             if let Some(file) = factory_failed {
                 left_out.extend(issues);
                 return Err(HubRefusal::FactoryBuildUnreadable { file, left_out });
@@ -531,11 +563,11 @@ pub fn hub_tar(listing: &Listing, carrier: &dyn TarLessons) -> Result<HubTar, Hu
         let biggest = kept
             .iter()
             .enumerate()
-            .filter(|(_, skill)| skill.name != hub::FACTORY_BUILD)
+            .filter(|(_, skill)| skill.name != required)
             .max_by(|(_, a), (_, b)| a.bytes.cmp(&b.bytes).then_with(|| b.name.cmp(&a.name)))
             .map(|(at, _)| at);
         let Some(at) = biggest else {
-            let factory = kept.iter().find(|skill| skill.name == hub::FACTORY_BUILD);
+            let factory = kept.iter().find(|skill| skill.name == required);
             return Err(HubRefusal::TooLarge {
                 bytes: factory.map_or(0, |skill| skill.bytes),
                 files: factory.map_or(0, |skill| skill.files),
@@ -753,6 +785,7 @@ mod hub_tar {
         fn tar(&self) -> Result<HubTar, HubRefusal> {
             hub_tar(
                 &self.listing(),
+                "",
                 &SharedSettings::default(),
                 "/ws/.foundry/s",
             )
@@ -866,7 +899,7 @@ mod hub_tar {
         let mut settings = SharedSettings::default();
         let held = lesson("alpha", "- new lesson");
         settings.lessons.insert(held.id, held);
-        let built = hub_tar(&rig.listing(), &settings, "/ws/.foundry/s").unwrap();
+        let built = hub_tar(&rig.listing(), "", &settings, "/ws/.foundry/s").unwrap();
         let (_keep, out) = extract(&built.tar);
         let expected = "# alpha field lessons\n\n- old lesson\n\n- new lesson\n";
         for folder in ["lessons", "lessons-delivered"] {
@@ -1123,10 +1156,10 @@ mod hub_tar {
         listing
             .skills
             .retain(|found| found.skill.name != FACTORY_BUILD);
-        let refused = hub_tar(&listing, &SharedSettings::default(), "/ws").unwrap_err();
+        let refused = hub_tar(&listing, "", &SharedSettings::default(), "/ws").unwrap_err();
         assert_eq!(refused, HubRefusal::NoFactoryBuild);
         assert_eq!(
-            refused.says(),
+            refused.says(""),
             format!(
                 "{}{} (this machine's skills hub has no factory-build)",
                 super::HUB_NOT_REACHED,
@@ -1147,7 +1180,7 @@ mod hub_tar {
         let refused = rig.tar().expect_err("refused");
         assert_eq!(refused, HubRefusal::FactoryBuildOutside);
         assert_eq!(
-            refused.says(),
+            refused.says(""),
             format!(
                 "{}{} (factory-build/SKILL.md links outside the skills hub)",
                 super::HUB_NOT_REACHED,
@@ -1167,7 +1200,7 @@ mod hub_tar {
         }
         let refused = rig.tar().expect_err("refused");
         assert_eq!(
-            refused.says(),
+            refused.says(""),
             format!(
                 "{}{} (factory-build/helper.txt could not be read)",
                 super::HUB_NOT_REACHED,
@@ -1213,7 +1246,7 @@ mod hub_tar {
         }
         let refused = rig.tar().expect_err("refused");
         assert_eq!(
-            refused.says(),
+            refused.says(""),
             format!(
                 "{}{} (factory-build/SKILL.md could not be read)",
                 super::HUB_NOT_REACHED,
@@ -1238,7 +1271,7 @@ mod hub_tar {
                 files: 2
             }
         );
-        let says = refused.says();
+        let says = refused.says("");
         assert!(
             says.starts_with("factory-build is 10.0 MiB and 2 files"),
             "{says}"
@@ -1283,7 +1316,7 @@ mod hub_tar {
         #[test]
         fn a_reason_with_a_detail_gives_the_detail_after_the_command_in_brackets() {
             assert_eq!(
-                super::super::hub_not_reached_because("this machine has no skills hub"),
+                super::super::hub_not_reached_because("", "this machine has no skills hub"),
                 format!(
                     "the skills hub did not reach the Vims workspace{HINT} (this machine has no skills hub)"
                 )
@@ -1358,5 +1391,58 @@ mod hub_tar {
         assert!(out.status.success(), "{out:?}");
         assert!(dir.join(".claude/skills/factory-build/SKILL.md").is_file());
         assert!(dir.join("lessons/factory-build.md").is_file());
+    }
+
+    mod project_builder {
+        use super::*;
+
+        fn listed_without(rig: &Rig, name: &str) -> Listing {
+            let mut listing = rig.listing();
+            listing.skills.retain(|found| found.skill.name != name);
+            listing
+        }
+
+        fn packed(listing: &Listing, builder: &str) -> Result<HubTar, HubRefusal> {
+            hub_tar(listing, builder, &SharedSettings::default(), "/ws")
+        }
+
+        #[test]
+        fn a_hub_with_the_builder_and_no_factory_build_is_packed() {
+            let rig = Rig::new();
+            rig.skill("acme-build", &[]);
+            let listing = listed_without(&rig, FACTORY_BUILD);
+            let built = packed(&listing, "acme-build").unwrap();
+            let (_keep, out) = extract(&built.tar);
+            assert!(out.join(".claude/skills/acme-build/SKILL.md").is_file());
+            assert!(!out.join(".claude/skills/factory-build").exists());
+        }
+
+        #[test]
+        fn a_hub_without_the_builder_is_refused_by_the_builders_name() {
+            let rig = Rig::new();
+            let said = packed(&rig.listing(), "acme-build")
+                .unwrap_err()
+                .says("acme-build");
+            assert!(said.starts_with(super::super::HUB_NOT_REACHED), "{said}");
+            assert!(said.contains("acme-build"), "{said}");
+            assert!(!said.contains("factory-build"), "{said}");
+        }
+
+        #[test]
+        fn a_builder_whose_skill_file_links_outside_the_hub_is_refused() {
+            let rig = Rig::new();
+            rig.skill("acme-build", &[]);
+            let outside = rig.base().join("elsewhere");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("SKILL.md"), b"---\nname: acme-build\n---\n").unwrap();
+            let file = rig.source("acme-build").join("SKILL.md");
+            fs::remove_file(&file).unwrap();
+            symlink(outside.join("SKILL.md"), &file).unwrap();
+            let said = packed(&rig.listing(), "acme-build")
+                .unwrap_err()
+                .says("acme-build");
+            assert!(said.contains("acme-build/SKILL.md links outside"), "{said}");
+            assert!(!said.contains("factory-build"), "{said}");
+        }
     }
 }

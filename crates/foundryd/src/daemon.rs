@@ -3379,6 +3379,7 @@ chmod 755 "$bin/grok"
                     foundry_proto::ids::WorkspaceId::random(),
                     &worktree,
                     sessions::factory::FactoryStart {
+                        builder: String::new(),
                         project: foundry_proto::ids::ProjectId::random(),
                         login: "os-factory".into(),
                         model: "sonnet".into(),

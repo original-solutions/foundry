@@ -1,4 +1,4 @@
-import type { Priority, Project, ProjectFactory, ProjectHost, UnendedRun } from "./api";
+import type { MachineHeld, Priority, Project, ProjectFactory, ProjectHost, UnendedRun } from "./api";
 import type { MachineView } from "./fleet";
 import type { MergeQueue } from "./generated/wire";
 import { factoryReads, overflowReads, showLogins, type HostField } from "./projectApi";
@@ -9,6 +9,7 @@ export const keyDirector = (id: string) => `${id}:director`;
 export const keyMachines = (id: string) => `${id}:machines`;
 export const keyModel = (id: string) => `${id}:model`;
 export const keyEffort = (id: string) => `${id}:effort`;
+export const keyBuilder = (id: string) => `${id}:builder`;
 export const FLEET_MODEL = "fleet:model";
 export const FLEET_EFFORT = "fleet:effort";
 export const fleetKeys = [FLEET_MODEL, FLEET_EFFORT, FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY];
@@ -34,6 +35,9 @@ export const SETTING_HELP: Record<Setting, string> = {
   model: "The model a new run starts with.",
   effort: "The effort a new run starts with.",
 };
+export const FACTORY_BUILD = "factory-build";
+export const BUILDER_LABEL = "Build workflow";
+export const BUILDER_HELP = "The skill a build session runs. A run keeps the one it was claimed with.";
 export const FOLLOWING = "follows All projects";
 export const NOT_SET = "Not set yet";
 export const UNSEEDED = "The defaults for GitHub login, Factory and Priority are not set yet. The acting coordinator sets them within about a minute once there is a project and every machine in the fleet is online. Until then each project keeps its own. If a machine is gone for good, remove it in Settings → Machines.";
@@ -82,7 +86,7 @@ export interface ProjectRefusal extends Refusal {
 
 export const queueKeys = (id: string) => [keyMergeQueue(id), keyReleaseManager(id)];
 export const followKeys = (id: string) => FOLLOWED.map((setting) => keyFollows(id, setting));
-export const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), keyMachines(id), keyModel(id), keyEffort(id), ...followKeys(id), ...queueKeys(id)];
+export const factoryKeys = (id: string) => [keyOn(id), keyLogins(id), keyPriority(id), keyDirector(id), keyMachines(id), keyModel(id), keyEffort(id), keyBuilder(id), ...followKeys(id), ...queueKeys(id)];
 export const hostKeys = (id: string) => [keyVims(id), keyTemplate(id), keyGate(id)];
 
 export function reviewLines(changes: Change[], projects: Project[], followers: (setting: Setting) => number): Change[] {
@@ -131,6 +135,23 @@ export function allowedLine(machines: MachineView[], value: boolean | string | u
     .join(", ");
 }
 
+type Held = Record<string, MachineHeld>;
+
+const buildMachines = (machines: MachineView[], allowed: string[]) => machines.filter((m) => m.listed && (allowed.length === 0 || allowed.includes(m.id)));
+
+export function builderChoices(machines: MachineView[], allowed: string[], held: Held, values: string[]): { value: string; label: string }[] {
+  const found = buildMachines(machines, allowed).flatMap((m) => (held[m.id]?.hub ?? []).map((skill) => skill.name));
+  const names = [...new Set([...found, ...values])].filter((name) => name !== "" && name !== FACTORY_BUILD).sort();
+  return [{ value: "", label: FACTORY_BUILD }, ...names.map((name) => ({ value: name, label: name }))];
+}
+
+export function machinesWithoutBuilder(machines: MachineView[], allowed: string[], held: Held, builder: string): string[] {
+  const has = (h: MachineHeld) => (builder === "" ? h.skill : (h.hub ?? []).some((skill) => skill.name === builder));
+  return buildMachines(machines, allowed)
+    .filter((m) => held[m.id] !== undefined && !has(held[m.id]))
+    .map((m) => m.id);
+}
+
 export function flat(id: string, f: ProjectFactory): Values {
   return {
     [keyOn(id)]: factoryReads(f),
@@ -142,6 +163,7 @@ export function flat(id: string, f: ProjectFactory): Values {
     [keyMachines(id)]: joinIds(f.machines ?? []),
     [keyModel(id)]: f.model ?? "",
     [keyEffort(id)]: f.effort ?? "",
+    [keyBuilder(id)]: f.builder ?? "",
     ...Object.fromEntries(FOLLOWED.map((setting) => [keyFollows(id, setting), f.follows?.[setting] === true])),
   };
 }
@@ -163,6 +185,7 @@ export function fieldsOf(projects: Project[], vimsIds: Set<string>, allowed: (va
       ...FOLLOWED.map((setting) => ({ key: keyFollows(p.id, setting), label: `${p.name} ${inWords(setting)}`, show: (v: boolean | string) => (v ? FOLLOWING : "its own") })),
       { key: keyModel(p.id), label: `${p.name} model`, show: orFleet },
       { key: keyEffort(p.id), label: `${p.name} effort`, show: orFleet },
+      { key: keyBuilder(p.id), label: `${p.name} build workflow`, show: (v: boolean | string) => String(v) || FACTORY_BUILD },
       { key: keyOn(p.id), label: `${p.name} factory`, show: (v: boolean | string) => (v ? "Enabled" : "Disabled") },
       { key: keyLogins(p.id), label: `${p.name} GitHub login`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },
       { key: keyDirector(p.id), label: `${p.name} director`, show: (v: boolean | string) => (v === "" ? "(none)" : String(v)) },

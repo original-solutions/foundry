@@ -885,10 +885,16 @@ pub(super) fn first_message(
 
 pub(super) fn build_prompt(
     line: &str,
+    builder: &str,
     stage: Option<&Path>,
     worktree: &str,
 ) -> Result<String, SessionError> {
-    let Some(args) = line.strip_prefix("/factory-build ") else {
+    let skill = crate::skills::hub::required(builder);
+    let Some(args) = line
+        .strip_prefix('/')
+        .and_then(|rest| rest.strip_prefix(skill))
+        .and_then(|rest| rest.strip_prefix(' '))
+    else {
         return Ok(line.to_owned());
     };
     let stage = stage.ok_or_else(|| {
@@ -897,9 +903,7 @@ pub(super) fn build_prompt(
                 .into(),
         )
     })?;
-    let staged = stage
-        .join(".claude/skills")
-        .join(crate::skills::hub::FACTORY_BUILD);
+    let staged = stage.join(".claude/skills").join(skill);
     let skill = std::fs::canonicalize(&staged)
         .map_err(|source| SessionError::Io {
             what: format!("{}: resolve the skill's folder", staged.display()),
@@ -1282,6 +1286,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let _made = CheckFolder(folder.clone());
         let placed = BuildFiles {
+            builder: String::new(),
             own: SeatFiles {
                 folder: folder.clone(),
                 mark: Mark::of(ProjectId::random(), MarkKind::Build),
@@ -1335,6 +1340,7 @@ pub(crate) mod tests {
             assert_eq!(
                 build_prompt(
                     "/factory-build acme/widgets#7 /data/sessions/x/messages/one.md",
+                    "",
                     Some(&root.join("stage")),
                     TREE,
                 )
@@ -1347,6 +1353,28 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn a_projects_builder_is_read_from_its_own_folder() {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            for skill in ["factory-build", "acme-build"] {
+                std::fs::create_dir_all(root.join(".claude/skills").join(skill)).unwrap();
+            }
+            assert_eq!(
+                build_prompt(
+                    "/acme-build acme/widgets#7 /b.md",
+                    "acme-build",
+                    Some(&root),
+                    TREE
+                )
+                .unwrap(),
+                format!(
+                    "Read {}/.claude/skills/acme-build/SKILL.md and follow it with these arguments: acme/widgets#7 /b.md. If {TREE} has an AGENTS.md, read it first and follow it.",
+                    root.display()
+                )
+            );
+        }
+
+        #[test]
         fn any_other_line_is_passed_on_as_it_is() {
             for line in [
                 "The factory gate failed: read /data/sessions/x/messages/two.md",
@@ -1354,14 +1382,14 @@ pub(crate) mod tests {
                 " /factory-build acme/widgets#7",
             ] {
                 for stage in [None, Some(Path::new(STAGE))] {
-                    assert_eq!(build_prompt(line, stage, TREE).unwrap(), line);
+                    assert_eq!(build_prompt(line, "", stage, TREE).unwrap(), line);
                 }
             }
         }
 
         #[test]
         fn a_build_with_no_skills_hub_is_refused() {
-            let refused = build_prompt("/factory-build acme/widgets#7 /b.md", None, TREE);
+            let refused = build_prompt("/factory-build acme/widgets#7 /b.md", "", None, TREE);
             assert_eq!(
                 refused.unwrap_err().to_string(),
                 "this machine's skills hub was not found, so a Codex build has no skill to follow."

@@ -3095,6 +3095,7 @@ mod tests {
                         &launch(Kind::Factory {
                             effort: "high".into(),
                             extra: vec!["--flag".into()],
+                            builder: String::new(),
                         }),
                     ),
                 ),

@@ -38,6 +38,7 @@ fn dir() -> String {
 
 fn start() -> FactoryStart {
     FactoryStart {
+        builder: String::new(),
         project: project(),
         login: "tomkaczocha".into(),
         model: "opus".into(),
@@ -526,6 +527,66 @@ mod skills {
             }
         }
         None
+    }
+
+    mod project_builder {
+        use super::*;
+
+        fn begin_with(rig: &Rig, builder: &str) {
+            let first = Message::new(
+                format!("/{builder} acme/widgets#7 {BODY_PATH}"),
+                "the brief".into(),
+            );
+            rig.worker()
+                .start_session(build_id(), start(), first)
+                .expect("the session starts");
+        }
+
+        #[test]
+        fn a_hub_with_the_builder_and_no_factory_build_is_sent_and_turn_1_checks_for_the_builder() {
+            let rig = hubbed();
+            std::fs::remove_dir_all(rig.skills.join("factory-build")).unwrap();
+            write_hub_skill(
+                &rig.skills,
+                "acme-build",
+                "---\nname: acme-build\n---\nbody\n",
+            );
+            say(&rig, "exec", MARKER, OP_SKILLS);
+            say(&rig, "operation show", "op_skills", SKILLS_DONE);
+            turn_1(&rig);
+            begin_with(&rig, "acme-build");
+            for _ in 0..4 {
+                rig.worker().tidy();
+            }
+            assert_eq!(refusal(&rig), None);
+            let packed = entries(execs(&rig, MARKER)[0].stdin());
+            assert!(
+                packed
+                    .iter()
+                    .any(|path| path == ".claude/skills/acme-build/SKILL.md"),
+                "{packed:?}"
+            );
+            let launched = execs(&rig, "foundry:turn")[0].argv().join(" ");
+            assert!(
+                launched.contains("skills/acme-build/SKILL.md"),
+                "{launched}"
+            );
+            assert!(!launched.contains("factory-build"), "{launched}");
+        }
+
+        #[test]
+        fn a_hub_without_the_builder_launches_nothing_and_the_refusal_names_it() {
+            let rig = hubbed();
+            begin_with(&rig, "acme-build");
+            for _ in 0..4 {
+                rig.worker().tidy();
+            }
+            assert_eq!(turns(&rig), 0);
+            let said = refusal(&rig).expect("the run is stuck");
+            assert!(said.starts_with(REASON), "{said}");
+            assert!(said.contains("acme-build"), "{said}");
+            assert!(!said.contains("factory-build"), "{said}");
+        }
     }
 
     mod hub_delivery {

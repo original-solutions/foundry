@@ -1521,10 +1521,10 @@ mod tests {
         #[test]
         fn a_vims_stuck_reason_with_a_long_detail_keeps_the_whole_install_command_in_its_summary() {
             let (_dir, store) = open_store();
-            let reason = crate::skills::deliver::hub_not_reached_because(&format!(
-                "the settings could not be read: {}",
-                "x".repeat(400)
-            ));
+            let reason = crate::skills::deliver::hub_not_reached_because(
+                "",
+                &format!("the settings could not be read: {}", "x".repeat(400)),
+            );
             finished_run(
                 &store,
                 &softfac(1),

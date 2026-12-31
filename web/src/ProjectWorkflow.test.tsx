@@ -173,7 +173,26 @@ describe("ProjectWorkflow", () => {
     expect(link(stage("Review"), "Open Council")).toBe("/settings/council#correctness_agent");
     expect(link(stage("Land"), "Run settings")).toBe("/settings/projects#project:p2/merge-queue");
     expect(link(stage("Recover"), "Director")).toBe("/settings/director#paused");
-    for (const name of ["Intake", "Build", "Issues"]) expect(within(stage(name)).queryByRole("link")).toBeNull();
+    expect(link(stage("Build"), "Change build workflow")).toBe("/settings/projects#project:p2/build-workflow");
+    for (const name of ["Intake", "Issues"]) expect(within(stage(name)).queryByRole("link")).toBeNull();
+  });
+
+  describe("the build workflow", () => {
+    it("names the project's own skill in the Build row", async () => {
+      await open({ settings: { project_factory: { p2: { ...own, builder: "acme-build" } } } });
+      expect(words("Build")).toEqual(["acme-build", "The skill that opens the pull request."]);
+    });
+
+    it("names factory-build for a project with no factory settings", async () => {
+      await open({ settings: { project_factory: {} } });
+      expect(words("Build")[0]).toBe("factory-build");
+    });
+
+    it("lands on the project's Build workflow from the Build row", async () => {
+      await open();
+      fireEvent.click(within(stage("Build")).getByRole("link", { name: "Change build workflow" }));
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("combobox", { name: "Build workflow for foundry" })));
+    });
   });
 
   it("links an empty review to the config that turns it off", async () => {
