@@ -30,7 +30,9 @@ use crate::cli_update::CliUpdates;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
+use crate::factory::director_thread::press::Presses;
 use crate::factory::director_thread::sessions::ThreadSessions;
+use crate::factory::director_thread::sight::GitHub;
 use crate::factory::fleet::FleetThreads;
 use crate::factory::ledger::Hide;
 use crate::factory::status::Freshness;
@@ -770,6 +772,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let director_cards = Arc::new(Presses::new(
+        loopback(port),
+        store.clone(),
+        trackers.clone(),
+    ));
     let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
@@ -857,6 +864,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         leases.book(),
     ));
     let hide: Hide = secrets::hiding(secrets.clone());
+    let director_github = director_github(trackers.clone(), hide.clone());
     let director_routes = api::director_settings::router(coordinator.clone(), store.clone())
         .merge(api::director_save::router(
             coordinator.clone(),
@@ -1074,9 +1082,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 wall: Arc::new(crate::wall::system_ms),
                 issues: director_issues,
                 online: director_online,
+                github: director_github,
                 clock: clock.clone(),
                 acts: coordinator.clone(),
                 sessions: director_threads,
+                cards: director_cards,
             })),
         ),
         ("the relay", Box::pin(relay.run())),
@@ -1141,6 +1151,20 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         services,
         #[cfg(test)]
         sign_ins: held_sign_ins,
+    })
+}
+
+fn director_github(trackers: crate::factory::Trackers, hide: Hide) -> GitHub {
+    Arc::new(move |watched, settings| {
+        let Some((gh, _)) = trackers.tracker(&watched.repo, &watched.logins) else {
+            return Ok(None);
+        };
+        let bot = trackers
+            .known_bot(crate::factory::repo_owner(&watched.repo))
+            .map_err(|why| format!("who the factory is was not read: {why}"))?;
+        let identity = crate::factory::project_of(watched, settings, bot).identity();
+        let tracker = crate::factory::github::Hiding::new(Arc::new(gh), hide.clone());
+        Ok(Some((Arc::new(tracker), identity)))
     })
 }
 
@@ -1263,6 +1287,18 @@ impl FactoryDesk {
             Act::Leave => Asked::Leave,
         }
     }
+
+    fn refusal(refused: crate::factory::runs::directing::Refused) -> crate::attention::Refusal {
+        use crate::attention::Refusal;
+        use crate::factory::runs::directing::Refused;
+        match refused {
+            Refused::Conflict(reason) => Refusal::Conflict(reason),
+            Refused::Unavailable(reason) => Refusal::Unavailable(reason),
+            Refused::Upstream(reason) => Refusal::Upstream(reason),
+            Refused::Unanswered(reason) => Refusal::NoAnswer(reason),
+            Refused::Failed(reason) => Refusal::Failed(reason),
+        }
+    }
 }
 
 impl crate::attention::Desking for FactoryDesk {
@@ -1273,8 +1309,7 @@ impl crate::attention::Desking for FactoryDesk {
         machine: foundry_proto::ids::MachineId,
         name: &str,
     ) -> Result<(), crate::attention::Refusal> {
-        use crate::attention::Refusal;
-        use crate::factory::runs::directing::{Counter, Refused, Sending};
+        use crate::factory::runs::directing::{Counter, Sending};
         let counter = Counter {
             me: self.me,
             sending: Sending::process(),
@@ -1285,12 +1320,7 @@ impl crate::attention::Desking for FactoryDesk {
         };
         counter
             .act(run, FactoryDesk::asked(&act, name), machine)
-            .map_err(|refused| match refused {
-                Refused::Conflict(reason) => Refusal::Conflict(reason),
-                Refused::Unavailable(reason) => Refusal::Unavailable(reason),
-                Refused::Upstream(reason) => Refusal::Upstream(reason),
-                Refused::Failed(reason) => Refusal::Failed(reason),
-            })
+            .map_err(FactoryDesk::refusal)
     }
 }
 
@@ -1718,6 +1748,82 @@ mod tests {
         }
     }
 
+    mod the_directors_reads {
+        use std::sync::atomic::{AtomicU16, Ordering};
+
+        use super::*;
+        use crate::factory::director_thread::sight::LookedUp;
+        use crate::github_http::{Http, Reply, Request};
+
+        struct GitHubSays(Arc<AtomicU16>);
+
+        impl Http for GitHubSays {
+            fn send(&self, request: &Request) -> Result<Reply, String> {
+                let app = request.path == "/app";
+                Ok(Reply {
+                    status: if app {
+                        self.0.load(Ordering::SeqCst)
+                    } else {
+                        503
+                    },
+                    body: r#"{"id":5972789,"slug":"rawphp-foundry"}"#.into(),
+                })
+            }
+
+            fn api(&self) -> &str {
+                "fake"
+            }
+        }
+
+        fn looked_up(app: Option<String>, status: &Arc<AtomicU16>) -> impl Fn() -> LookedUp {
+            let secrets = secrets::MemorySecrets::default();
+            secrets.set("github:other-login", "ghp_login").unwrap();
+            if let Some(app) = app {
+                secrets.set("github-app:rawphp", &app).unwrap();
+            }
+            let secrets: Arc<dyn secrets::Secrets> = Arc::new(secrets);
+            let trackers = crate::factory::Trackers::with_app_tokens(
+                secrets.clone(),
+                Arc::new(crate::clock::FakeClock::new()),
+                Arc::new(crate::factory::github::app::AppTokens::new(
+                    secrets,
+                    Arc::new(GitHubSays(status.clone())),
+                    Arc::new(|| 1_795_688_592_000),
+                )),
+            );
+            let look_up = director_github(trackers, Arc::new(|text: &str| text.to_owned()));
+            let settings = super::the_director_posting::settings("foundry-director", true);
+            let watched = crate::factory::watched(&settings).remove(0);
+            move || look_up(&watched, &settings)
+        }
+
+        #[test]
+        fn a_look_up_of_the_owners_app_that_fails_gives_no_account_until_it_works() {
+            let status = Arc::new(AtomicU16::new(503));
+            let app = format!("5972789\n{}", secrets::test_app_pem());
+            let look_up = looked_up(Some(app), &status);
+
+            let why = look_up().err().unwrap();
+            assert!(
+                why.starts_with("who the factory is was not read: "),
+                "{why}"
+            );
+            assert!(why.contains("HTTP 503"), "{why}");
+            status.store(200, Ordering::SeqCst);
+
+            let (_, identity) = look_up().unwrap().unwrap();
+            assert_eq!(identity.logins, ["other-login"]);
+            assert_eq!(identity.bots, ["rawphp-foundry[bot]"]);
+        }
+
+        #[test]
+        fn an_owner_with_no_app_is_its_login_alone() {
+            let (_, identity) = looked_up(None, &Arc::default())().unwrap().unwrap();
+            assert_eq!(identity.logins, ["other-login"]);
+            assert!(identity.bots.is_empty());
+        }
+    }
+
     mod the_director_desk {
         use super::*;
         use crate::attention::{Act, Desking as _, Refusal};
@@ -1773,6 +1879,18 @@ mod tests {
                 assert!(reason.contains("lease"), "{reason}");
                 assert!(reason.contains("try again"), "{reason}");
             }
+        }
+
+        #[test]
+        fn each_refusal_of_the_counter_keeps_its_kind_and_an_unanswered_one_is_no_answer() {
+            use crate::factory::runs::directing::Refused;
+            let why = || "why".to_string();
+            let said = |refused| format!("{:?}", FactoryDesk::refusal(refused));
+            assert_eq!(said(Refused::Conflict(why())), r#"Conflict("why")"#);
+            assert_eq!(said(Refused::Unavailable(why())), r#"Unavailable("why")"#);
+            assert_eq!(said(Refused::Upstream(why())), r#"Upstream("why")"#);
+            assert_eq!(said(Refused::Unanswered(why())), r#"NoAnswer("why")"#);
+            assert_eq!(said(Refused::Failed(why())), r#"Failed("why")"#);
         }
 
         #[test]

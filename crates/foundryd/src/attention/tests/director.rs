@@ -48,7 +48,7 @@ mod sending {
 
     struct Desk {
         acts: Mutex<Vec<(RunId, Act, MachineId, String)>>,
-        refusal: Option<&'static str>,
+        refusal: Option<fn() -> Refusal>,
     }
 
     impl Desking for Desk {
@@ -64,13 +64,13 @@ mod sending {
                 .unwrap()
                 .push((run.clone(), act, machine, name.to_owned()));
             match self.refusal {
-                Some(reason) => Err(Refusal::Conflict(reason.to_owned())),
+                Some(refusal) => Err(refusal()),
                 None => Ok(()),
             }
         }
     }
 
-    fn desk(refusal: Option<&'static str>) -> Arc<Desk> {
+    fn desk(refusal: Option<fn() -> Refusal>) -> Arc<Desk> {
         Arc::new(Desk {
             acts: Mutex::new(Vec::new()),
             refusal,
@@ -158,6 +158,49 @@ mod sending {
             "{}: 1\r\nContent-Type: application/json\r\n",
             crate::sync::call::CARRIED
         )
+    }
+
+    #[cfg(not(macos_check))]
+    #[tokio::test]
+    async fn the_directors_answer_sends_its_text_and_a_refusal_there_is_the_actions() {
+        use crate::factory::director_thread::acts::testing::acted_on;
+        use foundry_proto::director_thread::DirectorActionState;
+        let refused = DirectorActionState::Refused {
+            reason: "the draft was sent already".into(),
+        };
+        let unknown = DirectorActionState::Unknown {
+            reason: "the post's result is not known".into(),
+        };
+        let conflict: fn() -> Refusal = || Refusal::Conflict("the draft was sent already".into());
+        let no_answer: fn() -> Refusal =
+            || Refusal::NoAnswer("the post's result is not known".into());
+        for (refusal, ends) in [
+            (None, DirectorActionState::Done),
+            (Some(conflict), refused),
+            (Some(no_answer), unknown),
+        ] {
+            let desk = desk(refusal);
+            let (served, _) = at_desk(
+                Some(desk.clone()),
+                HeldUpKind::NeedsInfo,
+                MachineId::random(),
+            )
+            .await;
+            let item = serde_json::json!({
+                "do": "answer", "run": run(12), "text": "Use staging.",
+            });
+            let state = acted_on(served.store.clone(), served.me, served.addr, item).await;
+            assert_eq!(state, ends);
+            assert_eq!(
+                *desk.acts.lock().unwrap(),
+                [(
+                    run(12),
+                    Act::Edited("Use staging.".to_owned()),
+                    served.me,
+                    "forge-mac".to_owned()
+                )]
+            );
+        }
     }
 
     #[tokio::test]
@@ -399,7 +442,9 @@ mod sending {
     #[tokio::test]
     async fn a_refused_send_or_leave_answers_409_with_the_desks_reason() {
         for (route, _) in acts() {
-            let desk = desk(Some("The draft was left, so it is not sent."));
+            let desk = desk(Some(|| {
+                Refusal::Conflict("The draft was left, so it is not sent.".into())
+            }));
             let (served, id) =
                 at_desk(Some(desk.clone()), HeldUpKind::Stuck, MachineId::random()).await;
             let (status, body) = served.call("POST", &path(&id, route)).await;

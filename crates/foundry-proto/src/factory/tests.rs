@@ -447,6 +447,9 @@ pub(crate) fn status() -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
+        council: None,
+        config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }
@@ -686,6 +689,8 @@ pub(crate) fn held() -> MachineHeld {
         unheard: Vec::new(),
         trackers: None,
         cli_updates: Vec::new(),
+        checks: Vec::new(),
+        checks_unable: None,
     }
 }
 
@@ -1504,6 +1509,8 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             unheard: Vec::new(),
             trackers: None,
             cli_updates: Vec::new(),
+            checks: Vec::new(),
+            checks_unable: None,
         }
     );
 }
@@ -1821,6 +1828,62 @@ mod held_cli_updates {
     }
 }
 
+mod held_checks {
+    use super::*;
+
+    #[test]
+    fn a_held_record_from_before_checks_parses_and_is_written_as_it_was() {
+        let json = r#"{"logins":[],"skill":true}"#;
+        let held: MachineHeld = serde_json::from_str(json).unwrap();
+        assert!(held.checks.is_empty());
+        assert_eq!(held.checks_unable, None);
+        let written = serde_json::to_value(&held).unwrap();
+        assert!(written.get("checks").is_none(), "{written}");
+        assert!(written.get("checks_unable").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_check_and_why_it_cannot_run_round_trip() {
+        let held = MachineHeld {
+            checks: vec![HeldCheck {
+                name: "licence".into(),
+                version: "1.2.0".into(),
+                digest: "ab".repeat(32),
+                minutes: 10,
+                network: true,
+                secrets: vec![
+                    CheckSecret {
+                        name: "API_KEY".into(),
+                        set: true,
+                    },
+                    CheckSecret {
+                        name: "OTHER".into(),
+                        set: false,
+                    },
+                ],
+            }],
+            checks_unable: Some("bwrap cannot start".into()),
+            ..MachineHeld::default()
+        };
+        assert_round_trip(&held);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            json["checks"][0]["secrets"],
+            serde_json::json!([{"name": "API_KEY", "set": true}, {"name": "OTHER"}])
+        );
+        assert_eq!(json["checks_unable"], "bwrap cannot start");
+    }
+
+    #[test]
+    fn a_check_with_no_network_and_no_secrets_leaves_them_out() {
+        let json = r#"{"name":"licence","version":"1","digest":"ab","minutes":10}"#;
+        let check: HeldCheck = serde_json::from_str(json).unwrap();
+        assert!(!check.network);
+        assert!(check.secrets.is_empty());
+        assert_eq!(serde_json::to_string(&check).unwrap(), json);
+    }
+}
+
 mod held_review {
     use super::*;
 
@@ -2059,6 +2122,9 @@ fn a_factory_record_reads_from_its_wire_form() {
                     gate_infra_detail: vec![],
                     director_token_missing: vec![],
                     app_to_install: None,
+                    council: None,
+                    config_unread: false,
+                    runs_unlisted: false,
                     queue: None,
                 }),
             },
@@ -4141,6 +4207,75 @@ mod app_to_install {
     }
 }
 
+mod council_role {
+    use super::*;
+
+    const BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":null}"#;
+
+    fn before() -> FactoryStatus {
+        serde_json::from_str(BEFORE).unwrap()
+    }
+
+    #[test]
+    fn a_status_written_before_the_field_has_no_council_and_none_writes_no_key() {
+        assert_eq!(before().council, None);
+        assert_eq!(serde_json::to_string(&before()).unwrap(), BEFORE);
+    }
+
+    #[test]
+    fn each_role_round_trips_under_its_name() {
+        for (role, name) in [
+            (CouncilRole::Advises, "advises"),
+            (CouncilRole::Decides, "decides"),
+        ] {
+            let status = FactoryStatus {
+                council: Some(role),
+                ..before()
+            };
+            assert_round_trip(&status);
+            assert_eq!(serde_json::to_value(&status).unwrap()["council"], name);
+        }
+    }
+
+    #[test]
+    fn a_role_from_a_later_build_reads_as_unknown() {
+        let mut json = serde_json::to_value(before()).unwrap();
+        json["council"] = "chairs".into();
+        let read: FactoryStatus = serde_json::from_value(json).unwrap();
+        assert_eq!(read.council, Some(CouncilRole::Unknown));
+    }
+
+    #[test]
+    fn an_unread_config_round_trips_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().config_unread);
+        let status = FactoryStatus {
+            config_unread: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["config_unread"],
+            true
+        );
+    }
+
+    #[test]
+    fn unlisted_runs_round_trip_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().runs_unlisted);
+        let written = serde_json::to_value(before()).unwrap();
+        assert!(written.get("runs_unlisted").is_none());
+        let status = FactoryStatus {
+            runs_unlisted: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["runs_unlisted"],
+            true
+        );
+    }
+}
+
 mod merge_queue {
     use super::*;
 
@@ -5032,6 +5167,7 @@ mod run_answers {
             failed: Some(AnswerFailure {
                 part: AnswerPart::Resume,
                 reason: "GitHub did not answer".into(),
+                unanswered: true,
             }),
             ..given()
         };
@@ -5039,6 +5175,11 @@ mod run_answers {
         let json = serde_json::to_string(&answer).unwrap();
         assert!(json.contains(r#""part":"resume""#), "{json}");
         parse_error::<RunAnswerRecord>(&json.replace(r#""resume""#, r#""guess""#));
+        let before = json.replace(r#","unanswered":true"#, "");
+        assert_ne!(before, json);
+        let read = serde_json::from_str::<RunAnswerRecord>(&before).unwrap();
+        assert!(!read.failed.as_ref().unwrap().unanswered);
+        assert_eq!(serde_json::to_string(&read).unwrap(), before);
         let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
         assert_eq!(
             serde_json::from_str::<RunAnswerRecord>(&later).unwrap(),

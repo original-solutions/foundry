@@ -3084,6 +3084,77 @@ pub struct InstructorComments {
     pub body_edited_at: Option<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Writers<'a> {
+    instructors: &'a [String],
+    factory: Option<&'a FactoryIdentity>,
+}
+
+impl<'a> Writers<'a> {
+    pub(super) fn people(instructors: &'a [String]) -> Self {
+        Self {
+            instructors,
+            factory: None,
+        }
+    }
+
+    pub(super) fn with_factory(instructors: &'a [String], factory: &'a FactoryIdentity) -> Self {
+        Self {
+            instructors,
+            factory: Some(factory),
+        }
+    }
+
+    pub(super) fn wrote(&self, author: &str, typename: &str, body: &str) -> bool {
+        match self.factory {
+            None => is_instructor_comment(author, typename, body, self.instructors),
+            Some(_) => {
+                let author = Actor {
+                    login: author.to_owned(),
+                    typename: Some(typename.to_owned()),
+                };
+                self.edited(Some(&author)) && !body.trim().is_empty()
+            }
+        }
+    }
+
+    pub(super) fn edited(&self, editor: Option<&Actor>) -> bool {
+        is_human_instructor(editor, self.instructors)
+            || editor.is_some_and(|editor| {
+                self.factory.is_some_and(|factory| {
+                    factory.is_factory(&editor.login, editor.typename.as_deref())
+                })
+            })
+    }
+}
+
+fn kept(judged: Vec<JudgedComment<'_>>) -> Vec<InstructorComment> {
+    judged
+        .into_iter()
+        .filter(|judged| matches!(judged.verdict, EditVerdict::Instructors))
+        .map(|judged| InstructorComment {
+            author: judged.author.to_owned(),
+            written_at: judged.row.created_at.clone(),
+            edited_at: judged.edited_at,
+            body: judged.body.to_owned(),
+        })
+        .collect()
+}
+
+pub fn trusted_comments<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    instructors: &[String],
+    factory: &FactoryIdentity,
+) -> Result<Vec<InstructorComment>, TrackerError> {
+    let args = super::write::comments_call(repo, issue);
+    let rows: Vec<TypedCommentRow> =
+        gh_pages(gh, &args, "JSON arrays of comments with the author's type")?;
+    let writers = Writers::with_factory(instructors, factory);
+    Ok(kept(judged_comments(gh, &args, &rows, writers)?))
+}
+
 pub fn instructor_comments<G: Gh + ?Sized>(
     gh: &G,
     repo: &str,
@@ -3093,16 +3164,12 @@ pub fn instructor_comments<G: Gh + ?Sized>(
     let args = super::write::comments_call(repo, issue);
     let rows: Vec<TypedCommentRow> =
         gh_pages(gh, &args, "JSON arrays of comments with the author's type")?;
-    let comments: Vec<InstructorComment> = judged_comments(gh, &args, &rows, instructors)?
-        .into_iter()
-        .filter(|judged| matches!(judged.verdict, EditVerdict::Instructors))
-        .map(|judged| InstructorComment {
-            author: judged.author.to_owned(),
-            written_at: judged.row.created_at.clone(),
-            edited_at: judged.edited_at,
-            body: judged.body.to_owned(),
-        })
-        .collect();
+    let comments = kept(judged_comments(
+        gh,
+        &args,
+        &rows,
+        Writers::people(instructors),
+    )?);
     let Some(oldest) = comments.first() else {
         return Ok(InstructorComments::default());
     };
@@ -3137,14 +3204,14 @@ fn judged_comments<'a, G: Gh + ?Sized>(
     gh: &G,
     args: &[String],
     rows: impl IntoIterator<Item = &'a TypedCommentRow>,
-    instructors: &[String],
+    writers: Writers<'_>,
 ) -> Result<Vec<JudgedComment<'a>>, TrackerError> {
     let mut written: Vec<(&TypedCommentRow, &str, &str)> = rows
         .into_iter()
         .filter_map(|row| {
             let user = row.user.as_ref()?;
             let body = row.body.as_deref().unwrap_or_default();
-            is_instructor_comment(&user.login, &user.typename, body, instructors).then_some((
+            writers.wrote(&user.login, &user.typename, body).then_some((
                 row,
                 user.login.as_str(),
                 body,
@@ -3168,7 +3235,7 @@ fn judged_comments<'a, G: Gh + ?Sized>(
             let (verdict, edited_at) = if edited(row) {
                 let node = row.node_id.as_deref().and_then(|id| editors.get(id));
                 (
-                    check_edits(node, instructors),
+                    check_edits(node, writers),
                     node.and_then(|node| node.last_edited_at.clone()),
                 )
             } else {
@@ -3888,7 +3955,7 @@ pub fn activity_since<G: Gh + ?Sized>(
     let after = listed.iter().filter(|row| row.created_at.as_str() > since);
     let mut comments = Vec::new();
     let mut dropped = Vec::new();
-    for judged in judged_comments(gh, &args, after, instructors)? {
+    for judged in judged_comments(gh, &args, after, Writers::people(instructors))? {
         let id = judged.row.id.to_string();
         match judged.verdict {
             EditVerdict::Instructors => comments.push(Comment {
@@ -3944,18 +4011,17 @@ enum EditVerdict {
 /// every edit is by an instructor who is a `User`. There is no `since` cut-off: any other editor
 /// at any time makes it `Other`, even with a too-long history; a history that may hide more is
 /// `Unverifiable`, no entry `Gone`.
-fn check_edits(node: Option<&CommentEditors>, instructors: &[String]) -> EditVerdict {
+fn check_edits(node: Option<&CommentEditors>, writers: Writers<'_>) -> EditVerdict {
     let Some(node) = node else {
         return EditVerdict::Gone;
     };
-    let last_other =
-        node.last_edited_at.is_some() && !is_human_instructor(node.editor.as_ref(), instructors);
+    let last_other = node.last_edited_at.is_some() && !writers.edited(node.editor.as_ref());
     // Every entry, the creation included (its editor is the author, an instructor).
     let any_other = node
         .user_content_edits
         .nodes
         .iter()
-        .any(|edit| !is_human_instructor(edit.editor.as_ref(), instructors));
+        .any(|edit| !writers.edited(edit.editor.as_ref()));
     if last_other || any_other {
         EditVerdict::Other
     } else if edits_whole(

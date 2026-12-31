@@ -9,11 +9,13 @@ import { SettingsAppearance } from "./SettingsAppearance";
 import { SettingsCouncil } from "./SettingsCouncil";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
+import { integrationOf } from "./integrations";
 import { SettingsIntegrations } from "./SettingsIntegrations";
 import { SettingsKeyboard } from "./SettingsKeyboard";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
 import { SettingsNotifications } from "./SettingsNotifications";
+import { SettingsPlugins } from "./SettingsPlugins";
 import { SettingsProjects } from "./SettingsProjects";
 import { SettingsSchedules } from "./SettingsSchedules";
 import type { PageProps } from "./SettingsRow";
@@ -27,7 +29,7 @@ const nowhere = () => undefined;
 
 export function SettingsPage({ notify, machines, here, state, onSchedule }: PageProps) {
   const { category: named, machine, integration, project } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? "integrations" : project !== undefined ? "projects" : categoryOf(named);
+  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "plugins") : project !== undefined ? "projects" : categoryOf(named);
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
 
@@ -50,7 +52,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
     factoryTodo: todoCount(readFactory(overview, state.factory, state.settings, (id) => id)),
   });
   const props: PageProps = { state, machines, here, notify, onSchedule };
-  const where = { category, machine, integration };
+  const where = { category, machine, deeper: machine !== undefined || (category === "plugins" && integration !== undefined) };
   const nav = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useLanding(content, "notifications", category === "notifications" ? spotOn("notifications") : nowhere);
@@ -66,9 +68,8 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
         <nav
           ref={nav}
           aria-label="Settings"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 max-[719px]:scroll-pr-20 max-[719px]:pr-20 max-[719px]:[scrollbar-width:none] min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 max-[719px]:scroll-pr-20 max-[719px]:pr-20 max-[719px]:[scrollbar-width:none] min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:bg-(--set-menu) min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
         >
-          <div aria-hidden="true" className="hidden h-0.5 w-px shrink-0 min-[720px]:block" />
           <NavGroups groups={groups} where={where} />
         </nav>
         <AllSettings groups={groups} where={where} />
@@ -104,8 +105,10 @@ function PageFor({ category, machine, integration, project, props }: { category:
       return machine !== undefined ? <SettingsMachine {...props} machineId={machine} /> : <SettingsMachines {...props} />;
     case "accounts":
       return null;
-    case "integrations":
-      return <SettingsIntegrations {...props} integration={integration} />;
+    case "plugins":
+      return integration !== undefined ? <SettingsIntegrations {...props} integration={integration} /> : <SettingsPlugins {...props} />;
+    case "vims":
+      return <SettingsIntegrations {...props} integration={category} />;
     case "notifications":
       return <SettingsNotifications {...props} />;
     case "appearance":

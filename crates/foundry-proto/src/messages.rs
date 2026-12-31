@@ -132,7 +132,9 @@ pub const FLEET_LIMITS_SINCE: u16 = 83;
 pub const TRACKERS_SINCE: u16 = 84;
 pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
-pub const COUNCIL_GATE_SINCE: u16 = 87;
+pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
+pub const DIRECTOR_ACTS_SINCE: u16 = 88;
+pub const COUNCIL_GATE_SINCE: u16 = 89;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1576,6 +1578,8 @@ mod tests {
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
                 trackers: None,
+                checks: Vec::new(),
+                checks_unable: None,
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);
@@ -2388,6 +2392,17 @@ mod trackers {
 }
 
 #[cfg(test)]
+mod director_sight {
+    use super::*;
+
+    #[test]
+    fn what_the_director_sees_is_newer_than_the_councils_members() {
+        assert_eq!(DIRECTOR_SIGHT_SINCE, COUNCIL_MEMBERS_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_SIGHT_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod project_builder {
     use super::*;
     use crate::factory::{Follows, ProjectFactory};
@@ -2472,14 +2487,30 @@ mod council_members {
     use super::*;
 
     #[test]
-    fn the_councils_members_came_after_the_build_workflow() {
+    fn the_councils_members_are_newer_than_a_projects_builder() {
         assert_eq!(COUNCIL_MEMBERS_SINCE, BUILDER_SINCE + 1);
         const { assert!(PROTOCOL >= COUNCIL_MEMBERS_SINCE) };
     }
+}
+
+#[cfg(test)]
+mod director_acts {
+    use super::*;
+
+    #[test]
+    fn the_directors_actions_came_after_what_it_can_see() {
+        assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_ACTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_gate {
+    use super::*;
 
     #[test]
     fn the_councils_gate_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE + 1);
+        assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_ACTS_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_GATE_SINCE);
     }
 }

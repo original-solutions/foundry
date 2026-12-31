@@ -12,7 +12,7 @@ const stems = readFileSync(join(webDir, "src", "fonts", "VERSIONS"), "utf8")
   .map((line) => line.trim().split(/\s+/)[0].replace(/\.woff2$/, ""));
 
 describe("the web build", () => {
-  it("emits the five pinned Flow fonts as woff2 assets", async () => {
+  it("emits the six pinned Flow fonts as woff2 assets", async () => {
     const result = await build({
       root: webDir,
       configFile: join(webDir, "vite.config.ts"),
@@ -24,8 +24,8 @@ describe("the web build", () => {
       .flatMap((out) => out.output)
       .map((chunk) => chunk.fileName)
       .filter((name) => name.endsWith(".woff2"));
-    expect(fonts).toHaveLength(5);
-    expect(stems).toHaveLength(5);
+    expect(fonts).toHaveLength(6);
+    expect(stems).toHaveLength(6);
     for (const stem of stems) {
       expect(fonts.filter((name) => name.startsWith(`assets/${stem}-`)), stem).toHaveLength(1);
     }

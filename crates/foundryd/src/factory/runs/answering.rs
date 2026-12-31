@@ -15,7 +15,7 @@ use super::question::{self, Told};
 use super::ruling::NO_SETTLES_READER;
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
-use crate::factory::github::{Commenting, DirectorPoster, IssueHost, NoPoster};
+use crate::factory::github::{Commenting, DirectorPoster, IssueHost, NoPoster, TrackerError};
 use crate::factory::ledger::{Hide, Ledger};
 use crate::factory::lifecycle::State;
 use crate::factory::placing;
@@ -152,6 +152,37 @@ impl NotPosting {
     }
 }
 
+struct NotDone {
+    why: String,
+    unanswered: bool,
+}
+
+impl From<String> for NotDone {
+    fn from(why: String) -> Self {
+        Self {
+            why,
+            unanswered: false,
+        }
+    }
+}
+
+impl NotDone {
+    fn of_write(error: &TrackerError) -> Self {
+        Self {
+            why: error.to_string(),
+            unanswered: error.gave_no_answer(),
+        }
+    }
+
+    fn failure(self, part: AnswerPart) -> AnswerFailure {
+        AnswerFailure {
+            part,
+            reason: self.why,
+            unanswered: self.unanswered,
+        }
+    }
+}
+
 pub struct Desk {
     pub me: MachineId,
     pub store: Arc<Mutex<Store>>,
@@ -247,12 +278,12 @@ impl Desk {
         let cannot_post = self.cannot_post(&poster);
         let posted = if held.open {
             poster
-                .map_err(NotPosting::why)
+                .map_err(|not| NotDone::from(not.why()))
                 .and_then(|poster| self.post(held, run, &record, &*poster))
         } else {
-            Err(format!(
+            Err(NotDone::from(format!(
                 "run {run} went on without this answer, so nothing was posted"
-            ))
+            )))
         };
         match posted {
             Ok(url) => held
@@ -260,7 +291,7 @@ impl Desk {
                 .posted(run, &url)
                 .map_err(|error| self.failed(&error))?,
             Err(why) => {
-                let failed = held.answers.failed(run, AnswerPart::Post, &why);
+                let failed = held.answers.failed(run, why.failure(AnswerPart::Post));
                 return self.recorded(held, run, failed, cannot_post);
             }
         };
@@ -270,7 +301,7 @@ impl Desk {
     fn finish(&self, held: &Held, run: &RunId) -> Result<OpenDecision, Refused> {
         let done = match self.resume(held, run) {
             Ok(()) => held.answers.resumed(run),
-            Err(why) => held.answers.failed(run, AnswerPart::Resume, &why),
+            Err(why) => held.answers.failed(run, why.failure(AnswerPart::Resume)),
         };
         self.recorded(held, run, done, None)
     }
@@ -296,7 +327,7 @@ impl Desk {
         run: &RunId,
         record: &RunAnswerRecord,
         poster: &dyn DirectorPoster,
-    ) -> Result<String, String> {
+    ) -> Result<String, NotDone> {
         let (repo, asked) = (run.repo(), &held.asked);
         held.guard.check().map_err(|lost| lost.reason)?;
         let earlier: Vec<_> = poster
@@ -320,12 +351,12 @@ impl Desk {
             return Ok(at(same.id));
         }
         if let Some(other) = earlier.first() {
-            return Err(format!(
+            return Err(NotDone::from(format!(
                 "a comment by {} already answers this run with other words, so nothing was \
                  posted: delete {} and press Retry",
                 other.author.as_deref().unwrap_or(poster.login()),
                 at(other.id)
-            ));
+            )));
         }
         held.answers
             .posting(run, poster.login())
@@ -337,38 +368,38 @@ impl Desk {
                 asked.pr,
                 &decision::answered_comment(run, &record.answers),
             )
-            .map_err(|error| error.to_string())
+            .map_err(|error| NotDone::of_write(&error))
     }
 
-    fn resume(&self, held: &Held, run: &RunId) -> Result<(), String> {
+    fn resume(&self, held: &Held, run: &RunId) -> Result<(), NotDone> {
         if !held.open {
             return Ok(());
         }
         let (repo, issue) = (run.repo(), run.issue());
         let Some(approved_at) = &held.seen.approved_at else {
-            return Err(format!(
+            return Err(NotDone::from(format!(
                 "no approval of the text of issue #{issue} is recorded: review the issue text, \
                  then apply factory:ready on GitHub"
-            ));
+            )));
         };
         held.guard.check().map_err(|lost| lost.reason)?;
         match held
             .tracker
             .retry_stuck(repo, issue, approved_at)
-            .map_err(|error| error.to_string())?
+            .map_err(|error| NotDone::of_write(&error))?
         {
             Retried::Ready => Ok(()),
             Retried::NotStuck if going(&*held.tracker, repo, issue)? => Ok(()),
-            Retried::NotStuck => Err(format!(
+            Retried::NotStuck => Err(NotDone::from(format!(
                 "issue #{issue} no longer carries factory:stuck: apply factory:ready on GitHub"
-            )),
-            Retried::TextNotApproved => Err(format!(
+            ))),
+            Retried::TextNotApproved => Err(NotDone::from(format!(
                 "the text of issue #{issue} is not as an instructor approved it, or that cannot \
                  be told: review the issue text, then apply factory:ready on GitHub"
-            )),
-            Retried::NoInstructors(why) => Err(format!(
+            ))),
+            Retried::NoInstructors(why) => Err(NotDone::from(format!(
                 "{why}, so the text of issue #{issue} cannot be checked against its approval"
-            )),
+            ))),
         }
     }
 
@@ -557,6 +588,7 @@ impl Desk {
                             AnswerPart::Post
                         },
                         reason: CUT_OFF.to_owned(),
+                        unanswered: false,
                     })
                 }),
                 lines: given.answers.iter().map(decision::line_of).collect(),

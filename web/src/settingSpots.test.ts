@@ -104,7 +104,7 @@ describe("settingsToFind", () => {
 
   it("lists the Vims fields with the fleet's Vims settings", () => {
     const all = settingsToFind({ ...base, host: { vims: { kind: "vims", login: "example-vims-bot", vcpu_limit: 12, relay: true } } });
-    expect(all.filter((s) => s.where === "Integrations › Vims").map((s) => [s.label, s.value, s.href])).toEqual([
+    expect(all.filter((s) => s.where === "Vims").map((s) => [s.label, s.value, s.href])).toEqual([
       ["Login", "example-vims-bot", "/settings/integrations/vims#login"],
       ["vCPU limit", "12", "/settings/integrations/vims#vcpu_limit"],
       ["Relay", "on", "/settings/integrations/vims#relay"],

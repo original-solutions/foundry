@@ -20,7 +20,7 @@ export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
 export type AgentModel = { model: string, effort: string, };
 
-export type AnswerFailure = { part: AnswerPart, reason: string, };
+export type AnswerFailure = { part: AnswerPart, reason: string, unanswered?: boolean, };
 
 export type AnswerKind = "settle" | "fix";
 
@@ -42,6 +42,8 @@ export type Bytes = number;
 
 export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, council_settle?: boolean, };
 
+export type CheckSecret = { name: string, set?: boolean, };
+
 export type ClaudeCode = { version?: string, };
 
 export type CliUpdate = { provider: Provider, installed: string, latest: string, running?: boolean, failed?: string, };
@@ -54,6 +56,8 @@ export type CouncilGate = "advises" | "decides" | "off";
 
 export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown" | `${string}-${string}`;
 
+export type CouncilRole = "advises" | "decides" | "unknown";
+
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, members?: Array<CouncilSeat>, lenses?: Array<AddedLens>, gate?: CouncilGate, };
@@ -61,6 +65,10 @@ export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: Counc
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
+
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: number, label: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+
+export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: number, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
 
@@ -74,7 +82,7 @@ export type DirectorMessageId = string;
 
 export type DirectorQuote = { event: Stamp, text: string, };
 
-export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorSaved = { summary: Stamp, proposal: number, };
 
@@ -92,7 +100,7 @@ export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, codex?: AgentModel, project_defaults?: ProjectDefaults, };
 
-export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, app_to_install?: string, };
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, app_to_install?: string, council?: CouncilRole, config_unread?: boolean, runs_unlisted?: boolean, };
 
 export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
 
@@ -109,6 +117,8 @@ export type GatewayUrlSource = "stored" | "install" | "none";
 export type GivenAnswer = { id: string, kind: AnswerKind, text: string, };
 
 export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learnings?: Array<HeldLearning>, };
+
+export type HeldCheck = { name: string, version: string, digest: string, minutes: number, network?: boolean, secrets?: Array<CheckSecret>, };
 
 export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" } | { "kind": "unknown" };
 
@@ -166,7 +176,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, checks?: Array<HeldCheck>, checks_unable?: string, };
 
 export type MachineId = string;
 

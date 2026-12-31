@@ -446,6 +446,9 @@ fn holding(generation: u64, pass: u64) -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
+        council: None,
+        config_unread: false,
+        runs_unlisted: false,
         queue: None,
     }
 }
@@ -2877,6 +2880,8 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         unheard: Vec::new(),
                         cli_updates: Vec::new(),
                         trackers: None,
+                        checks: Vec::new(),
+                        checks_unable: None,
                         notify_webhook: None,
                     }),
                 },
@@ -3555,6 +3560,10 @@ mod settle_from_foundry;
 mod merge_queue_presses;
 
 mod issue_labels_from_the_board;
+
+mod state_label_for_the_director;
+
+mod the_director_presses;
 
 mod login_underscore {
     use super::*;

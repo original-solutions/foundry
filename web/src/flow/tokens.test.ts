@@ -43,7 +43,7 @@ const RELEASES: Record<string, { tag: string; url: string }> = {
   },
 };
 
-const SPEC_FACES = ["Inter 400", "Inter 500", "Inter 600", "JetBrains Mono 400", "JetBrains Mono 600"];
+const SPEC_FACES = ["Inter 400", "Inter 500", "Inter 600", "Inter 700", "JetBrains Mono 400", "JetBrains Mono 600"];
 
 type Pinned = { file: string; family: string; weight: string; tag: string; url: string; sha256: string };
 
@@ -93,7 +93,7 @@ describe("the Flow fonts", () => {
   const declared = faces(css);
   const versions = pinned(versionsText);
 
-  it("declares Inter 400, 500 and 600 and JetBrains Mono 400 and 600, each blocking on its local woff2", () => {
+  it("declares Inter 400, 500, 600 and 700 and JetBrains Mono 400 and 600, each blocking on its local woff2", () => {
     expect(declared.map((f) => `${f.family} ${f.weight}`).sort()).toEqual(SPEC_FACES);
     for (const face of declared) {
       expect(face.src).toMatch(/^url\("\.\.\/fonts\/[^"/]+\.woff2"\) format\("woff2"\)$/);
@@ -102,7 +102,7 @@ describe("the Flow fonts", () => {
   });
 
   it("pins one line per woff2 in VERSIONS, each a file a face names with that face's family and weight", () => {
-    expect(versions).toHaveLength(5);
+    expect(versions).toHaveLength(6);
     for (const face of declared) {
       const file = /\.\.\/fonts\/([^"]+)"/.exec(face.src)?.[1];
       const line = versions.find((v) => v.file === file);
@@ -112,7 +112,7 @@ describe("the Flow fonts", () => {
   });
 
   it("records where each file came from and its sha256, and the file on disk has that hash", () => {
-    expect(new Set(versions.map((v) => v.file)).size).toBe(5);
+    expect(new Set(versions.map((v) => v.file)).size).toBe(6);
     for (const v of versions) {
       expect(v.file).toMatch(/\.woff2$/);
       expect({ tag: v.tag, url: v.url }, v.file).toEqual(RELEASES[v.family]);

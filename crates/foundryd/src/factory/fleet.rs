@@ -20,15 +20,17 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::DIRECTOR_SIGHT_SINCE;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
 use super::director_thread::sessions::{
-    NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart,
-    ThreadState,
+    LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
+    ThreadStart, ThreadState,
 };
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
@@ -696,6 +698,7 @@ fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, Wor
     Ok(ReleaseManagerRead { state, ..read })
 }
 
+const LAST_MESSAGES_FOR: Duration = Duration::from_secs(10);
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
@@ -765,25 +768,32 @@ impl FleetThreads {
     }
 
     fn ask(&self, machine: MachineId, call: &str, body: Value) -> Result<Answer, WorkerError> {
-        let answer = self.worker.answered(Request {
-            path: format!("/api/machines/{machine}/director-thread/{call}"),
+        thread_answered(self.worker.answered(Request {
+            path: thread_path(machine, call),
             body: Some(body),
-        })?;
-        if success(&answer) {
-            return Ok(answer);
-        }
-        let said = reason(&answer);
-        Err(match answer.status {
-            _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
-            409 => WorkerError::Held(said),
-            404 | 410 => WorkerError::Gone(said),
-            _ => WorkerError::Failed(said),
-        })
+        })?)
     }
 
     fn started(&self, machine: MachineId, body: Value) -> Result<ThreadSession, WorkerError> {
         thread_answer(&self.ask(machine, "start", body)?)
     }
+}
+
+fn thread_path(machine: MachineId, call: &str) -> String {
+    format!("/api/machines/{machine}/director-thread/{call}")
+}
+
+fn thread_answered(answer: Answer) -> Result<Answer, WorkerError> {
+    if success(&answer) {
+        return Ok(answer);
+    }
+    let said = reason(&answer);
+    Err(match answer.status {
+        _ if refused_for(&answer, SANDBOX_REFUSED) => WorkerError::Held(said),
+        409 => WorkerError::Held(said),
+        404 | 410 => WorkerError::Gone(said),
+        _ => WorkerError::Failed(said),
+    })
 }
 
 fn thread_answer<T: serde::de::DeserializeOwned>(answer: &Answer) -> Result<T, WorkerError> {
@@ -792,7 +802,17 @@ fn thread_answer<T: serde::de::DeserializeOwned>(answer: &Answer) -> Result<T, W
     })
 }
 
+fn speaks_sight(protocols: &BTreeMap<MachineId, u16>, machine: MachineId) -> bool {
+    protocols
+        .get(&machine)
+        .is_some_and(|speaks| *speaks >= DIRECTOR_SIGHT_SINCE)
+}
+
 impl ThreadSessions for FleetThreads {
+    fn takes_sight(&self, machine: MachineId) -> bool {
+        speaks_sight(&self.worker.reach.peers.protocols(), machine)
+    }
+
     fn place(&self, kind: ThreadKind) -> Result<MachineId, NotPlaced> {
         let Reach { store, peers, .. } = &self.worker.reach;
         let me = peers.me();
@@ -876,17 +896,43 @@ impl ThreadSessions for FleetThreads {
         self.book.thread_ended(session.session);
         ended
     }
+
+    fn last_messages(
+        &self,
+        machine: MachineId,
+        sessions: &[SessionId],
+    ) -> Result<LastMessages, WorkerError> {
+        let asked = self.worker.call_within(
+            LAST_MESSAGES_FOR,
+            Request {
+                path: thread_path(machine, "last-messages"),
+                body: Some(serde_json::json!({ "sessions": sessions })),
+            },
+        );
+        thread_answer(&thread_answered(asked?)?)
+    }
 }
 
 impl FleetWorker {
     /// A `POST` of `body` to the worker route `path`, answered by its owner.
     fn call(&self, request: Request) -> Result<Answer, CallError> {
+        self.runtime.block_on(self.sent(&request))
+    }
+
+    async fn sent(&self, request: &Request) -> Result<Answer, CallError> {
         let bytes = request
             .body
-            .map(|b| b.to_string().into_bytes())
+            .as_ref()
+            .map(|body| body.to_string().into_bytes())
             .unwrap_or_default();
+        self.reach.carrier.call(&request.path, &bytes).await
+    }
+
+    fn call_within(&self, time: Duration, request: Request) -> Result<Answer, WorkerError> {
         self.runtime
-            .block_on(self.reach.carrier.call(&request.path, &bytes))
+            .block_on(async { tokio::time::timeout(time, self.sent(&request)).await })
+            .map_err(|_| WorkerError::Unreachable("its machine did not answer in time".into()))?
+            .map_err(|error| not_answered(&error))
     }
 
     fn answered(&self, request: Request) -> Result<Answer, WorkerError> {
@@ -3111,8 +3157,8 @@ mod tests {
         use super::*;
         use crate::api::Api;
         use crate::factory::director_thread::sessions::{
-            NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
-            ThreadStart, ThreadState, ThreadTranscript,
+            LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
+            ThreadSessions, ThreadStart, ThreadState, ThreadTranscript,
         };
         use crate::factory::pass::Book;
         use crate::sessions::{self, Sessions};
@@ -3384,6 +3430,25 @@ mod tests {
         }
 
         #[test]
+        fn only_a_machine_known_to_speak_the_sight_protocol_takes_its_files() {
+            let f = Fx::new();
+            let (older, newer, unknown) = (
+                MachineId::random(),
+                MachineId::random(),
+                MachineId::random(),
+            );
+            assert!(f.threads.takes_sight(f.me));
+            assert!(!f.threads.takes_sight(unknown));
+            let protocols = BTreeMap::from([
+                (older, DIRECTOR_SIGHT_SINCE - 1),
+                (newer, DIRECTOR_SIGHT_SINCE),
+            ]);
+            assert!(!speaks_sight(&protocols, older));
+            assert!(speaks_sight(&protocols, newer));
+            assert!(!speaks_sight(&protocols, unknown));
+        }
+
+        #[test]
         fn a_conversations_start_is_carried_with_no_workspace_and_takes_no_slot() {
             let f = Fx::new();
             let session = f.session(ThreadKind::Conversation);
@@ -3598,6 +3663,55 @@ mod tests {
             f.answers(Ok(says(200, &json!(ended))));
             assert_eq!(f.threads.read(&session), Ok(ended));
             assert_eq!(f.book.thread_slots(), 0);
+        }
+
+        #[test]
+        fn the_last_messages_of_a_machine_s_sessions_are_asked_of_it_in_one_call() {
+            let f = Fx::new();
+            let session = f.started();
+            let said = LastMessages {
+                messages: [(session.session, "done".to_owned())].into(),
+            };
+            let ask = || f.threads.last_messages(session.machine, &[session.session]);
+            f.answers(Ok(says(200, &json!(said))));
+            assert_eq!(ask(), Ok(said));
+            assert_eq!(
+                f.asked(),
+                [(
+                    f.path("last-messages"),
+                    json!({"sessions": [session.session]})
+                )]
+            );
+            f.answers(Err(CallError::Older("mac".into())));
+            assert!(matches!(ask(), Err(WorkerError::Failed(said)) if said.contains("mac")));
+        }
+
+        struct Silent;
+
+        impl Carrier for Silent {
+            fn call<'a>(
+                &'a self,
+                _path: &'a str,
+                _body: &'a [u8],
+            ) -> Answering<'a, Result<Answer, CallError>> {
+                Box::pin(std::future::pending())
+            }
+        }
+
+        #[test]
+        fn a_machine_that_never_answers_for_last_messages_is_given_up_on() {
+            let mut f = Fx::new();
+            f.threads.worker.reach.carrier = Arc::new(Silent);
+            let (told, hears) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let asked = f.threads.last_messages(f.me, &[SessionId::random()]);
+                let _ = told.send(asked);
+            });
+            let asked = hears.recv_timeout(std::time::Duration::from_secs(30));
+            assert!(
+                matches!(&asked, Ok(Err(WorkerError::Unreachable(_)))),
+                "{asked:?}"
+            );
         }
 
         #[test]

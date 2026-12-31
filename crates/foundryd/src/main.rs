@@ -6,9 +6,10 @@ use std::process::ExitCode;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
+use foundryd::checks::start;
 use foundryd::factory::config;
 use foundryd::sessions::antigravity_events;
-use foundryd::{daemon, dashboard, factory, join, secrets, service, session_keys, status};
+use foundryd::{checks, daemon, dashboard, factory, join, secrets, service, session_keys, status};
 use serde_yaml_ng::{Mapping, Value};
 
 #[path = "workspaces/review.rs"]
@@ -65,6 +66,13 @@ enum Command {
         #[command(subcommand)]
         command: LessonsCommand,
     },
+    #[command(
+        about = "The checks this machine keeps for a pull request's review; this version does not run them yet"
+    )]
+    Plugin {
+        #[command(subcommand)]
+        command: PluginCommand,
+    },
     #[command(about = "This machine's identity, for enrolling it at the gateway's issuer")]
     Keys {
         #[command(subcommand)]
@@ -85,19 +93,30 @@ enum Command {
     },
     #[command(hide = true)]
     AgyStarted { pid: u32 },
+    #[command(hide = true)]
+    CheckStart {
+        #[arg(long)]
+        proxy: Option<PathBuf>,
+        #[arg(last = true)]
+        command: Vec<String>,
+    },
 }
 
 #[derive(Subcommand)]
 enum SecretCommand {
-    /// Store the gateway key (`gateway`), its management key (`gateway-management`), the gateway
-    /// URL (`gateway-url`, an http or https URL), the notification webhook (`notify-webhook`, an
-    /// http or https URL), the Vims access token (`vims`), a project's tracker token (`tracker:<project>`, with the project's id) or a GitHub token (`github:<login>`), read as one line from stdin, or a GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first
-    /// line and its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in
-    /// `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.
+    #[command(about = "Store the gateway key (`gateway`), its management key \
+            (`gateway-management`), the gateway URL (`gateway-url`, an http or https URL), the \
+            notification webhook (`notify-webhook`, an http or https URL), the Vims access token \
+            (`vims`), a project's tracker token (`tracker:<project>`, with the project's id), \
+            a GitHub token (`github:<login>`) or a secret a check names \
+            (`plugin:<name>:<SECRET>`), read as one line from stdin, or a GitHub App \
+            (`github-app:<owner>`), read to the end of stdin: the App ID on the first line and \
+            its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in \
+            `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.")]
     Set {
-        /// The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `tracker:<project>`, `github:<login>` or
-        /// `github-app:<owner>`, where a login, and an owner, is letters, digits, - and _, at
-        /// most 39 characters.
+        #[arg(
+            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `tracker:<project>`, `github:<login>`, `github-app:<owner>` or `plugin:<name>:<SECRET>`, where a login, and an owner, is letters, digits, - and _, at most 39 characters"
+        )]
         name: String,
     },
     #[command(
@@ -106,6 +125,31 @@ enum SecretCommand {
     Clear {
         #[arg(help = "The secret's name: `gateway`, `gateway-management` or `gateway-url`")]
         name: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum PluginCommand {
+    #[command(
+        about = "Keep a check on this machine, by its digest",
+        long_about = "Keep a check on this machine, by its digest. Shows the check's name, \
+            version, command, network use and secrets and what keeping it agrees to, and copies \
+            its folder to `$FOUNDRY_HOME/plugins/<name>/<digest>/` after a yes."
+    )]
+    Add {
+        #[arg(help = "The folder that holds the check's `plugin.json`")]
+        folder: PathBuf,
+        #[arg(long, help = "Answer yes, for a script")]
+        yes: bool,
+    },
+    #[command(about = "Show each check kept here, and whether each secret it names is set")]
+    List,
+    #[command(about = "Remove every digest of a check, and its secrets")]
+    Remove {
+        #[arg(help = "The check's name")]
+        name: String,
+        #[arg(long, help = "Answer yes, for a script")]
+        yes: bool,
     },
 }
 
@@ -348,6 +392,11 @@ fn main() -> ExitCode {
         Command::Lessons {
             command: LessonsCommand::WriteHere { choice },
         } => foundryd::lessons::write_here_command(choice == "on"),
+        Command::Plugin { command } => match command {
+            PluginCommand::Add { folder, yes } => checks::command::add_command(&folder, yes),
+            PluginCommand::List => checks::command::list_command(),
+            PluginCommand::Remove { name, yes } => checks::command::remove_command(&name, yes),
+        },
         Command::Keys {
             command: KeysCommand::Show,
         } => session_keys::show_command(),
@@ -358,5 +407,6 @@ fn main() -> ExitCode {
             source,
         } => antigravity_events::command(&session_dir, &curl, source),
         Command::AgyStarted { pid } => antigravity_events::started_command(pid),
+        Command::CheckStart { proxy, command } => start::command(proxy.as_deref(), &command),
     }
 }

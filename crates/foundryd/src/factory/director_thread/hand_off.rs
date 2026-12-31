@@ -10,6 +10,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DaysKept, SharedSettings, Stamp, learning_text};
 use serde::{Deserialize, Serialize};
 
+use super::acts::Results;
 use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
 };
@@ -309,16 +310,19 @@ fn still_due(
 fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<Given>, StoreError> {
     let kept = u64::from(days_kept.get()) * DAY_MS;
     let past = |at: &str| parse_ts(at).is_some_and(|at| now.saturating_sub(at) > kept);
-    let thread = {
+    let (thread, results) = {
         let store = lock(store);
         let newest = store.newest_director_summary()?;
         if newest.is_some_and(|summary| parse_ts(&summary.at).is_some() && !past(&summary.at)) {
             return Ok(Vec::new());
         }
-        store.director_thread()?
+        (
+            store.director_thread()?,
+            Results::of(store.director_actions()?),
+        )
     };
     let mut messages: BTreeMap<uuid::Uuid, &DirectorMessage> = BTreeMap::new();
-    let mut settled: BTreeMap<uuid::Uuid, &DirectorReply> = BTreeMap::new();
+    let mut settled: BTreeMap<(uuid::Uuid, bool), &DirectorReply> = BTreeMap::new();
     for entry in &thread {
         match entry {
             FactoryBody::DirectorMessage(message) => {
@@ -326,7 +330,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             }
             FactoryBody::DirectorReply(reply) if reply.answer != DirectorAnswer::Unknown => {
                 settled
-                    .entry(reply.message.0)
+                    .entry((reply.message.0, reply.follow_up))
                     .and_modify(|held| {
                         if settles_before(reply, held) {
                             *held = reply;
@@ -340,8 +344,16 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
     let pair_past = |id: &DirectorMessageId| {
         messages
             .get(&id.0)
-            .zip(settled.get(&id.0))
-            .is_some_and(|(message, reply)| past(&message.at) && past(&reply.at))
+            .zip(settled.get(&(id.0, false)))
+            .is_some_and(|(message, reply)| {
+                past(&message.at)
+                    && past(&reply.at)
+                    && !results.pending(reply)
+                    && match settled.get(&(id.0, true)) {
+                        Some(follow_up) => past(&follow_up.at) && !results.pending(follow_up),
+                        None => !results.wants_a_turn(reply),
+                    }
+            })
     };
     Ok(thread
         .iter()
@@ -355,7 +367,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             FactoryBody::DirectorReply(reply)
                 if pair_past(&reply.message)
                     && settled
-                        .get(&reply.message.0)
+                        .get(&(reply.message.0, reply.follow_up))
                         .is_some_and(|settling| settling.place == reply.place) =>
             {
                 Some(given_reply(reply, messages[&reply.message.0].place))
@@ -697,8 +709,8 @@ mod tests {
 
     use super::HandOff;
     use crate::factory::director_thread::sessions::{
-        NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart,
-        ThreadState, ThreadTranscript,
+        LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
+        ThreadStart, ThreadState, ThreadTranscript,
     };
     use crate::factory::ledger::testing::{T0, hiding, open_store, shown};
     use crate::factory::ledger::{Hide, WallClock, format_ts};
@@ -781,7 +793,89 @@ mod tests {
             at: days_ago(days),
             answer,
             work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
         })
+    }
+
+    mod director_acts {
+        use foundry_proto::director_thread::{DirectorAct, DirectorAction, DirectorActionState};
+        use foundry_proto::factory::RunId;
+
+        use super::*;
+
+        fn with_a_stop(entry: FactoryBody, follow_up: bool) -> FactoryBody {
+            let FactoryBody::DirectorReply(reply) = entry else {
+                unreachable!()
+            };
+            let actions = if follow_up { vec![] } else { vec![stop()] };
+            FactoryBody::DirectorReply(DirectorReply {
+                actions,
+                follow_up,
+                ..reply
+            })
+        }
+
+        fn stop() -> DirectorAct {
+            DirectorAct::Stop {
+                run: RunId::new("tom/foundry", 12, 1).unwrap(),
+            }
+        }
+
+        fn given(store: &Arc<Mutex<Store>>) -> usize {
+            super::super::due(store, DaysKept::new(7).unwrap(), T0)
+                .unwrap()
+                .len()
+        }
+
+        fn write(store: &Arc<Mutex<Store>>, body: FactoryBody) {
+            store
+                .lock()
+                .unwrap()
+                .write_own_factory(machine(ME), body)
+                .unwrap();
+        }
+
+        fn result(state: DirectorActionState) -> FactoryBody {
+            FactoryBody::DirectorAction(DirectorAction {
+                message: asked(7),
+                reply: place(2, ME),
+                index: 0,
+                at: days_ago(20),
+                act: stop(),
+                before: None,
+                state,
+            })
+        }
+
+        #[test]
+        fn a_reply_is_handed_off_only_once_its_actions_ended_and_the_turn_after_them_came() {
+            let (_dir, store) = open_store();
+            write(&store, message(place(1, ME), 20, 7));
+            write(&store, with_a_stop(reply(place(2, ME), 20, 7), false));
+            assert_eq!(given(&store), 0);
+            write(&store, result(DirectorActionState::Asked));
+            assert_eq!(given(&store), 0);
+            write(
+                &store,
+                result(DirectorActionState::Refused {
+                    reason: "no".into(),
+                }),
+            );
+            assert_eq!(given(&store), 0);
+            write(&store, with_a_stop(reply(place(3, ME), 20, 7), true));
+            assert_eq!(given(&store), 3);
+        }
+
+        #[test]
+        fn a_reply_whose_actions_were_done_needs_no_turn_after_them() {
+            let (_dir, store) = open_store();
+            write(&store, message(place(1, ME), 20, 7));
+            write(&store, with_a_stop(reply(place(2, ME), 20, 7), false));
+            write(&store, result(DirectorActionState::Done));
+            assert_eq!(given(&store), 2);
+        }
     }
 
     fn summary(place: Stamp, days: u64, learnings: Vec<ProposedLearning>) -> FactoryBody {
@@ -853,6 +947,10 @@ mod tests {
             Ok(machine(GATE))
         }
 
+        fn takes_sight(&self, _: MachineId) -> bool {
+            true
+        }
+
         fn start(
             &self,
             machine: MachineId,
@@ -898,6 +996,14 @@ mod tests {
         fn end(&self, session: &ThreadSession) -> Result<(), WorkerError> {
             self.0.lock().unwrap().ended.push(session.session);
             Ok(())
+        }
+
+        fn last_messages(
+            &self,
+            _: MachineId,
+            _: &[SessionId],
+        ) -> Result<LastMessages, WorkerError> {
+            panic!("a hand-off asks for no session's last message")
         }
     }
 

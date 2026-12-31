@@ -151,6 +151,8 @@ socat -V
 
 A Mac needs none of these and is not checked for them.
 
+A check from outside Foundry runs in `bwrap` as well, in a sandbox of its own, so a Mac runs no checks.
+
 #### Ubuntu
 
 This section covers Ubuntu 26.04 only. On stock Ubuntu 26.04 the first command above fails even with both packages installed: AppArmor's `bwrap-userns-restrict` profile denies every capability to what `bwrap` starts, so Claude Code's sandbox cannot make its nested user namespace. Two files allow it for what `bwrap` starts and leave `kernel.apparmor_restrict_unprivileged_userns` at 1.
@@ -236,7 +238,7 @@ The look does not find everything. A hard link to a credential, a second mount o
 1. Install `foundryd` on the new machine, as above. It must be on the same tailnet as the fleet.
 2. Open the UI of any machine already in the fleet, open **Settings → Machines** (**Settings** in the top bar, or in the bottom bar on a phone, then **Machines**) and click **Add machine**.
 3. Type the new machine's Tailscale name, for example `trilogy-mac`, and click **Add**.
-4. On the new machine, run the command the dialog shows, for example `foundryd join 100.101.102.103 K7QX3M9PRT`. Run it in a shell with the same `FOUNDRY_HOME` and `FOUNDRY_PORT` you gave `install`, as `<home>/current/foundryd join …`, or as shown once `<home>/current/foundryd` is linked into a folder on your `PATH`. The code works once, within 10 minutes, and only on the machine whose name you typed. If the command says the machine could not be added to the machine list, run the same command again while the code is valid. When it names a machine that already has the name, rename that machine first. When it names one that already has the address, remove that machine first with **Remove from fleet** on its page in Settings, from the UI of another machine, and run the command again. A machine removed from the fleet has to be given a new identity before it can join again; see [Remove a machine](#remove-a-machine) for what that does. The new machine may show in the machines view all the same, when the fleet was only slow to answer, and running the command again is still what finishes the join. While **Relay** is on in **Settings → Integrations → Vims**, or a relay run has not ended, the fleet does not list a machine whose build is too old for relay runs, and the command says so. Update that machine to the fleet's release, then run the command again. The same goes for a machine whose build is too old for Codex and API keys, once the fleet has had a Codex account or an API key or endpoint: the command says it `runs an older Foundry. Update it, then add it again.`
+4. On the new machine, run the command the dialog shows, for example `foundryd join 100.101.102.103 K7QX3M9PRT`. Run it in a shell with the same `FOUNDRY_HOME` and `FOUNDRY_PORT` you gave `install`, as `<home>/current/foundryd join …`, or as shown once `<home>/current/foundryd` is linked into a folder on your `PATH`. The code works once, within 10 minutes, and only on the machine whose name you typed. If the command says the machine could not be added to the machine list, run the same command again while the code is valid. When it names a machine that already has the name, rename that machine first. When it names one that already has the address, remove that machine first with **Remove from fleet** on its page in Settings, from the UI of another machine, and run the command again. A machine removed from the fleet has to be given a new identity before it can join again; see [Remove a machine](#remove-a-machine) for what that does. The new machine may show in the machines view all the same, when the fleet was only slow to answer, and running the command again is still what finishes the join. While **Relay** is on in **Settings → Vims**, or a relay run has not ended, the fleet does not list a machine whose build is too old for relay runs, and the command says so. Update that machine to the fleet's release, then run the command again. The same goes for a machine whose build is too old for Codex and API keys, once the fleet has had a Codex account or an API key or endpoint: the command says it `runs an older Foundry. Update it, then add it again.`
 5. Restart the service on the new machine: `launchctl kickstart -k gui/$(id -u)/io.github.original-solutions.foundryd` on macOS, `sudo systemctl restart foundryd` on Linux.
 
 The dialog says when the machine has joined, and its card shows in the machines view under the machine's own Tailscale name: the short name, even when you typed its full name or its address. There are two exceptions, and in both the card keeps the name you typed until you rename it. One is when `foundryd join` warned that it could not ask Tailscale what the machine is called. The other is an older `foundryd join`, which sends no name of its own.
@@ -308,6 +310,22 @@ Where the org has a GitHub App installed on its repos, the factory calls GitHub 
 The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, its key could not be used, or the machine holding the lease holds no App for the owner.
 
 Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning and the runs finish as before.
+
+### A check on this machine
+
+A check is a program that looks at a pull request in review. Foundry downloads none: a person adds one from a folder that holds its `plugin.json`, on each machine that is to hold it.
+
+```sh
+foundryd plugin add <folder>
+```
+
+It shows the check's name, version, command, network use and secrets and what adding it agrees to, and keeps a copy of the folder after a yes. Set each secret the check names, read as one line from stdin:
+
+```sh
+foundryd secret set plugin:<name>:<SECRET>
+```
+
+`foundryd plugin list` shows what is kept, and `foundryd plugin remove <name>` removes a check and its secrets. No restart is needed. This version of Foundry keeps checks and lists them in the machine's record, and does not run them yet.
 
 ### The `factory-build` skill
 
@@ -486,10 +504,18 @@ A rollback, automatic or by hand, runs the previous version on the same data, `<
 The Director's thread is an exception for syncing. A release from before it cannot read the rows of its kinds, and one such row stops every factory record that machine has still to send to a peer. After going back to such a release, either install a release that has the thread again, or stop the daemon, delete the rows on that machine and start it:
 
 ```sh
-sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved', 'director_action')"
 ```
 
 Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
+
+A release that has the thread but is from before the Director's actions has the same problem with one kind only: it cannot read a `director_action` row, and one such row stops that machine's factory records in the same way. After going back to such a release, either install a release that has the actions again, or stop the daemon, run this on that machine and start it. It keeps the thread:
+
+```sh
+sqlite3 <home>/store.sqlite "UPDATE factory_records SET record = json_remove(record, '$.body.actions', '$.body.left') WHERE kind = 'director_reply'; DELETE FROM factory_records WHERE kind = 'director_action'"
+```
+
+Run both statements. A reply that still lists its actions, with their rows gone, is read by a later release as work not yet done, and it does each action again. The command loses that machine's copy of what each reply did and how it ended, so the thread there shows those replies as text only. An action that was under way ends with no result shown: look at its run or issue. Nothing on GitHub or on a run is undone, and a peer that already has the rows keeps them.
 
 An answer to the Director's question given on the board is another such exception. The `run_answer` records that keep it are in the factory's own records, and a release from before them cannot read one: a single such row stops every factory record that machine still has to send to a peer. Install a release that reads them again, or delete the rows with the daemon stopped, then start it:
 

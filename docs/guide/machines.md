@@ -51,14 +51,14 @@ While the page is open it reads both the disk and the log again every 30 seconds
 
 ## Vims pool
 
-While a project is switched to Vims in [Settings → Projects](settings.md#projects), a card headed **Vims** with a **Pool** tag follows the machine cards. Vims is not a machine of the fleet. Its card counts the vCPU that every Vims project's workspaces use against the account's limit, which you set in [Settings → Integrations](settings.md#integrations).
+While a project is switched to Vims in [Settings → Projects](settings.md#projects), a card headed **Vims** with a **Pool** tag follows the machine cards. Vims is not a machine of the fleet. Its card counts the vCPU that every Vims project's workspaces use against the account's limit, which you set in [Settings → Vims](settings.md#vims).
 
 - **Vims has room** or **Vims full**, and `6 of 8 vCPU in use` with a bar under it. A workspace counts while it is `running` or its state is `unknown`.
 - A list of what is waiting on Vims, such as a run waiting for a free slot, when there is one.
 - One row for each workspace: its name, its power state (`running`, `paused`, `asleep`, `stopped` or `unknown`), its project, its role, its vCPU, and when it was made.
 - `3 workspaces · 2 sessions` at the foot.
 
-When the card cannot count everything, it says so beside the chip instead of **Vims has room**: a project it has no status from yet, a project with no lease holder heard from, a workspace with no vCPU known, or `Vims cannot be reached, so these counts may be out of date`. With no workspaces it says **No workspaces on Vims**.
+When the card cannot count everything, it says so beside the chip instead of **Vims has room**: a project it has no status from yet, a project with no lease holder heard from, a project whose runs are not listed yet, a workspace with no vCPU known, or `Vims cannot be reached, so these counts may be out of date`. With no workspaces it says **No workspaces on Vims**.
 
 ## Utilisation
 
