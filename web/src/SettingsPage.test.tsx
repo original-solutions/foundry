@@ -66,6 +66,7 @@ describe("SettingsPage integrations", () => {
     expect(screen.getByRole("heading", { level: 2, name: title })).toBeDefined();
     const open = nav().querySelectorAll('[aria-current="page"]');
     expect([...open].map((l) => l.querySelector("span")!.textContent)).toEqual([title]);
+    expect([...nav().querySelectorAll("[data-open]")].map((l) => l.querySelector("span")!.textContent)).toEqual([title]);
   });
 
   it("keeps each entry's own address in the menu", async () => {
