@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 
 use axum::body::Bytes;
@@ -10,6 +10,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::oneshot;
 use uuid::Uuid;
+
+use crate::lock::lock;
 
 use super::contract::{
     Blocker, CONNECTION_HEADER, CONTRACT, CONTRACT_HEADER, Claim, ClaimAsk, Comment, Connection,
@@ -364,7 +366,7 @@ impl Board {
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.inner)
     }
 }
 
@@ -831,10 +833,7 @@ async fn answer(
     bytes: Bytes,
 ) -> Response {
     let call = Call::new(method, &uri, &headers, bytes);
-    let answer = inner
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .call(&call);
+    let answer = lock(&inner).call(&call);
     (
         answer.status,
         [
