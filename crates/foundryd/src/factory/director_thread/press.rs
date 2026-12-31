@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use super::acts::{Cards, Pressed};
-use crate::factory::github::Tracker;
+use crate::factory::github::IssueHost;
 use crate::factory::{Trackers, watched};
 use crate::lock::lock;
 use crate::store::Store;

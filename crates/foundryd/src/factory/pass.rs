@@ -3646,7 +3646,7 @@ pub(crate) fn postponed(labels: &[String]) -> bool {
 /// What `repo`'s issue `issue`, whose body is `body`, waits for: its open linked blockers, else
 /// the open issues its `## Depends on` text names; no blockers when nothing open blocks it.
 fn read_blockers(
-    tracker: &dyn Commenting,
+    tracker: &dyn super::github::IssueHost,
     repo: &str,
     issue: u64,
     body: &str,

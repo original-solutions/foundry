@@ -284,7 +284,8 @@ async fn issue_state_label_here(
         project,
         repo,
         "the label was not set",
-        move |tracker, repo| {
+        move |hosts, repo| {
+            let tracker = hosts.issues.as_ref();
             let taken = tracker
                 .issue_labels(repo, &[issue])?
                 .remove(&issue)
@@ -329,7 +330,8 @@ async fn issue_labels_here(
         project,
         repo,
         "the labels were not set",
-        move |tracker, repo| {
+        move |hosts, repo| {
+            let tracker = hosts.issues.as_ref();
             let adds = |label: &str| match label {
                 PRIORITY_HIGH => matches!(priority, Some(LabelPriority::High)),
                 POSTPONED => postponed == Some(true),
@@ -423,7 +425,7 @@ async fn pull_here(view: &View, run: RunId, project: ProjectId) -> Result<Respon
         project,
         run.repo(),
         "the pull request was not read",
-        move |tracker, repo| Ok(tracker.pull_request_summary(repo, pr)?),
+        move |hosts, repo| Ok(hosts.code.pull_request_summary(repo, pr)?),
     )
     .await?;
     let gated = seen.pass.is_some_and(|pass| pass.sha == pull.pr.head);
@@ -444,14 +446,16 @@ async fn merge_here(view: &View, run: RunId, project: ProjectId) -> Result<Respo
         project,
         run.repo(),
         "the merge was not made",
-        move |tracker, repo| {
+        move |hosts, repo| {
             let mut unqueued = Ok(true);
-            let sent = tracker.merge_pull_request(repo, pr, &pass.sha, &mut || {
-                unqueued = lock(&store)
-                    .settings()
-                    .map(|settings| !merging::queued(&settings, project));
-                matches!(unqueued, Ok(true))
-            })?;
+            let sent = hosts
+                .code
+                .merge_pull_request(repo, pr, &pass.sha, &mut || {
+                    unqueued = lock(&store)
+                        .settings()
+                        .map(|settings| !merging::queued(&settings, project));
+                    matches!(unqueued, Ok(true))
+                })?;
             Ok(unqueued.map(|_| sent))
         },
     )
@@ -689,12 +693,12 @@ async fn queue_add(
         here.project,
         run.repo(),
         NOT_ADDED,
-        move |tracker, repo| {
+        move |hosts, repo| {
             let not_added = |error| Refused {
                 error,
                 after: format!(", so {NOT_ADDED}"),
             };
-            match tracker.pull_request(repo, pr).map_err(not_added)? {
+            match hosts.code.pull_request(repo, pr).map_err(not_added)? {
                 Some(pull) if pull.open && pull.head_sha == head => {}
                 Some(pull) if pull.open => return Ok(LabelOff::Moved),
                 _ => return Ok(LabelOff::NotOpen),
@@ -702,7 +706,8 @@ async fn queue_add(
             if let Err(lost) = guard.check() {
                 return Ok(LabelOff::Lost(lost));
             }
-            tracker
+            hosts
+                .issues
                 .set_issue_label(repo, pr, queue_records::OUT_LABEL, false)
                 .map_err(not_added)?;
             Ok(LabelOff::Done)
@@ -762,7 +767,8 @@ async fn queue_take_out(view: &View, here: QueueHere, run: RunId) -> Result<Resp
         here.project,
         run.repo(),
         NOT_TAKEN_OUT,
-        move |tracker, repo| {
+        move |hosts, repo| {
+            let tracker = hosts.issues.as_ref();
             let not_taken_out = |error| Refused {
                 error,
                 after: format!(", so {NOT_TAKEN_OUT}"),

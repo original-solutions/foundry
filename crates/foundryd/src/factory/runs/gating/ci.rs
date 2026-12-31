@@ -10,7 +10,7 @@ use super::{
     checks_timed_out, end_call, end_live_in, end_session_in, exhausted, failed_names, gone,
 };
 use crate::factory::gate;
-use crate::factory::github::{CheckState, CheckStatus, PullRequest, Tracker, TrackerError};
+use crate::factory::github::{CheckState, CheckStatus, CodeHost, PullRequest, TrackerError};
 use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Event, causes};
 use crate::factory::ledger::steps::{SessionStuck, Step};
@@ -1293,7 +1293,7 @@ impl Gate<'_, '_> {
 }
 
 pub fn read_required_checks(
-    tracker: &(impl Tracker + ?Sized),
+    tracker: &(impl CodeHost + ?Sized),
     repo: &str,
     sha: &str,
     names: &[String],
