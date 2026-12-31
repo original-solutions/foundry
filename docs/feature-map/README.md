@@ -31,6 +31,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [new-task](new-task.md): start a task from the first-run screen, the dialog or the jump palette, and add a session or shell to a workspace.
 - [flow](flow.md): the home page's slots strip, five columns of cards, peek and keys, and the jump palette.
 - [terminal](terminal.md): type into a session or shell, read its changes and steps, split, end, clear and archive.
+- [director](director.md): read what the Director drafted, ruled and summed up, write to it, and save the learnings it proposes.
 
 ### Fleet
 
@@ -41,6 +42,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [settings-projects](settings-projects.md): set the defaults for all projects, override them per project, add, rename and remove projects, and open a project to see its runs.
 - [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
 - [settings-director](settings-director.md): pause the Director, the kinds it may answer, rulings on disputed findings, how many answers it gives an issue, and each project's learnings.
+- [settings-council](settings-council.md): the seats that review each pull request, and each one's lens, agent, model and effort.
 - [settings-schedules](settings-schedules.md): list, pause, resume, run now, edit and remove scheduled tasks.
 - [settings-skills](settings-skills.md): every machine's hub skills: find a skill, copy its command, and review lessons.
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.

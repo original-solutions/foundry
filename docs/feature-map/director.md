@@ -1,0 +1,56 @@
+# Director
+
+A user reads what the Director drafted, ruled and summed up, in order, writes to it and reads its replies, and saves the learnings it proposes, at `/director`.
+
+Source: web/src/DirectorPage.tsx, web/src/DirectorProposals.tsx, crates/foundryd/src/api/director_thread.rs, crates/foundryd/src/api/director_save.rs
+
+## Sub-features
+
+- **Thread**: heading `Director` over a list of entries, oldest first, each an article with a title and a time. It loads `GET /api/director/thread`, which answers `entries` and `paused`, and `conversation`, `replying` and `held` when there is one, and shows `Reading the thread…` until it answers. While a message waits for its reply the page reads the thread every 3 seconds.
+- **Empty thread**: `Nothing here yet. The Director's drafts and rulings show here as they happen.`
+- **Message box**: textbox `Message to the Director` under the thread, with `The Director answers here. To act, use the card.` A reply is text only: it sends no draft and changes no setting.
+- **Message limit**: a message is at most 8,000 characters (`DIRECTOR_MESSAGE_LIMIT`). Over that, `Send` is disabled and a status reads `A message is at most 8,000 characters. This one has 8,001.` with the count typed.
+- **Send**: button `Send`, or Ctrl+Enter or Cmd+Enter in the box, sends `POST /api/director/messages` with `{"text": "<message>"}`, which answers `{"id": "<id>"}`. `Send` is disabled while the box is blank or over the limit, and while a send is on its way. A send that lands clears the box. A refused one keeps the text and shows the reason in an alert, such as `The Director cannot be reached. Your message was not sent`.
+- **Waiting for a reply**: a message with no reply yet has a status that reads `Waiting for a reply`, `Waiting for a reply: <reason>` when something holds the reply back, or `The Director is replying`.
+- **Reply**: entry `The Director's reply` quotes the message it answers, then shows the answer. A failed one reads `The reply failed: <reason>` with button `Send again`, which sends the same text as a new message.
+- **Events**: entries such as `Draft made`, `Draft sent`, `Ruling asked`, `Ruling saved` and `Conversation rebuilt: <reason>`, with the project, issue and run each is about.
+- **Work**: button `Show work` on an event or a reply that has a session behind it opens region `Work`, with what the session said and the tools it called, and turns into `Hide work`. Only one entry's work is open at a time.
+- **Proposals**: the newest `Summary` entry holds region `Proposed learnings`, left out when the summary proposes none. Each row shows the project, the learning and the list `Rests on`, the events behind it. Its button `Save` (`Save the learning: <text>`) sends `POST /api/director/summaries/<seq>/<by>/learnings/<index>/save`, which adds the text to that project's learnings and answers `{"saved":true}`, and the button becomes status `Saved`. Saving one twice adds it once. A refusal shows in an alert in the row.
+- **Conversation link**: link `Open the conversation's terminal` beside the heading, once the Director's conversation has a terminal.
+- **Paused**: while `Run the Director` is off, `The Director is paused. It still answers here. The hand-off waits until Run the Director is on.` shows above the thread, and a message can still be sent.
+
+## How to get to it (user POV)
+
+- Link `Director` in the top bar.
+- Button `Jump to`, then `Director`.
+- URL `/director`.
+
+## Driving it
+
+**Empty thread**, **Message box**, **Message limit**, **Send**, **Paused** and the plain `Waiting for a reply` have a browser drive. The other sub-features come from the code and its tests. A browser drive is owed for each: a refused send, `Waiting for a reply: <reason>`, `The Director is replying`, **Reply**, **Events**, **Work**, **Proposals** and **Conversation link**. No reply came in the 8 seconds the drive waited, and a fresh launch has no draft, ruling or summary.
+
+The page was driven in headless Chromium on the build of the branch for #2700, after doctor showed the served path was that checkout, with the Director settings at their defaults.
+
+1. From `/`, click link `Director` in the top bar. It opens `/director` with heading `Director`, the empty thread's line, textbox `Message to the Director` and `Send` disabled.
+2. Type three spaces. `Send` stays disabled.
+3. Fill the box with 8,001 characters. `Send` is disabled and the status reads `A message is at most 8,000 characters. This one has 8,001.` With 8,000 the status goes and `Send` is enabled.
+4. Fill it with `fm-director-send` and click `Send`. It posts `{"text":"fm-director-send"}` to `/api/director/messages` and answers 200 with an `id`. The box is empty, the empty thread's line is gone, and article `Message to the Director` shows the text and `Waiting for a reply`. A reload shows the same.
+5. From `/`, press `Jump to` and type `Director`. The first option is `Director`, and `Settings: Director` follows it.
+
+The paused page was driven the same way, on another fresh launch.
+
+1. Open `/settings/director` and click switch `Run the Director`, so it reads `Paused`.
+2. Open `/director`. The paused line shows above the empty thread's line.
+3. Fill the box with `fm-director-key` and press Ctrl+Enter. It posts to `/api/director/messages` and answers 200, and the message shows with `Waiting for a reply`.
+
+The routes' refusals were driven over HTTP on that same launch. Set `A=http://127.0.0.1:$API_PORT`.
+
+1. `POST $A/api/director/messages` with `{"text":"  "}` answers 422 `{"error":"the message is empty"}`.
+2. The same with 8,001 characters answers 422 `{"error":"the message is longer than 8,000 characters"}`.
+3. The same with `{"nope":1}` answers 400 `{"error":"the body must be {\"text\": \"...\"}"}`.
+4. `POST $A/api/director/summaries/1/<machine id>/learnings/0/save`, where no summary is held, answers 404 `{"error":"no such proposed learning here"}`.
+
+## Gotchas
+
+- `/director` is the Director's thread. Its switches, limits and learnings are at `/settings/director` ([settings-director](settings-director.md)), and both are called `Director`: scope the link to role `banner` for this page.
+- A sent message has the same name as the box, `Message to the Director`. Tell them apart by role: `article` and `textbox`.
