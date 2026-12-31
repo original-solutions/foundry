@@ -89,7 +89,7 @@ Clicking `normal` or `high priority` on the `NEXT` card opens the same choices. 
 
 ### On a phone
 
-The columns sit side by side, one to a screen: Need you, Ready for merge, Up next, Building, Gate. Flick left or right to move between them, or tap a column's count above them. The count of the column you are on has a line under it, and a column with nothing in it is left out.
+The columns sit side by side, one to a screen: Need you, Ready for merge, Up next, Building, Gate. Flick left or right to move between them, or tap a column's count above them. The count of the column you are on has a line under it, and a column with nothing in it is left out. **Up next** also stays while the [Labs](settings.md#labs) experiment **What this unlocks** is on, so its **Labs settings** link is always in reach.
 
 The board opens on **Ready for merge**. With nothing there it opens on **Need you**, and with nothing there either, on **Building**. After that it stays on the column you chose, and each column keeps its own place, when you open a card, a terminal or another page and come back. Reloading the page starts again. When the last card leaves the column you are on, the board moves to the one beside it.
 
