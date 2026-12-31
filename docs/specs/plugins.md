@@ -160,7 +160,7 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 | Plugin | What it does | Where it is turned on and off | Its rules |
 |---|---|---|---|
 | Director | Helps a stopped run, at Recover | **Run the Director**, for the fleet | [director.md](director.md) |
-| Council | Answers questions, and can review at Review | Its place in a project's list of reviewers, and its own page | [council.md](council.md), and `council-decisions.md` when it merges |
+| Council | Answers questions, and can review at Review | Its place in a project's list of reviewers, and its own page | [council.md](council.md), and [council-decisions.md](council-decisions.md) |
 | Vims | Extra machines for Build | **Overflow to Vims**, for each project | [P2f-overflow.md](P2f-overflow.md) |
 
 - Each is listed under Plugins, and its settings page sits there. It has no version of its own and cannot be installed or removed.
@@ -481,7 +481,7 @@ Neither serves this contract, so each needs a small service between it and Found
 
 ## Fits with the council spec
 
-`council-decisions.md` is being written at the same time (#2766, draft). The two share the Review stage and agree on this:
+[council-decisions.md](council-decisions.md) was written at the same time. The two share the Review stage and agree on this:
 
 - One list of reviewers for a project, each `advises` or `decides`, with Review Gate and Council as the first two, and never two that decide.
 - The council is a built-in plugin (PL15): its seats are Foundry sessions, and it uses none of the contracts for added plugins. It returns the result this spec defines.
@@ -526,7 +526,7 @@ A row that is set elsewhere links there. Changes go through the review bar, as e
 - `AGENTS.md`: "One binary per machine" gains checks as an exception, beside review-gate. The token invariant gains "no check, listener or tracker gets a GitHub token". A row is added to the area table.
 - [P2-factory.md](P2-factory.md): the Scope line "Linear: P4" points here. F5 and F13 say what they hold for a project on a tracker. The lease section names the second form of the ref.
 - [P2b-review-stage.md](P2b-review-stage.md) and [council.md](council.md): the reviewer comes from the project's list, checks may advise beside it, and `review` and `review_gate` are read only until a list is saved.
-- [director.md](director.md), [P2c-vims-host.md](P2c-vims-host.md) and [P1-core.md](P1-core.md) change with this spec: the first two say that the Director and Vims are built-in plugins, and the third no longer says that Foundry never has plugins. `council-decisions.md` says it of the council in #2766.
+- [director.md](director.md), [P2c-vims-host.md](P2c-vims-host.md) and [P1-core.md](P1-core.md) change with this spec: the first two say that the Director and Vims are built-in plugins, and the third no longer says that Foundry never has plugins. [council-decisions.md](council-decisions.md) says it of the council.
 - [ADR 0113](../adr/0113-the-factory-lease.md): `REF` depends on the project's issue host.
 - `docs/guide/`: a page for each contract, with a working example of a listener and of a check.
 
@@ -551,7 +551,7 @@ Each part ships by itself and is useful without the next. The file splits alread
 | | B | Listeners: settings, secrets, signed delivery, Settings page, guide |
 | 2. Checks at Review | C | The package, `foundryd plugin`, `MachineHeld`, placement |
 | | D | Running a check in its sandbox, with the escape tests |
-| | E | The list of reviewers and the result, read from the file until one is saved; then checks in it, and their comment. After the gate page of `council-decisions.md` |
+| | E | The list of reviewers and the result, read from the file until one is saved; then checks in it, and their comment. Also what [council-decisions.md](council-decisions.md) asks of a saved list (its CD5 and CD6, and "Fits with the plugins spec"), with its tests. After issue 5 of that spec |
 | | F | Projects → Workflow, and the guide with an example check |
 | 3. Trackers | G | `IssueHost` and `CodeHost`, with no change in behaviour |
 | | H | `IssueKey` in `RunId`, with every old id unchanged |
@@ -579,7 +579,7 @@ Parts 1, 2, 4 and 5 do not depend on each other. Whichever of B and N is built f
 2. A listener that never answers slows no run.
 3. A check's findings are on the pull request and the run's page, and the run moves as it would without them.
 4. A list with two reviewers that decide is refused, and so is one where a check decides.
-5. A pull request that edits `.dw/config.yml`, or adds a `plugin.json`, changes nothing about its own reviewers. A project with no list saved is reviewed exactly as its file says today.
+5. A pull request that edits `.dw/config.yml`, or adds a `plugin.json`, changes nothing about its own reviewers. A project with no list saved is reviewed exactly as its file says today, or as CD5 of [council-decisions.md](council-decisions.md) has it.
 6. A project with no added plugins behaves as before: the same steps in its ledger, the same comments and the same calls to GitHub.
 7. Under Me, a ticket assigned to someone else is never written to, even when it is ready.
 8. Under People, the same holds for everyone not chosen.

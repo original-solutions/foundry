@@ -322,7 +322,11 @@ impl AppTokens {
         })
     }
 
-    fn kept_slug(&self, mark: u64) -> Option<String> {
+    pub(in crate::factory) fn held_mark(&self, owner: &str) -> Result<u64, MintError> {
+        self.app(owner).map(|app| fingerprint(&app))
+    }
+
+    pub(in crate::factory) fn kept_slug(&self, mark: u64) -> Option<String> {
         lock(&self.slugs).get(&mark).cloned()
     }
 

@@ -24,6 +24,10 @@ struct Github {
     listing_body: Mutex<String>,
     includes: AtomicBool,
     listed: AtomicU64,
+    installed: AtomicBool,
+    app: AtomicU16,
+    slug: Mutex<String>,
+    calls: Mutex<Vec<String>>,
 }
 
 impl Http for Github {
@@ -33,11 +37,18 @@ impl Http for Github {
             Method::Post => "POST",
         };
         let reply = |status: u16, body: String| Ok(Reply { status, body });
-        match format!("{method} {}", request.path).as_str() {
+        let call = format!("{method} {}", request.path);
+        self.calls.lock().unwrap().push(call.clone());
+        match call.as_str() {
             "GET /app" => reply(
-                200,
-                r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                self.app.load(Ordering::SeqCst),
+                format!(r#"{{"id":5972789,"slug":"{}"}}"#, self.slug.lock().unwrap()),
             ),
+            "GET /app/installations?per_page=100&page=1"
+                if !self.installed.load(Ordering::SeqCst) =>
+            {
+                reply(200, "[]".into())
+            }
             "GET /app/installations?per_page=100&page=1" => reply(
                 200,
                 format!(
@@ -116,6 +127,10 @@ impl Rig {
             listing_body: Mutex::new("{}".into()),
             includes: AtomicBool::new(false),
             listed: AtomicU64::new(0),
+            installed: AtomicBool::new(true),
+            app: AtomicU16::new(200),
+            slug: Mutex::new("original-solutions-foundry".into()),
+            calls: Mutex::default(),
         });
         let clock_of = wall.clone();
         let minter = Arc::new(github::app::AppTokens::new(
@@ -234,6 +249,239 @@ mod project_connection {
             posting.could_post(),
             Err(github::NoPoster::Never(_))
         ));
+    }
+}
+
+mod app_to_install {
+    use super::*;
+
+    const SLUG: &str = "original-solutions-foundry";
+    const OTHER: &str = "original-solutions/other-repo";
+
+    fn not_installed() -> Rig {
+        let rig = Rig::new(true, true);
+        rig.github.installed.store(false, Ordering::SeqCst);
+        rig
+    }
+
+    fn pass_on(rig: &Rig, repo: &str) -> (String, Option<String>) {
+        let (_, acting) = rig.trackers.tracker(repo, &names(&["rawphp"])).unwrap();
+        (acting.to_string(), rig.trackers.app_to_install(repo))
+    }
+
+    fn pass(rig: &Rig) -> (String, Option<String>) {
+        pass_on(rig, REPO)
+    }
+
+    fn login(app: Option<&str>) -> (String, Option<String>) {
+        ("login rawphp".into(), app.map(str::to_owned))
+    }
+
+    fn calls(rig: &Rig) -> Vec<String> {
+        std::mem::take(&mut *rig.github.calls.lock().unwrap())
+    }
+
+    fn hold_another_app(rig: &Rig) {
+        rig.secrets
+            .set(
+                &format!("github-app:{OWNER}"),
+                &format!("6000000\n{}", crate::secrets::test_app_pem()),
+            )
+            .unwrap();
+        *rig.github.slug.lock().unwrap() = "another-app".into();
+    }
+
+    #[test]
+    fn an_app_that_does_not_reach_the_repo_is_the_one_to_install() {
+        let rig = Rig::new(true, false);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        calls(&rig);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(calls(&rig), Vec::<String>::new());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_daemon_names_the_app_to_install_on_the_repo_it_watches() {
+        let rig = Rig::new(true, false);
+        let data = tempfile::tempdir().unwrap();
+        let mut host = room_grants::daemon(data.path());
+        host.trackers = rig.trackers.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut watched = Watched {
+                project: project(1),
+                repo: REPO.into(),
+                login: "rawphp".into(),
+                logins: names(&["rawphp"]),
+                host: None,
+                host_login: None,
+                director: String::new(),
+            };
+            let (_, acting) = host.tracker(&watched).unwrap();
+            assert_eq!(acting.to_string(), "login rawphp");
+            assert_eq!(host.app_to_install(&watched), Some(SLUG.into()));
+            watched.repo = "rawphp/foundry".into();
+            assert_eq!(host.app_to_install(&watched), None);
+        })
+        .await
+        .unwrap();
+    }
+
+    #[test]
+    fn an_app_with_no_installation_is_named_on_two_passes_inside_the_backoff_at_no_further_call() {
+        let rig = not_installed();
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(
+            calls(&rig),
+            ["GET /app", "GET /app/installations?per_page=100&page=1"]
+        );
+        rig.clock.advance(MINT_BACKOFF - Duration::from_secs(1));
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(calls(&rig), Vec::<String>::new());
+        rig.clock.advance(Duration::from_secs(1));
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(calls(&rig).len(), 2);
+    }
+
+    #[test]
+    fn an_app_with_no_installation_is_named_for_every_repo_of_its_owner() {
+        let rig = not_installed();
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(pass_on(&rig, OTHER), login(Some(SLUG)));
+        assert_eq!(rig.trackers.app_to_install("rawphp/foundry"), None);
+    }
+
+    #[test]
+    fn an_app_that_reaches_the_repo_is_not_one_to_install() {
+        let rig = Rig::new(true, true);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+    }
+
+    #[test]
+    fn no_app_held_is_none_to_install() {
+        let rig = Rig::new(false, true);
+        assert_eq!(pass(&rig), login(None));
+    }
+
+    #[test]
+    fn an_app_that_could_not_be_checked_is_none_to_install() {
+        for (app, mint, listing) in [
+            (401, 201, 200),
+            (429, 201, 200),
+            (200, 500, 200),
+            (200, 201, 500),
+        ] {
+            let rig = Rig::new(true, false);
+            rig.github.app.store(app, Ordering::SeqCst);
+            rig.github.mint.store(mint, Ordering::SeqCst);
+            rig.github.listing.store(listing, Ordering::SeqCst);
+            assert_eq!(pass(&rig), login(None), "{app} {mint} {listing}");
+            assert_eq!(pass(&rig), login(None), "{app} {mint} {listing}");
+        }
+        let rig = Rig::new(true, false);
+        rig.secrets
+            .set(&format!("github-app:{OWNER}"), "no App")
+            .unwrap();
+        assert_eq!(pass(&rig), login(None));
+    }
+
+    #[test]
+    fn an_answer_already_given_for_the_repo_stands_while_the_app_cannot_be_checked() {
+        let rig = Rig::new(true, false);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        rig.github.listing.store(500, Ordering::SeqCst);
+        rig.clock.advance(REACH_KEPT);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(rig.trackers.app_to_install(OTHER), None);
+    }
+
+    #[test]
+    fn an_answer_the_reviews_got_first_is_the_one_a_pass_gives() {
+        let rig = Rig::new(true, false);
+        rig.trackers
+            .review_poster(REPO, &names(&["rawphp"]))
+            .unwrap();
+        calls(&rig);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(calls(&rig), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_app_installed_on_the_repo_is_no_longer_one_to_install() {
+        let rig = not_installed();
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        rig.github.installed.store(true, Ordering::SeqCst);
+        rig.clock.advance(MINT_BACKOFF);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+
+        let rig = Rig::new(true, false);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        rig.github.includes.store(true, Ordering::SeqCst);
+        rig.clock.advance(REACH_KEPT);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+        rig.github.listing.store(500, Ordering::SeqCst);
+        rig.clock.advance(REACH_KEPT);
+        assert_eq!(pass(&rig), login(None));
+    }
+
+    #[test]
+    fn an_app_installed_on_the_owner_but_not_the_repo_is_still_one_to_install_there_only() {
+        let rig = Rig::new(true, false);
+        rig.github.installed.store(false, Ordering::SeqCst);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        rig.github.installed.store(true, Ordering::SeqCst);
+        rig.clock.advance(MINT_BACKOFF);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        assert_eq!(rig.trackers.app_to_install(OTHER), None);
+    }
+
+    #[test]
+    fn an_app_uninstalled_while_its_reach_is_kept_is_named_until_it_is_installed_again() {
+        let rig = Rig::new(true, true);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+        rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
+        rig.github.installed.store(false, Ordering::SeqCst);
+        assert_eq!(pass(&rig), login(Some(SLUG)));
+        rig.github.installed.store(true, Ordering::SeqCst);
+        rig.clock.advance(MINT_BACKOFF);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+    }
+
+    #[test]
+    fn an_app_whose_mint_fails_while_its_reach_is_kept_is_none_to_install() {
+        let rig = Rig::new(true, true);
+        assert_eq!(pass(&rig), (format!("app {SLUG}"), None));
+        rig.wall.fetch_add(2 * HOUR, Ordering::SeqCst);
+        rig.github.mint.store(500, Ordering::SeqCst);
+        assert_eq!(pass(&rig), login(None));
+    }
+
+    #[test]
+    fn an_answer_already_given_stands_while_the_held_app_cannot_be_read() {
+        for rig in [not_installed(), Rig::new(true, false)] {
+            assert_eq!(pass(&rig), login(Some(SLUG)));
+            rig.secrets
+                .set(&format!("github-app:{OWNER}"), "no App")
+                .unwrap();
+            assert_eq!(pass(&rig), login(Some(SLUG)));
+        }
+    }
+
+    #[test]
+    fn an_app_whose_key_is_removed_or_replaced_is_not_named_again() {
+        for rig in [not_installed(), Rig::new(true, false)] {
+            assert_eq!(pass(&rig), login(Some(SLUG)));
+            rig.secrets.remove(&format!("github-app:{OWNER}")).unwrap();
+            assert_eq!(pass(&rig), login(None));
+        }
+        for rig in [not_installed(), Rig::new(true, false)] {
+            assert_eq!(pass(&rig), login(Some(SLUG)));
+            hold_another_app(&rig);
+            calls(&rig);
+            assert_eq!(pass(&rig), login(None));
+            assert_eq!(calls(&rig), Vec::<String>::new());
+            rig.clock.advance(REACH_KEPT);
+            assert_eq!(pass(&rig), login(Some("another-app")));
+        }
     }
 }
 

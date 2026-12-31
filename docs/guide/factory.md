@@ -285,7 +285,16 @@ Store an App's key as [Set up the factory](../install.md#a-github-app-key) descr
 
 Pull requests and comments made with the App show on GitHub as the App's bot, `<slug>[bot]`, such as `original-solutions-foundry[bot]`, not as a person. Where a project uses the App, the factory makes its own comments, label moves and ready-for-review marks with it. A label the App's bot applies counts as the factory's own. Sessions do not use the App and still use the acting login's token: a run's session opens the run's pull request, pushes and comments with it, so that pull request and the session's comments show as the login.
 
-To see which credential a project uses, read the **GitHub credential** line in the project's section under **Status** in Settings → Factory, or the project's line in `foundryd status`.
+To see which credential a project uses, read the **GitHub credential** line in the project's section under **Status** in Settings → Factory, the line in the project's **GitHub login** row in Settings → Projects, or the project's line in `foundryd status`.
+
+When a project acts as a login while the coordinator holds the GitHub App of the repo's owner, and GitHub answered that the App is not on the repo, Foundry links to GitHub's install page for that App in two places:
+
+- **Install GitHub App ↗** in the project's **GitHub login** row in Settings → Projects.
+- **Install the GitHub App** under the project's `GitHub credential: login …` line in **Needs a look** in Settings → Factory.
+
+Add the repo there. An owner of the organisation may have to approve it. The factory acts as the App's bot from the first pass that finds the App on the repo, which can take a few minutes, and the link goes away then.
+
+There is no link when the coordinator holds no App for the repo's owner: store the App's key first. There is also none while Foundry could not check the App, such as when GitHub refused its key or did not answer, unless GitHub had already said that the App is not on the repo. Settings → Factory cannot tell these two apart, so its card covers both: it gives the command that stores the App, and says what to check if the App is already stored. In that case, see that GitHub answers and accepts its key, and that the App is on the repo.
 
 ## Settings for the whole fleet
 
@@ -314,7 +323,7 @@ A project whose factory is off reads `Factory off`. With it on and something to 
 - `Idle: …`: the factory is not working, and says why, for example that GitHub failed several passes in a row.
 - `Idle here: studio holds the lease at generation 3`: the machine you are on is not the one running it.
 - `Idle: this coordinator holds no token for site-bot`: the machine that should run it has no token for the project's login. Add the token as [Set up the factory](../install.md#github-tokens-and-the-default-login) describes, or on the machine's page in Settings, as [What a machine keeps](settings.md#what-a-machine-keeps) describes.
-- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
+- `GitHub credential: app original-solutions-foundry` or `GitHub credential: login docs-bot`: the credential the project's newest pass called GitHub with, as [Which GitHub credential a project uses](#which-github-credential-a-project-uses) describes. Under a login is what to do to act as the App's bot: a link to where the App is installed, when the coordinator holds the App of the repo's owner and it is not on the repo, else the command that stores the App and what to check if it is already stored. It reads `none` before the first pass, when the coordinator holds no usable credential, and when the machine holding the lease runs an older Foundry that does not report it. `foundryd status` prints the same on a line for each project whose factory is on, such as `docs-site  factory: app original-solutions-foundry`.
 - **Factory idle**: when the project's factory is idle with a reason, or the machine holding the lease has had no word for 10 minutes, such as `The factory of docs-site has had no word for 10 minutes from studio, which holds its lease at generation 3`, a **Factory idle** card on the Flow board says so, then what to do, with the command to run when there is one.
 - `No status yet`: the factory has not reported yet.
 - `This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.`: the repo's `.dw/config.yml` names an owner machine. Foundry does not use it.

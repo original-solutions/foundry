@@ -139,7 +139,7 @@ With the build: Out and CN2 in [council.md](council.md), D6 in [director.md](dir
 3. **Issues.** `comment` and `close` (DA11, DA12). After 2.
 4. **Sessions.** `message` (DA13). After 2.
 5. **The queue.** `queue_note` (DA14). After 2.
-6. **The council on a question.** `council`, its brief, its two turns and its place in the thread (DA18 to DA21). After 2. Until it is built, an unsure Director asks Tom.
-7. **The council on drafts and rulings.** After 6.
+6. **The council on a question.** `council`, its brief, its two turns and its place in the thread (DA18 to DA21). [council-decisions.md](council-decisions.md) says who answers: members, not the review seats. It is built as issue 6 of that spec's Cut, in the order given there, and after 2. Until it is built, an unsure Director asks Tom.
+7. **The council on rulings.** After 6. The council on `needs_info` drafts is issue 7 of the Cut of [council-decisions.md](council-decisions.md).
 
-A person's step before 6 is used: in Settings → Council, put at least two seats on different models.
+A person's step before 6 is used: in Settings → Council, add at least two members on different models.
