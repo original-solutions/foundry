@@ -392,7 +392,7 @@ To resume, turn the switch on. It reads **Taking work**.
 
 ### Route a machine through a gateway
 
-Under **Kept on this machine**, click **Change** beside **Model gateway**. **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set in the same section. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
+Under **Kept on this machine**, click **Change** beside **Model gateway**. **Route this machine's Claude sessions through a gateway** is **Off · default** or **On · shown below**. Off, the machine's sessions sign in with the accounts in [AI accounts](#ai-accounts). Pick **On** and type the **Gateway URL**, then click **Save**: sessions that start after that use the gateway, and the accounts list does not apply on the machine. A council seat that names an account is the one exception: it runs on that account. The model and effort defaults still do. Pick **Off** to clear the stored URL. The gateway key is set in the same section. A URL set at install, with `FOUNDRY_GATEWAY_URL`, cannot be changed here, and the page says so.
 
 ### What a machine keeps
 

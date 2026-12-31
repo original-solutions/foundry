@@ -20,7 +20,7 @@ Version 6 changes, from the cross-spec alignment pass:
 
 - where another spec says `review_gate` is on, it reads as the effective `review` (CN11);
 - the send-back, its typed line and the stop codes are P2b's, so director D2 and arbiter A1 read a council send-back as a review send-back (CN5);
-- a seat that cannot be placed waits, as a pause or a busy fleet does (settings-clarity, SC10); only a placed seat that fails to start is a could-not-run (CN6, Slots);
+- a seat that cannot be placed because the fleet is busy or paused waits (settings-clarity, SC10); a placed seat that fails to start is a could-not-run, and so, since #2785, are seats that no machine is ready for (CN6, Slots);
 - a seat's read check fails closed, does not follow a symlink met while walking, and the seat sees no skills hub and gets no lessons (CN2);
 - a seat with no model of its own uses Settings → Factory's model and effort (CN1);
 - the record posts as the round's poster (P2b, R9) (CN7);
@@ -299,7 +299,7 @@ No issue in this spec's Cut sets `review: council` or `autonomy: merge` for Foun
 
 ## Slots
 
-A council review runs on the machine that holds the run's gate workspace; a shadow review on any machine that could hold it. For a run built on Vims, the seats run in the fleet gate workspace that `gate-session.md` places for its review, never on Vims. Seats are placed like the gate session: they do not count against `max_sessions`, except that a machine with `max_sessions: 0` takes none (`placing.rs`, `place_check`). A paused machine takes no seat (settings-clarity, SC10). When the seats cannot be placed, the review waits with the reason on the card, "every machine that can take it is paused" when SC10 applies, and the wait counts toward no clock (CN6).
+A council review runs on the machine that holds the run's gate workspace; a shadow review on any machine that could hold it. For a run built on Vims, the seats run in the fleet gate workspace that `gate-session.md` places for its review, never on Vims. Seats are placed like the gate session: they do not count against `max_sessions`, except that a machine with `max_sessions: 0` takes none (`placing.rs`, `place_check`). A paused machine takes no seat (settings-clarity, SC10). The seats go only to a machine that can run every agent in them and is signed in to every account they name. When every such machine is busy or paused, or an account is At limit, the review waits with the reason on the card, "every machine that can take it is paused" when SC10 applies, and the wait counts toward no clock. When no machine has those agents and accounts, the review does not wait: it is a could-not-run (CN6).
 
 ## Bringing it in
 
