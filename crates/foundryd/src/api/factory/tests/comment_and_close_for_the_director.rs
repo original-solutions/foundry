@@ -118,7 +118,7 @@ async fn a_comment_on_an_issue_github_does_not_have_is_refused() {
     assert_eq!(status, 409, "{answer}");
     assert_eq!(
         answer["error"],
-        json!("issue 8 is not on GitHub, so the comment was not posted")
+        json!("issue #8 is not on GitHub, so the comment was not posted")
     );
 }
 
@@ -279,7 +279,7 @@ async fn a_close_is_refused_while_an_ended_runs_pull_request_is_open() {
 async fn a_close_of_an_issue_a_person_closed_is_refused() {
     let fleet = one().await;
     fleet[0].hub.set_closed(REPO, ISSUE, true);
-    refused(&fleet[0], duplicate(), "issue 8 is already closed").await;
+    refused(&fleet[0], duplicate(), "issue #8 is already closed").await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
