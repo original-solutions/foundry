@@ -686,6 +686,8 @@ pub(crate) fn held() -> MachineHeld {
         unheard: Vec::new(),
         trackers: None,
         cli_updates: Vec::new(),
+        checks: Vec::new(),
+        checks_unable: None,
     }
 }
 
@@ -1504,6 +1506,8 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             unheard: Vec::new(),
             trackers: None,
             cli_updates: Vec::new(),
+            checks: Vec::new(),
+            checks_unable: None,
         }
     );
 }
@@ -1818,6 +1822,62 @@ mod held_cli_updates {
         let json = serde_json::to_value(&held).unwrap();
         assert_eq!(json["cli_updates"][0]["running"], true);
         assert_eq!(json["cli_updates"][1]["failed"], "exit 1");
+    }
+}
+
+mod held_checks {
+    use super::*;
+
+    #[test]
+    fn a_held_record_from_before_checks_parses_and_is_written_as_it_was() {
+        let json = r#"{"logins":[],"skill":true}"#;
+        let held: MachineHeld = serde_json::from_str(json).unwrap();
+        assert!(held.checks.is_empty());
+        assert_eq!(held.checks_unable, None);
+        let written = serde_json::to_value(&held).unwrap();
+        assert!(written.get("checks").is_none(), "{written}");
+        assert!(written.get("checks_unable").is_none(), "{written}");
+    }
+
+    #[test]
+    fn a_check_and_why_it_cannot_run_round_trip() {
+        let held = MachineHeld {
+            checks: vec![HeldCheck {
+                name: "licence".into(),
+                version: "1.2.0".into(),
+                digest: "ab".repeat(32),
+                minutes: 10,
+                network: true,
+                secrets: vec![
+                    CheckSecret {
+                        name: "API_KEY".into(),
+                        set: true,
+                    },
+                    CheckSecret {
+                        name: "OTHER".into(),
+                        set: false,
+                    },
+                ],
+            }],
+            checks_unable: Some("bwrap cannot start".into()),
+            ..MachineHeld::default()
+        };
+        assert_round_trip(&held);
+        let json = serde_json::to_value(&held).unwrap();
+        assert_eq!(
+            json["checks"][0]["secrets"],
+            serde_json::json!([{"name": "API_KEY", "set": true}, {"name": "OTHER"}])
+        );
+        assert_eq!(json["checks_unable"], "bwrap cannot start");
+    }
+
+    #[test]
+    fn a_check_with_no_network_and_no_secrets_leaves_them_out() {
+        let json = r#"{"name":"licence","version":"1","digest":"ab","minutes":10}"#;
+        let check: HeldCheck = serde_json::from_str(json).unwrap();
+        assert!(!check.network);
+        assert!(check.secrets.is_empty());
+        assert_eq!(serde_json::to_string(&check).unwrap(), json);
     }
 }
 
