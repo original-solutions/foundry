@@ -1356,6 +1356,43 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
                 assert_eq!(targets, [Target::Machine(chosen)], "{review:?}");
             }
         }
+
+        #[test]
+        fn a_gate_whose_council_seats_are_missing_could_not_run_though_its_machine_is_paused() {
+            use crate::factory::config::Review;
+            for (gateway, missing) in [(false, true), (true, false)] {
+                let held = MachineHeld {
+                    gateway: gate_machine().gateway.filter(|_| gateway),
+                    ..gate_machine()
+                };
+                let (mut rig, run, _hub) = on_with(held, foundry_proto::messages::PROTOCOL);
+                rig.config.review = Review::Council;
+                let mut settings = shared();
+                settings.paused.insert(machine());
+                let step = advance(
+                    &rig.ctx(),
+                    &run,
+                    &settings,
+                    &mut open_slots(),
+                    &crate::factory::placing::Alone,
+                )
+                .unwrap();
+                assert_eq!(
+                    matches!(step, GateStep::BackingOff { .. }),
+                    missing,
+                    "{step:?}"
+                );
+                assert_eq!(
+                    rig.steps(&run)
+                        .iter()
+                        .any(|step| step.contains("with the council's seats: ")),
+                    missing,
+                    "{:#?}",
+                    rig.steps(&run)
+                );
+                assert_eq!(creates(&rig), 0);
+            }
+        }
     }
 
     fn no_machine_takes_the_session(rig: &Rig, run: &RunId) {
