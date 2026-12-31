@@ -283,7 +283,7 @@ The other way is a token you made by hand. The command reads one line from stdin
 foundryd secret set github:<login>
 ```
 
-You can write the login in any letter case. The factory uses the token stored in exactly the spelling it asks for, or else the token of the same login in another case. Signing in stores the login as GitHub spells it, and where the machine already holds the login in another case, that entry gets the new token too. A pasted token replaces one entry only, so where two spellings are listed, set it for each.
+Write the login in the case GitHub shows it, because the factory looks the token up by its exact name. Signing in does this for you, and where the machine already holds the login in another case, that entry gets the new token too. A pasted token replaces one entry only, so where two spellings are listed, set it for each.
 
 A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
