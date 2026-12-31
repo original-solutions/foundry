@@ -113,6 +113,8 @@ From top to bottom, as in `pipeline-v6.png`:
 
 ## Cards
 
+In this spec `#{issue}` is an issue as a person sees it: `#123` for a GitHub issue, and `ISS-123`, with no `#`, for a tracker's key ([plugins.md](plugins.md), "Keys"). A tracker's key has no GitHub page, so where a rule links `#{issue}` to one, the key shows as plain text.
+
 ### Card identity
 
 The board builds one card per:
