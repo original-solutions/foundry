@@ -182,6 +182,19 @@ describe("going through what needs you", () => {
     expect(title()).toBe("login");
   });
 
+  it("leaves the arrows to a focused radio, and still takes J", async () => {
+    await show(boardOf([waiting(), asks(), stuck()]));
+    key("j");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    view().append(radio);
+    expect(fireEvent.keyDown(radio, { key: "ArrowRight" })).toBe(true);
+    expect(fireEvent.keyDown(radio, { key: "ArrowLeft" })).toBe(true);
+    expect(title()).toBe("Sign in with a passkey");
+    fireEvent.keyDown(radio, { key: "j" });
+    expect(title()).toBe("Retry webhooks");
+  });
+
   it("lists every card beside it, and goes to the one pressed", async () => {
     await show(boardOf([waiting(), asks(), stuck()], { next: [blocked(11, 9)] }));
     const rows = within(within(view()).getByRole("list", { name: "What needs you" })).getAllByRole("button");

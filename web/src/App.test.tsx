@@ -1617,6 +1617,12 @@ describe("App", () => {
       await waitFor(() => expect(pathname(r)).toBe("/settings/watching"));
       await pick("settings keyboard", /^Settings: This browser/);
       await waitFor(() => expect(pathname(r)).toBe("/settings/browser"));
+      await pick("settings digest", /^Settings: When nobody is watching/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/watching"));
+      await pick("settings theme", /^Settings: This browser/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/browser"));
+      await pick("settings webhook", /^Settings: When nobody is watching/);
+      await waitFor(() => expect(pathname(r)).toBe("/settings/watching"));
     });
 
     it("offers the Settings view in the palette's strip, saying when you are on it", async () => {
@@ -1743,6 +1749,21 @@ describe("App", () => {
       const landed = document.querySelector(`[data-land="${spot}"]`)!;
       expect(screen.getByRole("region", { name: title }).contains(landed)).toBe(true);
       await waitFor(() => expect(landed.contains(document.activeElement)).toBe(true));
+    });
+
+    it("opens the sheet on ? and Settings on ⌘, with a notification switch focused", async () => {
+      vi.spyOn(navigator, "platform", "get").mockReturnValue("MacIntel");
+      daemonActions(factoryIs(fleetFactory));
+      const r = await open("/settings/browser", live);
+      const cards = await screen.findByRole("switch", { name: "Cards in the page" });
+      cards.focus();
+      fireEvent.keyDown(cards, { key: "?" });
+      const sheet = await screen.findByRole("dialog", { name: "Keyboard" });
+      fireEvent.keyDown(sheet, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog", { name: "Keyboard" })).toBeNull());
+      fireEvent.keyDown(cards, { key: ",", metaKey: true });
+      await waitFor(() => expect(pathname(r)).toBe("/settings"));
+      vi.restoreAllMocks();
     });
 
     it("opens the sheet of every key from All shortcuts, as ? does", async () => {

@@ -75,9 +75,9 @@ describe("keyGroups", () => {
     expect(keyGroups.some((g) => g.where === "The workspaces list")).toBe(false);
   });
 
-  it("says ? opens this list only while the keyboard is not in a field or a terminal, since there ? is typed", () => {
+  it("says ? opens every key only while the keyboard is not in a field or a terminal, since there ? is typed", () => {
     const anywhere = keyGroups.find((g) => g.where === "Anywhere")!;
-    expect(anywhere.keys.find(([keys]) => keys[0] === "?")?.[1]).toBe("This list, while the keyboard is not in a field or a terminal");
+    expect(anywhere.keys.find(([keys]) => keys[0] === "?")?.[1]).toBe("Every key, while the keyboard is not in a field or a terminal");
   });
 
   it("lists the Flow board's keys that the peek's footer names: space, enter, J and K", () => {

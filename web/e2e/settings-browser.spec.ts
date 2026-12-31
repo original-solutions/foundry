@@ -80,3 +80,11 @@ test("the theme pictures show from 720 wide and not one pixel below it", async (
   await page.setViewportSize({ width: 719, height: 900 });
   await expect(pictures).toHaveCount(0);
 });
+
+test("? opens every key with a notification switch focused", async ({ page }) => {
+  await page.goto(url("/settings/notifications"));
+  await expect(page.getByRole("switch", { name: "Cards in the page" })).toBeFocused();
+  await expect(page.getByText("Every key, while the keyboard is not in a field or a terminal")).toBeVisible();
+  await page.keyboard.press("?");
+  await expect(page.getByRole("dialog", { name: "Keyboard" })).toBeVisible();
+});

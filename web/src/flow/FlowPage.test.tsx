@@ -1497,6 +1497,20 @@ describe("selecting a card and the peek", () => {
     });
   });
 
+  it.each(["checkbox", "radio"])("leaves Space and Enter to a focused %s, and still takes J", async (type) => {
+    await showBoard();
+    fireEvent.click(card("one"));
+    const input = document.createElement("input");
+    input.type = type;
+    document.body.append(input);
+    expect(press(" ", input)).toBe(true);
+    expect(press("Enter", input)).toBe(true);
+    expect(peeked()).toBe("o__r__1__1");
+    press("j", input);
+    expect(selected()).toEqual(["two"]);
+    input.remove();
+  });
+
   it("ignores the keys in a dialog", async () => {
     await showBoard();
     fireEvent.click(card("one"));
