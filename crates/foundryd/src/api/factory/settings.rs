@@ -11,8 +11,10 @@ use foundry_proto::factory::{
     ProjectHost, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::MERGE_QUEUE_SINCE;
-use foundry_proto::settings::{EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort};
+use foundry_proto::messages::{BUILDER_SINCE, MERGE_QUEUE_SINCE};
+use foundry_proto::settings::{
+    CouncilGate, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
+};
 use foundry_proto::tracker::{Tickets, TrackerConnection};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -68,6 +70,22 @@ pub(super) fn fleet_field_takes(key: &str) -> Option<String> {
 }
 
 pub(super) const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
+
+pub(in crate::api) const GATE_NOT_YET: &str =
+    "The council's gate cannot be turned on in this version yet.";
+
+fn council_gate(sent: Option<&str>) -> Result<Option<CouncilGate>, ApiError> {
+    let refused = match sent {
+        None | Some("") => return Ok(None),
+        Some("off") => return Ok(Some(CouncilGate::Off)),
+        Some("advises" | "decides") => GATE_NOT_YET,
+        Some(_) => "The council's gate is off, advises or decides, or blank to follow the default.",
+    };
+    Err(unprocessable_field(
+        refused.to_owned(),
+        rules::field::COUNCIL_GATE,
+    ))
+}
 
 pub(in crate::api) fn codex_sent(
     sent: Option<&Value>,
@@ -250,10 +268,16 @@ pub(crate) struct ProjectEdit {
     effort: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
+    builder: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
     follows: Option<FollowsEdit>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     tracker: Option<TrackerConnection>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    council_gate: Option<String>,
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -305,11 +329,13 @@ impl ProjectEdit {
                 .is_some_and(|login| !login.trim().is_empty()),
             model: self.model.is_none(),
             effort: self.effort.is_none(),
+            builder: self.builder.is_none(),
             follows: Follows {
                 login: sent.login.is_none(),
                 on: sent.on.is_none(),
                 priority: sent.priority.is_none(),
             },
+            council_gate: self.council_gate.is_none(),
         }
     }
 
@@ -357,7 +383,7 @@ pub(super) async fn merge_queue(
     };
     let gate = MergeQueueGate {
         open: true,
-        waits_for: queue_waits_for(&view).await?,
+        waits_for: waits_for(&view, MERGE_QUEUE_SINCE).await?,
         refused: why_not.as_deref().map(entry::refused),
     };
     view.answer(to_json(&gate)?).await
@@ -369,11 +395,9 @@ enum QueueRuns {
     Unread,
 }
 
-async fn queue_waits_for(view: &View) -> Result<Vec<String>, ApiError> {
+async fn waits_for(view: &View, since: u16) -> Result<Vec<String>, ApiError> {
     let me = view.peers.me();
-    let behind = on_store(&view.store, move |store| {
-        store.names_behind(me, MERGE_QUEUE_SINCE)
-    });
+    let behind = on_store(&view.store, move |store| store.names_behind(me, since));
     Ok(behind.await?)
 }
 
@@ -443,6 +467,7 @@ pub(super) async fn project_factory(
             rules::field::DIRECTOR,
         ));
     }
+    let council_gate = council_gate(edit.council_gate.as_deref())?;
     let names_logins = edit.logins.is_some() || edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
@@ -566,8 +591,10 @@ pub(super) async fn project_factory(
         machines: edit.machines.into_iter().flatten().collect(),
         model: edit.model.unwrap_or_default(),
         effort: edit.effort.unwrap_or_default(),
+        builder: edit.builder.unwrap_or_default(),
         follows,
         tracker: edit.tracker,
+        council_gate,
         ..ProjectFactory::default()
     };
     if default_login.is_some() && defaults.is_some_and(|defaults| defaults.login.is_empty()) {
@@ -593,7 +620,7 @@ pub(super) async fn project_factory(
     factory.tracker = held.tracker_with(&factory, &fields);
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
         let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
-        if let Some(why) = entry::waits_for(&queue_waits_for(&view).await?) {
+        if let Some(why) = entry::waits_for(&waits_for(&view, MERGE_QUEUE_SINCE).await?) {
             return Err(refused(why));
         }
         let path = format!("/api/projects/{project}/factory");
@@ -609,6 +636,12 @@ pub(super) async fn project_factory(
             QueueRuns::No(why) => return Err(refused(entry::refused(&why))),
             QueueRuns::Unread => return Err(refused(entry::refused(entry::PROJECT_UNREAD))),
         }
+    }
+    if !factory.builder.is_empty()
+        && factory.builder != held.builder
+        && let Some(why) = entry::waits_for(&waits_for(&view, BUILDER_SINCE).await?)
+    {
+        return Err(unprocessable_field(why, rules::field::BUILDER));
     }
     let (director, logins) = (&factory.director, &factory.logins);
     let director_changed = *director != held.director;

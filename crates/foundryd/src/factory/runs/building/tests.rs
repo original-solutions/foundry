@@ -109,6 +109,7 @@ fn start_the_session(rig: &Rig) {
         .start_session(
             workspace(),
             FactoryStart {
+                builder: String::new(),
                 project: project_id(),
                 login: LOGIN.into(),
                 model: "opus".into(),

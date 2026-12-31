@@ -5,7 +5,7 @@ use foundry_proto::factory::{HostSession, Keyboard, Power, SessionTask};
 use foundry_proto::state::SessionState;
 
 use super::ends::{Rounds, key_at};
-use super::turns::{Ready, Skills, UNREADABLE, hidden, turns_ending};
+use super::turns::{Ready, Sent, Skills, UNREADABLE, hidden, turns_ending};
 use super::*;
 use crate::factory::ledger::events::names;
 use crate::factory::ledger::steps;
@@ -505,7 +505,7 @@ impl VimsWorker<'_> {
             ));
         };
         let generation = self.lease_held()?;
-        let extra = self.relay_skills(vims, run, entry, session)?;
+        let extra = self.relay_skills(vims, run, entry, &start.builder, session)?;
         let checkout = match self.checkout_path(vims, workspace_id(run, entry.role))? {
             Ok(path) => path,
             Err(why) => return Err(WorkerError::Failed(text::for_comment(&why))),
@@ -513,7 +513,11 @@ impl VimsWorker<'_> {
         let model = start.model.clone();
         let effort = start.effort.clone();
         let folder = relay_scripts::session_dir(session);
-        let kind = Kind::Factory { effort, extra };
+        let kind = Kind::Factory {
+            effort,
+            extra,
+            builder: start.builder.clone(),
+        };
         let hooks = hook::settings(&kind, &folder, &self.scope.repo).to_string();
         let line = first
             .line
@@ -568,6 +572,7 @@ impl VimsWorker<'_> {
         vims: &dyn Vims,
         run: &RunId,
         entry: &VimsWorkspace,
+        builder: &str,
         session: SessionId,
     ) -> Result<Vec<String>, WorkerError> {
         let folder = relay_scripts::session_dir(session);
@@ -588,7 +593,17 @@ impl VimsWorker<'_> {
             .relay_of()?
             .launched(run, session)
             .map_err(|error| WorkerError::Unreachable(error.to_string()))?;
-        match self.carry_skills(vims, run, &entry, &folder, &ready, first)? {
+        match self.carry_skills(
+            vims,
+            run,
+            &entry,
+            Sent {
+                dir: &folder,
+                builder,
+            },
+            &ready,
+            first,
+        )? {
             Skills::Carried(_) => Ok(vec![
                 "--add-dir".to_owned(),
                 format!("{folder}/skills"),

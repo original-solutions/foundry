@@ -27,7 +27,7 @@ fn opens(pr: u64) -> String {
 }
 
 /// A session that commits the feature, pushes the run's branch and reports pull request `pr`.
-fn builds_and_opens(pr: u64) -> String {
+pub(super) fn builds_and_opens(pr: u64) -> String {
     format!(
         "commit feature.txt 'the feature' 'add the feature'\ngit push -q origin HEAD\n{}",
         opens(pr)

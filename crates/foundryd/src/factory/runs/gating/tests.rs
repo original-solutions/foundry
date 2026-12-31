@@ -885,6 +885,7 @@ fn built_claimed_for(
         .start_session(
             workspace(),
             FactoryStart {
+                builder: String::new(),
                 project: project_id(),
                 login: LOGIN.into(),
                 model: "opus".into(),
@@ -1154,6 +1155,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
         .start_session(
             workspace(),
             FactoryStart {
+                builder: String::new(),
                 project: project_id(),
                 login: LOGIN.into(),
                 model: "opus".into(),

@@ -730,7 +730,9 @@ mod while_the_queue_is_on {
             logins: false,
             model: true,
             effort: true,
+            builder: true,
             follows: Follows::ALL,
+            council_gate: true,
         };
         let keeps = |named: Value| parsed(named).keeps();
         assert_eq!(keeps(json!({})), all);
@@ -785,6 +787,14 @@ mod while_the_queue_is_on {
                     ..all
                 },
             ),
+            (
+                json!({"council_gate": ""}),
+                KeptFactory {
+                    council_gate: false,
+                    ..all
+                },
+            ),
+            (json!({"council_gate": null}), all),
             (json!({"model": null, "effort": null}), all),
             (json!({"follows": null}), all),
             (json!({"follows": {}}), all),

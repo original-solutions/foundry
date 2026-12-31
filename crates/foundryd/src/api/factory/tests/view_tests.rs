@@ -2081,7 +2081,11 @@ mod a_projects_own_model {
 
 mod the_project_defaults;
 
+mod the_council_gate;
+
 mod the_merge_queue_setting;
+
+mod the_project_builder;
 
 mod the_tracker_setting;
 
@@ -3404,6 +3408,7 @@ mod keyboard {
                     kind: Kind::Factory {
                         effort: "high".into(),
                         extra: Vec::new(),
+                        builder: String::new(),
                     },
                     hooks: "{}".into(),
                 }),

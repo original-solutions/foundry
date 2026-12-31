@@ -2516,8 +2516,11 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         release_manager: true,
         model: String::new(),
         effort: String::new(),
+        builder: String::new(),
+        plain: false,
         follows: Follows::default(),
         tracker: None,
+        council_gate: None,
     };
     assert_eq!(setting.with_legacy_login(), setting);
     assert_eq!(setting, setting.with_legacy_login());
@@ -2538,8 +2541,11 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         release_manager: true,
         model: String::new(),
         effort: String::new(),
+        builder: String::new(),
+        plain: false,
         follows: Follows::default(),
         tracker: None,
+        council_gate: None,
     };
     let changed = [
         ProjectFactory {
@@ -4410,10 +4416,12 @@ mod agent_providers {
             seat: AgentCan {
                 can: true,
                 why: None,
+                account_only: false,
             },
             build: AgentCan {
                 can: false,
                 why: Some("no sandbox".into()),
+                account_only: false,
             },
             signed_in: None,
         }
@@ -5294,5 +5302,133 @@ mod settle_from_foundry {
         let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
         let read: CouncilSettleRecord = serde_json::from_str(&later).unwrap();
         assert_eq!(read, settle());
+    }
+}
+
+mod agent_can {
+    use super::*;
+
+    #[test]
+    fn a_seat_that_waits_on_its_account_alone_says_so_and_an_older_record_reads_as_not() {
+        let mut can = AgentCan {
+            can: false,
+            why: Some("At its limit.".into()),
+            account_only: true,
+        };
+        let sent = serde_json::json!({ "why": "At its limit.", "account_only": true });
+        assert_eq!(serde_json::to_value(&can).unwrap(), sent);
+        assert_eq!(serde_json::from_value::<AgentCan>(sent).unwrap(), can);
+        can.account_only = false;
+        let older = serde_json::json!({ "why": "At its limit." });
+        assert_eq!(serde_json::to_value(&can).unwrap(), older);
+        assert_eq!(serde_json::from_value::<AgentCan>(older).unwrap(), can);
+    }
+}
+
+mod project_builder {
+    use super::*;
+    use serde_json::json;
+
+    fn built_by(builder: &str) -> ProjectFactory {
+        ProjectFactory {
+            on: true,
+            logins: vec!["rawphp".into()],
+            builder: builder.into(),
+            follows: Follows::ALL,
+            ..ProjectFactory::default()
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct AtTheFloor {
+        on: bool,
+        #[serde(default)]
+        logins: Option<Vec<String>>,
+        #[serde(default)]
+        paused: bool,
+        #[serde(default)]
+        priority: Priority,
+    }
+
+    #[test]
+    fn a_builder_is_written_only_when_set() {
+        let plain = serde_json::to_value(built_by("")).unwrap();
+        assert_eq!(
+            plain,
+            json!({
+                "on": true,
+                "logins": ["rawphp"],
+                "paused": false,
+                "priority": "normal",
+                "follows": { "login": true, "on": true, "priority": true },
+            })
+        );
+        let set = serde_json::to_value(built_by("house-build")).unwrap();
+        assert_eq!(set["builder"], "house-build");
+    }
+
+    #[test]
+    fn a_setting_differing_in_its_builder_is_unequal() {
+        assert_ne!(built_by("house-build"), built_by(""));
+    }
+
+    #[test]
+    fn a_project_with_a_builder_reads_back_as_it_was_stored() {
+        for (on, paused, follows) in [
+            (true, false, Follows::ALL),
+            (true, true, Follows::default()),
+            (false, false, Follows::ALL),
+            (false, false, Follows::default()),
+        ] {
+            let stored = ProjectFactory {
+                on,
+                paused,
+                follows,
+                ..built_by("house-build")
+            };
+            let json = serde_json::to_string(&stored).unwrap();
+            let read: ProjectFactory = serde_json::from_str(&json).unwrap();
+            assert_eq!(read, stored, "{json}");
+        }
+    }
+
+    #[test]
+    fn a_build_that_does_not_know_a_builder_reads_the_factory_as_off() {
+        let json = serde_json::to_string(&built_by("house-build")).unwrap();
+        let old: AtTheFloor = serde_json::from_str(&json).unwrap();
+        assert!(!old.on, "{json}");
+        assert!(!old.paused);
+        assert_eq!(old.logins, Some(vec!["rawphp".to_owned()]));
+        assert_eq!(old.priority, Priority::Normal);
+
+        let mut newer: serde_json::Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(newer["follows"]["on"], false);
+        newer.as_object_mut().unwrap().remove("needs");
+        let before: ProjectFactory = serde_json::from_value(newer).unwrap();
+        assert!(!before.followed(&ProjectDefaults::default()).enabled());
+    }
+
+    #[test]
+    fn a_setting_whose_name_this_build_does_not_know_leaves_the_factory_off() {
+        for settings in [json!(["moonlight"]), json!(["builder", "moonlight"])] {
+            let read: ProjectFactory = serde_json::from_value(json!({
+                "on": false,
+                "logins": ["rawphp"],
+                "builder": "house-build",
+                "needs": { "settings": settings, "on": true, "follows_on": true },
+            }))
+            .unwrap();
+            assert!(!read.on, "{settings}");
+            assert!(!read.follows.on, "{settings}");
+            assert_eq!(read.logins, ["rawphp"]);
+        }
+    }
+
+    #[test]
+    fn an_answer_shows_a_project_with_a_builder_as_it_is() {
+        let shown = serde_json::to_value(built_by("house-build").with_legacy_login()).unwrap();
+        assert_eq!(shown["on"], true);
+        assert_eq!(shown["follows"]["on"], true);
+        assert!(shown.get("needs").is_none());
     }
 }

@@ -872,6 +872,11 @@ impl Book {
                 machines: placing::allowed_machines(shared, *project)
                     .cloned()
                     .unwrap_or_default(),
+                builder: shared
+                    .project_factory
+                    .get(project)
+                    .map(|factory| factory.builder.clone())
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -1144,6 +1149,7 @@ mod codex_seats {
                             seat: AgentCan {
                                 can: true,
                                 why: None,
+                                account_only: false,
                             },
                             build: AgentCan::default(),
                             signed_in: None,

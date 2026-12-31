@@ -193,4 +193,6 @@
 - [191. A factory lease can be one of several on a repo, and one ref says where its issues come from](0191-a-factory-lease-can-be-one-of-several-on-a-repo.md)
 - [192. A project's tracker connection is saved under two names](0192-a-projects-tracker-connection-is-saved-under-two-names.md)
 - [193. A tracker's client names the contract on every message and follows no redirect](0193-a-trackers-client-names-the-contract-on-every-message-and-follows-no-redirect.md)
-- [195. A check runs in a sandbox of its own](0195-a-check-runs-in-a-sandbox-of-its-own.md)
+- [194. A setting an older build must not ignore turns the factory off there](0194-a-setting-an-older-build-must-not-ignore-turns-the-factory-off-there.md)
+- [195. The council's members, lenses and gate are stored before they work](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md)
+- [197. A check runs in a sandbox of its own](0197-a-check-runs-in-a-sandbox-of-its-own.md)

@@ -124,10 +124,11 @@ impl crate::skills::TarLessons for VimsLessons<'_> {
 
 pub fn vims_tar(
     listing: &crate::skills::hub::Listing,
+    builder: &str,
     settings: &SharedSettings,
     shown_as: &str,
 ) -> Result<crate::skills::HubTar, crate::skills::HubRefusal> {
-    crate::skills::hub_tar(listing, &VimsLessons { settings, shown_as })
+    crate::skills::hub_tar(listing, builder, &VimsLessons { settings, shown_as })
 }
 
 fn hub_lessons(settings: &SharedSettings, skills: &[HubSkillText]) -> Vec<(String, String)> {

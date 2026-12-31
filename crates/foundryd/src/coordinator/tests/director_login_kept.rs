@@ -679,6 +679,7 @@ async fn a_save_that_keeps_the_director_while_a_machine_below_director_settings_
                 machines: forwarded,
                 model: forwarded,
                 effort: forwarded,
+                builder: forwarded,
                 follows: if forwarded {
                     Follows::ALL
                 } else {

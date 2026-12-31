@@ -9,6 +9,7 @@ fn able() -> AgentCan {
     AgentCan {
         can: true,
         why: None,
+        account_only: false,
     }
 }
 
@@ -328,4 +329,39 @@ fn a_vims_run_starts_on_the_fleets_model_and_effort_while_builds_are_on_codex() 
     );
     assert_eq!(started_with(&rig), fleets);
     assert_eq!(rig.worker.started_providers(), [Provider::Claude]);
+}
+
+#[test]
+fn a_codex_build_waits_when_its_claimed_machine_no_longer_lists_its_skill() {
+    use foundry_proto::factory::HubSkill;
+    use foundry_proto::messages::BUILDER_SINCE;
+
+    let (mut rig, run) = claimed_on_codex();
+    rig.step(&run, "builder acme-build");
+    let hub = |rig: &mut Rig, skill: &str| {
+        let mut held = holds_codex(able());
+        held.hub = Some(vec![HubSkill {
+            name: skill.into(),
+            description: String::new(),
+            alias: None,
+        }]);
+        rig.view = StoreView::builder()
+            .online(rig.machine)
+            .speaks(rig.machine, BUILDER_SINCE)
+            .sample(sample(rig.machine, 0))
+            .held(rig.machine, held)
+            .account(codex_key(rig.machine, AccountStatus::Ready))
+            .build();
+    };
+    hub(&mut rig, "factory-build");
+    assert_eq!(
+        on_pass(&rig, &run),
+        StartStep::NeedsMachine {
+            reason: "mac: no acme-build skill".into()
+        }
+    );
+    assert!(creates(&rig).is_empty());
+    hub(&mut rig, "acme-build");
+    assert_eq!(on_pass(&rig, &run), StartStep::Waiting(Wait::Workspace));
+    assert_eq!(launch_steps(&rig, &run)[1], ON_CODEX);
 }

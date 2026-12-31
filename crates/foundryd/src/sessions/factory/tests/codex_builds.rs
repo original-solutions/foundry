@@ -188,6 +188,7 @@ impl Build {
 
     async fn local(&self, provider: Provider) -> Result<FactoryLaunch, SessionError> {
         let start = FactoryStart {
+            builder: String::new(),
             project: self.project,
             login: LOGIN.into(),
             model: MODEL.into(),

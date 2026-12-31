@@ -7,12 +7,12 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE,
-    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
-    TRACKERS_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE,
+    DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE,
+    RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
-    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, Overwritten,
+    CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
     ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
     StampKey,
 };
@@ -109,8 +109,21 @@ pub fn numbered(held: &SharedSettings, edit: &Edit, me: MachineId) -> SharedSett
     next
 }
 
-fn own(factory: &ProjectFactory) -> (&str, &str, Follows) {
-    (&factory.model, &factory.effort, factory.follows)
+fn own(factory: &ProjectFactory) -> (&str, &str, &str, Follows) {
+    (
+        &factory.model,
+        &factory.effort,
+        &factory.builder,
+        factory.follows,
+    )
+}
+
+pub(super) fn take_builder(theirs: &mut ProjectFactory, ours: &ProjectFactory) {
+    theirs.builder.clone_from(&ours.builder);
+    if !ours.builder.is_empty() && !theirs.on {
+        theirs.on = ours.on;
+        theirs.follows.on = ours.follows.on;
+    }
 }
 
 fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactory {
@@ -118,6 +131,7 @@ fn with_own_of(newer: &ProjectFactory, factory: ProjectFactory) -> ProjectFactor
     let kept = ProjectFactory {
         model: newer.model.clone(),
         effort: newer.effort.clone(),
+        builder: newer.builder.clone(),
         follows: Follows {
             login: unchanged.login || (newer.follows.login && theirs.login),
             on: unchanged.on || (newer.follows.on && theirs.on),
@@ -568,6 +582,21 @@ pub(super) fn with_copy_among(
             },
         ));
     }
+    if speak < BUILDER_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.builder.is_empty());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            BUILDER_SINCE,
+            none_held,
+            false,
+            take_builder,
+        ));
+    }
     if speak < PROJECT_DEFAULTS_SINCE {
         let none_held = defaults_of(held).is_none()
             && held
@@ -604,6 +633,22 @@ pub(super) fn with_copy_among(
         ));
         copy.tracker_stamps.clone_from(&held.tracker_stamps);
     }
+    if speak < COUNCIL_MEMBERS_SINCE {
+        let none_held = held
+            .project_factory
+            .values()
+            .all(|factory| factory.council_gate.is_none());
+        refused.extend(keep_in_factories(
+            held,
+            &mut copy,
+            speaks,
+            COUNCIL_MEMBERS_SINCE,
+            none_held,
+            false,
+            |theirs, ours| theirs.council_gate = ours.council_gate,
+        ));
+        refused.extend(keep_council_extras(held, &mut copy, speaks));
+    }
     if speak < RE_ADDS_SINCE {
         keep_returned(held, &mut copy);
     }
@@ -620,7 +665,136 @@ pub(super) fn with_copy_among(
             restore_machines(&mut merged, side);
         }
     }
+    if speak >= COUNCIL_MEMBERS_SINCE {
+        for side in [held, &copy] {
+            restore_gates(&mut merged, side);
+            restore_council_extras(&mut merged, side);
+        }
+    }
+    if !refused.is_empty() {
+        number_after_a_refusal(held, copy.seq, &mut merged);
+    }
     (merged, refused)
+}
+
+fn number_after_a_refusal(held: &SharedSettings, copy_seq: u64, merged: &mut SharedSettings) {
+    merged.seq = held.seq;
+    if merged != held {
+        merged.seq = held.seq.max(copy_seq).saturating_add(1);
+    }
+}
+
+struct Relayed<'a> {
+    speaks: &'a BTreeMap<MachineId, u16>,
+    since: u16,
+    unheard_is_older: bool,
+    held_seen: BTreeMap<MachineId, u64>,
+    covered: bool,
+}
+
+impl<'a> Relayed<'a> {
+    fn new(
+        held: &SharedSettings,
+        copy_seen: &BTreeMap<MachineId, u64>,
+        family: Family,
+        speaks: &'a BTreeMap<MachineId, u16>,
+        since: u16,
+        unheard_is_older: bool,
+    ) -> Self {
+        let mut relayed = Self {
+            speaks,
+            since,
+            unheard_is_older,
+            held_seen: family_seen(held, family),
+            covered: false,
+        };
+        relayed.covered = copy_seen.iter().all(|(by, seq)| relayed.known(by, *seq));
+        relayed
+    }
+
+    fn known(&self, by: &MachineId, seq: u64) -> bool {
+        self.speaks
+            .get(by)
+            .map_or(self.unheard_is_older, |speak| *speak < self.since)
+            || self.held_seen.get(by).is_some_and(|held| *held >= seq)
+    }
+
+    fn taken(&self, at: Stamp, held_at: Stamp) -> bool {
+        at <= held_at || (self.covered && self.known(&at.by, at.seq))
+    }
+}
+
+fn fill_council(theirs: &mut CouncilSettings, ours: &CouncilSettings) {
+    KeptCouncil::EXTRAS.fill(theirs, ours);
+    theirs.keep_accounts(ours);
+}
+
+fn keep_council_extras(
+    held: &SharedSettings,
+    copy: &mut SharedSettings,
+    speaks: &BTreeMap<MachineId, u16>,
+) -> BTreeSet<SettingKey> {
+    let held_at = stamp(held, &StampKey::Setting(SettingKey::Council));
+    let relayed = Relayed::new(
+        held,
+        &family_seen(copy, Family::Council),
+        Family::Council,
+        speaks,
+        COUNCIL_MEMBERS_SINCE,
+        !held.council.has_extras(),
+    );
+    let copy_at = stamp(copy, &StampKey::Setting(SettingKey::Council));
+    let mut taken = relayed.taken(copy_at, held_at);
+    if taken {
+        fill_council(&mut copy.council, &held.council);
+    }
+    if let Some(theirs) = copy.overwritten.get_mut(&SettingKey::Council) {
+        let stamps = [copy_at, theirs.lost_stamp];
+        let sides = overwritten_sides(held, &SettingKey::Council, theirs);
+        for ((theirs, ours), at) in sides.into_iter().zip(stamps) {
+            let Some(SettingValue::Council(theirs)) = theirs else {
+                continue;
+            };
+            match ours {
+                Some(SettingValue::Council(ours)) => fill_council(theirs, ours),
+                _ if relayed.taken(at, held_at) => fill_council(theirs, &held.council),
+                _ => taken = false,
+            }
+        }
+    }
+    if taken {
+        return BTreeSet::new();
+    }
+    keep_family(held, copy, Family::Council);
+    BTreeSet::from([SettingKey::Council])
+}
+
+fn restore_council_extras(merged: &mut SharedSettings, side: &SharedSettings) {
+    let key = StampKey::Setting(SettingKey::Council);
+    if stamp(merged, &key) != stamp(side, &key) {
+        return;
+    }
+    let lost = KeptCouncil {
+        members: merged.council.members.is_empty(),
+        lenses: merged.council.lenses.is_empty(),
+        gate: merged.council.gate.is_off(),
+        ..KeptCouncil::default()
+    };
+    lost.fill(&mut merged.council, &side.council);
+    merged.council.keep_accounts(&side.council);
+}
+
+fn restore_gates(merged: &mut SharedSettings, side: &SharedSettings) {
+    for (project, factory) in &side.project_factory {
+        let key = StampKey::Setting(SettingKey::ProjectFactory(*project));
+        let same_change = stamp(merged, &key) == stamp(side, &key);
+        if let Some(kept) = merged.project_factory.get_mut(project)
+            && same_change
+            && kept.council_gate.is_none()
+        {
+            kept.council_gate = factory.council_gate;
+        }
+    }
 }
 
 fn restore_machines(merged: &mut SharedSettings, side: &SharedSettings) {
@@ -804,17 +978,16 @@ fn keep_in_factories(
     keep: impl Fn(&mut ProjectFactory, &ProjectFactory),
 ) -> BTreeSet<SettingKey> {
     let held_at = |key: SettingKey| stamp(held, &StampKey::Setting(key));
-    let held_seen = family_seen(held, Family::Factory);
-    let field_known = |by: &MachineId, seq: u64| {
-        speaks
-            .get(by)
-            .map_or(unheard_is_older, |speak| *speak < since)
-            || held_seen.get(by).is_some_and(|held| *held >= seq)
-    };
     let copy_seen = family_seen(copy, Family::Factory);
-    let covered = copy_seen.iter().all(|(by, seq)| field_known(by, *seq));
-    let taken =
-        |key: SettingKey, at: Stamp| at <= held_at(key) || (covered && field_known(&at.by, at.seq));
+    let relayed = Relayed::new(
+        held,
+        &copy_seen,
+        Family::Factory,
+        speaks,
+        since,
+        unheard_is_older,
+    );
+    let taken = |key: SettingKey, at: Stamp| relayed.taken(at, held_at(key));
     let kept = |project: &ProjectId, at: Stamp| {
         taken(SettingKey::ProjectFactory(*project), at).then(|| {
             held.project_factory
@@ -878,7 +1051,7 @@ fn keep_in_factories(
             .iter()
             .filter(|(key, stamp)| {
                 key.setting().family() == Some(Family::Factory)
-                    && !field_known(&stamp.by, stamp.seq)
+                    && !relayed.known(&stamp.by, stamp.seq)
             })
             .map(|(key, _)| key.setting().clone()),
     );
@@ -903,7 +1076,7 @@ fn keep_in_factories(
     }
     let mut seen: BTreeMap<MachineId, u64> = copy_seen
         .into_iter()
-        .filter(|(by, seq)| field_known(by, *seq))
+        .filter(|(by, seq)| relayed.known(by, *seq))
         .collect();
     for (by, low) in &lowest {
         if let Some(seq) = seen.get_mut(by) {
@@ -1214,14 +1387,25 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
         let mut held = match (key, held, &lost) {
             (
                 StampKey::Setting(SettingKey::ProjectFactory(project)),
-                Some(Value::Setting(SettingValue::ProjectFactory(kept))),
+                Some(Value::Setting(SettingValue::ProjectFactory(mut kept))),
                 Some(Value::Setting(SettingValue::ProjectFactory(other))),
             ) => {
                 let (kept_at, other_at) = match a_holds {
                     true => (a.own_stamps.get(project), b.own_stamps.get(project)),
                     false => (b.own_stamps.get(project), a.own_stamps.get(project)),
                 };
-                let kept = match (other_at.cmp(&kept_at), defaults) {
+                let order = other_at.cmp(&kept_at);
+                let dropped = kept.builder.is_empty()
+                    && !other.builder.is_empty()
+                    && match order {
+                        Ordering::Greater => stamp == lost_stamp,
+                        Ordering::Equal => kept_at.is_some(),
+                        Ordering::Less => false,
+                    };
+                if dropped {
+                    take_builder(&mut kept, other);
+                }
+                let kept = match (order, defaults) {
                     (Ordering::Greater, _) => with_own_of(other, kept),
                     (Ordering::Equal, Some(chosen)) => with_lost_flags(kept, other, chosen),
                     _ => kept,

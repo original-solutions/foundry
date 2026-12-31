@@ -1,4 +1,4 @@
-# 195. A check runs in a sandbox of its own
+# 197. A check runs in a sandbox of its own
 
 Status: accepted, 2026-12-31
 
