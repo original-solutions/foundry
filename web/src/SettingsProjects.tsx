@@ -17,7 +17,7 @@ import { githubRepo, onGithub } from "./integrations";
 import { projectSpot, readProject } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
-import { type AllowedChoice, allowedChoices, allowedLine, COLUMNS, fleetKeyOf, followed, followValue, joinIds, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
+import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
 import { keyFollows, keyOn, type Values } from "./projectSavePlan";
 import { ReviewBar } from "./ReviewBar";
 import { LockedReason, UseDefault } from "./SettingsFactory";
@@ -566,6 +566,35 @@ function SettingRow({ project: p, saved, factoryOn, status, setting, draft, stat
   );
 }
 
+function BuilderRow({ project: p, draft, state, machines }: { project: Project; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[] }) {
+  const { now, values, set, builderLock, markOf } = draft;
+  const key = keyBuilder(p.id);
+  const builder = String(values[key]);
+  const allowed = splitIds(values[keyMachines(p.id)]);
+  const lacking = machinesWithoutBuilder(machines, allowed, state.held, builder);
+  const mark = markOf(key);
+  const choices = builderChoices(machines, allowed, state.held, [String(now[key]), builder]);
+  return (
+    <tr {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${builder === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
+      <td className="px-6 py-4 align-middle @max-xl:p-0">
+        <p className="text-[15px] font-semibold text-(--set-text)">{BUILDER_LABEL}</p>
+        <p className="mt-1 text-[13px] text-(--set-muted)">{BUILDER_HELP}</p>
+        <LockedReason reason={builderLock} />
+        <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
+      </td>
+      <td className="px-2 py-4 align-middle text-[15px] text-(--set-muted) @max-xl:hidden">Set per project</td>
+      <td colSpan={2} className="py-4 pr-6 pl-2 align-middle @max-xl:p-0">
+        <SettingSelect aria-label={`${BUILDER_LABEL} for ${p.name}`} tone={builder === "" ? "plain" : "override"} value={builder} disabled={!!builderLock} onChange={(e) => set(p.id, key, e.target.value)} options={choices} />
+        {lacking.length > 0 && (
+          <p data-testid="builder-lacking" className="mt-1.5 text-xs text-(--set-warn)">
+            Not on <Machines ids={lacking} machines={machines} />. A build goes only to a machine that has it.
+          </p>
+        )}
+      </td>
+    </tr>
+  );
+}
+
 function ProjectPage({ project: p, heading, shown, draft, state, machines, logins, removal, renaming }: { project: Project; heading: Ref<HTMLHeadingElement>; shown: Shown | undefined; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[]; removal: Removal; renaming: Renaming }) {
   const id = useId();
   const status = state.factory?.[p.id];
@@ -639,6 +668,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             {SETTINGS.map((setting) => (
               <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
+            <BuilderRow project={p} draft={draft} state={state} machines={machines} />
           </tbody>
         </table>
       ) : (

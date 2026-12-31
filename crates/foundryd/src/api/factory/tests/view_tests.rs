@@ -2084,6 +2084,8 @@ mod the_project_defaults;
 
 mod the_merge_queue_setting;
 
+mod the_project_builder;
+
 mod the_director_login;
 
 fn fleet_body(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
@@ -3402,6 +3404,7 @@ mod keyboard {
                     kind: Kind::Factory {
                         effort: "high".into(),
                         extra: Vec::new(),
+                        builder: String::new(),
                     },
                     hooks: "{}".into(),
                 }),
