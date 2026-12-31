@@ -292,12 +292,25 @@ fn a_copy_an_older_machine_numbered_keeps_the_held_tracker_and_takes_the_rest() 
     let held = held();
     let older = numbered(&without_tracker(&held), &naming(&[], paused(None)), id(B));
     let speaks = BTreeMap::from([(id(A), TRACKERS_SINCE), (id(B), BEFORE)]);
-    let (out, refused) = with_copy_among(&held, BEFORE, older, &speaks);
+    let (out, refused) = with_copy_among(&held, BEFORE, older.clone(), &speaks);
+    assert_eq!(out.seq, older.seq);
     assert_eq!(
         out.project_factory[&portal().id],
         paused(Some(connection(Tickets::Me)))
     );
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn copies_passed_to_and_from_a_machine_too_old_for_a_tracker_keep_their_number() {
+    let held = held();
+    let (mut newer, mut older) = (held.clone(), without_tracker(&held));
+    for exchange in 0..5 {
+        older = without_tracker(&merge(&older, &without_tracker(&newer)));
+        newer = with_copy(&newer, BEFORE, older.clone());
+        assert_eq!(newer, held, "exchange {exchange}");
+        assert_eq!(older.seq, held.seq, "exchange {exchange}");
+    }
 }
 
 #[test]
