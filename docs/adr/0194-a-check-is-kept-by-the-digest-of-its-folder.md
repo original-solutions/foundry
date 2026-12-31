@@ -16,7 +16,7 @@ A link is kept as a link. One whose target is outside the folder is refused, dir
 
 A kept copy is trusted only while its digest still matches its folder's name. The daemon looks at every entry each time it writes the machine's record, and reads the files again only when an entry's stamp moved or is too recent to rely on.
 
-A read that fails is not an answer. When the kept checks cannot be listed, or a kept check names a secret and the machine's secret names cannot be read, the daemon writes no record, so the last one stands. A check's folder that cannot be read hides that check only: the daemon warns once, `list` says why, and `remove` can still remove it.
+A read that fails is not an answer. When the kept checks cannot be listed, or a kept check names a secret and the machine's secret names cannot be read, the record keeps what it last said of the checks, and the rest of it is written as usual, since placement acts on the rest. The daemon warns once. A machine with no record yet says that its checks cannot be read, in `checks_unable`, and not that it keeps none. A check's folder that cannot be read hides that check only: the daemon warns once, `list` says why, and `remove` can still remove it.
 
 A check's secret is stored under `plugin:<name>:<SECRET>` in the machine's secret store, so it is hidden from logs as every other secret is. The secret store owns what a check and its secrets may be named, since it is the lower module and refuses a wrong name itself. Removing a check removes its secrets first, so a remove that is cut short can be run again.
 
@@ -33,5 +33,5 @@ A file whose bytes change while its stamp stays the same is not noticed until th
 - `crates/foundryd/src/checks/package.rs`: `Package`
 - `crates/foundryd/src/checks/folder.rs`: `digest`, `copy`, `leaves`
 - `crates/foundryd/src/checks/kept.rs`: `kept`, `add`, `remove`, `verified`, `Passing`
-- `crates/foundryd/src/checks/watch.rs`: `CheckWatch`
+- `crates/foundryd/src/checks/watch.rs`: `CheckWatch`, `NOT_READ`
 - `crates/foundryd/src/secrets.rs`: `plugin_secret`

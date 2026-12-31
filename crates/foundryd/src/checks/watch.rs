@@ -12,6 +12,7 @@ use crate::sandbox::SANDBOX_REASON;
 use crate::secrets::{SecretsError, plugin_secret};
 
 pub(crate) const NOT_LINUX: &str = "checks run on Linux only";
+pub(crate) const NOT_READ: &str = "the checks this machine keeps cannot be read";
 
 #[derive(Default)]
 pub(crate) struct CheckWatch {
@@ -22,6 +23,7 @@ pub(crate) struct CheckWatch {
 struct Seen {
     copies: HashMap<PathBuf, Known>,
     problems: BTreeSet<String>,
+    failing: Option<String>,
 }
 
 struct Known {
@@ -31,6 +33,30 @@ struct Known {
 
 impl CheckWatch {
     pub(crate) fn held(
+        &self,
+        home: &Path,
+        secrets: Result<&[String], &SecretsError>,
+    ) -> Option<Vec<HeldCheck>> {
+        let read = self.read(home, secrets);
+        let failing = &mut lock(&self.seen).failing;
+        match read {
+            Ok(held) => {
+                if failing.take().is_some() {
+                    tracing::info!("the checks kept on this machine can be read again");
+                }
+                Some(held)
+            }
+            Err(why) => {
+                if failing.as_ref() != Some(&why) {
+                    tracing::warn!("what was last said of this machine's checks stands: {why}");
+                    *failing = Some(why);
+                }
+                None
+            }
+        }
+    }
+
+    fn read(
         &self,
         home: &Path,
         secrets: Result<&[String], &SecretsError>,
@@ -60,7 +86,8 @@ impl CheckWatch {
         for problem in problems.difference(&seen.problems) {
             tracing::warn!("a check kept on this machine: {problem}");
         }
-        *seen = Seen { copies, problems };
+        seen.copies = copies;
+        seen.problems = problems;
         let secrets = match secrets {
             Ok(secrets) => secrets,
             Err(error)
@@ -187,10 +214,13 @@ mod tests {
         let unread = SecretsError::Unreadable {
             path: "secrets.json".into(),
         };
-        assert_eq!(watch.held(home.path(), Err(&unread)), Ok(Vec::new()));
+        assert_eq!(watch.held(home.path(), Err(&unread)), Some(Vec::new()));
         add_package(home.path(), "acme", "1");
-        let why = watch.held(home.path(), Err(&unread)).unwrap_err();
+        assert_eq!(watch.held(home.path(), Err(&unread)), None);
+        let why = lock(&watch.seen).failing.clone().unwrap();
         assert!(why.contains(&unread.to_string()), "{why}");
+        assert_eq!(digests(&watch, home.path()).len(), 1);
+        assert_eq!(lock(&watch.seen).failing, None);
     }
 
     #[test]
@@ -212,7 +242,8 @@ mod tests {
         fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
         fs::remove_dir_all(home.path().join("plugins")).unwrap();
         fs::write(home.path().join("plugins"), "").unwrap();
-        let why = watch.held(home.path(), Ok(&[])).unwrap_err();
+        assert_eq!(watch.held(home.path(), Ok(&[])), None);
+        let why = lock(&watch.seen).failing.clone().unwrap();
         assert!(why.contains("the kept checks cannot be read"), "{why}");
     }
 

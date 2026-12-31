@@ -193,10 +193,39 @@ fn lock(home: &Path) -> io::Result<Flock<File>> {
     Ok(held)
 }
 
+#[cfg(test)]
+mod working {
+    use std::cell::RefCell;
+
+    type Seen = Box<dyn FnMut()>;
+
+    thread_local! {
+        static SEEN: RefCell<Option<Seen>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn step() {
+        SEEN.with_borrow_mut(|seen| {
+            if let Some(seen) = seen {
+                seen();
+            }
+        });
+    }
+
+    pub(super) fn watch(seen: Option<Seen>) {
+        SEEN.set(seen);
+    }
+}
+
+#[cfg(not(test))]
+mod working {
+    pub(super) fn step() {}
+}
+
 struct Passing(PathBuf);
 
 impl Passing {
     fn new(home: &Path) -> io::Result<Self> {
+        working::step();
         let folder = home
             .join(FOLDER)
             .join(format!("{PASSING}{}", uuid::Uuid::new_v4()));
@@ -226,6 +255,7 @@ fn delete_or_warn(folder: &Path) {
 }
 
 fn delete(folder: &Path) -> io::Result<()> {
+    working::step();
     if !folder.try_exists()? {
         return Ok(());
     }
@@ -245,8 +275,10 @@ fn delete(folder: &Path) -> io::Result<()> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::rc::Rc;
     use std::time::Duration;
 
     pub(crate) fn package(folder: &Path, name: &str, version: &str) {
@@ -365,6 +397,37 @@ pub(crate) mod tests {
         let copy = held_up(home.path(), || add_package(home.path(), "acme", "1"));
         assert_eq!(kept(home.path()).unwrap().copies, [copy]);
         held_up(home.path(), || remove(home.path(), "acme")).unwrap();
+        assert_eq!(kept(home.path()).unwrap(), Kept::default());
+    }
+
+    fn holds_the_lock_at_every_step(home: &Path, change: impl FnOnce()) {
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        let (seen, file) = (steps.clone(), home.join("plugins/.lock"));
+        working::watch(Some(Box::new(move || {
+            let file = File::open(&file).unwrap();
+            let taken = Flock::lock(file, FlockArg::LockExclusiveNonblock);
+            seen.borrow_mut().push(taken.is_ok());
+        })));
+        change();
+        working::watch(None);
+        let free = steps.take();
+        assert!(free.len() > 1, "{free:?}");
+        assert!(!free.contains(&true), "{free:?}");
+    }
+
+    #[test]
+    fn add_holds_the_lock_at_every_step() {
+        let home = tempfile::tempdir().unwrap();
+        holds_the_lock_at_every_step(home.path(), || {
+            add_package(home.path(), "acme", "1");
+        });
+    }
+
+    #[test]
+    fn remove_holds_the_lock_at_every_step() {
+        let home = tempfile::tempdir().unwrap();
+        add_package(home.path(), "acme", "1");
+        holds_the_lock_at_every_step(home.path(), || remove(home.path(), "acme").unwrap());
         assert_eq!(kept(home.path()).unwrap(), Kept::default());
     }
 

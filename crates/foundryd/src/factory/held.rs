@@ -28,7 +28,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
 use crate::antigravity::{AgyEnv, AgyRead, OLDEST_VERSION, agy_env, agy_read, new_enough};
-use crate::checks::watch::{CheckWatch, unable as unable_to_check};
+use crate::checks::watch::{CheckWatch, NOT_READ, unable as unable_to_check};
 use crate::cli_update::{CliUpdates, Seen};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
@@ -56,8 +56,6 @@ enum HeldError {
     Store(#[from] StoreError),
     #[error("the store did not take the record: {0:?}")]
     NotStored(Applied),
-    #[error("{0}")]
-    Checks(String),
 }
 
 /// How often the logins and the skill are checked.
@@ -974,16 +972,25 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         None => Vec::new(),
     };
     let checks = match checks {
-        Some((watch, home)) => watch
-            .held(home, names.as_deref())
-            .map_err(HeldError::Checks)?,
-        None => Vec::new(),
+        Some((watch, home)) => watch.held(home, names.as_deref()),
+        None => Some(Vec::new()),
+    };
+    let (checks, checks_unable) = match checks {
+        Some(checks) => {
+            let unable = (!checks.is_empty())
+                .then(|| unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None)))
+                .flatten();
+            (checks, unable)
+        }
+        None => lock(store)
+            .held(me)?
+            .map_or((Vec::new(), Some(NOT_READ.to_owned())), |last| {
+                (last.checks, last.checks_unable)
+            }),
     };
     let names = names.ok();
     let held = MachineHeld {
-        checks_unable: (!checks.is_empty())
-            .then(|| unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None)))
-            .flatten(),
+        checks_unable,
         checks,
         agents,
         unread_agents,
@@ -5825,8 +5832,14 @@ pub(crate) mod tests {
             assert!(!json.contains(VALUE), "{json}");
         }
 
+        fn unreadable(home: &Path) {
+            let plugins = home.join("plugins");
+            std::fs::remove_dir_all(&plugins).ok();
+            std::fs::write(plugins, "").unwrap();
+        }
+
         #[test]
-        fn a_read_that_fails_leaves_the_last_record_standing() {
+        fn a_read_that_fails_keeps_what_was_said_of_checks_and_writes_the_rest() {
             let (dir, store, _, me) = rig_without_a_task();
             let secrets = EverySecondListFails {
                 inner: FileSecrets::new(dir.path().join("secrets.json")),
@@ -5837,29 +5850,40 @@ pub(crate) mod tests {
                 let name = crate::secrets::plugin_secret("licence", name);
                 secrets.set(&name, VALUE).unwrap();
             }
-            let last = reported((&store, me), &secrets.inner, dir.path(), Ok(()));
+            let last = reported((&store, me), &secrets.inner, dir.path(), Err(None));
             assert!(last.checks[0].secrets.iter().all(|secret| secret.set));
-            let failed = |secrets: &dyn Secrets| {
-                let why = check(Check {
-                    sandbox: Ok(()),
-                    checks: Some((&CheckWatch::default(), dir.path())),
-                    ..bare_check(&store, me, secrets)
-                })
-                .unwrap_err()
-                .to_string();
-                assert_eq!(
-                    store.lock().unwrap().held(me).unwrap().as_ref(),
-                    Some(&last)
-                );
-                why
+            assert_eq!(last.logins, Vec::<String>::new());
+            let carried = |secrets: &dyn Secrets, logins: &[&str]| {
+                let held = reported((&store, me), secrets, dir.path(), Ok(()));
+                assert_eq!(held.checks, last.checks);
+                assert_eq!(held.checks_unable, last.checks_unable);
+                assert_eq!(held.logins, logins);
+                assert_eq!(held.sandbox, Some(true));
+                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
             };
-            let why = failed(&secrets);
-            assert!(why.contains("secrets of the kept checks"), "{why}");
-            assert!(!why.contains(VALUE), "{why}");
-            std::fs::remove_dir_all(dir.path().join("plugins")).unwrap();
-            std::fs::write(dir.path().join("plugins"), "").unwrap();
-            let why = failed(&secrets.inner);
-            assert!(why.contains("the kept checks cannot be read"), "{why}");
+            secrets.set("github:octocat", "ghp_held_ten").unwrap();
+            carried(&secrets, &["octocat"]);
+            unreadable(dir.path());
+            secrets.set("github:hubot", "ghp_held_eleven").unwrap();
+            carried(&secrets.inner, &["hubot", "octocat"]);
+        }
+
+        #[test]
+        fn a_first_read_that_fails_says_the_checks_are_not_known_until_one_succeeds() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            unreadable(dir.path());
+            for _ in 0..2 {
+                let held = reported((&store, me), &secrets, dir.path(), Ok(()));
+                assert_eq!(held.checks, Vec::new());
+                assert_eq!(
+                    held.checks_unable.as_deref(),
+                    Some("the checks this machine keeps cannot be read")
+                );
+                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
+            }
+            std::fs::remove_file(dir.path().join("plugins")).unwrap();
+            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
+            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
         }
 
         #[test]
