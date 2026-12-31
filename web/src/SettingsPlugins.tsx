@@ -71,7 +71,7 @@ const builtIn: BuiltIn[] = [
   { category: "vims", does: "Extra machines for builds", turnedOn: "For each project", standing: vimsStanding },
 ];
 
-const columns = "grid grid-cols-[minmax(0,250fr)_minmax(0,190fr)_minmax(0,182fr)_minmax(0,356fr)_16px] gap-4 px-5 max-[719px]:grid-cols-[minmax(0,1fr)_16px] max-[719px]:gap-2.5 max-[719px]:px-[15px]";
+const columns = "grid grid-cols-[minmax(0,250px)_minmax(0,190px)_minmax(140px,1fr)_minmax(0,356px)_16px] gap-4 px-5 max-[719px]:grid-cols-[minmax(0,1fr)_16px] max-[719px]:gap-2.5 max-[719px]:px-[15px]";
 const wide = "max-[719px]:hidden";
 
 export function SettingsPlugins({ state }: PageProps) {
@@ -95,7 +95,7 @@ export function SettingsPlugins({ state }: PageProps) {
           <p className={`${wide} text-[13px] text-(--set-muted)`}>Part of Foundry. Open one to change its settings.</p>
         </header>
         <div role="table" aria-labelledby={`${id}-built-in`} className="divide-y divide-(--set-border) overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card)">
-          <div role="row" className={`${columns} ${wide} bg-(--set-raised) py-2.5 text-xs font-semibold text-(--set-muted)`}>
+          <div role="row" className={`${columns} ${wide} bg-(--set-raised) py-2.5 text-[12px] font-semibold text-(--set-muted)`}>
             {["Plugin", "Turned on", "Used by", "Status"].map((head) => (
               <span key={head} role="columnheader">
                 {head}
@@ -116,10 +116,10 @@ function BuiltInRow({ plugin: { category, does, turnedOn }, standing }: { plugin
   return (
     <div role="row" className={`${columns} relative items-center py-3 text-[13px] font-medium hover:bg-(--set-raised)`}>
       <div role="cell" className="flex min-w-0 flex-col gap-1 max-[719px]:gap-[5px]">
-        <Link {...categoryLink(category)} className="text-sm font-semibold after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent) max-[719px]:text-[15px] max-[719px]:font-medium">
+        <Link {...categoryLink(category)} className="text-[14px] font-semibold after:absolute after:inset-0 focus-visible:outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent) max-[719px]:text-[15px] max-[719px]:font-medium">
           {label}
         </Link>
-        <p className={`${wide} text-xs font-normal text-(--set-muted)`}>{does}</p>
+        <p className={`${wide} text-[12px] font-normal text-(--set-muted)`}>{does}</p>
         <p data-line className="hidden text-[12.5px] leading-[18px] font-normal break-words text-(--set-muted) max-[719px]:block">
           {standing.line.join(" · ")}
         </p>
@@ -132,7 +132,7 @@ function BuiltInRow({ plugin: { category, does, turnedOn }, standing }: { plugin
       </div>
       <div role="cell" className={`${wide} flex min-w-0 flex-col gap-1`}>
         <p className={tones[standing.tone]}>{standing.status}</p>
-        {standing.more && <p className="text-xs font-normal text-(--set-muted)">{standing.more}</p>}
+        {standing.more && <p className="text-[12px] font-normal text-(--set-muted)">{standing.more}</p>}
       </div>
       <Chevron />
     </div>
