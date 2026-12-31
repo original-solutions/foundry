@@ -135,7 +135,7 @@ A new coordinator reads both and carries on. A press made in the seconds before 
 
 It starts as the Director's `needs_info` session does ([director.md](director.md), D3 and D14): a fresh P1 session, `--tools Read,Grep,Glob`, `--setting-sources ""`, no `GH_TOKEN`, a detached worktree at the default branch's tip, a gate slot, never on Vims. Its model is `opus`. It is stopped after 5 minutes.
 
-**When.** At least 2 pull requests wait, and one has joined, left or changed its head since the last answer. One that merged is not a reason to ask. One session per project at a time; changes during it are taken together by the next. Pull requests that GitHub says merge cleanly do not wait, so it is asked when some are left at the end of a pass. A person's note passed on by the Director ([director-acts.md](director-acts.md), DA14) starts a request too, however few wait and whatever changed. One note at a time is held for a project, and it goes in one request only ([ADR 0203](../adr/0203-a-note-to-the-merge-queue-is-held-on-its-record.md)).
+**When.** At least 2 pull requests wait, and one has joined, left or changed its head since the last answer. One that merged is not a reason to ask. One session per project at a time; changes during it are taken together by the next. Pull requests that GitHub says merge cleanly do not wait, so it is asked when some are left at the end of a pass. A person's note passed on by the Director ([director-acts.md](director-acts.md), DA14) starts a request too, however few wait and whatever changed. One note at a time is held for a project, and it goes in one request only. When no machine can take a request with a note and an order is due, the request goes without the note, which keeps waiting. A note that no request could take within 8 minutes is refused, and the Director's action says so ([ADR 0203](../adr/0203-a-note-to-the-merge-queue-is-held-on-its-record.md)).
 
 **What it is given.** One body file. For each waiting pull request: its number, title and type, its issue's title, its changed paths with line counts, the open issues it blocks, and how long it has waited. The titles are fenced as unverified text. A request that carries a note ends with it, up to 500 characters, fenced under `## Note`.
 
@@ -148,7 +148,7 @@ WHY 2215: small, and shares no file with the others
 WHY 2211: rewrites carry.rs, which 2190 also edits
 ```
 
-The worker checks it. `ORDER` names each waiting pull request it was given once and nothing else, and every one has a `WHY` of at most 200 characters. Anything else is no answer, and the rule order stands. When it is applied, one that has left or changed its head is dropped, and one that joined since goes behind.
+The worker checks it. `ORDER` names each waiting pull request it was given once and nothing else, and every one has a `WHY` of at most 200 characters. Anything else is no answer, and the rule order stands. The exception is a request started only for a note: when it brings no usable order, the last order stays as it was, because nothing that waits has changed. When it is applied, one that has left or changed its head is dropped, and one that joined since goes behind.
 
 When the request carried a note, one last line answers it:
 
@@ -160,7 +160,7 @@ The reply is at most 500 characters, and the Director's action shows it as its r
 
 **What it cannot do.** With a note or without one: add a pull request, remove one, put one past Q2, or go over the first two rules of Q6. A wrong order costs time and never lets in a pull request that may not merge, because what may merge does not look at the order.
 
-**When it does not answer.** The queue uses the rule order and goes on. It is asked again when the set next changes.
+**When it does not answer.** The queue uses the rule order and goes on, except that a request started only for a note leaves the last order as it was. It is asked again when the set next changes.
 
 ## The screens
 

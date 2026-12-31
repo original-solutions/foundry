@@ -9,8 +9,11 @@ A person can ask a project's merge queue, through the Director, to think again a
 ## Decision
 
 - The note is a field of the project's merge queue record, beside the presses. It is keyed by the reply and the place in its list that asked for it, so the same press made twice is one note.
-- The route `POST /api/projects/{id}/merge-queue/note` writes it as `waiting`, or refuses with the reason when the queue or the Release Manager is off.
+- The route `POST /api/projects/{id}/merge-queue/note` writes it as `waiting`, or refuses with the reason when the queue or the Release Manager is off, or the factory, the project or the queue's machine is paused.
 - The note is marked `sent` before the session starts, not after. When the session is known not to have started, it goes back to `waiting`.
+- Each move names the note by its key. A note that took the place of the one that was read is never marked in its stead.
+- When an order is due and no machine can take a request with a note, the request goes without it and the note keeps waiting. A fleet part way through an update still orders its queues.
+- A note that has waited 8 minutes, whatever the reason, is refused with that reason. The limit is short enough that a session started just before it still answers inside the Director's 15 minutes. The wait is counted in the coordinator's memory: a takeover ends the note, and a restart on the same lease begins the 8 minutes again.
 - A record adopted from another lease generation ends a `waiting` or `sent` note as `failed`. So a takeover never sends it again, and the Director's action reads `Not known`.
 - The Director reads the result from the record, which reaches it by the same sync as every factory record. It does not press again after a lost answer: a note that never shows on the record is `Not known` after 2 minutes, and one with no reply is `Not known` after 15.
 - The reply is read apart from the order. One that stands beside an order the queue cannot use is still the action's result.
@@ -26,6 +29,6 @@ A person can ask a project's merge queue, through the Director, to think again a
 
 - `crates/foundry-proto/src/factory.rs`: `QueueNote`, `QueueNoteState`
 - `crates/foundryd/src/factory/queue_records.rs`: `QueueRecords`, `NOTE_MOVED`
-- `crates/foundryd/src/factory/queue/drive/ordering.rs`: `end_the_note`
+- `crates/foundryd/src/factory/queue/drive/ordering.rs`: `end_the_note`, `refuse_a_late_note`
 - `crates/foundryd/src/factory/release_manager.rs`: `noted`, `body_with_a_note`
 - `crates/foundryd/src/factory/director_thread/acts.rs`: `Acting`
