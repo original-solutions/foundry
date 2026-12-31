@@ -56,7 +56,11 @@ function councilUse(state: FleetState): string {
     const role = factory[project]?.council;
     return runs(project) && (role === "advises" || role === "decides");
   });
-  const unknown = namesOf(state, (project) => runs(project) && !factory[project]?.holds);
+  const unknown = namesOf(state, (project) => {
+    const status = factory[project];
+    const unread = Boolean(status?.idle) && status?.council === undefined;
+    return runs(project) && (!status?.holds || unread);
+  });
   if (!unknown) return uses || "No projects";
   return uses ? `${uses}, not known yet for ${unknown}` : "Not known yet";
 }

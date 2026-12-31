@@ -85,6 +85,12 @@ describe("SettingsPlugins", () => {
     expect(cells("Director")[2]).toEqual(["Running", "1 draft to review"]);
   });
 
+  it("still counts the drafts of a project whose factory was switched off after it was on", async () => {
+    const drafted = { held_up: [heldUp({ draft: { kind: "needs_info", state: "drafted" } })] };
+    await show({ project_factory: { p1: { ...on, paused: true }, p2: on } }, { factory: { ...status("p1", drafted), ...status("p2", drafted) } });
+    expect(cells("Director")[2]).toEqual(["Running", "2 drafts to review"]);
+  });
+
   it("leaves out a project whose Factory switch is turned off, and keeps one that runs only through Vims", async () => {
     const decided = { ...role("p1", "decides"), ...role("p2", "decides"), ...role("p3", "decides") };
     await show({ project_factory: { p1: { ...on, paused: true }, p2: on }, project_host: { p3: host(true) } }, { factory: decided });
@@ -101,6 +107,18 @@ describe("SettingsPlugins", () => {
 
     await show({ project_factory: { p1: on, p2: { ...on, paused: true } } }, { factory: { ...role("p1"), ...unheld("p2") } });
     expect(cells("Council")[1]).toEqual(["No projects"]);
+  });
+
+  it("says where the council's use is not known, for a project whose config could not be read", async () => {
+    const unread = status("p2", { holds: true, idle: ".dw/config.yml: factory.gate is missing" });
+    await show({}, { factory: { ...quiet(), ...role("p1", "decides"), ...unread } });
+    expect(cells("Council")[1]).toEqual(["demo, not known yet for other"]);
+
+    await show({}, { factory: { ...quiet(), ...unread } });
+    expect(cells("Council")[1]).toEqual(["Not known yet"]);
+
+    await show({}, { factory: { ...quiet(), ...status("p2", { holds: true, idle: "waiting for Vims", council: "advises" }) } });
+    expect(cells("Council")[1]).toEqual(["other"]);
   });
 
   it("leaves out a project whose factory is off, and one that is no longer in the fleet", async () => {
