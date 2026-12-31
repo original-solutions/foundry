@@ -288,7 +288,7 @@ DO     Press Ready on ISS-1. If it is Ready now, take that back first.
 
 It asks for the same thing more than once, since most promises need a new press. In a test suite, a script can read these lines and act on the tracker as a signed-in person would.
 
-When the tracker answers `429` or `500` to `599`, or does not answer, the check repeats the call for up to 2 minutes. It stops at once when `Retry-After` asks for longer than that.
+When the tracker answers `429` or `500` to `599`, or does not answer, the check repeats the call for up to 2 minutes. It stops at once when `Retry-After` asks for longer than that. The calls that clean up at the end are repeated within the 4 minutes the clean-up has instead.
 
 At the end it prints a line for each promise, with what it saw:
 

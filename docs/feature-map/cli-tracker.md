@@ -37,5 +37,5 @@ Preconditions:
 
 - The tracker in memory lives in the tests and has no command of its own, so a pass is driven through the test target or against a real tracker.
 - The order of the two `--ticket` flags matters: the first ticket may not wait for any open ticket, the second may wait only for the first.
-- A tracker that answers `429` or `500` to `599`, or stops answering, is asked again for up to 2 minutes a call, so the command can look idle for that long. Only an address where nothing listens is said at once.
+- A tracker that answers `429` or `500` to `599`, or stops answering, is asked again for up to 2 minutes a call, or within the 4 minutes of the clean-up at the end, so the command can look idle for that long. Only an address where nothing listens is said at once.
 - A real check closes both tickets. Name tickets nobody needs.
