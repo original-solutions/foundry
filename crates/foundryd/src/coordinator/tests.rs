@@ -2212,6 +2212,7 @@ fn held_for(coordinator: &Coordinator, logins: &[&str]) {
                     skipped: Vec::new(),
                     unheard: Vec::new(),
                     cli_updates: Vec::new(),
+                    trackers: None,
                     notify_webhook: None,
                 }),
             },
@@ -3864,6 +3865,8 @@ mod director_login_kept;
 mod allowed_machines;
 
 mod project_model;
+
+mod tracker;
 
 mod project_defaults;
 

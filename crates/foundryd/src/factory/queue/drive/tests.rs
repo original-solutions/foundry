@@ -12,7 +12,7 @@ use crate::factory::github::read::{
     BranchRules, ChangedFile, ChecksRule, RefJob, RefRun, RulesetView, RunPull, WorkflowRun,
 };
 use crate::factory::github::{CheckState, CheckStatus};
-use crate::factory::github::{Hiding, Poster, Tracker};
+use crate::factory::github::{CodeHost, Hiding, Poster};
 use crate::factory::ledger::events::{Event, Outcome};
 use crate::factory::lifecycle::state::State;
 use crate::factory::runs::testing::{LABELED_AT, LOGIN, REPO, Rig, clocked, project_id};

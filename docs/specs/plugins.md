@@ -314,7 +314,7 @@ A build session already sees every skill in the hub, so a tool the build should 
 
 ### Issues and code come apart
 
-`Tracker` in `crates/foundryd/src/factory/github/mod.rs` has 69 methods, and issues, pull requests, checks and merging are all in it. It becomes two traits: `IssueHost` for issues, their approval, state, comments and blockers, and `CodeHost` for branches, pull requests, checks and merging. GitHub implements both. No behaviour changes in that step.
+`crates/foundryd/src/factory/github/mod.rs` has two traits: `IssueHost` for issues, their approval, state, comments and blockers, and `CodeHost` for branches, pull requests, checks and merging. GitHub implements both. The split changed no behaviour.
 
 A project then has a code host, always GitHub, and an issue host, GitHub unless a person connects a tracker.
 
@@ -322,7 +322,7 @@ A project then has a code host, always GitHub, and an issue host, GitHub unless 
 
 `RunId` holds a repo, an issue number and an attempt. Its number becomes an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number. A key with no prefix is written as today, so every run id on disk, every record and every GitHub project's branch names stay byte for byte the same. A key with one is `ISS-123`, and its branches are `fac/ISS-123-1`.
 
-A build from before `TRACKERS_SINCE` cannot read a prefixed key. So a tracker can be connected only when every machine of the fleet speaks it, and Settings names the ones that do not. From then on the fleet links to no machine below `TRACKERS_SINCE`, as it refuses one below the floor today ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)), and an attention item names it. Run records are an old kind, so one with a prefixed key would otherwise stop the sync of every factory record on that link. The floor holds while the fleet keeps any such record.
+`TRACKERS_SINCE` covers only the stored connection: a build that speaks it may still be unable to read a prefixed key. `ISSUE_KEYS_SINCE`, a later constant that #2812 adds with `IssueKey`, says a build reads one. So a tracker can be connected only when every machine of the fleet speaks `ISSUE_KEYS_SINCE`, and Settings names the ones that do not. From then on the fleet links to no machine below `ISSUE_KEYS_SINCE`, as it refuses one below the floor today ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)), and an attention item names it. Run records are an old kind, so one with a prefixed key would otherwise stop the sync of every factory record on that link. The floor holds while the fleet keeps any such record.
 
 The attempt in a run id comes from the tracker (PL13), so a ticket that one Foundry gave up and another took never has the same branch twice.
 
@@ -536,7 +536,8 @@ Where this spec and a frame disagree on looks, the frame wins. Where they disagr
 ## Protocol and mixed builds
 
 - `LISTENERS_SINCE`, `CHECKS_SINCE`, `REVIEWERS_SINCE`, `BUILDER_SINCE` and `TRACKERS_SINCE`, each set as the build guide says. A setting is refused while the acting coordinator is older than its constant.
-- A list of reviewers and a builder can be saved, and a tracker connected, only when the machines named in their sections speak the constant.
+- `ISSUE_KEYS_SINCE`, which #2812 adds with `IssueKey`, set the same way. `TRACKERS_SINCE` says a build keeps a stored connection. `ISSUE_KEYS_SINCE` says it reads a prefixed key, and it is the one that connecting a tracker and the link floor ask for.
+- A list of reviewers and a builder can be saved only when the machines named in their sections speak the constant. A tracker can be connected only when every machine speaks `ISSUE_KEYS_SINCE`.
 - **A machine that is older later.** One can join, or go back to an old build, after the setting is saved. An old coordinator would then review as the file says, build with `factory-build`, or act without the tracker's lease. So a project with a saved list, a builder or a tracker is written so that a build that does not know the setting reads its factory as off. That project then waits until a newer machine coordinates, and does nothing wrong. The change that adds the first of the three proves it against the oldest build a link accepts.
 - A save by an older machine keeps the settings it does not know, as the merge of shared settings does today ([ADR 0096](../adr/0096-a-settings-merge-keeps-every-copy-in-step.md)).
 - A machine older than `CHECKS_SINCE` is given no check to run. One older than `BUILDER_SINCE` takes no build of a project whose builder is set.

@@ -90,12 +90,13 @@ use foundry_proto::settings::{
     SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
+use foundry_proto::tracker::{Tickets, TrackerConnection};
 use foundry_proto::units::EpochMs;
 
 use crate::claude_auth::LoggedOut;
 use crate::clock::Clock;
 use crate::coordinator::{self, Coordinator, CoordinatorError};
-use crate::factory::github::{OtherKind, Retried, Tracker, TrackerError};
+use crate::factory::github::{Hosts, OtherKind, Retried, TrackerError};
 use crate::factory::messages::{
     MODEL_REQUEST_FAILED, TIME_LIMIT, director_token_waiting, target_name,
 };
@@ -1119,6 +1120,18 @@ fn limits_text(limits: &foundry_proto::settings::Limits, blank: &str) -> String 
     format!("{sessions}, {load}, {disk}")
 }
 
+fn whose_tickets(tracker: &TrackerConnection) -> String {
+    match &tracker.tickets {
+        Tickets::Me => format!("the tickets of {}", tracker.person.name),
+        Tickets::People { people } if !people.is_empty() => {
+            let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
+            format!("the tickets of {}", names.join(", "))
+        }
+        Tickets::Everyone => "everyone's tickets".to_owned(),
+        Tickets::People { .. } | Tickets::Unknown => "no tickets".to_owned(),
+    }
+}
+
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
@@ -1185,6 +1198,13 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             if let Some(allowed) = factory.allowed_machines() {
                 let names: Vec<String> = allowed.iter().map(|id| fleet.name(*id)).collect();
                 text.push_str(&format!(", allowed machines {}", names.join(", ")));
+            }
+            if let Some(tracker) = &factory.tracker {
+                text.push_str(&format!(
+                    ", takes {} from {}",
+                    whose_tickets(tracker),
+                    tracker.scope.name
+                ));
             }
             text
         }
@@ -2023,7 +2043,7 @@ impl Attention {
 /// machine's known secrets hidden in what it answers.
 pub trait Retrier: Send + Sync {
     /// GitHub as `login`; `None` when this machine holds no usable token for it.
-    fn tracker(&self, login: &str) -> Option<Arc<dyn Tracker>>;
+    fn tracker(&self, login: &str) -> Option<Hosts>;
     /// `text` with this machine's known secrets hidden.
     fn hide(&self, text: &str) -> String;
 }
@@ -2098,7 +2118,7 @@ impl Attention {
                 logins
                     .iter()
                     .find_map(|login| retrier.tracker(login))
-                    .map(|tracker| tracker.retry_stuck(&repo, issue, &approved_at))
+                    .map(|hosts| hosts.issues.retry_stuck(&repo, issue, &approved_at))
             }
         })
         .await;

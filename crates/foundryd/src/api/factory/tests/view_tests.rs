@@ -18,7 +18,7 @@ use tokio::task::JoinHandle;
 
 use super::{ApiError, CODEX_FOR_BUILDS, Github, View, codex_sent, view_router};
 use crate::coordinator::Coordinator;
-use crate::factory::github::{FakeGitHub, Tracker};
+use crate::factory::github::{CodeHost, FakeGitHub, Hosts, IssueHost};
 use crate::factory::lease::LeaseState;
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::{Cause, CauseStep, Event};
@@ -81,7 +81,7 @@ type Arrives = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
 
 type Asked = Arc<Mutex<Vec<(String, Vec<String>)>>>;
 
-type Lent = Arc<Mutex<Option<Arc<dyn Tracker>>>>;
+type Lent = Arc<Mutex<Option<Hosts>>>;
 
 type Pooled = Arc<Mutex<Vec<bool>>>;
 
@@ -200,8 +200,7 @@ async fn fleet_asking(
         hub.add_repo(REPO, "main");
         let asked: Asked = Arc::default();
         let pooled: Pooled = Arc::default();
-        let lent: Arc<dyn Tracker> = hub.clone();
-        let tracker: Lent = Arc::new(Mutex::new(Some(lent)));
+        let tracker: Lent = Arc::new(Mutex::new(Some(hub.clone().into())));
         let github: Github = {
             let (tracker, asked, pooled) = (tracker.clone(), asked.clone(), pooled.clone());
             Arc::new(move |repo: &str, logins: &[String]| {
@@ -2084,6 +2083,8 @@ mod the_project_defaults;
 
 mod the_merge_queue_setting;
 
+mod the_tracker_setting;
+
 mod the_director_login;
 
 fn fleet_body(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
@@ -2871,6 +2872,7 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         skipped: Vec::new(),
                         unheard: Vec::new(),
                         cli_updates: Vec::new(),
+                        trackers: None,
                         notify_webhook: None,
                     }),
                 },

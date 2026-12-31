@@ -1,6 +1,6 @@
 use super::the_held_up_runs_of_the_status::held_up_run;
 use super::*;
-use crate::factory::github::Tracker;
+use crate::factory::github::IssueHost;
 use crate::factory::github::read::snapshot_labels;
 use crate::factory::pass::testing::is_search;
 

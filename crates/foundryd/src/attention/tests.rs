@@ -777,6 +777,62 @@ mod overwritten_allowed_machines {
     }
 
     #[test]
+    fn two_values_that_differ_only_in_whose_tickets_a_project_takes_read_differently() {
+        use foundry_proto::ids::ConnectionId;
+        use foundry_proto::tracker::{Tickets, TrackerConnection, TrackerPerson, TrackerScope};
+
+        let world = World::new();
+        let fleet = Fleet {
+            me: world.me,
+            accounts: Vec::new(),
+            records: Vec::new(),
+            settings: world.settings.clone(),
+            online: BTreeSet::new(),
+        };
+        let person = |name: &str| TrackerPerson {
+            id: format!("id-{name}"),
+            name: name.into(),
+        };
+        let taking = |tickets: Tickets| {
+            let tracker = TrackerConnection {
+                address: "https://acme.atlassian.net".into(),
+                scope: TrackerScope {
+                    id: "10001".into(),
+                    name: "Portal".into(),
+                },
+                prefix: "PORT".into(),
+                id: ConnectionId(uuid::Uuid::from_u128(77)),
+                person: person("Tom"),
+                tickets,
+            };
+            let factory = ProjectFactory {
+                on: true,
+                tracker: Some(tracker),
+                ..Default::default()
+            };
+            value_text(&fleet, Some(&SettingValue::ProjectFactory(factory)))
+        };
+        let chosen = |names: &[&str]| Tickets::People {
+            people: names.iter().map(|name| person(name)).collect(),
+        };
+        for (tickets, text) in [
+            (Tickets::Me, "on, takes the tickets of Tom from Portal"),
+            (
+                chosen(&["Ada", "Grace"]),
+                "on, takes the tickets of Ada, Grace from Portal",
+            ),
+            (chosen(&[]), "on, takes no tickets from Portal"),
+            (
+                Tickets::Everyone,
+                "on, takes everyone's tickets from Portal",
+            ),
+            (Tickets::Unknown, "on, takes no tickets from Portal"),
+        ] {
+            assert_eq!(taking(tickets), text);
+        }
+    }
+
+    #[test]
     fn two_values_that_differ_only_in_what_a_project_owns_or_follows_read_differently() {
         use foundry_proto::factory::{FactorySettings, Follows, Priority, ProjectDefaults};
 
@@ -4662,13 +4718,13 @@ impl FakeRetrier {
 }
 
 impl Retrier for FakeRetrier {
-    fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
+    fn tracker(&self, login: &str) -> Option<crate::factory::github::Hosts> {
         self.asked.lock().unwrap().push(login.to_owned());
         if self.only.is_some_and(|only| only != login) {
             return None;
         }
         let tracker = self.tracker.clone()?;
-        Some(tracker)
+        Some(tracker.into())
     }
 
     fn hide(&self, text: &str) -> String {
