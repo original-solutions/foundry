@@ -494,7 +494,7 @@ impl Kept {
         held.logins.contains(&self.login)
             && (self.machines.is_empty() || self.machines.contains(&machine))
             && !(self.only_where_heard && has_not_heard(Some(held), self.project))
-            && (self.builder.is_empty() || cannot_build_with(held, speaks, &self.builder).is_none())
+            && cannot_build_with(held, speaks, &self.builder).is_none()
     }
 }
 
@@ -1057,7 +1057,12 @@ pub(crate) fn no_skill(held: &MachineHeld, builder: &str) -> Option<String> {
     (!holds).then(|| format!("no {builder} skill"))
 }
 
+const NO_FACTORY_BUILD: &str = "no factory-build skill; see docs/install.md";
+
 fn cannot_build_with(held: &MachineHeld, speaks: Option<u16>, builder: &str) -> Option<String> {
+    if builder.is_empty() {
+        return (!held.skill).then(|| NO_FACTORY_BUILD.to_owned());
+    }
     below(speaks, BUILDER_SINCE, "BUILDER_SINCE").or_else(|| no_skill(held, builder))
 }
 
@@ -1106,12 +1111,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
     }
     match need {
-        Need::Run if !who.builder.is_empty() => {
-            why.extend(cannot_build_with(held, speaks, who.builder))
-        }
-        Need::Run | Need::Gate if !held.skill => {
-            why.push("no factory-build skill; see docs/install.md".to_owned())
-        }
+        Need::Run => why.extend(cannot_build_with(held, speaks, who.builder)),
+        Need::Gate if !held.skill => why.push(NO_FACTORY_BUILD.to_owned()),
         Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
         Need::GateSession => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
@@ -1134,7 +1135,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
                 .or_else(|| below(speaks, COUNCIL_REVIEW_SINCE, "COUNCIL_REVIEW_SINCE")),
         ),
-        Need::Run | Need::Gate | Need::Thread { .. } => {}
+        Need::Gate | Need::Thread { .. } => {}
     }
     if who.floor == Floor::Settles && matches!(need, Need::Gate | Need::GateSession | Need::Council)
     {

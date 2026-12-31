@@ -29,7 +29,7 @@ Claude Code loads the skill from the `/<skill>` at the start of the line. A buil
 The brief says what holds for this run:
 
 - to stay on the branch the workspace was started on, and to push it with `git push origin HEAD`. When the brief names a branch to push to, the run goes on with a pull request that is already open: push to that branch with `git push origin HEAD:<branch>`, and open no second pull request;
-- the base branch to open the pull request against, when the issue's `## Base` names one that is not the repo's default. When the brief names none, it is the default branch;
+- the base branch to open the pull request against, only when the issue's `## Base` names one other than `factory.base` in the repo's `.dw/config.yml`. When the brief names none, it is the issue's `## Base`, or `factory.base` when the issue has none. It is not GitHub's default branch, which can be another one;
 - which GitHub login the session acts as, and to stop when `gh api user --jq .login` prints another;
 - which folders the sandbox keeps closed;
 - on a run that goes on from an earlier one, what it goes on from, and on a feedback round, the feedback.
@@ -42,7 +42,7 @@ Foundry reads the last line of the message that ends the turn. It has to be one 
 
 | Last line | When | What Foundry does |
 |-----------|------|-------------------|
-| `FACTORY-DONE: <PR URL>` | A draft pull request in the project's repo is open, it is against the base branch the brief names, or the default branch when it names none, and its head is the workspace's last commit, pushed. One against another base makes the run stuck | Gates the pull request |
+| `FACTORY-DONE: <PR URL>` | A draft pull request in the project's repo is open, it is against the base branch the brief names, or when it names none, the issue's `## Base` or else `factory.base`, and its head is the workspace's last commit, pushed. One against another base makes the run stuck | Gates the pull request |
 | `FACTORY-STOP: needs-info` | The issue cannot be built as written. The questions are above the line | Posts the questions and moves the issue to `factory:needs-info`. An answer and `factory:ready` start a new run |
 | `FACTORY-STOP: stuck` | The build cannot go on. The reason is above the line | Posts the reason and moves the issue to `factory:stuck` |
 

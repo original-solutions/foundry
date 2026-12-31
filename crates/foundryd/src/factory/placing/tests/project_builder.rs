@@ -87,6 +87,10 @@ fn a_gate_of_such_a_project_is_placed_as_before() {
 }
 
 fn claim_beside_a_waiting_project(waits_with: &str, speaks: u16, held: MachineHeld) -> bool {
+    claim_with("", waits_with, speaks, held)
+}
+
+fn claim_with(builder: &str, waits_with: &str, speaks: u16, held: MachineHeld) -> bool {
     let mac = MachineId::random();
     let settings = SharedSettings::default();
     let view = StoreView::builder()
@@ -100,7 +104,8 @@ fn claim_beside_a_waiting_project(waits_with: &str, speaks: u16, held: MachineHe
         ..kept(LOGIN, "alpha")
     }];
     let mut reserved = Reserved::default();
-    match place_claim(&view, &settings, LOGIN, &mut reserved, &keep, &[]) {
+    let who = For::project(LOGIN, &settings, ProjectId::random()).built_by(builder);
+    match place_claim(&view, &settings, who, &mut reserved, &keep, &[]) {
         Ok(target) => {
             assert_eq!(target, Target::Machine(mac));
             true
@@ -140,4 +145,18 @@ fn a_machine_is_kept_for_a_waiting_project_only_when_it_can_build_with_its_skill
         BUILDER_SINCE - 1,
         without()
     ));
+}
+
+#[test]
+fn a_machine_without_factory_build_is_not_kept_for_a_waiting_project_that_needs_it() {
+    let claims = |factory_build| {
+        claim_with(
+            "acme-build",
+            "",
+            BUILDER_SINCE,
+            holding(&["acme-build"], factory_build),
+        )
+    };
+    assert!(claims(false));
+    assert!(!claims(true));
 }
