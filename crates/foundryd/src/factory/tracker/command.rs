@@ -20,9 +20,9 @@ This check reads and changes a real tracker. It needs:
   - a person signed in to the tracker who may press Ready on both tickets, because a token cannot.
     The check says what to do and waits up to 15 minutes for each.
   - a second person in the scope, for the first ticket to be assigned to for a while
-  - a comment on the first ticket by a person who may not press Ready on it and did not write the
-    other comment the check asks for. If everybody may press it, the check says what to write in
-    its place, and it does not check that part.
+  - a comment on the first ticket by a person who may not press Ready on it while it is assigned to
+    the token's person, and who did not write the other comment the check asks for. If everybody
+    may press it, the check says what to write in its place, and it does not check that part.
 It releases its claims and removes its two connections when it ends, on a failure and on Ctrl-C
 too. It takes up to 2 minutes for that. A second Ctrl-C ends it at once and may leave a claim.
 ";

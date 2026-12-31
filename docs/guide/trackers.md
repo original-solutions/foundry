@@ -270,7 +270,7 @@ You need:
 - a token of the tracker
 - a person signed in to the tracker who may press Ready on both tickets
 - a second person in the scope, for the first ticket to be assigned to for a while
-- a person who may not press Ready on the first ticket, and who did not write the other comment the check asks for, to write a comment on it. The second person will do, when they may not press it
+- a person who may not press Ready on the first ticket, and who did not write the other comment the check asks for, to write a comment on it. The check asks for both comments while the ticket is assigned to the token's person. So where only the assigned person may press Ready, the token's person writes the first comment and the second person writes this one
 
 ```sh
 foundryd tracker check https://tracker.example.com/api/foundry \
