@@ -12,15 +12,18 @@ use crate::factory::ledger::steps::{
     CouncilEnd, CouncilKind, CouncilSeatEnd, MergeHeld, ReadResult, Step,
 };
 use foundry_proto::factory::MergeQueue;
-use foundry_proto::settings::CouncilLens;
+use foundry_proto::settings::{CouncilGate, CouncilLens};
 
 const LOST: &str = "could not be read after its merge was sent";
 
 pub(super) fn council_passed(autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
+    council_passed_by("review: council", autonomy, last)
+}
+
+fn council_passed_by(asks: &str, autonomy: &str, last: impl Into<Option<Step>>) -> (Rig, RunId) {
     let mut rig = Rig::new();
-    let council = format!(
-        "autonomy: {autonomy}\n  review: council\n  gate_in_ci: true\n  required_checks: [test]"
-    );
+    let council =
+        format!("autonomy: {autonomy}\n  {asks}\n  gate_in_ci: true\n  required_checks: [test]");
     rig.hub.lock().config = CONFIG.replace("autonomy: pr", &council);
     let run = reviewed_pr_open(&mut rig, 8);
     let seat = |lens: CouncilLens| CouncilSeatEnd {
@@ -325,8 +328,19 @@ fn store_settings(rig: &Rig) {
 }
 
 fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>, Vec<String>) {
-    let (mut rig, live) = council_passed("merge", None);
-    rig.project_settings(|factory| factory.on = true);
+    merges_of("review: council", None, during_the_pass)
+}
+
+fn merges_of(
+    asks: &str,
+    gate: Option<CouncilGate>,
+    during_the_pass: Option<fn(&mut SharedSettings)>,
+) -> (Vec<String>, Vec<String>) {
+    let (mut rig, live) = council_passed_by(asks, "merge", None);
+    rig.project_settings(|factory| {
+        factory.on = true;
+        factory.council_gate = gate;
+    });
     store_settings(&rig);
     let tracker = AllHolds {
         hub: rig.hub.clone(),
@@ -367,6 +381,19 @@ fn merges_when(during_the_pass: Option<fn(&mut SharedSettings)>) -> (Vec<String>
         .filter(|step| step.starts_with("merge-"))
         .collect();
     (tracker.merges.into_inner().unwrap(), steps)
+}
+
+mod the_council_gate {
+    use super::*;
+
+    #[test]
+    fn a_stored_decides_reviews_with_the_council_and_sends_no_merge() {
+        let (merges, steps) = merges_of("review: council", Some(CouncilGate::Decides), None);
+        assert_eq!(merges, [format!("12 {SHA}")], "{steps:?}");
+        let (merges, steps) = merges_of("review_gate: true", Some(CouncilGate::Decides), None);
+        assert!(merges.is_empty(), "{merges:?}");
+        assert!(steps.is_empty(), "{steps:?}");
+    }
 }
 
 #[test]

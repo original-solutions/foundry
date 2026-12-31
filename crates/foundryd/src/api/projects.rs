@@ -1566,6 +1566,7 @@ mod tests {
             token_for: Option<&'static str>,
             acting_peer: Option<MachineId>,
             dialer: Arc<dyn Dialer>,
+            gate: Option<CouncilGate>,
         }
 
         impl Default for Setup {
@@ -1576,6 +1577,7 @@ mod tests {
                     token_for: Some(LOGIN),
                     acting_peer: None,
                     dialer: Arc::new(NoDial),
+                    gate: None,
                 }
             }
         }
@@ -1599,6 +1601,7 @@ mod tests {
                         ProjectFactory {
                             on: true,
                             logins: logins.iter().map(|l| l.to_string()).collect(),
+                            council_gate: setup.gate,
                             ..Default::default()
                         },
                     );
@@ -1925,6 +1928,43 @@ mod tests {
                     assert_ne!(json["errors"], json!([]), "{json}");
                     assert!(json.get("gate").is_none(), "{json}");
                     assert!(json.get("review").is_none(), "{json}");
+                }
+            }
+        }
+
+        mod the_council_gate {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_config_with_no_review_key_answers_the_review_the_projects_gate_asks_for() {
+                for (gate, followed) in [
+                    (None, "review-gate"),
+                    (Some(CouncilGate::Off), "review-gate"),
+                    (Some(CouncilGate::Advises), "shadow"),
+                    (Some(CouncilGate::Decides), "council"),
+                ] {
+                    for (line, review) in [
+                        ("", "off"),
+                        ("  review_gate: true\n", followed),
+                        (
+                            "  review_gate: true\n  review: review-gate\n",
+                            "review-gate",
+                        ),
+                        ("  review: council\n", "council"),
+                    ] {
+                        let served = Config::new(Setup {
+                            gate,
+                            ..Setup::default()
+                        })
+                        .await;
+                        let text = format!("{CONFIG}{line}");
+                        served.on_github(HEAD).holding(Some(&text));
+                        let (status, body) = served.read().await;
+                        assert_eq!(status, 200, "{body}");
+                        let json: Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(json["errors"], json!([]), "{gate:?} {line}: {json}");
+                        assert_eq!(json["review"], review, "{gate:?} {line}: {json}");
+                    }
                 }
             }
         }
