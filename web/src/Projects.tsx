@@ -4,7 +4,7 @@ import { FACTORY_OFF, useProjectFactory } from "./factory";
 import { ProjectFactoryControls } from "./FactorySettings";
 import { button, Modal } from "./Modal";
 import { useRemoval } from "./projectApi";
-import { AddProjectForm, RemoveButtons, RemoveRefusal } from "./SettingsProjects";
+import { AddProjectForm, RemoveButtons, RemoveRefusal } from "./ProjectForms";
 
 export function Projects({
   open,

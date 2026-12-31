@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { memo, useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import { agentLabel } from "./accounts";
 import { SCROLLBACK_LINES } from "./generated/limits";
 import { ApiError, forgetSession, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
@@ -58,10 +58,23 @@ type PaneProps = {
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   const { state, now } = useFleetView();
+  const renaming = useTerminalActions()?.renaming?.terminal === props.id;
+  const latest = useRef(props);
+  useEffect(() => {
+    latest.current = props;
+  });
+  const callbacks = useMemo(
+    () => ({
+      onFindClose: () => latest.current.onFindClose?.(),
+      onFile: (path: string) => latest.current.onFile?.(path),
+      onEnded: () => latest.current.onEnded?.(),
+    }),
+    [],
+  );
   const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
   if (settled?.run) return <RunEndedPane session={settled} flow={props.look === "flow"} />;
   if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
-  return <LivePane {...props} />;
+  return <LivePane {...props} {...callbacks} renaming={renaming} />;
 });
 
 function workspaceOf(records: AnyRecord[], session: string): string | undefined {
@@ -246,6 +259,37 @@ function resumableOn(records: AnyRecord[], terminal: string, now: number): strin
   return undefined;
 }
 
+function EndedFooter({ id, text, flow }: { id: string; text: string; flow: boolean }) {
+  const actions = useTerminalActions();
+  const { state, machines, now } = useFleetView();
+  const resumable = resumableOn(state.records, id, now);
+  const stuck = flow ? undefined : stuckBuild(state.records, state.factory, id);
+  const place = locate(machines, id);
+  const told = place && endOf(place.glyph) === "clear" ? place : undefined;
+  return (
+    <>
+      <div className={statusRow(flow)}>
+        <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : text}</span>
+        {actions && (
+          <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
+            Clear
+          </button>
+        )}
+        {resumable !== undefined && <ResumeBeside session={resumable} />}
+      </div>
+      {stuck && (
+        <div className="max-h-1/2 shrink-0 overflow-y-auto border-t border-neutral-800 bg-neutral-950 px-3 py-2">
+          <StuckRun held={stuck} />
+        </div>
+      )}
+    </>
+  );
+}
+
+function statusRow(flow: boolean): string {
+  return `flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs ${flow ? "text-amber-400" : "bg-neutral-950 text-amber-300"}`;
+}
+
 const LivePane = memo(function LivePane({
   id,
   running,
@@ -254,7 +298,7 @@ const LivePane = memo(function LivePane({
   command = false,
   glyph,
   finding = 0,
-  onFindClose = () => {},
+  onFindClose,
   here = false,
   workspace,
   changesOf,
@@ -264,7 +308,8 @@ const LivePane = memo(function LivePane({
   machine,
   onEnded,
   statusLine = true,
-}: PaneProps) {
+  renaming,
+}: PaneProps & { onFindClose: () => void; renaming: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
   const flow = look === "flow";
@@ -276,10 +321,6 @@ const LivePane = memo(function LivePane({
   }, [readOnly]);
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
-  const actions = useTerminalActions();
-  const fleetView = useFleetView();
-  const resumable = resumableOn(fleetView.state.records, id, fleetView.now);
-  const stuck = flow ? undefined : stuckBuild(fleetView.state.records, fleetView.state.factory, id);
   const runningNow = useRef(running);
   useEffect(() => {
     runningNow.current = running;
@@ -472,9 +513,6 @@ const LivePane = memo(function LivePane({
   };
   const withFiles = (types: readonly string[] | DOMStringList | undefined) => !!types && Array.from(types).includes("Files");
 
-  const place = status?.ended ? locate(fleetView.machines, id) : undefined;
-  const told = place && endOf(place.glyph) === "clear" ? place : undefined;
-  const renaming = actions?.renaming?.terminal === id;
   const takeKeyboard = useEffectEvent(() => {
     if (!renaming && !touch() && !flow) shown.current?.term.focus();
   });
@@ -564,22 +602,12 @@ const LivePane = memo(function LivePane({
           </button>
         </div>
       )}
-      {status && (statusLine || !status.ended) && (
-        <div className={`flex items-center gap-3 border-t border-neutral-800 px-3 py-1 text-xs ${flow ? "text-amber-400" : "bg-neutral-950 text-amber-300"}`}>
-          <span className={`min-w-0 truncate ${told ? glyphText[told.glyph] : ""}`}>{told ? told.label : status.text}</span>
-          {status.ended && actions && (
-            <button type="button" title="Remove this ended terminal and its final screen" onClick={() => actions.clear([id])} className="text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
-              Clear
-            </button>
-          )}
-          {status.ended && resumable !== undefined && <ResumeBeside session={resumable} />}
+      {status && !status.ended && (
+        <div className={statusRow(flow)}>
+          <span className="min-w-0 truncate">{status.text}</span>
         </div>
       )}
-      {stuck && status?.ended && statusLine && (
-        <div className="max-h-1/2 shrink-0 overflow-y-auto border-t border-neutral-800 bg-neutral-950 px-3 py-2">
-          <StuckRun held={stuck} />
-        </div>
-      )}
+      {status?.ended && statusLine && <EndedFooter id={id} text={status.text} flow={flow} />}
     </div>
   );
 });

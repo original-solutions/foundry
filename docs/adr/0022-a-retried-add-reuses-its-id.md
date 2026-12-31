@@ -14,4 +14,4 @@ An add whose answer came too late may still have created the project. A retry un
 
 - `web/src/FirstRepo.tsx`: `FirstRepo`
 - `web/src/Projects.tsx`: `Projects`
-- `web/src/SettingsProjects.tsx`: `AddProjectForm`
+- `web/src/ProjectForms.tsx`: `AddProjectForm`
