@@ -1166,6 +1166,22 @@ mod tests {
         }
 
         #[test]
+        fn a_director_run_name_may_be_of_a_prefixed_key() {
+            assert!(director_run("ISS-123-2-d1"));
+            for bad in [
+                "ISS-123-d1",
+                "iss-123-2-d1",
+                "ISS-0-2-d1",
+                "ISS-123-0-d1",
+                "ISS-123-2-d0",
+                "ISS-123-2-a1",
+                "1-123-2-d1",
+            ] {
+                assert!(!director_run(bad), "{bad}");
+            }
+        }
+
+        #[test]
         fn the_session_is_looked_at_every_ten_seconds_until_the_directors_time_limit() {
             let directors = Directors::new(Host::new(Path::new("/nowhere"), Script::RunsOn));
             assert_eq!(directors.look_every, Duration::from_secs(10));

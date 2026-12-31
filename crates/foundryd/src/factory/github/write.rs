@@ -2805,6 +2805,32 @@ mod tests {
         );
     }
 
+    mod a_prefixed_key {
+        use super::*;
+        use foundry_proto::factory::IssueKey;
+
+        #[test]
+        fn a_claim_marker_of_its_run_reads_back_to_that_run() {
+            let key: IssueKey = "ISS-123".parse().unwrap();
+            let run = RunId::new("acme/widgets", key, 2).unwrap();
+            assert_eq!(
+                claim_marker(&run, &vims(), TurnMode::Headless),
+                "<!-- foundry:claim acme__widgets__ISS-123__2 vims -->"
+            );
+            for target in [vims(), target()] {
+                let comments = [comment(5, Some("rawphp"), &claim_comment(&run, &target))];
+                assert_eq!(
+                    newest_claim(&comments, &rawphp(None)),
+                    Some(Claim::Foundry {
+                        run: run.clone(),
+                        target,
+                        mode: TurnMode::Headless,
+                    })
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_foundry_marker_naming_a_kind_this_build_does_not_know_is_foreign() {
         let body = format!(

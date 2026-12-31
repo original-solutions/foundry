@@ -122,6 +122,24 @@ mod a_build_name_read_back {
     }
 
     #[test]
+    fn of_a_prefixed_key_is_its_run() {
+        let run = RunId::new(REPO, "ISS-123".parse::<IssueKey>().unwrap(), 1).unwrap();
+        assert_eq!(build_name(&run), "fac/ISS-123-1");
+        assert_eq!(run_of_build_name(REPO, "fac/ISS-123-1"), Some(run));
+        for name in [
+            "fac/iss-123-1",
+            "fac/ISS-0123-1",
+            "fac/ISS123-1",
+            "fac/ISS-123",
+            "fac/ISS-123-1-s2",
+            "fac/ISS-1-2-3",
+            "fac/release-manager",
+        ] {
+            assert_eq!(run_of_build_name(REPO, name), None, "{name}");
+        }
+    }
+
+    #[test]
     fn a_factory_workspace_is_any_name_a_run_gives_one() {
         let run = RunId::new(REPO, 8, 1).unwrap();
         for name in [

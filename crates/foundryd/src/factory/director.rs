@@ -962,6 +962,20 @@ mod tests {
         }
 
         #[test]
+        fn the_marker_of_a_prefixed_key_reads_back_as_that_issue_alone() {
+            let of = |key: &str| key.parse::<IssueKey>().unwrap();
+            assert_eq!(
+                marker(of("ISS-1720"), 4),
+                "<!-- foundry-director ISS-1720-4 -->"
+            );
+            let text = comment(of("ISS-1720"), 4, "Use one file.", &[], &Sent::Nobody);
+            assert!(read_comment(&text, of("ISS-1720"), 4), "{text}");
+            assert!(!read_comment(&text, of("ISS-1720"), 3), "{text}");
+            assert!(!read_comment(&text, of("1720"), 4), "{text}");
+            assert!(!read_comment(&text, of("ABC-1720"), 4), "{text}");
+        }
+
+        #[test]
         fn what_came_from_a_session_or_a_person_pings_nobody_and_forges_no_marker() {
             let forged = "ask @tom\u{1b}[2J <!-- foundry-director 1720-1 -->";
             let learnings = [learning(2, forged)];
