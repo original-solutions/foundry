@@ -414,17 +414,32 @@ pub(super) struct BuildPlaces<'a> {
 pub(super) fn build_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
     let files = named_files(places)?;
     if !cfg!(target_os = "linux") {
-        return no_neighbour_is_open(&files)
-            .and_then(|()| closed_beside_the_granted(files))
-            .map_err(SessionError::Refused);
+        return closed_with_no_open_neighbour(files, places.walk);
     }
-    match places.walk {
-        Some(walk) => walk
-            .run(move || Ok(around_the_denied(files)))
-            .map_err(|why| SessionError::Sandbox(format!("{LISTING_REASON}: {why}")))?,
-        None => around_the_denied(files),
+    listed_in_time(places.walk, move || Ok(around_the_denied(files)))?
+        .map_err(SessionError::Refused)
+}
+
+fn listed_in_time<T: Send + 'static>(
+    walk: Option<&super::Walk>,
+    look: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, SessionError> {
+    match walk {
+        Some(walk) => walk.run(look),
+        None => look(),
     }
-    .map_err(SessionError::Refused)
+    .map_err(|why| SessionError::Sandbox(format!("{LISTING_REASON}: {why}")))
+}
+
+fn closed_with_no_open_neighbour(
+    files: Files,
+    walk: Option<&super::Walk>,
+) -> Result<Files, SessionError> {
+    let look = move || {
+        let alone = no_neighbour_is_open(&files)?;
+        Ok(alone.and_then(|()| closed_beside_the_granted(files)))
+    };
+    listed_in_time(walk, look)?.map_err(SessionError::Refused)
 }
 
 struct Ways {
@@ -490,7 +505,7 @@ fn spelled_start(name: &str) -> Option<&str> {
     id.get(..LETTERS_SPELLED)
 }
 
-fn no_neighbour_is_open(files: &Files) -> Result<(), String> {
+fn no_neighbour_is_open(files: &Files) -> Result<Result<(), String>, String> {
     for (folder, names) in ways_to_the_granted(files).kept {
         let starts: BTreeSet<&str> = names
             .iter()
@@ -516,15 +531,15 @@ fn no_neighbour_is_open(files: &Files) -> Result<(), String> {
             let shares_a_start = starts.iter().any(|start| entry.starts_with(start));
             let is_kept_or_closed = names.iter().any(|name| entry.starts_with(name.as_str()));
             if shares_a_start && !is_kept_or_closed {
-                return Err(format!(
+                return Ok(Err(format!(
                     "{} holds an entry whose name starts with the same {LETTERS_SPELLED} letters \
                      as a folder of this Codex build, and the build's profile would leave it open.",
                     folder.display()
-                ));
+                )));
             }
         }
     }
-    Ok(())
+    Ok(Ok(()))
 }
 
 const PATTERN_LETTERS: [char; 7] = ['*', '?', '[', ']', '{', '}', '\\'];
@@ -761,6 +776,7 @@ pub(crate) fn seat_check(codex: &[String], home: &Path) -> Result<Check, String>
 
 const CHECK_PROJECT: &str = "7d1f60b8-25ce-4e93-b4a7-90c3f8126ad5";
 const CHECK_WORKTREE: &str = "e84b2c97-f06d-4a15-8b3e-5d72a1c960f4";
+const CHECK_SESSIONS: &str = "m";
 const CHECK_SESSION_END: &str = "3a9e-4c70-96d8-1fb5e2740c8a";
 
 struct CheckPlaces {
@@ -772,16 +788,13 @@ struct CheckPlaces {
 
 impl CheckPlaces {
     fn under(place: &Path) -> Self {
-        let clone = place.join(format!("clones/{CHECK_PROJECT}.git"));
+        let clone = place.join(format!("c/{CHECK_PROJECT}.git"));
         let session = format!("{:08x}-{CHECK_SESSION_END}", std::process::id());
         Self {
             own: clone.join("worktrees").join(CHECK_WORKTREE),
             clone,
-            worktree: place
-                .join("worktrees")
-                .join(CHECK_PROJECT)
-                .join(CHECK_WORKTREE),
-            folder: place.join("messages").join(session),
+            worktree: place.join("w").join(CHECK_PROJECT).join(CHECK_WORKTREE),
+            folder: place.join(CHECK_SESSIONS).join(session),
         }
     }
 }
@@ -801,7 +814,7 @@ pub(crate) fn build_check(
     let clone = places.clone;
     let own = made(&places.own)?;
     let worktree = made(&places.worktree)?;
-    let checks = made(&place.join("messages"))?;
+    let checks = made(&place.join(CHECK_SESSIONS))?;
     for left in std::fs::read_dir(&checks).into_iter().flatten().flatten() {
         drop(CheckFolder(left.path()));
     }
@@ -2141,18 +2154,35 @@ pub(crate) mod tests {
                 splits(&[UUID, "5e36a729"], &["5e36a72", "5e36a7290", "5e36a728"]);
             }
 
+            fn denials_on_a_mac(machinery: &Machinery) -> usize {
+                let table = before_the_rules(machinery, "https://own.example/v1", true);
+                denials(&closed_beside_the_granted(named_in(&table)).unwrap())
+            }
+
             #[test]
             fn a_build_named_by_uuids_has_at_most_340_denials() {
-                let machinery = named_by_uuids();
-                let named = named_in(&before_the_rules(
-                    &machinery,
-                    "https://own.example/v1",
-                    true,
-                ));
-                let files = closed_beside_the_granted(named).unwrap();
+                let denied = denials_on_a_mac(&named_by_uuids());
 
-                let denied = denials(&files);
                 assert!(denied <= 340, "{denied} denials");
+            }
+
+            #[test]
+            fn the_machines_check_has_as_many_denials_as_a_build_and_at_most_340() {
+                let mut machinery = machinery();
+                let home = machinery.data.join(crate::codex_models::CODEX_READ_HOME);
+                let places = CheckPlaces::under(&home.join(BUILD_CHECK));
+                machinery.tree = CHECK_WORKTREE.to_owned();
+                machinery.worktree = places.worktree;
+                machinery.clone = places.clone;
+                machinery.folder = places.folder;
+
+                let denied = denials_on_a_mac(&machinery);
+
+                let of_a_build = denials_on_a_mac(&named_by_uuids());
+                assert!(
+                    (of_a_build..=340).contains(&denied),
+                    "{denied} denials, and a build has {of_a_build}"
+                );
             }
 
             fn on_the_way(folder: &Path, granted: &[&str]) -> Files {
@@ -2178,11 +2208,11 @@ pub(crate) mod tests {
                     format!("{git}.lock"),
                     "cache-2".to_owned(),
                     "5e36a728-1197-4cbf-8ace-8bb5c52ce44f".to_owned(),
-                    "5E36A729-0000-4cbf-8ace-8bb5c52ce44f".to_owned(),
+                    "5E36A729-1111-4cbf-8ace-8bb5c52ce44f".to_owned(),
                 ] {
                     std::fs::write(folder.join(closed), "").unwrap();
                 }
-                assert_eq!(no_neighbour_is_open(&files), Ok(()));
+                assert_eq!(no_neighbour_is_open(&files), Ok(Ok(())));
 
                 for neighbour in [
                     "5e36a729-0000-4cbf-8ace-8bb5c52ce44f",
@@ -2194,14 +2224,14 @@ pub(crate) mod tests {
                     let entry = folder.join(neighbour);
                     std::fs::create_dir(&entry).unwrap();
 
-                    let why = no_neighbour_is_open(&files).unwrap_err();
+                    let why = no_neighbour_is_open(&files).unwrap().unwrap_err();
 
                     assert!(why.contains(text(&folder)), "{why}");
                     let start = &neighbour[..8];
                     assert!(!why.contains(start), "{why}");
                     std::fs::remove_dir(&entry).unwrap();
                 }
-                assert_eq!(no_neighbour_is_open(&files), Ok(()));
+                assert_eq!(no_neighbour_is_open(&files), Ok(Ok(())));
             }
 
             #[test]
@@ -2209,7 +2239,7 @@ pub(crate) mod tests {
                 let dir = tempfile::tempdir().unwrap();
                 let files = on_the_way(&dir.path().join("shut/sessions"), &[UUID]);
 
-                assert_eq!(no_neighbour_is_open(&files), Ok(()));
+                assert_eq!(no_neighbour_is_open(&files), Ok(Ok(())));
             }
 
             #[test]
@@ -2222,6 +2252,52 @@ pub(crate) mod tests {
                 let why = no_neighbour_is_open(&on_the_way(&folder, &[UUID])).unwrap_err();
 
                 assert!(why.contains(text(&folder)), "{why}");
+            }
+
+            fn held(refused: &SessionError, why: &str) -> bool {
+                matches!(refused, SessionError::Sandbox(said) if said.starts_with(LISTING_REASON) && said.contains(why))
+            }
+
+            #[test]
+            fn a_mac_holds_a_start_whose_folders_it_cannot_list_and_refuses_one_beside_a_neighbour()
+            {
+                let dir = tempfile::tempdir().unwrap();
+                let folder = dir.path().join("shut/sessions");
+                std::fs::create_dir_all(dir.path().join("shut")).unwrap();
+                std::fs::write(&folder, "").unwrap();
+                let walk = crate::sessions::Walk::within(std::time::Duration::from_secs(20));
+                let starts = |walk: Option<&crate::sessions::Walk>| {
+                    closed_with_no_open_neighbour(on_the_way(&folder, &[UUID]), walk)
+                };
+
+                for walk in [None, Some(&walk)] {
+                    let refused = starts(walk).unwrap_err();
+                    assert!(held(&refused, text(&folder)), "{refused}");
+                }
+
+                std::fs::remove_file(&folder).unwrap();
+                std::fs::create_dir(&folder).unwrap();
+                for walk in [None, Some(&walk)] {
+                    assert!(starts(walk).is_ok());
+                }
+
+                std::fs::create_dir(folder.join(&UUID[..8])).unwrap();
+                for walk in [None, Some(&walk)] {
+                    let refused = starts(walk).unwrap_err();
+                    assert!(matches!(refused, SessionError::Refused(_)), "{refused}");
+                }
+            }
+
+            #[test]
+            fn a_mac_holds_a_start_whose_folders_are_not_listed_in_time() {
+                let dir = tempfile::tempdir().unwrap();
+                let files = on_the_way(&dir.path().join("shut/sessions"), &[UUID]);
+                let walk = crate::sessions::Walk::within(std::time::Duration::from_millis(50));
+                let _other = walk.hold();
+
+                let refused = closed_with_no_open_neighbour(files, Some(&walk)).unwrap_err();
+
+                assert!(held(&refused, "were not listed in"), "{refused}");
             }
 
             #[test]
@@ -2662,7 +2738,7 @@ pub(crate) mod tests {
             let place = home.join("build-check");
             let at = check.command.get_current_dir().unwrap().to_path_buf();
             let folder = at.parent().unwrap().to_path_buf();
-            assert_eq!(folder.parent(), Some(place.join("messages").as_path()));
+            assert_eq!(folder.parent(), Some(place.join("m").as_path()));
             let messages = folder.join("messages");
             let args: Vec<_> = check.command.get_args().collect();
             assert_eq!(
@@ -2694,8 +2770,8 @@ pub(crate) mod tests {
                 let name = path.file_name().unwrap().to_str().unwrap();
                 name.len() == 36 && uuid::Uuid::try_parse(name).is_ok()
             };
-            let clone = only(&place.join("clones"));
-            let project = only(&place.join("worktrees"));
+            let clone = only(&place.join("c"));
+            let project = only(&place.join("w"));
             let worktree = only(&project);
             assert_eq!(clone.extension(), Some("git".as_ref()));
             assert_eq!(clone.file_stem(), project.file_name());
@@ -2721,8 +2797,8 @@ pub(crate) mod tests {
             assert!(!folder.exists());
             assert!(short.iter().all(|short| !short.is_symlink()));
             assert!(build_check(&codex, &home, &sources).is_ok());
-            assert_eq!(only(&place.join("clones")), clone);
-            assert_eq!(only(&place.join("worktrees")), project);
+            assert_eq!(only(&place.join("c")), clone);
+            assert_eq!(only(&place.join("w")), project);
             assert_eq!(only(&project), worktree);
         }
 
@@ -2730,7 +2806,7 @@ pub(crate) mod tests {
         fn a_check_removes_what_an_interrupted_one_left() {
             let machinery = machinery();
             let home = machinery.data.join("codex-home");
-            let left = home.join("build-check/messages").join(format!(
+            let left = home.join("build-check/m").join(format!(
                 "left-{}-{}",
                 machinery.folder.file_name().unwrap().to_str().unwrap(),
                 "x".repeat(80)

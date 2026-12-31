@@ -2534,16 +2534,26 @@ mod c10 {
 
             let names = AS_FOUNDRY_NAMES_THEM;
             let project = names.clone.strip_suffix(".git").unwrap();
-            let beside = [
-                format!("sessions/{}/messages/file", with_another_8th_letter(names.session)),
-                format!("clones/{}.git/config", with_another_8th_letter(project)),
-                format!("worktrees/{}/file", with_another_8th_letter(project)),
-                format!("worktrees/{}/file", with_another_8th_letter(names.worktree)),
-            ]
-            .map(|name| rig.foundry.join(name));
-            for file in &beside {
-                write(file, SECRET);
-            }
+            let own = [
+                ("sessions", names.session, "", "messages/file"),
+                ("clones", project, ".git", "config"),
+                ("worktrees", project, "", "file"),
+                ("worktrees", names.worktree, "", "file"),
+            ];
+            let beside: Vec<_> = own
+                .iter()
+                .flat_map(|(folder, name, ending, file)| {
+                    let id = name.rfind('/').map_or(0, |slash| slash + 1);
+                    [
+                        format!("{folder}/{}{ending}/{file}", with_another_8th_letter(name)),
+                        format!("{folder}/{}/{file}", &name[..id + 8]),
+                        format!("{folder}/{}/{file}", &name[..id + 4]),
+                    ]
+                })
+                .map(|name| rig.foundry.join(name))
+                .collect();
+            let made_later = || beside.iter().for_each(|file| write(file, SECRET));
+            is_refused_each(&rig, &beside, made_later);
             is_refused_each(&rig, &beside, || ());
             is_refused_each(&rig, &rig.secret_files(), || ());
         };
