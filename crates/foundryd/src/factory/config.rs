@@ -106,17 +106,6 @@ pub enum Review {
     Shadow,
 }
 
-impl Review {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Review::Off => "off",
-            Review::ReviewGate => "review-gate",
-            Review::Council => "council",
-            Review::Shadow => "shadow",
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Autonomy {
     Pr,
@@ -1627,7 +1616,7 @@ factory:
                     ("shadow", Review::Shadow),
                 ] {
                     assert_eq!(with(Some(text), None).review, review, "{text}");
-                    assert_eq!(review.as_str(), text);
+                    assert_eq!(serde_json::to_value(review).unwrap(), text);
                 }
             }
 
