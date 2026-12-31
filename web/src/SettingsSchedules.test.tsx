@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { Schedule, When } from "./api";
 import { emptyState, type MachineView } from "./fleet";
-import { AWAY_SINCE, SCHEDULES_SINCE } from "./generated/limits";
+import { AWAY_SINCE, MIN_PROTOCOL } from "./generated/limits";
 import type { ScheduleSlot, SlotEvent } from "./generated/rest";
 import type { AccountSettings, Capabilities, TrailEvent } from "./generated/wire";
 import { SettingsSchedules } from "./SettingsSchedules";
@@ -576,7 +576,7 @@ describe("SettingsSchedules add", () => {
 describe("SettingsSchedules setting access", () => {
   const PEER = "machine-2";
   const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
-  const reason = `A schedule can be edited once the acting coordinator speaks protocol ${SCHEDULES_SINCE}`;
+  const reason = `A schedule can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
 
   async function behind(coordinator: number, onSchedule = vi.fn()) {
     const calls = mockFetch(listed(active, orphan));
@@ -588,7 +588,7 @@ describe("SettingsSchedules setting access", () => {
 
   it("disables Pause, Edit and Remove on each row and Add a schedule, says why on each row, and a click sends nothing", async () => {
     const onSchedule = vi.fn();
-    const calls = await behind(SCHEDULES_SINCE - 1, onSchedule);
+    const calls = await behind(MIN_PROTOCOL - 1, onSchedule);
     const on = row("Bump the deps");
     const pauseIt = within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement;
     expect(pauseIt.disabled).toBe(true);
@@ -610,7 +610,7 @@ describe("SettingsSchedules setting access", () => {
   });
 
   it("leaves the schedules editable when the acting coordinator speaks the schedules protocol", async () => {
-    await behind(SCHEDULES_SINCE);
+    await behind(MIN_PROTOCOL);
     const on = row("Bump the deps");
     expect((within(on).getByRole("button", { name: "Pause Bump the deps" }) as HTMLButtonElement).disabled).toBe(false);
     expect((screen.getByRole("button", { name: "Add a schedule" }) as HTMLButtonElement).disabled).toBe(false);
@@ -620,9 +620,9 @@ describe("SettingsSchedules setting access", () => {
   it("turns off Save in an open Edit and Remove schedule in an open confirm once the acting coordinator turns too old, and a click sends nothing", async () => {
     let lower: () => void = () => {};
     function Shifting() {
-      const [coordinator, setCoordinator] = useState(SCHEDULES_SINCE);
+      const [coordinator, setCoordinator] = useState(MIN_PROTOCOL);
       useEffect(() => {
-        lower = () => setCoordinator(SCHEDULES_SINCE - 1);
+        lower = () => setCoordinator(MIN_PROTOCOL - 1);
       }, []);
       const state = { ...emptyState, synced: true, settings: settings(), protocol: 33, protocols: { [PEER]: coordinator } };
       return <SettingsSchedules {...pageProps({ state, machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />;
@@ -1432,7 +1432,7 @@ describe("unattended work", () => {
 
   it("keeps History readable while the acting coordinator is too old to change a schedule", async () => {
     mockFetch(listed(active), json(200, { slots: [] }));
-    await renderApp(<Harness machines={[{ ...w1, acting: true }]} protocols={{ w1: SCHEDULES_SINCE - 1 }} />);
+    await renderApp(<Harness machines={[{ ...w1, acting: true }]} protocols={{ w1: MIN_PROTOCOL - 1 }} />);
     expect((await screen.findByRole("button", { name: "Edit Bump the deps" })).hasAttribute("disabled")).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "History Bump the deps" }));
     expect(await screen.findByText("No runs yet.")).toBeDefined();

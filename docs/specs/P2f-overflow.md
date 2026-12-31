@@ -75,7 +75,7 @@ Out:
 
 ### What an older peer sees, and may write
 
-A peer below `OVERFLOW_SINCE` and at `HOSTS_SINCE` or above reads the switches as P2c says:
+A peer below `OVERFLOW_SINCE` and at `MIN_PROTOCOL` or above reads the switches as P2c says:
 
 - Only `factory:<project>` on is a fleet project, as today, paused or not.
 - Both on: such a peer, as coordinator, leaves the project idle and says why (P2c, "Settings and sync"). So an older build never builds an overflow project's Vims share on the fleet, and P2c's rule that a build which does not know about Vims never builds a Vims project on the fleet holds.
@@ -96,8 +96,8 @@ The edit that turns `host:<project>.on` from off to on is refused unless all of 
 4. P2c's dashed template check, unchanged.
 5. `host:vims.login` is set: `NO_FLEET_LOGIN`, unchanged.
 6. **The login rule** (new). The same GitHub login on both hosts: `factory:<project>.logins` is exactly one login, and it is `host:vims.login`, compared without case. Refused as "cannot overflow to vims while factory:<project>.logins is not host:vims.login alone", field `on`, so that Settings shows it under the Overflow to Vims switch.
-7. Every machine on `HOST_GATES_SINCE`, and its protocol known, unchanged.
-8. **Every machine speaks `OVERFLOW_SINCE`** (new), read as step 7 reads `HOST_GATES_SINCE`. Refused as "cannot overflow to vims while machine {machine} speaks protocol {speaks}, below {OVERFLOW_SINCE}", or "cannot overflow to vims while the protocol of machine {machine} is not known", field `on`.
+7. Every machine on `HOST_GATES_SINCE`, and its protocol known, unchanged. Replaced by the protocol floor ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)): a machine below `HOST_GATES_SINCE` is refused at the hello, so this check is gone. Step 8 still refuses a machine whose protocol is not known.
+8. **Every machine speaks `OVERFLOW_SINCE`** (new), read from each machine's open link, else its last copy of the settings, else the protocol its last link noted (ADR 0098). Refused as "cannot overflow to vims while machine {machine} speaks protocol {speaks}, below {OVERFLOW_SINCE}", or "cannot overflow to vims while the protocol of machine {machine} is not known", field `on`.
 9. `NO_TOKEN`, unchanged.
 10. The ask of Vims, unchanged: `vims github` for the repo's organisation, the template and gate template checks, and the `factory-build` skill. The skill check is dropped by [machine-skills.md](machine-skills.md) issue B (#1909, Tom 2026-12-20): the placing host's hub delivers `factory-build` (MS6).
 
@@ -122,7 +122,7 @@ While `host:<project>` is on, an edit of `factory:<project>` that leaves its `on
 | "A project is not removed while its Vims switch is on" | **Stays** |
 | "Turning Vims on needs a template that is not blank" | **Stays** |
 | `login` written at turn-on from `host:vims.login`, and checked again each pass | **Stays**, and the login rule adds to it. A failed check rules Vims out and leaves the machines building ("Claiming") |
-| "Turning Vims on is refused unless every machine in the machine list speaks `HOST_GATES_SINCE`" | **Stays** |
+| "Turning Vims on is refused unless every machine in the machine list speaks `HOST_GATES_SINCE`" | **Stayed**, until the protocol floor took its place ([ADR 0114](../adr/0114-a-link-below-the-protocol-floor-is-refused.md)) |
 | "cannot change a project's repo while its vims switch is on" | **Stays** |
 | The operating rule on `HOST_GATES_SINCE` | **Stays**, extended ("The operating rule") |
 | "Paused claims stop new claims for a project" (P2, "When things go wrong") | **Stays**. It is what the Factory switch writes when it is turned off |

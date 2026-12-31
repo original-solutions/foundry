@@ -7,7 +7,7 @@
 //! from its owner and only when newer, so one relayed by anyone else is
 //! refused.
 //!
-//! A record of a kind that came with a later protocol, a `host_run` from [`HOSTS_SINCE`] or a
+//! A record of a kind that came with a later protocol, such as a
 //! `host_session` from [`HOST_SESSIONS_SINCE`] ([`FactoryBody::since`]), goes only on a link in
 //! that protocol or later: a link in an older one is sent every other record, and the cursor moves
 //! past the ones held back, and one that arrives on it is dropped.
@@ -38,8 +38,8 @@ use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, HOSTS_SINCE, NEWER_KINDS_SINCE, NewerKinds,
-    PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE, NewerKinds, PROTOCOL,
+    PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -140,10 +140,7 @@ pub(super) async fn watch(
     Ok(())
 }
 
-pub(super) const CATCH_UP_SINCE: u16 = HOSTS_SINCE;
-
-const HELD_BACK: [(&str, u16); 16] = [
-    ("host_run", CATCH_UP_SINCE),
+const HELD_BACK: [(&str, u16); 15] = [
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
     ("account", ACCOUNTS_SINCE),
@@ -259,7 +256,7 @@ impl Catching {
             return Some(Self::NewerKinds);
         }
         let end = end.filter(|&end| end > 0)?;
-        (asks.from_zero && speak >= CATCH_UP_SINCE).then_some(Self::EveryKind { end })
+        asks.from_zero.then_some(Self::EveryKind { end })
     }
 
     /// Whether a factory message from `peer` that was taken in full, holding `records`, ends
@@ -750,7 +747,7 @@ mod tests {
 
     use foundry_proto::factory::{FactoryBody, ProjectFactory, RunEvent, RunId};
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
-    use foundry_proto::messages::{HOSTS_SINCE, MIN_PROTOCOL};
+    use foundry_proto::messages::MIN_PROTOCOL;
     use foundry_proto::settings::{Machine, Project};
     use futures::future::BoxFuture;
 
@@ -1287,7 +1284,6 @@ mod tests {
             "a message of {size} bytes"
         );
     }
-    // --- host_run records, carried only from protocol 8 ---
 
     fn host_run(version: u64) -> FactoryRecord {
         use foundry_proto::factory::{HostRun, HostRunBody, VimsRun};
@@ -1347,68 +1343,6 @@ mod tests {
             versions.extend(records.iter().map(|record| record.version));
         }
         (versions, cursor.sent)
-    }
-
-    #[tokio::test]
-    async fn a_link_before_protocol_8_is_sent_every_factory_record_but_host_run_records() {
-        let (_data, peers) =
-            holding_own(vec![event(1, 10), host_run(2), event(3, 10), host_run(4)]);
-        for speak in [MIN_PROTOCOL, HOSTS_SINCE - 1] {
-            assert_eq!(
-                sent_to(&peers, speak).await,
-                (vec![1, 3], 4),
-                "protocol {speak}"
-            );
-        }
-        assert_eq!(sent_to(&peers, HOSTS_SINCE).await, (vec![1, 2, 3, 4], 4));
-    }
-
-    #[tokio::test]
-    async fn a_batch_of_only_host_run_records_sends_nothing_to_a_link_before_protocol_8_and_moves_on()
-     {
-        let count = u64::try_from(BATCH).unwrap() + 5;
-        let mut records: Vec<FactoryRecord> = (1..=count).map(host_run).collect();
-        records.push(event(count + 1, 10));
-        let (_data, peers) = holding_own(records);
-        assert_eq!(
-            sent_to(&peers, HOSTS_SINCE - 1).await,
-            (vec![count + 1], count + 1)
-        );
-    }
-
-    #[tokio::test]
-    async fn a_host_run_record_from_a_link_before_protocol_8_is_dropped() {
-        let (_data, peers) = holding_own(vec![]);
-        let peer = MachineId::random();
-        let mine = |record: FactoryRecord| FactoryRecord {
-            owner: peer,
-            ..record
-        };
-        take(
-            &peers.inner,
-            peer,
-            HOSTS_SINCE - 1,
-            vec![mine(host_run(1)), mine(event(2, 10))],
-        )
-        .await
-        .unwrap();
-        let held = lock(&peers.inner.store)
-            .factory_since(peer, 0, BATCH)
-            .unwrap();
-        assert_eq!(
-            held.iter().map(|record| record.version).collect::<Vec<_>>(),
-            vec![2]
-        );
-        take(&peers.inner, peer, HOSTS_SINCE, vec![mine(host_run(3))])
-            .await
-            .unwrap();
-        let held = lock(&peers.inner.store)
-            .factory_since(peer, 0, BATCH)
-            .unwrap();
-        assert_eq!(
-            held.iter().map(|record| record.version).collect::<Vec<_>>(),
-            vec![2, 3]
-        );
     }
 
     mod host_session_links {
@@ -1505,6 +1439,18 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_batch_of_only_held_back_records_sends_nothing_and_moves_on() {
+            let count = u64::try_from(BATCH).unwrap() + 5;
+            let mut records: Vec<FactoryRecord> = (1..=count).map(host_session).collect();
+            records.push(event(count + 1, 10));
+            let (_data, peers) = mine(records);
+            assert_eq!(
+                sent_to(&peers, MIN_PROTOCOL).await,
+                (vec![count + 1], count + 1)
+            );
+        }
+
+        #[tokio::test]
         async fn a_hello_names_for_this_machine_its_newest_record_of_a_kind_the_link_carries() {
             let (_data, peers) = mine(vec![
                 event(1, 10),
@@ -1524,9 +1470,7 @@ mod tests {
             for (speak, own) in [
                 (HOST_SESSIONS_SINCE, 4),
                 (HOST_SESSIONS_SINCE - 1, 2),
-                (HOSTS_SINCE, 2),
-                (HOSTS_SINCE - 1, 1),
-                (MIN_PROTOCOL, 1),
+                (MIN_PROTOCOL, 2),
             ] {
                 let named = versions(&peers.inner, speak).await;
                 assert_eq!(
@@ -1619,7 +1563,7 @@ mod tests {
                     .filter(|body| body.since() > MIN_PROTOCOL)
                     .count()
             );
-            assert_eq!(owed(HOSTS_SINCE - 1), None);
+            assert_eq!(owed(MIN_PROTOCOL), None);
         }
 
         #[tokio::test]
@@ -1636,7 +1580,6 @@ mod tests {
                 sent_to(&peers, HOST_SESSIONS_SINCE - 1).await,
                 (vec![1, 3, 5], 5)
             );
-            assert_eq!(sent_to(&peers, HOSTS_SINCE - 1).await, (vec![1, 5], 5));
             assert_eq!(
                 sent_to(&peers, HOST_SESSIONS_SINCE).await,
                 (vec![1, 2, 3, 4, 5], 5)
@@ -2255,7 +2198,7 @@ mod tests {
             let (send, _recv) = tokio::sync::mpsc::channel(1);
             let mut carried = Carried::default();
             let mut links = Vec::new();
-            for speak in [HOSTS_SINCE - 1, HOSTS_SINCE] {
+            for speak in [MIN_PROTOCOL, HOST_SESSIONS_SINCE] {
                 let peer = MachineId::random();
                 inner.heard_from(peer);
                 let link = inner.opened(peer, speak, send.clone());
@@ -2278,8 +2221,8 @@ mod tests {
             let mut carried = Carried::default();
             let peer = MachineId::random();
             inner.heard_from(peer);
-            let link = inner.opened(peer, HOSTS_SINCE - 1, send);
-            delivery::opened(inner, peer, link.number, HOSTS_SINCE - 1, 0, None);
+            let link = inner.opened(peer, MIN_PROTOCOL, send);
+            delivery::opened(inner, peer, link.number, MIN_PROTOCOL, 0, None);
             drop(link);
 
             tokio::time::advance(OFFLINE_AFTER).await;

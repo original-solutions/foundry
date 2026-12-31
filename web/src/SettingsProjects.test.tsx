@@ -8,7 +8,7 @@ import type { FactorySettings, HostKind } from "./generated/wire";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
-import { FACTORY_DEFAULTS, HOSTS_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
 import { factoryStatus, heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -2327,7 +2327,7 @@ describe("SettingsProjects: Vims", () => {
 describe("SettingsProjects setting access", () => {
   const PEER = "machine-2";
   const view = (id: string, acting = false): MachineView => ({ id, name: id, listed: true, status: "online", acting, sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
-  const hostReason = `A host setting can be edited once the acting coordinator speaks protocol ${HOSTS_SINCE}`;
+  const hostReason = `A host setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
   const factoryReason = `A factory setting can be edited once the acting coordinator speaks protocol ${MIN_PROTOCOL}`;
   const hostOn: ProjectHost = { kind: "vims", on: true, paused: false, login: "tomkaczocha", template: "tpl", gate_template: "gate-tpl" };
   const seeded = { ...FACTORY_DEFAULTS, project_defaults: { login: "bot", on: true, priority: "normal" as const } };
@@ -2357,15 +2357,13 @@ describe("SettingsProjects setting access", () => {
   const vimsRow = (label: string) => within(block("foundry")).getByLabelText(label).closest("[data-row]") as HTMLElement;
 
   it("disables Overflow to Vims and both templates, says why on each Vims row, and an edit keeps no draft and sends nothing", async () => {
-    const calls = await behind(HOSTS_SINCE - 1, "foundry");
+    const calls = await behind(MIN_PROTOCOL - 1, "foundry");
     const template = input("Vims template for foundry");
     expect(template.disabled).toBe(true);
     expect(input("Vims gate template for foundry").disabled).toBe(true);
     expect((within(block("foundry")).getByRole("switch", { name: "Overflow to Vims for foundry" }) as HTMLInputElement).disabled).toBe(true);
     expect(within(vimsRow("Vims template for foundry")).getByText(hostReason)).toBeDefined();
     expect(within(vimsRow("Overflow to Vims for foundry")).getByText(hostReason)).toBeDefined();
-    expect(control("foundry", "Factory")!.disabled).toBe(false);
-    expect(screen.queryByText(factoryReason)).toBeNull();
     type("Vims template for foundry", "other");
     expect(bar()).toBeNull();
     expect(posts(calls)).toEqual([]);
@@ -2526,7 +2524,7 @@ describe("SettingsProjects setting access", () => {
   });
 
   it("refuses Save of a Vims edit made before the acting coordinator turned too old, and sends nothing", async () => {
-    const { calls, lower } = await shifting(HOSTS_SINCE, "foundry");
+    const { calls, lower } = await shifting(MIN_PROTOCOL, "foundry");
     type("Vims template for foundry", "other");
     expect(bar()).not.toBeNull();
     lower();
@@ -2537,7 +2535,7 @@ describe("SettingsProjects setting access", () => {
   });
 
   it("leaves the Director login editable while the factory family is, so its own protocol gate stays a refusal at Save", async () => {
-    await behind(HOSTS_SINCE - 1, "demo");
+    await behind(MIN_PROTOCOL, "demo");
     expect(input("Director login for demo").disabled).toBe(false);
     type("Director login for demo", "director-bot");
     expect(bar()).not.toBeNull();

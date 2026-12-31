@@ -9,9 +9,9 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, CODEX_BUILDS_OPEN_SINCE,
     CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE,
-    HOST_GATES_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE,
-    POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, SCHEDULES_SINCE,
+    LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
+    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory, LESSON_MAX_BYTES,
@@ -1173,20 +1173,6 @@ fn schedule_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option
             {
                 return breaks("holds another schedule of that project with that name");
             }
-            if let Some((machine, speaks)) =
-                held.behind(facts.me, &facts.protocols, SCHEDULES_SINCE)
-            {
-                return breaks(&match speaks {
-                    Some(speaks) => format!(
-                        "cannot create a schedule while machine {machine} speaks protocol \
-                         {speaks}, below {SCHEDULES_SINCE}"
-                    ),
-                    None => format!(
-                        "cannot create a schedule while the protocol of machine {machine} is \
-                         not known"
-                    ),
-                });
-            }
             if limit_breaks(schedule.limit_minutes) {
                 return breaks(Schedule::LIMIT_OUT_OF_RANGE);
             }
@@ -1875,21 +1861,6 @@ fn project_host(
             .map_or(&[][..], |factory| factory.logins.as_slice());
         if !rules::vims_login_alone(logins, held) {
             return breaks(rules::LOGINS_NOT_ALONE.to_owned(), Some(field::ON));
-        }
-        if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, HOST_GATES_SINCE) {
-            return breaks(
-                match speaks {
-                    Some(speaks) => format!(
-                        "cannot turn {kind} on while machine {machine} speaks protocol {speaks}, \
-                         below {HOST_GATES_SINCE}"
-                    ),
-                    None => format!(
-                        "cannot turn {kind} on while the protocol of machine {machine} is not \
-                         known"
-                    ),
-                },
-                Some(field::ON),
-            );
         }
         if let Some((machine, speaks)) = held.behind(facts.me, &facts.protocols, OVERFLOW_SINCE) {
             return breaks(rules::overflow_behind(machine, speaks), Some(field::ON));

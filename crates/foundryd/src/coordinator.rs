@@ -45,16 +45,7 @@
 //! machine it can reach, so a returning machine catches up before it edits; an edit that
 //! reaches it before then waits, at most [`OFFLINE_AFTER`].
 //!
-//! Host settings ([`SettingKey::is_host`]) are numbered like any setting, but a machine before
-//! [`HOSTS_SINCE`](foundry_proto::messages::HOSTS_SINCE) cannot read them: its copy has none
-//! ([`SharedSettings::for_protocol`]), a copy it sends back leaves the ones held here as they are
-//! ([`keep_family`]), whether a side had seen the other's edit of one is read from the host edits
-//! each copy includes (`merge::family_seen`), and an edit of one is not sent to an acting machine
-//! whose last copy came on a link in an older protocol ([`Coordinator::uncarried`]).
-//!
-//! Scheduled tasks ([`SettingKey::is_schedule`]) follow the same pattern from [`SCHEDULES_SINCE`]:
-//! [`keep_family`], `merge::family_seen` and a refusal to pass an edit of one to an
-//! acting machine before it. [`breaks`] judges their five edits, reads the [`WallClock`] for a
+//! [`breaks`] judges the five edits of a scheduled task, reads the [`WallClock`] for a
 //! create, a resume and a change of time, and rewrites each accepted create, pause, fired or
 //! change edit to a [`Edit::CreateSchedule`] with the whole value, and [`merge()`] keeps the
 //! later `fired` of two copies and never brings a removed schedule back.
@@ -71,10 +62,7 @@ use foundry_proto::messages::{
     RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 #[cfg(test)]
-use foundry_proto::messages::{
-    HOST_GATES_SINCE, HOSTS_SINCE, LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE, SCHEDULES_SINCE,
-    SKILLS_SINCE,
-};
+use foundry_proto::messages::{LESSONS_SINCE, MIN_PROTOCOL, OVERFLOW_SINCE};
 use foundry_proto::record::{Record, Workspace};
 use foundry_proto::settings::{
     Edit, EditId, Family, Machine, Outcome, ReAddId, Returned, SettingKey, SettingValue,
@@ -1689,8 +1677,8 @@ enum Verdict {
 
 /// What [`breaks`] knows beside the copy and the store.
 struct Facts {
-    /// This machine, which [`SharedSettings::behind`] skips: a turn-on or a schedule create does
-    /// not wait on its protocol.
+    /// This machine, which [`SharedSettings::behind`] skips: a turn-on does not wait on its
+    /// protocol.
     me: MachineId,
     /// The protocol each machine speaks, as far as this machine knows: the newest of its open
     /// links, else that of its last copy of the settings.
@@ -2553,9 +2541,6 @@ mod tests {
 
     // --- host settings ---
 
-    /// The protocol before host settings.
-    const BEFORE_HOSTS: u16 = HOSTS_SINCE - 1;
-
     fn vims(vcpu_limit: u32) -> foundry_proto::factory::HostSettings {
         foundry_proto::factory::HostSettings::Vims(foundry_proto::factory::VimsSettings {
             vcpu_limit,
@@ -2595,11 +2580,6 @@ mod tests {
     }
 
     const VIMS: SettingKey = SettingKey::Host(foundry_proto::factory::HostKind::Vims);
-
-    /// `held` after it takes `copy` from a machine on protocol 7.
-    fn took_from_protocol_7(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
-        with_copy(held, BEFORE_HOSTS, copy.clone())
-    }
 
     #[test]
     fn a_host_edit_is_numbered_and_held_like_any_setting_and_raises_only_the_host_seen() {
@@ -2664,51 +2644,8 @@ mod tests {
         assert_eq!(*split.host_seen, [(id(A), 2), (id(B), 2)].into());
     }
 
-    #[test]
-    fn a_copy_from_before_host_settings_takes_them_back_whole_and_merges_to_the_held_copy() {
-        let project = ProjectId(uuid::Uuid::from_u128(7));
-        let a = numbered(&base(), &set_host(4), id(A));
-        let b = numbered(&base(), &set_host(6), id(B));
-        let held = merged(&a, &b);
-        let held = numbered(&held, &set_project_host(7, "portal"), id(A));
-        let held = numbered(
-            &held,
-            &Edit::Dismiss {
-                setting: SettingKey::ProjectHost(project),
-            },
-            id(A),
-        );
-        let held = numbered(&held, &set_factory(5), id(A));
-        assert!(held.overwritten.contains_key(&VIMS));
-
-        // The copy a protocol 7 machine sends back holds none of it, but keeps the factory.
-        let mut copy = held.for_protocol(BEFORE_HOSTS);
-        assert_ne!(copy, held);
-        assert_eq!(copy.factory, held.factory);
-        keep_family(&held, &mut copy, Family::Host);
-        assert_eq!(copy.pool_stamp, Stamp::NONE);
-        copy.pool_stamp = held.pool_stamp;
-        assert_eq!(copy, held);
-        assert_eq!(took_from_protocol_7(&held, &held.for_protocol(7)), held);
-
-        // A copy with edits of its own, a factory one included, brings them and keeps the host
-        // part.
-        let theirs = numbered(&held, &set_project(9, "nine"), id(B));
-        let theirs = numbered(&theirs, &set_factory(7), id(B)).for_protocol(BEFORE_HOSTS);
-        let out = took_from_protocol_7(&held, &theirs);
-        assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-        assert_eq!(out.factory, Some(factory_settings(7)));
-        assert_eq!(out.host, held.host);
-        assert_eq!(out.project_host, held.project_host);
-        assert_eq!(out.overwritten, held.overwritten);
-        assert_eq!(out.host_seen, held.host_seen);
-        for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_host()) {
-            assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
-        }
-    }
-
     #[tokio::test]
-    async fn taking_a_copy_raises_the_host_seen_only_from_a_peer_on_protocol_8() {
+    async fn taking_a_copy_from_a_peer_at_the_floor_raises_the_host_seen() {
         let (_dir, coordinator) = alone();
         let held = numbered(&base(), &set_host(5), id(A));
         lock(&coordinator.store)
@@ -2718,25 +2655,18 @@ mod tests {
         theirs.host_seen.insert(id(9), 40);
 
         coordinator
-            .take_settings(id(B), BEFORE_HOSTS, theirs.clone())
+            .take_settings(id(B), MIN_PROTOCOL, theirs)
             .await
             .unwrap();
         let after = lock(&coordinator.store).settings().unwrap();
         assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
-        assert_eq!(after.host_seen, held.host_seen, "from protocol 7");
-
-        coordinator
-            .take_settings(id(B), HOSTS_SINCE, theirs)
-            .await
-            .unwrap();
-        let after = lock(&coordinator.store).settings().unwrap();
         assert_eq!(*after.host_seen, [(id(A), 2), (id(9), 40)].into());
     }
 
     #[test]
     fn a_host_key_is_judged_by_the_host_seen_and_not_by_the_factory_seen_or_seen() {
         // Each side holds its own edit of Vims's settings, and a `seen` and a factory `seen`
-        // that cover the other side's edits, as a protocol 7 machine passes them on. Only the
+        // that cover the other side's edits. Only the
         // host `seen` says neither side holds the other's host edit.
         let side = |by: u128, vcpu: u32| {
             let mut side = numbered(&base(), &set_host(vcpu), id(by));
@@ -2764,49 +2694,6 @@ mod tests {
     }
 
     #[test]
-    fn a_split_host_edit_relayed_by_a_protocol_7_machine_raises_an_item_on_meeting() {
-        let a = numbered(&base(), &set_host(4), id(A));
-        let c = numbered(&base(), &set_host(6), id(9));
-        let b = merge(&a.for_protocol(7), &c.for_protocol(7)).for_protocol(7);
-        let a = took_from_protocol_7(&a, &b);
-        let c = took_from_protocol_7(&c, &b);
-        assert_eq!(a.seen, c.seen);
-        assert_eq!(a.host.values().next(), Some(&vims(4)));
-        assert_eq!(c.host.values().next(), Some(&vims(6)));
-
-        let out = merged(&a, &c);
-
-        assert_eq!(out.host.values().next(), Some(&vims(4)));
-        assert_eq!(
-            out.overwritten,
-            [(
-                VIMS,
-                Overwritten {
-                    kept: Some(host_value(4)),
-                    lost: Some(host_value(6)),
-                    lost_stamp: Stamp { seq: 2, by: id(9) },
-                }
-            )]
-            .into()
-        );
-    }
-
-    #[test]
-    fn copies_passed_between_a_protocol_7_and_a_protocol_8_machine_keep_their_number() {
-        let held = numbered(&base(), &set_host(5), id(A));
-        let held = numbered(&held, &set_factory(3), id(A));
-        let held = numbered(&held, &set_project(7, "p"), id(A));
-        let mut older = held.for_protocol(7);
-        let mut newer = held.clone();
-        for exchange in 0..20 {
-            older = merge(&older, &newer.for_protocol(7)).for_protocol(7);
-            newer = took_from_protocol_7(&newer, &older);
-            assert_eq!(newer, held, "exchange {exchange}");
-            assert_eq!(older.seq, held.seq, "exchange {exchange}");
-        }
-    }
-
-    #[test]
     fn a_copy_whose_host_seen_falls_short_of_its_host_stamps_keeps_its_number_on_a_merge() {
         // Its host edits are implied by the host stamps it holds, as `host_seen` reads them, so
         // a merge that brings nothing new does not take a new number for the field alone.
@@ -2821,37 +2708,23 @@ mod tests {
     }
 
     #[test]
-    fn a_host_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_8() {
+    fn a_host_edit_is_sent_to_an_acting_machine_at_the_floor() {
         let (_dir, coordinator) = alone();
         let dismiss = Edit::Dismiss { setting: VIMS };
-        for (speaks, host, factory) in [(7, Some(7), None), (8, None, None)] {
-            lock(&coordinator.speaks).insert(id(B), speaks);
-            for edit in [set_host(4), set_project_host(7, "portal"), dismiss.clone()] {
-                assert_eq!(
-                    coordinator.uncarried(id(B), &edit, Default::default()),
-                    host,
-                    "{speaks}: {edit:?}"
-                );
-            }
+        lock(&coordinator.speaks).insert(id(B), MIN_PROTOCOL);
+        for edit in [
+            set_host(4),
+            set_project_host(7, "portal"),
+            dismiss,
+            set_factory(4),
+            set_project(7, "p"),
+        ] {
             assert_eq!(
-                coordinator.uncarried(id(B), &set_factory(4), Default::default()),
-                factory,
-                "{speaks}"
-            );
-            assert_eq!(
-                coordinator.uncarried(id(B), &set_project(7, "p"), Default::default()),
-                None
+                coordinator.uncarried(id(B), &edit, Default::default()),
+                None,
+                "{edit:?}"
             );
         }
-    }
-
-    #[test]
-    fn an_acting_machine_too_old_for_a_setting_says_which_protocol_each_kind_needs() {
-        let acting = id(B);
-        let text = CoordinatorError::Older { acting, speaks: 7 }.to_string();
-        assert!(text.contains("protocol 7"), "{text}");
-        assert!(text.contains("host setting"), "{text}");
-        assert!(text.contains(&format!("protocol {HOSTS_SINCE}")), "{text}");
     }
 
     mod settings_family {
@@ -2866,81 +2739,6 @@ mod tests {
             };
             assert_eq!(
                 older(MIN_PROTOCOL),
-                format!(
-                    "which does not carry host, schedule, skill, lesson, account, director, \
-                    learning, machine pause, council, away, Codex account, merge queue or \
-                    dismissed card settings, so the edit was not sent; a host setting can be \
-                    edited once the acting coordinator speaks protocol {HOSTS_SINCE}, a schedule \
-                    once it speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
-                    {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an account \
-                    setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it \
-                    speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
-                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}"
-                )
-            );
-            assert_eq!(
-                older(HOSTS_SINCE),
-                format!(
-                    "which does not carry schedule, skill, lesson, account, director, learning, \
-                    machine pause, council, away, Codex account, merge queue or dismissed card \
-                    settings, so the edit was not sent; a schedule can be edited once the acting \
-                    coordinator speaks protocol {SCHEDULES_SINCE}, a skill once it speaks protocol \
-                    {SKILLS_SINCE}, a lesson once it speaks protocol {LESSONS_SINCE}, an account \
-                    setting once it speaks protocol {ACCOUNTS_SINCE}, a Director setting once it \
-                    speaks protocol {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
-                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}"
-                )
-            );
-            assert_eq!(
-                older(SCHEDULES_SINCE),
-                format!(
-                    "which does not carry skill, lesson, account, director, learning, machine \
-                    pause, council, away, Codex account, merge queue or dismissed card settings, \
-                    so the edit was not sent; a skill can be edited once the acting coordinator \
-                    speaks protocol {SKILLS_SINCE}, a lesson once it speaks protocol \
-                    {LESSONS_SINCE}, an account setting once it speaks protocol {ACCOUNTS_SINCE}, \
-                    a Director setting once it speaks protocol {DIRECTOR_SETTINGS_SINCE}, a \
-                    learning once it speaks protocol {LEARNINGS_SINCE}, a machine pause once it \
-                    speaks protocol {MACHINE_PAUSE_SINCE}, a council setting once it speaks \
-                    protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks \
-                    protocol {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
-                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}"
-                )
-            );
-            assert_eq!(
-                older(SKILLS_SINCE),
-                format!(
-                    "which does not carry lesson, account, director, learning, machine pause, \
-                    council, away, Codex account, merge queue or dismissed card settings, so the \
-                    edit was not sent; a lesson can be edited once the acting coordinator speaks \
-                    protocol {LESSONS_SINCE}, an account setting once it speaks protocol \
-                    {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
-                    {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
-                    {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
-                    {MACHINE_PAUSE_SINCE}, a council setting once it speaks protocol \
-                    {COUNCIL_SETTINGS_SINCE}, a notification setting once it speaks protocol \
-                    {AWAY_SINCE}, a Codex account setting once it speaks protocol \
-                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
-                    {QUEUE_RECORD_SINCE} and a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}"
-                )
-            );
-            assert_eq!(
-                older(LESSONS_SINCE),
                 format!(
                     "which does not carry account, director, learning, machine pause, council, \
                     away, Codex account, merge queue or dismissed card settings, so the edit was \
@@ -3100,12 +2898,15 @@ mod tests {
 
         #[test]
         fn a_forwarded_edit_is_refused_with_its_family_s_name_and_protocol() {
+            use foundry_proto::messages::COUNCIL_SETTINGS_SINCE;
+
             let acting = id(B);
             assert_eq!(
-                passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, MIN_PROTOCOL),
+                passed_on_refusal(&SettingKey::Council, acting, MIN_PROTOCOL),
                 format!(
-                    "cannot pass a host setting on to {acting}, the acting coordinator, which \
-                     speaks protocol {MIN_PROTOCOL}: host settings need protocol {HOSTS_SINCE}"
+                    "cannot pass a council setting on to {acting}, the acting coordinator, which \
+                     speaks protocol {MIN_PROTOCOL}: council settings need protocol \
+                     {COUNCIL_SETTINGS_SINCE}"
                 )
             );
         }
@@ -4519,7 +4320,6 @@ mod tests {
 
     use crate::factory::vims::fake::real;
     use crate::factory::vims::{FakeVims, Reply};
-    use foundry_proto::messages::REFUSED_FIELDS_SINCE;
 
     /// A coordinator with a scripted Vims, a project `portal` on GitHub, and a token for the
     /// login `tomkaczocha`.
@@ -4863,36 +4663,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_a_protocol_below_8() {
-        let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("on"));
-        assert!(why.contains("cannot turn vims on"), "{why}");
-        assert!(why.contains(&id(5).to_string()), "{why}");
-        assert!(why.contains("protocol 7"), "{why}");
-        assert!(h.vims.calls().is_empty());
-    }
-
-    #[tokio::test]
-    async fn turning_vims_on_is_refused_while_a_listed_machine_speaks_protocol_10_naming_it() {
-        let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
-        linked(&h.vims, "tomkaczocha");
-        let (why, field) = refusal(&h, &turn_on("portal")).await;
-        assert_eq!(field, Some("on"));
-        assert_eq!(
-            why,
-            format!(
-                "cannot turn vims on while machine {} speaks protocol 10, below 11",
-                id(5)
-            )
-        );
-        assert!(h.vims.calls().is_empty());
-        assert_eq!(stored_host(&h).await, None);
-    }
-
-    #[tokio::test]
     async fn turning_vims_on_is_refused_while_a_listed_machines_protocol_is_not_known() {
         let h = hosted(|held| held.machines = vec![machine(5)]);
         let (why, field) = refusal(&h, &turn_on("portal")).await;
@@ -4932,15 +4702,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_11() {
+    async fn turning_vims_on_is_refused_while_a_listed_machines_open_link_speaks_below_overflow_since()
+     {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        // Its last copy of the settings came in protocol 11, but its open link speaks 10.
-        lock(&h.coordinator.speaks).insert(id(5), HOST_GATES_SINCE);
-        let _link = link_from(&h, 5, REFUSED_FIELDS_SINCE).await;
+        lock(&h.coordinator.speaks).insert(id(5), OVERFLOW_SINCE);
+        let _link = link_from(&h, 5, MIN_PROTOCOL).await;
         linked(&h.vims, "tomkaczocha");
         let why = refused(&h, &turn_on("portal")).await;
         assert!(why.contains(&id(5).to_string()), "{why}");
-        assert!(why.contains("protocol 10"), "{why}");
+        assert!(why.contains(&format!("protocol {MIN_PROTOCOL}")), "{why}");
         assert!(h.vims.calls().is_empty());
     }
 
@@ -4948,7 +4718,7 @@ mod tests {
     async fn a_listed_machines_open_link_in_overflow_since_lets_a_turn_on_go_on_over_an_older_copy()
     {
         let h = hosted(|held| held.machines = vec![machine(5)]);
-        lock(&h.coordinator.speaks).insert(id(5), REFUSED_FIELDS_SINCE);
+        lock(&h.coordinator.speaks).insert(id(5), MIN_PROTOCOL);
         let _link = link_from(&h, 5, OVERFLOW_SINCE).await;
         linked(&h.vims, "tomkaczocha");
         numbered_ok(&h, &turn_on("portal")).await;
@@ -5247,7 +5017,7 @@ mod tests {
         let held = store.settings().unwrap();
         let rules = |vims| Facts {
             me: h.coordinator.me,
-            protocols: [(h.coordinator.me, HOSTS_SINCE)].into(),
+            protocols: [(h.coordinator.me, MIN_PROTOCOL)].into(),
             now: 0,
             vims,
             sender_speaks: None,
@@ -5934,12 +5704,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_template_change_is_numbered_with_a_listed_machine_on_protocol_7() {
+    async fn a_template_change_is_numbered_with_a_listed_machine_at_the_floor() {
         let h = hosted(|held| {
             on_already(held);
             held.machines = vec![machine(5)];
         });
-        lock(&h.coordinator.speaks).insert(id(5), HOSTS_SINCE - 1);
+        lock(&h.coordinator.speaks).insert(id(5), MIN_PROTOCOL);
         h.vims.on("templates show", good_template());
         numbered_ok(&h, &templates_edit("other", "", false)).await;
     }
@@ -5969,19 +5739,17 @@ mod tests {
         assert!(!stored_host(&h).await.unwrap().on);
     }
 
-    // --- scheduled tasks (protocol 9) ---
+    // --- scheduled tasks ---
 
     mod schedules {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         use foundry_proto::ids::ScheduleId;
-        use foundry_proto::messages::SCHEDULES_SINCE;
         use foundry_proto::settings::{Hour, Minute, Schedule, When};
 
         use super::*;
 
         const NOW: u64 = 1_000_000;
-        const BEFORE_SCHEDULES: u16 = SCHEDULES_SINCE - 1;
 
         /// A wall clock that says what it was last told.
         struct FakeClock(AtomicU64);
@@ -6077,9 +5845,8 @@ mod tests {
             }
         }
 
-        /// Both machines of `base()` speak protocol 9.
-        fn all_on_9() -> Facts {
-            facts(&[(A, SCHEDULES_SINCE), (B, SCHEDULES_SINCE)])
+        fn all_at_the_floor() -> Facts {
+            facts(&[(A, MIN_PROTOCOL), (B, MIN_PROTOCOL)])
         }
 
         /// What `breaks` makes of `edit` in `held`: the edit to number, or the refusal.
@@ -6095,7 +5862,7 @@ mod tests {
         }
 
         fn made(held: &SharedSettings, edit: &Edit) -> Schedule {
-            match judged(held, edit, &all_on_9()) {
+            match judged(held, edit, &all_at_the_floor()) {
                 Ok(Edit::CreateSchedule { schedule }) => schedule,
                 other => panic!("not rewritten to a create: {other:?}"),
             }
@@ -6106,7 +5873,8 @@ mod tests {
         #[test]
         fn a_schedule_for_a_project_this_copy_does_not_hold_is_refused() {
             let held = holding(&[]);
-            let why = judged(&held, &create(sched(1, 9, "daily")), &all_on_9()).unwrap_err();
+            let why =
+                judged(&held, &create(sched(1, 9, "daily")), &all_at_the_floor()).unwrap_err();
             assert!(why.contains("project"), "{why}");
         }
 
@@ -6114,11 +5882,11 @@ mod tests {
         fn a_create_is_refused_when_this_copy_holds_a_stamp_for_the_id_live_or_removed() {
             let mut held = holding(&[sched(1, 1, "daily")]);
             let again = create(sched(1, 1, "other"));
-            assert!(judged(&held, &again, &all_on_9()).is_err(), "live");
+            assert!(judged(&held, &again, &all_at_the_floor()).is_err(), "live");
             // Removed: the value is gone and the stamp stays, so a create never revives it.
             held.schedules.clear();
             assert!(held.stamps.contains_key(&StampKey::Setting(key(1))));
-            let why = judged(&held, &again, &all_on_9()).unwrap_err();
+            let why = judged(&held, &again, &all_at_the_floor()).unwrap_err();
             assert!(why.contains("schedule"), "{why}");
         }
 
@@ -6126,20 +5894,28 @@ mod tests {
         fn a_create_is_refused_when_another_schedule_of_the_project_has_a_name_equal_under_fold() {
             let held = holding(&[sched(1, 1, "Fix")]);
             for name in ["fix", "FIX", "Fix"] {
-                let why = judged(&held, &create(sched(2, 1, name)), &all_on_9()).unwrap_err();
+                let why =
+                    judged(&held, &create(sched(2, 1, name)), &all_at_the_floor()).unwrap_err();
                 assert!(why.contains("name"), "{name}: {why}");
             }
             // Folded as a disk that ignores case does: an sharp s is two s.
             let held = holding(&[sched(1, 1, "weiss")]);
-            assert!(judged(&held, &create(sched(2, 1, "wei\u{df}")), &all_on_9()).is_err());
+            assert!(
+                judged(
+                    &held,
+                    &create(sched(2, 1, "wei\u{df}")),
+                    &all_at_the_floor()
+                )
+                .is_err()
+            );
         }
 
         #[test]
         fn the_same_name_in_another_project_or_another_name_in_one_is_accepted() {
             let mut held = holding(&[sched(1, 1, "daily")]);
             held.projects.push(project(2, "other"));
-            assert!(judged(&held, &create(sched(2, 2, "daily")), &all_on_9()).is_ok());
-            assert!(judged(&held, &create(sched(3, 1, "weekly")), &all_on_9()).is_ok());
+            assert!(judged(&held, &create(sched(2, 2, "daily")), &all_at_the_floor()).is_ok());
+            assert!(judged(&held, &create(sched(3, 1, "weekly")), &all_at_the_floor()).is_ok());
         }
 
         #[test]
@@ -6173,28 +5949,18 @@ mod tests {
         }
 
         #[test]
-        fn a_create_is_refused_unless_every_listed_machine_speaks_protocol_9() {
+        fn a_create_holds_with_a_listed_peer_at_the_floor_or_unknown() {
             let held = holding(&[]);
             let edit = create(sched(1, 1, "daily"));
-            // This machine is not asked: it is the one numbering.
-            assert!(judged(&held, &edit, &facts(&[(B, SCHEDULES_SINCE)])).is_ok());
-            let why = judged(
-                &held,
-                &edit,
-                &facts(&[(A, SCHEDULES_SINCE), (B, BEFORE_SCHEDULES)]),
-            )
-            .unwrap_err();
-            assert!(why.contains(&id(B).to_string()), "{why}");
-            assert!(why.contains("protocol 8"), "{why}");
-            let why = judged(&held, &edit, &facts(&[(A, SCHEDULES_SINCE)])).unwrap_err();
-            assert!(why.contains(&id(B).to_string()), "{why}");
-            assert!(why.contains("not known"), "{why}");
+            for protocols in [all_at_the_floor(), facts(&[(A, MIN_PROTOCOL)]), facts(&[])] {
+                assert!(judged(&held, &edit, &protocols).is_ok());
+            }
         }
 
         #[test]
         fn a_pause_of_a_schedule_this_copy_does_not_hold_is_refused() {
             let held = holding(&[]);
-            assert!(judged(&held, &pause(1, true), &all_on_9()).is_err());
+            assert!(judged(&held, &pause(1, true), &all_at_the_floor()).is_err());
         }
 
         #[test]
@@ -6245,7 +6011,7 @@ mod tests {
 
         /// The reason `breaks` gives for refusing `edit` in `held`.
         fn refused(held: &SharedSettings, edit: Edit) -> String {
-            judged(held, &edit, &all_on_9()).unwrap_err()
+            judged(held, &edit, &all_at_the_floor()).unwrap_err()
         }
 
         #[test]
@@ -6317,10 +6083,9 @@ mod tests {
         }
 
         #[test]
-        fn a_fired_edit_needs_no_other_machine_on_protocol_9() {
+        fn a_fired_edit_a_pause_and_a_remove_hold_with_a_listed_peer_at_the_floor_or_unknown() {
             let held = holding(&[sched(1, 1, "daily")]);
-            // A listed peer's protocol is unknown, or old: a catch-up run still goes.
-            for protocols in [facts(&[]), facts(&[(B, BEFORE_SCHEDULES)])] {
+            for protocols in [facts(&[]), facts(&[(B, MIN_PROTOCOL)])] {
                 assert!(judged(&held, &fired(1, 300), &protocols).is_ok());
                 assert!(judged(&held, &pause(1, true), &protocols).is_ok());
                 assert!(judged(&held, &remove(1), &protocols).is_ok());
@@ -6330,12 +6095,15 @@ mod tests {
         #[test]
         fn a_remove_of_a_schedule_this_copy_does_not_hold_is_refused() {
             let held = holding(&[sched(1, 1, "daily")]);
-            assert!(judged(&held, &remove(2), &all_on_9()).is_err());
-            assert_eq!(judged(&held, &remove(1), &all_on_9()), Ok(remove(1)));
+            assert!(judged(&held, &remove(2), &all_at_the_floor()).is_err());
+            assert_eq!(
+                judged(&held, &remove(1), &all_at_the_floor()),
+                Ok(remove(1))
+            );
             // Already removed: the value is gone, so there is nothing to remove.
             let mut gone = held.clone();
             gone.schedules.clear();
-            assert!(judged(&gone, &remove(1), &all_on_9()).is_err());
+            assert!(judged(&gone, &remove(1), &all_at_the_floor()).is_err());
         }
 
         // --- through the coordinator ---
@@ -6420,9 +6188,6 @@ mod tests {
             held.seq = 2;
             held.machines = vec![machine(5)];
             lock(&coordinator.store).apply_settings(held).unwrap();
-            // A create is refused for the same peer, a fired edit is not.
-            let why = conflict(coordinator.edit(create(sched(2, 1, "other"))).await);
-            assert!(why.contains("not known"), "{why}");
             coordinator.edit(fired(1, 300)).await.unwrap();
             let held = coordinator.held().await.unwrap();
             assert_eq!(held.schedules[&sid(1)].fired, Some(EpochMs(300)));
@@ -7126,53 +6891,8 @@ mod tests {
             assert_eq!(merge(&held, &theirs).seq, held.seq + 1);
         }
 
-        // --- protocol 8 machines ---
-
-        /// `held` after it takes `copy` from a machine on protocol 8.
-        fn took_from_protocol_8(held: &SharedSettings, copy: &SharedSettings) -> SharedSettings {
-            with_copy(held, BEFORE_SCHEDULES, copy.clone())
-        }
-
-        #[test]
-        fn a_copy_from_before_schedules_takes_them_back_whole_and_merges_to_the_held_copy() {
-            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
-            let held = numbered(&held, &set_host(5), id(A));
-            let held = numbered(&held, &Edit::Dismiss { setting: key(1) }, id(A));
-            let mut copy = held.for_protocol(BEFORE_SCHEDULES);
-            assert_ne!(copy, held);
-            assert_eq!(copy.host, held.host);
-            keep_family(&held, &mut copy, Family::Schedule);
-            assert_eq!(copy, held);
-            assert_eq!(took_from_protocol_8(&held, &held.for_protocol(8)), held);
-
-            // A copy with edits of its own brings them and keeps the schedules.
-            let theirs =
-                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_SCHEDULES);
-            let out = took_from_protocol_8(&held, &theirs);
-            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-            assert_eq!(out.schedules, held.schedules);
-            assert_eq!(out.schedule_seen, held.schedule_seen);
-            assert_eq!(out.overwritten, held.overwritten);
-            for (key, stamp) in held
-                .stamps
-                .iter()
-                .filter(|(k, _)| k.setting().is_schedule())
-            {
-                assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
-            }
-            // And a copy from before hosts leaves schedules and hosts as they are.
-            let mut oldest =
-                numbered(&held, &set_project(10, "ten"), id(B)).for_protocol(HOSTS_SINCE - 1);
-            oldest.seq += 1;
-            let out = with_copy(&held, HOSTS_SINCE - 1, oldest);
-            assert_eq!(project_named(&out, 10).as_deref(), Some("ten"));
-            assert_eq!(out.schedules, held.schedules);
-            assert_eq!(out.host, held.host);
-            assert_eq!(out.schedule_seen, held.schedule_seen);
-        }
-
         #[tokio::test]
-        async fn taking_a_copy_raises_the_schedule_seen_only_from_a_peer_on_protocol_9() {
+        async fn taking_a_copy_from_a_peer_at_the_floor_raises_the_schedule_seen() {
             let (_dir, coordinator) = alone();
             let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
             lock(&coordinator.store)
@@ -7182,123 +6902,32 @@ mod tests {
             theirs.schedule_seen.insert(id(9), 40);
 
             coordinator
-                .take_settings(id(B), BEFORE_SCHEDULES, theirs.clone())
+                .take_settings(id(B), MIN_PROTOCOL, theirs)
                 .await
                 .unwrap();
             let after = lock(&coordinator.store).settings().unwrap();
             assert_eq!(project_named(&after, 9).as_deref(), Some("nine"));
-            assert_eq!(after.schedule_seen, held.schedule_seen, "from protocol 8");
-
-            coordinator
-                .take_settings(id(B), SCHEDULES_SINCE, theirs)
-                .await
-                .unwrap();
-            let after = lock(&coordinator.store).settings().unwrap();
             assert_eq!(*after.schedule_seen, [(id(A), 2), (id(9), 40)].into());
         }
 
         #[test]
-        fn a_split_schedule_edit_relayed_by_a_protocol_8_machine_raises_an_item_on_meeting() {
-            let a = numbered(&holding(&[]), &create(sched(1, 1, "one")), id(A));
-            let c = numbered(&holding(&[]), &create(sched(1, 1, "two")), id(9));
-            let b = merge(&a.for_protocol(8), &c.for_protocol(8)).for_protocol(8);
-            let a = took_from_protocol_8(&a, &b);
-            let c = took_from_protocol_8(&c, &b);
-            assert_eq!(a.seen, c.seen);
-            assert_eq!(a.schedules[&sid(1)].name, "one");
-            assert_eq!(c.schedules[&sid(1)].name, "two");
-
-            let out = merged(&a, &c);
-
-            assert_eq!(out.schedules[&sid(1)].name, "one");
-            assert_eq!(
-                out.overwritten,
-                [(
-                    key(1),
-                    Overwritten {
-                        kept: Some(SettingValue::Schedule(sched(1, 1, "one"))),
-                        lost: Some(SettingValue::Schedule(sched(1, 1, "two"))),
-                        lost_stamp: Stamp { seq: 2, by: id(9) },
-                    }
-                )]
-                .into()
-            );
-        }
-
-        #[test]
-        fn copies_passed_between_a_protocol_8_and_a_protocol_9_machine_keep_their_number() {
-            let held = numbered(&holding(&[]), &create(sched(1, 1, "daily")), id(A));
-            let held = numbered(&held, &set_host(5), id(A));
-            let held = numbered(&held, &set_project(7, "p"), id(A));
-            let mut older = held.for_protocol(8);
-            let mut newer = held.clone();
-            for exchange in 0..20 {
-                older = merge(&older, &newer.for_protocol(8)).for_protocol(8);
-                newer = took_from_protocol_8(&newer, &older);
-                assert_eq!(newer, held, "exchange {exchange}");
-                assert_eq!(older.seq, held.seq, "exchange {exchange}");
-            }
-        }
-
-        #[test]
-        fn a_schedule_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_9() {
+        fn a_schedule_edit_is_sent_to_an_acting_machine_at_the_floor() {
             let (_dir, coordinator) = alone();
             let dismiss = Edit::Dismiss { setting: key(1) };
-            for (speaks, expected) in [
-                (4, Some(4)),
-                (7, Some(7)),
-                (8, Some(8)),
-                (SCHEDULES_SINCE, None),
+            lock(&coordinator.speaks).insert(id(B), MIN_PROTOCOL);
+            for edit in [
+                create(sched(1, 1, "daily")),
+                pause(1, true),
+                fired(1, 300),
+                remove(1),
+                dismiss,
             ] {
-                lock(&coordinator.speaks).insert(id(B), speaks);
-                for edit in [
-                    create(sched(1, 1, "daily")),
-                    pause(1, true),
-                    fired(1, 300),
-                    remove(1),
-                    dismiss.clone(),
-                ] {
-                    assert_eq!(
-                        coordinator.uncarried(id(B), &edit, Default::default()),
-                        expected,
-                        "{speaks}: {edit:?}"
-                    );
-                }
-            }
-            // A host edit still goes to a machine on 8.
-            lock(&coordinator.speaks).insert(id(B), HOSTS_SINCE);
-            assert_eq!(
-                coordinator.uncarried(id(B), &set_host(4), Default::default()),
-                None
-            );
-        }
-
-        #[test]
-        fn an_acting_machine_too_old_for_schedules_says_so_and_names_protocol_9() {
-            let acting = id(B);
-            for speaks in [4, 5, 7, 8] {
-                let text = CoordinatorError::Older { acting, speaks }.to_string();
-                assert!(text.contains(&format!("protocol {speaks}")), "{text}");
-                assert!(text.contains("schedule"), "{speaks}: {text}");
-                assert!(
-                    text.contains(&format!("protocol {SCHEDULES_SINCE}")),
-                    "{speaks}: {text}"
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, Default::default()),
+                    None,
+                    "{edit:?}"
                 );
             }
-            // On 8 it is the only thing missing.
-            let text = CoordinatorError::Older { acting, speaks: 8 }.to_string();
-            assert!(!text.contains("host setting"), "{text}");
-        }
-
-        #[test]
-        fn a_forwarded_schedule_edit_is_refused_naming_the_protocol_it_needs() {
-            let acting = id(B);
-            let text = passed_on_refusal(&key(1), acting, 8);
-            assert!(text.contains("schedule settings need protocol 9"), "{text}");
-            assert!(text.contains(&acting.to_string()), "{text}");
-            assert!(text.contains("protocol 8"), "{text}");
-            let host = passed_on_refusal(&SettingKey::Host(HostKind::Vims), acting, 7);
-            assert!(host.contains("host settings need protocol 8"), "{host}");
         }
 
         #[test]
@@ -7315,7 +6944,7 @@ mod tests {
 
     mod schedule_changes {
         use foundry_proto::ids::ScheduleId;
-        use foundry_proto::messages::{SCHEDULE_CHANGES_SINCE, SCHEDULES_SINCE};
+        use foundry_proto::messages::SCHEDULE_CHANGES_SINCE;
         use foundry_proto::settings::{Hour, Minute, Schedule, When};
 
         use super::*;
@@ -7527,7 +7156,7 @@ mod tests {
         fn only_the_acting_machine_has_to_speak_schedule_changes() {
             let held = holding(&[sched(1)]);
             let edit = change(1, "sonnet", "Triage.", at(15));
-            let older_peer = facts(&[(A, SCHEDULE_CHANGES_SINCE), (B, SCHEDULES_SINCE)]);
+            let older_peer = facts(&[(A, SCHEDULE_CHANGES_SINCE), (B, MIN_PROTOCOL)]);
             assert!(judged(&held, &edit, &older_peer).is_ok());
             let unknown_peer = facts(&[(A, SCHEDULE_CHANGES_SINCE)]);
             assert!(judged(&held, &edit, &unknown_peer).is_ok());
@@ -8278,7 +7907,7 @@ mod tests {
             };
         }
 
-        const STEPS: usize = 10;
+        const STEPS: usize = 9;
 
         fn broken_from(first: usize, factory_on: bool) -> (Hosted, Edit) {
             let broken = |step: usize| step >= first;
@@ -8301,17 +7930,15 @@ mod tests {
             speaks(
                 &h,
                 Some(if broken(7) {
-                    HOST_GATES_SINCE - 1
-                } else if broken(8) {
                     OVERFLOW_SINCE - 1
                 } else {
                     OVERFLOW_SINCE
                 }),
             );
-            if broken(9) {
+            if broken(8) {
                 held_for(&h.coordinator, &["someone"]);
             }
-            linked(&h.vims, if broken(10) { "someone" } else { "tomkaczocha" });
+            linked(&h.vims, if broken(9) { "someone" } else { "tomkaczocha" });
             let template = if broken(3) { "" } else { "portal" };
             let gate = if broken(4) { "-g" } else { "" };
             let login = if broken(2) { "someone" } else { "" };
@@ -8338,15 +7965,6 @@ mod tests {
                 6 => (ALONE.to_owned(), Some(field::ON)),
                 7 => (
                     format!(
-                        "cannot turn vims on while machine {} speaks protocol {}, below {}",
-                        id(5),
-                        HOST_GATES_SINCE - 1,
-                        HOST_GATES_SINCE
-                    ),
-                    Some(field::ON),
-                ),
-                8 => (
-                    format!(
                         "cannot overflow to vims while machine {} speaks protocol {}, below {}",
                         id(5),
                         OVERFLOW_SINCE - 1,
@@ -8354,7 +7972,7 @@ mod tests {
                     ),
                     Some(field::ON),
                 ),
-                9 => (rules::NO_TOKEN.to_owned(), Some(field::LOGIN)),
+                8 => (rules::NO_TOKEN.to_owned(), Some(field::LOGIN)),
                 _ => unreachable!(),
             }
         }
@@ -8392,7 +8010,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_turn_on_is_refused_at_the_host_gates_step_for_a_machine_whose_protocol_is_not_known()
+        async fn a_turn_on_is_refused_at_the_overflow_step_for_a_machine_whose_protocol_is_not_known()
          {
             let (h, edit) = broken_from(STEPS + 1, true);
             speaks(&h, None);
@@ -8400,7 +8018,7 @@ mod tests {
                 refusal(&h, &edit).await,
                 (
                     format!(
-                        "cannot turn vims on while the protocol of machine {} is not known",
+                        "cannot overflow to vims while the protocol of machine {} is not known",
                         id(5)
                     ),
                     Some(field::ON)
@@ -9150,12 +8768,6 @@ mod tests {
             assert!(
                 matches!(plain, CoordinatorError::Older { acting, speaks } if acting == id(B) && speaks == MIN_PROTOCOL),
                 "{plain:?}"
-            );
-            let behind_hosts =
-                coordinator.held_back(&relay(true), id(B), MIN_PROTOCOL, false, Default::default());
-            assert!(
-                matches!(behind_hosts, CoordinatorError::Older { speaks, .. } if speaks == MIN_PROTOCOL),
-                "{behind_hosts:?}"
             );
         }
 
@@ -16942,12 +16554,10 @@ mod tests {
 
     mod skills_setting {
         use foundry_proto::ids::SkillId;
-        use foundry_proto::messages::SKILLS_SINCE;
         use foundry_proto::settings::Skill;
 
         use super::*;
 
-        const BEFORE_SKILLS: u16 = SKILLS_SINCE - 1;
         const MIB: u64 = 1024 * 1024;
 
         fn kid(n: u128) -> SkillId {
@@ -17005,8 +16615,8 @@ mod tests {
             }
         }
 
-        fn all_on_12() -> Facts {
-            facts(&[(A, SKILLS_SINCE), (B, SKILLS_SINCE)])
+        fn all_at_the_floor() -> Facts {
+            facts(&[(A, MIN_PROTOCOL), (B, MIN_PROTOCOL)])
         }
 
         fn judged(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Result<Edit, String> {
@@ -17021,7 +16631,7 @@ mod tests {
         }
 
         fn refused(held: &SharedSettings, edit: &Edit) -> String {
-            judged(held, edit, &all_on_12()).unwrap_err()
+            judged(held, edit, &all_at_the_floor()).unwrap_err()
         }
 
         #[test]
@@ -17073,7 +16683,10 @@ mod tests {
         #[test]
         fn a_removal_of_a_held_skill_holds() {
             let held = holding(&[stamped(skill(1, "fine", 'a'))]);
-            assert_eq!(judged(&held, &remove(1), &all_on_12()), Ok(remove(1)));
+            assert_eq!(
+                judged(&held, &remove(1), &all_at_the_floor()),
+                Ok(remove(1))
+            );
         }
 
         #[test]
@@ -17082,17 +16695,13 @@ mod tests {
             assert!(refused(&held, &remove(1)).contains("skill"));
             let mut gone = holding(&[stamped(skill(1, "fine", 'a'))]);
             gone.skills.clear();
-            assert!(judged(&gone, &remove(1), &all_on_12()).is_err());
+            assert!(judged(&gone, &remove(1), &all_at_the_floor()).is_err());
         }
 
         #[test]
-        fn a_remove_passes_with_a_listed_peer_behind_or_unknown() {
+        fn a_remove_passes_with_a_listed_peer_at_the_floor_or_unknown() {
             let held = holding(&[stamped(skill(1, "fine", 'a'))]);
-            for protocols in [
-                facts(&[(A, SKILLS_SINCE), (B, BEFORE_SKILLS)]),
-                facts(&[(A, SKILLS_SINCE)]),
-                facts(&[]),
-            ] {
+            for protocols in [all_at_the_floor(), facts(&[(A, MIN_PROTOCOL)]), facts(&[])] {
                 assert_eq!(judged(&held, &remove(1), &protocols), Ok(remove(1)));
             }
         }
@@ -17220,51 +16829,8 @@ mod tests {
             assert_eq!(*out.skill_seen, [(id(A), 2)].into());
         }
 
-        #[test]
-        fn a_copy_from_before_skills_takes_them_back_whole_and_merges_to_the_held_copy() {
-            let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
-            let held = numbered(&held, &set_host(5), id(A));
-            let held = numbered(&held, &Edit::Dismiss { setting: key(1) }, id(A));
-            let mut copy = held.for_protocol(BEFORE_SKILLS);
-            assert_ne!(copy, held);
-            assert_eq!(copy.host, held.host);
-            keep_family(&held, &mut copy, Family::Skill);
-            assert_eq!(copy, held);
-            assert_eq!(
-                with_copy(&held, BEFORE_SKILLS, held.for_protocol(BEFORE_SKILLS)),
-                held
-            );
-
-            let theirs =
-                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_SKILLS);
-            let out = with_copy(&held, BEFORE_SKILLS, theirs);
-            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-            assert_eq!(out.skills, held.skills);
-            assert_eq!(out.skill_seen, held.skill_seen);
-            assert_eq!(out.overwritten, held.overwritten);
-            for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_skill()) {
-                assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
-            }
-        }
-
-        #[test]
-        fn copies_passed_between_a_protocol_11_and_a_protocol_12_machine_keep_their_number() {
-            let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
-            let held = numbered(&held, &set_host(5), id(A));
-            let held = numbered(&held, &set_project(7, "p"), id(A));
-            let mut older = held.for_protocol(BEFORE_SKILLS);
-            let mut newer = held.clone();
-            for exchange in 0..20 {
-                older =
-                    merge(&older, &newer.for_protocol(BEFORE_SKILLS)).for_protocol(BEFORE_SKILLS);
-                newer = with_copy(&newer, BEFORE_SKILLS, older.clone());
-                assert_eq!(newer, held, "exchange {exchange}");
-                assert_eq!(older.seq, held.seq, "exchange {exchange}");
-            }
-        }
-
         #[tokio::test]
-        async fn taking_a_copy_raises_the_skill_seen_only_from_a_peer_on_protocol_12() {
+        async fn taking_a_copy_from_a_peer_at_the_floor_raises_the_skill_seen() {
             let (_dir, coordinator) = alone();
             let held = numbered(&holding(&[]), &put(skill(1, "fine", 'a')), id(A));
             lock(&coordinator.store)
@@ -17274,14 +16840,7 @@ mod tests {
             theirs.skill_seen.insert(id(9), 40);
 
             coordinator
-                .take_settings(id(B), BEFORE_SKILLS, theirs.clone())
-                .await
-                .unwrap();
-            let after = lock(&coordinator.store).settings().unwrap();
-            assert_eq!(after.skill_seen, held.skill_seen, "from protocol 11");
-
-            coordinator
-                .take_settings(id(B), SKILLS_SINCE, theirs)
+                .take_settings(id(B), MIN_PROTOCOL, theirs)
                 .await
                 .unwrap();
             let after = lock(&coordinator.store).settings().unwrap();
@@ -17289,48 +16848,17 @@ mod tests {
         }
 
         #[test]
-        fn a_skill_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_12() {
+        fn a_skill_edit_is_sent_to_an_acting_machine_at_the_floor() {
             let (_dir, coordinator) = alone();
             let dismiss = Edit::Dismiss { setting: key(1) };
-            for (speaks, expected) in [
-                (4, Some(4)),
-                (8, Some(8)),
-                (9, Some(9)),
-                (BEFORE_SKILLS, Some(BEFORE_SKILLS)),
-                (SKILLS_SINCE, None),
-            ] {
-                lock(&coordinator.speaks).insert(id(B), speaks);
-                for edit in [put(skill(1, "fine", 'a')), remove(1), dismiss.clone()] {
-                    assert_eq!(
-                        coordinator.uncarried(id(B), &edit, Default::default()),
-                        expected,
-                        "{speaks}: {edit:?}"
-                    );
-                }
+            lock(&coordinator.speaks).insert(id(B), MIN_PROTOCOL);
+            for edit in [put(skill(1, "fine", 'a')), remove(1), dismiss] {
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, Default::default()),
+                    None,
+                    "{edit:?}"
+                );
             }
-        }
-
-        #[test]
-        fn an_acting_machine_too_old_for_skills_says_so_and_names_protocol_12() {
-            let acting = id(B);
-            for speaks in [4, 5, 7, 8, 9, 10, 11] {
-                let text = CoordinatorError::Older { acting, speaks }.to_string();
-                assert!(text.contains(&format!("protocol {speaks}")), "{text}");
-            }
-            for speaks in [4, 5, 7, 8, 9, 10, 11] {
-                let text = CoordinatorError::Older { acting, speaks }.to_string();
-                assert!(text.contains("skill"), "{speaks}: {text}");
-                assert!(text.contains("protocol 12"), "{speaks}: {text}");
-            }
-        }
-
-        #[test]
-        fn a_forwarded_skill_edit_is_refused_naming_the_protocol_it_needs() {
-            let acting = id(B);
-            let text = passed_on_refusal(&key(1), acting, 11);
-            assert!(text.contains("skill settings need protocol 12"), "{text}");
-            assert!(text.contains(&acting.to_string()), "{text}");
-            assert!(text.contains("protocol 11"), "{text}");
         }
 
         #[test]
@@ -18655,7 +18183,6 @@ mod tests {
             for protocols in [
                 facts(&[(A, LESSONS_SINCE), (B, BEFORE_LESSONS)]),
                 facts(&[(A, LESSONS_SINCE)]),
-                facts(&[(A, 4), (B, 4)]),
                 facts(&[]),
             ] {
                 assert_eq!(judged(&held, &remove(1), &protocols), Ok(remove(1)));
@@ -18840,52 +18367,8 @@ mod tests {
             assert_eq!(*out.lesson_seen, [(id(A), 2)].into());
         }
 
-        #[test]
-        fn a_copy_from_before_lessons_takes_them_back_whole_and_merges_to_the_held_copy() {
-            let held = numbered(&holding(&[]), &add(lesson(1)), id(A));
-            let held = numbered(&held, &set_host(5), id(A));
-            let held = numbered(&held, &Edit::Dismiss { setting: key(1) }, id(A));
-            let mut copy = held.for_protocol(BEFORE_LESSONS);
-            assert_ne!(copy, held);
-            assert_eq!(copy.host, held.host);
-            assert_eq!(copy.skills, held.skills);
-            keep_family(&held, &mut copy, Family::Lesson);
-            assert_eq!(copy, held);
-            assert_eq!(
-                with_copy(&held, BEFORE_LESSONS, held.for_protocol(BEFORE_LESSONS)),
-                held
-            );
-
-            let theirs =
-                numbered(&held, &set_project(9, "nine"), id(B)).for_protocol(BEFORE_LESSONS);
-            let out = with_copy(&held, BEFORE_LESSONS, theirs);
-            assert_eq!(project_named(&out, 9).as_deref(), Some("nine"));
-            assert_eq!(out.lessons, held.lessons);
-            assert_eq!(out.lesson_seen, held.lesson_seen);
-            assert_eq!(out.overwritten, held.overwritten);
-            for (key, stamp) in held.stamps.iter().filter(|(k, _)| k.setting().is_lesson()) {
-                assert_eq!(out.stamps.get(key), Some(stamp), "{key}");
-            }
-        }
-
-        #[test]
-        fn copies_passed_between_a_protocol_12_and_a_protocol_13_machine_keep_their_number() {
-            let held = numbered(&holding(&[]), &add(lesson(1)), id(A));
-            let held = numbered(&held, &set_host(5), id(A));
-            let held = numbered(&held, &set_project(7, "p"), id(A));
-            let mut older = held.for_protocol(BEFORE_LESSONS);
-            let mut newer = held.clone();
-            for exchange in 0..20 {
-                older =
-                    merge(&older, &newer.for_protocol(BEFORE_LESSONS)).for_protocol(BEFORE_LESSONS);
-                newer = with_copy(&newer, BEFORE_LESSONS, older.clone());
-                assert_eq!(newer, held, "exchange {exchange}");
-                assert_eq!(older.seq, held.seq, "exchange {exchange}");
-            }
-        }
-
         #[tokio::test]
-        async fn taking_a_copy_raises_the_lesson_seen_only_from_a_peer_on_protocol_13() {
+        async fn taking_a_copy_from_a_peer_at_the_floor_raises_the_lesson_seen() {
             let (_dir, coordinator) = alone();
             let held = numbered(&holding(&[]), &add(lesson(1)), id(A));
             lock(&coordinator.store)
@@ -18895,14 +18378,7 @@ mod tests {
             theirs.lesson_seen.insert(id(9), 40);
 
             coordinator
-                .take_settings(id(B), BEFORE_LESSONS, theirs.clone())
-                .await
-                .unwrap();
-            let after = lock(&coordinator.store).settings().unwrap();
-            assert_eq!(after.lesson_seen, held.lesson_seen, "from protocol 12");
-
-            coordinator
-                .take_settings(id(B), LESSONS_SINCE, theirs)
+                .take_settings(id(B), MIN_PROTOCOL, theirs)
                 .await
                 .unwrap();
             let after = lock(&coordinator.store).settings().unwrap();
@@ -18910,49 +18386,16 @@ mod tests {
         }
 
         #[test]
-        fn a_lesson_edit_is_not_sent_to_an_acting_machine_on_a_protocol_before_13() {
+        fn a_lesson_edit_is_sent_to_an_acting_machine_at_the_floor() {
             let (_dir, coordinator) = alone();
             let dismiss = Edit::Dismiss { setting: key(1) };
-            for (speaks, expected) in [
-                (4, Some(4)),
-                (8, Some(8)),
-                (9, Some(9)),
-                (12, Some(12)),
-                (BEFORE_LESSONS, Some(BEFORE_LESSONS)),
-                (LESSONS_SINCE, None),
-            ] {
-                lock(&coordinator.speaks).insert(id(B), speaks);
-                for edit in [add(lesson(1)), export(1), remove(1), dismiss.clone()] {
-                    assert_eq!(
-                        coordinator.uncarried(id(B), &edit, Default::default()),
-                        expected,
-                        "{speaks}: {edit:?}"
-                    );
-                }
-            }
-        }
-
-        #[test]
-        fn an_acting_machine_too_old_for_lessons_says_so_and_names_protocol_13() {
-            let acting = id(B);
-            for speaks in [4, 5, 7, 8, 9, 10, 11, 12] {
-                let text = CoordinatorError::Older { acting, speaks }.to_string();
-                assert!(text.contains(&format!("protocol {speaks}")), "{text}");
-                assert!(text.contains("lesson"), "{speaks}: {text}");
-                assert!(text.contains("protocol 13"), "{speaks}: {text}");
-            }
-            let text = CoordinatorError::Older { acting, speaks: 12 }.to_string();
-            assert!(!text.contains("skill"), "{text}");
-        }
-
-        #[test]
-        fn a_forwarded_lesson_edit_is_refused_naming_the_protocol_it_needs() {
-            let acting = id(B);
-            for setting in [key(1), SettingKey::Lesson(lid(200))] {
-                let text = passed_on_refusal(&setting, acting, 12);
-                assert!(text.contains("lesson settings need protocol 13"), "{text}");
-                assert!(text.contains(&acting.to_string()), "{text}");
-                assert!(text.contains("protocol 12"), "{text}");
+            lock(&coordinator.speaks).insert(id(B), MIN_PROTOCOL);
+            for edit in [add(lesson(1)), export(1), remove(1), dismiss] {
+                assert_eq!(
+                    coordinator.uncarried(id(B), &edit, Default::default()),
+                    None,
+                    "{edit:?}"
+                );
             }
         }
 
@@ -19743,9 +19186,7 @@ mod tests {
                 setting: order_key(),
             };
             for (speaks, expected) in [
-                (4, Some(4)),
-                (12, Some(12)),
-                (LESSONS_SINCE_FOR_TEST, Some(LESSONS_SINCE_FOR_TEST)),
+                (MIN_PROTOCOL, Some(MIN_PROTOCOL)),
                 (BEFORE_ACCOUNTS, Some(BEFORE_ACCOUNTS)),
                 (ACCOUNTS_SINCE, None),
             ] {
@@ -19769,12 +19210,10 @@ mod tests {
             }
         }
 
-        const LESSONS_SINCE_FOR_TEST: u16 = foundry_proto::messages::LESSONS_SINCE;
-
         #[test]
         fn an_acting_machine_too_old_for_accounts_says_so_and_names_accounts_since() {
             let acting = id(B);
-            for speaks in [MIN_PROTOCOL, 12, LESSONS_SINCE_FOR_TEST, BEFORE_ACCOUNTS] {
+            for speaks in [MIN_PROTOCOL, BEFORE_ACCOUNTS] {
                 let text = CoordinatorError::Older { acting, speaks }.to_string();
                 assert!(text.contains(&format!("protocol {speaks}")), "{text}");
                 assert!(text.contains("account"), "{speaks}: {text}");
