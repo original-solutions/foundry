@@ -518,7 +518,7 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 **Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
 
-Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. When the default login cannot be read, the list says `The project default login could not be read: ` and the reason. Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
+Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. When the default login cannot be read, the page says `The project default login could not be read: ` and the reason, and no token can be sent from here until a later read succeeds, which the page tries by itself. A machine's own page still stores a token meanwhile. Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
 
 Click an account to see its machines. Under **Machine access**, each reads one of these:
 
@@ -546,7 +546,7 @@ Each machine stores its own copy, one after another in the order shown. One mach
 
 - `Token saved`: it stored the token.
 - `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked. If a machine that failed goes offline, it reads `Offline`, and **Retry** is back when the machine is.
-- `Not confirmed`: no answer came back. It is counted as neither saved nor failed, and the row goes back to its reported status when the machine reports again. When the machine needs the token under more than one spelling, a report that shows one of them arriving does not settle the others, and one that was held back was never sent, so the row can keep reading `Not confirmed`. Enter the token again to be sure of every spelling, or reload the page to see the reported status.
+- `Not confirmed`: no answer came back. It is counted as neither saved nor failed, and the row goes back to its reported status when the machine reports again. When the machine needs the token under more than one spelling, a report that shows one of them arriving does not settle the others, so the row can keep reading `Not confirmed`. One that was held back was never sent, so its row reads `Not confirmed` through every report until the machine shows that spelling or you send the token again. Enter the token again to be sure of every spelling, or reload the page to see the reported status.
 
 Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.
 
