@@ -285,4 +285,12 @@ mod tests {
             assert!(refused().contains("must be one JSON object"), "{text}");
         }
     }
+
+    #[test]
+    fn a_folder_that_names_a_kind_is_not_a_check() {
+        for kind in [json!("script"), json!("check"), json!("theme"), json!(null)] {
+            let refused = with("kind", kind).unwrap_err();
+            assert!(refused.starts_with("plugin.json: kind: "), "{refused}");
+        }
+    }
 }
