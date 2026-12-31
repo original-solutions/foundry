@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 use crate::secrets::{is_plugin_name, is_plugin_secret_name};
 
 const VERSION_MAX: usize = foundry_proto::script::VERSION_MAX;
-const MINUTES_MAX: u32 = foundry_proto::script::MINUTES_MAX;
+pub(super) const MINUTES_MAX: u32 = foundry_proto::script::MINUTES_MAX;
 
 pub(crate) struct Fields {
     at: String,

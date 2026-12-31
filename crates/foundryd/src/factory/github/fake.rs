@@ -274,6 +274,7 @@ pub enum Op {
     IssueComments,
     TypedComments,
     InstructorComments,
+    TrustedComments,
     CreateIssueComment,
     CreatePrComment,
     EditIssueComment,
@@ -377,6 +378,7 @@ impl Op {
             | Op::IssueComments
             | Op::TypedComments
             | Op::InstructorComments
+            | Op::TrustedComments
             | Op::CouncilMarked
             | Op::LabelNames
             | Op::NewestOwn
@@ -579,6 +581,44 @@ fn pending_again(check: &mut CheckStatus) {
 }
 
 impl Repo {
+    fn comments_by(&self, issue: u64, writers: read::Writers<'_>) -> Vec<InstructorComment> {
+        let mut comments: Vec<(u64, InstructorComment)> = self
+            .comments
+            .get(&issue)
+            .into_iter()
+            .flatten()
+            .filter_map(|comment| {
+                let author = comment.author.clone()?;
+                let (typename, at_ms) = self
+                    .typed
+                    .get(&comment.id)
+                    .cloned()
+                    .unwrap_or_else(|| ("User".into(), comment.id * 1_000));
+                let edit = self.comment_edits.get(&comment.id);
+                let kept = writers.wrote(&author, &typename, &comment.body)
+                    && edit.is_none_or(|(editor, _)| {
+                        writers.edited(Some(&Actor {
+                            login: editor.clone(),
+                            typename: Some("User".into()),
+                        }))
+                    });
+                kept.then(|| {
+                    (
+                        at_ms,
+                        InstructorComment {
+                            author,
+                            written_at: utc(at_ms),
+                            edited_at: edit.map(|(_, at)| at.clone()),
+                            body: comment.body.clone(),
+                        },
+                    )
+                })
+            })
+            .collect();
+        comments.sort_by_key(|(at_ms, _)| *at_ms);
+        comments.into_iter().map(|(_, comment)| comment).collect()
+    }
+
     fn turn_checks(
         &mut self,
         sha: &str,
@@ -2294,40 +2334,7 @@ impl IssueHost for FakeGitHub {
     ) -> Result<InstructorComments, TrackerError> {
         self.read(Op::InstructorComments, issue.to_string(), repo, |at| {
             let history = &at.issue(issue)?.history;
-            let mut comments: Vec<(u64, InstructorComment)> = at
-                .comments
-                .get(&issue)
-                .into_iter()
-                .flatten()
-                .filter_map(|comment| {
-                    let author = comment.author.clone()?;
-                    let (typename, at_ms) = at
-                        .typed
-                        .get(&comment.id)
-                        .cloned()
-                        .unwrap_or_else(|| ("User".into(), comment.id * 1_000));
-                    let edit = at.comment_edits.get(&comment.id);
-                    let kept =
-                        read::is_instructor_comment(&author, &typename, &comment.body, instructors)
-                            && edit.is_none_or(|(editor, _)| {
-                                read::is_instructor(Some(editor), instructors)
-                            });
-                    kept.then(|| {
-                        (
-                            at_ms,
-                            InstructorComment {
-                                author,
-                                written_at: utc(at_ms),
-                                edited_at: edit.map(|(_, at)| at.clone()),
-                                body: comment.body.clone(),
-                            },
-                        )
-                    })
-                })
-                .collect();
-            comments.sort_by_key(|(at_ms, _)| *at_ms);
-            let comments: Vec<InstructorComment> =
-                comments.into_iter().map(|(_, comment)| comment).collect();
+            let comments = at.comments_by(issue, read::Writers::people(instructors));
             let body_edited_at = comments.first().and_then(|oldest| {
                 read::instructors_body_edit(
                     &history.user_content_edits,
@@ -2341,6 +2348,19 @@ impl IssueHost for FakeGitHub {
                 comments,
                 body_edited_at,
             })
+        })
+    }
+
+    fn trusted_comments(
+        &self,
+        repo: &str,
+        issue: u64,
+        instructors: &[String],
+        factory: &FactoryIdentity,
+    ) -> Result<Vec<InstructorComment>, TrackerError> {
+        self.read(Op::TrustedComments, issue.to_string(), repo, |at| {
+            at.issue(issue)?;
+            Ok(at.comments_by(issue, read::Writers::with_factory(instructors, factory)))
         })
     }
 
@@ -4199,7 +4219,7 @@ mod fake_github_typed_calls {
                 PullRequestFiles, PullRequestChange, ActionsChecks, BranchRules, Ruleset, PullToMerge, WorkflowRun, PullHead,
                 ReviewState, InstructorWrote,
                 SquashMessage, DefaultBranch, BranchTip, FileAt, IssueComments,
-                LabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, CouncilMarked,
+                LabelNames, NewestOwn, DirectorComments, TypedComments, InstructorComments, TrustedComments, CouncilMarked,
                 CommitShape, TreeLinks, CompareCommits, HasPullLabel, QueueRefs, RefChecks,
         )
         .filter(|(op, writes)| op.writes() != *writes)

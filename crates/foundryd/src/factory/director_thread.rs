@@ -17,6 +17,7 @@ pub mod body;
 pub mod conversation;
 pub mod hand_off;
 pub mod sessions;
+pub mod sight;
 pub mod tokens;
 
 pub(crate) fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> bool {

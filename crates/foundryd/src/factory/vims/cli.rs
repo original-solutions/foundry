@@ -317,7 +317,10 @@ impl VimsCli {
         match ran {
             process::Ran::Exit { held: true, .. } => Outcome::TimedOut,
             process::Ran::Exit {
-                truncated: true, ..
+                stdout_cut: true, ..
+            }
+            | process::Ran::Exit {
+                stderr_cut: true, ..
             } => Outcome::TooLarge,
             process::Ran::Exit {
                 code,

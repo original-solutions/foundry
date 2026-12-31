@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = COUNCIL_MEMBERS_SINCE;
+pub const PROTOCOL: u16 = DIRECTOR_SIGHT_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -132,6 +132,7 @@ pub const FLEET_LIMITS_SINCE: u16 = 83;
 pub const TRACKERS_SINCE: u16 = 84;
 pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
+pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2390,6 +2391,17 @@ mod trackers {
 }
 
 #[cfg(test)]
+mod director_sight {
+    use super::*;
+
+    #[test]
+    fn what_the_director_sees_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(DIRECTOR_SIGHT_SINCE, COUNCIL_MEMBERS_SINCE + 1);
+        assert_eq!(PROTOCOL, DIRECTOR_SIGHT_SINCE);
+    }
+}
+
+#[cfg(test)]
 mod project_builder {
     use super::*;
     use crate::factory::{Follows, ProjectFactory};
@@ -2474,8 +2486,8 @@ mod council_members {
     use super::*;
 
     #[test]
-    fn the_councils_members_are_the_newest_thing_this_build_speaks() {
+    fn the_councils_members_are_newer_than_a_projects_builder() {
         assert_eq!(COUNCIL_MEMBERS_SINCE, BUILDER_SINCE + 1);
-        assert_eq!(PROTOCOL, COUNCIL_MEMBERS_SINCE);
+        const { assert!(PROTOCOL >= COUNCIL_MEMBERS_SINCE) };
     }
 }

@@ -9,8 +9,8 @@ use super::kept::{CHECKS, Packaged, Shelf};
 
 pub const FILE: &str = "plugin.json";
 
-const CONTRACT: u32 = 1;
-const STAGE: &str = "review";
+pub const CONTRACT: u32 = 1;
+pub(super) const STAGE: &str = "review";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Package {

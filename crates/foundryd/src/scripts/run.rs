@@ -15,7 +15,7 @@ use super::answer::{Answer, Unread};
 use super::input::Input;
 use crate::checks::kept;
 use crate::clock::Clock;
-use crate::git_auth::without_foundrys_environment;
+use crate::git_auth::with_only_path;
 use crate::lock::lock;
 use crate::process::{group_is_gone, kill_group};
 use crate::secrets::Hider;
@@ -135,9 +135,9 @@ fn command(start: &Start<'_>, temp: &Path) -> io::Result<Command> {
     let mut argv = start.manifest.run.iter();
     let program = argv.next().map_or("", String::as_str);
     let mut command = if program.contains('/') {
-        without_foundrys_environment(folder.join(program))
+        with_only_path(folder.join(program))
     } else {
-        without_foundrys_environment(program)
+        with_only_path(program)
     };
     command
         .args(argv)
