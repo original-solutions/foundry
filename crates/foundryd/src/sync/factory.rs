@@ -2339,13 +2339,17 @@ mod tests {
                 kinds(QUEUE_RECORD_SINCE - 1, RUN_ANSWER_SINCE - 1),
                 ["queue"]
             );
-            assert!(kinds(RUN_ANSWER_SINCE, PROTOCOL).is_empty());
+            assert_eq!(kinds(RUN_ANSWER_SINCE, PROTOCOL), ["director_action"]);
+            assert!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
-            for (done, newer) in [(RUN_ANSWER_SINCE - 1, true), (RUN_ANSWER_SINCE, false)] {
+            for (done, newer) in [
+                (DIRECTOR_ACTS_SINCE - 1, true),
+                (DIRECTOR_ACTS_SINCE, false),
+            ] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)
                     .factory_caught_up(peer, done)

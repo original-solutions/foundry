@@ -900,7 +900,7 @@ impl Store {
     pub fn director_actions(&self) -> Result<Vec<DirectorAction>, StoreError> {
         let mut query = self.db.read(
             "SELECT id, version, record FROM factory_records
-             WHERE kind = 'director_action' ORDER BY id",
+             WHERE kind = 'director_action' ORDER BY version, owner",
         )?;
         let rows = query
             .query_map([], |row| {
@@ -6583,7 +6583,7 @@ mod hand_off {
                 .collect();
             assert_eq!(
                 states,
-                [DirectorActionState::Done, DirectorActionState::Asked]
+                [DirectorActionState::Asked, DirectorActionState::Done]
             );
         }
 
