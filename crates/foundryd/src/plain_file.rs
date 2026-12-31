@@ -164,4 +164,19 @@ mod tests {
         let error = plain_file(tree.path(), RESULT, WHOLE).unwrap_err();
         assert!(!is_missing_or_a_link(&error), "{error}");
     }
+
+    #[test]
+    fn a_file_with_two_names_is_opened_and_a_link_to_it_is_not() {
+        let tree = tempfile::tempdir().unwrap();
+        let file = tree.path().join("file");
+        std::fs::write(&file, "text").unwrap();
+        std::fs::hard_link(&file, tree.path().join("second")).unwrap();
+        symlink("file", tree.path().join("link")).unwrap();
+
+        let (_, opened) = open_no_link(&file).unwrap();
+        assert!(opened.is_file());
+
+        let error = open_no_link(&tree.path().join("link")).unwrap_err();
+        assert!(is_missing_or_a_link(&error), "{error}");
+    }
 }
