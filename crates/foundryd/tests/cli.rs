@@ -46,6 +46,9 @@ fn a_command_with_no_data_directory_exits_1_and_says_what_to_set() {
         (vec!["factory", "export", "out"], "factory export"),
         (vec!["lessons", "write-here", "on"], "lessons write-here"),
         (vec!["join", "100.64.0.1", "a-code"], "join"),
+        (vec!["plugin", "add", "folder"], "plugin add"),
+        (vec!["plugin", "list"], "plugin list"),
+        (vec!["plugin", "remove", "acme"], "plugin remove"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_foundryd"))
             .args(&args)
@@ -93,7 +96,11 @@ fn join_with_a_port_that_is_not_a_number_exits_1_and_names_it() {
 /// Runs `foundryd secret set <name>` with `input` on stdin, in a data directory of its own.
 /// A refused name exits before stdin is read, so the write can find the pipe closed.
 fn secret_set(home: &tempfile::TempDir, name: &str, input: &str) -> Output {
-    let mut child = isolated(&["secret", "set", name], home)
+    fed(isolated(&["secret", "set", name], home), input)
+}
+
+fn fed(mut command: Command, input: &str) -> Output {
+    let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1720,5 +1727,159 @@ mod agy_event {
         let out = foundryd(&["--help"]);
         assert!(out.status.success(), "{out:?}");
         assert!(!String::from_utf8_lossy(&out.stdout).contains("agy-event"));
+    }
+}
+
+mod plugin {
+    use super::*;
+    use std::path::{Path, PathBuf};
+
+    const SECRET: &str = "plugin:acme:ACME_KEY";
+    const VALUE: &str = "unique-check-secret-mark";
+
+    fn package() -> tempfile::TempDir {
+        let folder = tempfile::tempdir().unwrap();
+        let package = serde_json::json!({
+            "name": "acme",
+            "version": "1.2.0",
+            "contract": 1,
+            "stage": "review",
+            "run": ["./check"],
+            "minutes": 10,
+            "secrets": ["ACME_KEY"]
+        });
+        std::fs::write(folder.path().join("plugin.json"), package.to_string()).unwrap();
+        std::fs::write(folder.path().join("check"), "exit 0\n").unwrap();
+        folder
+    }
+
+    fn plugin(
+        home: &tempfile::TempDir,
+        args: &[&str],
+        answer: &str,
+    ) -> (Option<i32>, String, String) {
+        let args: Vec<&str> = std::iter::once("plugin")
+            .chain(args.iter().copied())
+            .collect();
+        let out = fed(isolated(&args, home), answer);
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    }
+
+    fn text(bytes: &[u8]) -> String {
+        String::from_utf8(bytes.to_vec()).unwrap()
+    }
+
+    fn digests(home: &tempfile::TempDir) -> Vec<PathBuf> {
+        std::fs::read_dir(home.path().join("plugins/acme"))
+            .map(|found| found.map(|item| item.unwrap().path()).collect())
+            .unwrap_or_default()
+    }
+
+    fn too_deep_to_delete(folder: &Path) {
+        std::fs::create_dir_all(folder).unwrap();
+        let parts = tempfile::tempdir_in(folder.parent().unwrap()).unwrap();
+        let mut deep = parts.path().join("0");
+        std::fs::create_dir(&deep).unwrap();
+        for part in 1..12 {
+            let top = parts.path().join(part.to_string());
+            let bottom = top.join("d".repeat(200)).join("d".repeat(200));
+            std::fs::create_dir_all(&bottom).unwrap();
+            std::fs::rename(&deep, bottom.join("d")).unwrap();
+            deep = top;
+        }
+        std::fs::rename(&deep, folder.join("deep")).unwrap();
+    }
+
+    #[test]
+    fn a_check_is_kept_listed_and_removed_and_a_no_changes_nothing() {
+        let home = tempfile::tempdir().unwrap();
+        let source = package();
+        let folder = source.path().to_str().unwrap();
+
+        let (code, out, err) = plugin(&home, &["add", folder], "n\n");
+        assert_eq!(code, Some(1));
+        assert!(
+            out.contains("Keep this check on this machine? [y/N]"),
+            "{out}"
+        );
+        assert_eq!(err, "foundryd plugin add: nothing was kept\n");
+        assert!(!home.path().join("plugins").exists());
+
+        let (code, out, err) = plugin(&home, &["add", folder, "--yes"], "");
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        let kept = digests(&home);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(kept[0].join("check")).unwrap(),
+            "exit 0\n"
+        );
+        let digest = kept[0].file_name().unwrap().to_str().unwrap();
+        assert!(
+            out.contains(&format!("acme 1.2.0 is kept as {digest}\n")),
+            "{out}"
+        );
+
+        assert!(
+            secret_set(&home, SECRET, &format!("{VALUE}\n"))
+                .status
+                .success()
+        );
+        let (code, out, err) = plugin(&home, &["list"], "");
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert_eq!(out, format!("acme 1.2.0 {digest}\n  ACME_KEY: set\n"));
+
+        let (code, _, err) = plugin(&home, &["remove", "acme"], "n\n");
+        assert_eq!(code, Some(1));
+        assert_eq!(err, "foundryd plugin remove: nothing was removed\n");
+        assert_eq!(digests(&home), kept);
+        assert_eq!(held(&home, SECRET).as_deref(), Some(VALUE));
+
+        let (code, out, err) = plugin(&home, &["remove", "acme", "--yes"], "");
+        assert_eq!((code, err.as_str()), (Some(0), ""));
+        assert_eq!(out, "acme: 1 kept, 1 of its secrets set\nacme is removed\n");
+        assert!(!home.path().join("plugins/acme").exists());
+        assert_eq!(held(&home, SECRET), None);
+
+        let (code, _, err) = plugin(&home, &["remove", "acme", "--yes"], "");
+        assert_eq!(code, Some(1));
+        assert!(err.contains("no check of that name"), "{err}");
+    }
+
+    #[test]
+    fn files_that_cannot_be_deleted_are_named_and_stop_no_later_command() {
+        let home = tempfile::tempdir().unwrap();
+        let source = package();
+        let folder = source.path().to_str().unwrap();
+        too_deep_to_delete(&home.path().join("plugins/acme"));
+        assert!(secret_set(&home, SECRET, "v\n").status.success());
+
+        let (code, out, err) = plugin(&home, &["remove", "acme", "--yes"], "");
+        assert_eq!(code, Some(1));
+        assert!(!out.contains("acme is removed"), "{out}");
+        let left = home.path().join("plugins/.passing-");
+        assert!(
+            err.starts_with("foundryd plugin remove: it is no longer kept"),
+            "{err}"
+        );
+        assert!(err.contains(left.to_str().unwrap()), "{err}");
+        assert_eq!(err.lines().count(), 1, "{err}");
+
+        let (code, _, err) = plugin(&home, &["add", folder, "--yes"], "");
+        assert_eq!(code, Some(0), "{err}");
+        assert!(err.starts_with("warning: "), "{err}");
+        assert!(err.contains(left.to_str().unwrap()), "{err}");
+        assert_eq!(digests(&home).len(), 1);
+        let (code, _, err) = plugin(&home, &["remove", "acme", "--yes"], "");
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(digests(&home).len(), 0);
+    }
+
+    #[test]
+    fn help_does_not_say_a_check_runs() {
+        let out = foundryd(&["plugin", "--help"]);
+        assert!(
+            words(&out.stdout).contains("does not run them yet"),
+            "{out:?}"
+        );
     }
 }
