@@ -61,7 +61,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{FactorySettings, ProjectFactory, RunEvent, RunId, TurnMode};
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
-use foundry_proto::messages::SUITE_ELSEWHERE_SINCE;
+use foundry_proto::messages::{CREATE_LOGIN_SINCE, SUITE_ELSEWHERE_SINCE};
 use foundry_proto::settings::{DirectorSettings, Machine};
 
 use super::config::ProjectConfig;
@@ -77,7 +77,9 @@ use super::lifecycle::{Action, Event as LifecycleEvent, InvalidTransition, State
 use super::messages::{self, Message, WorkLeft};
 use super::placing;
 use super::text;
-use super::worker::{FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError};
+use super::worker::{
+    CreateWorkspace, FleetView, HostWorker, LeaseLost, Target, Worker, WorkerError,
+};
 use crate::clock::Clock;
 use crate::factory::director_thread::Happened;
 use crate::factory::ledger::steps::Step;
@@ -86,6 +88,7 @@ use crate::sessions::factory::SendRefused;
 use crate::sessions::result_line::SAID_STUCK;
 use crate::store::StoreError;
 use crate::store::factory::StoredResumeAsk;
+use crate::workspaces::{Checkout, FactoryTag, Setup};
 use progress::{Current, Seen, SendTries};
 
 fn not_this_steps_state(run: &RunId, state: Option<State>) -> String {
@@ -186,6 +189,33 @@ impl RunProject {
         FactoryIdentity {
             logins,
             bots: self.bot.clone().into_iter().collect(),
+        }
+    }
+
+    fn read_only_workspace(
+        &self,
+        view: &dyn FleetView,
+        target: Target,
+        name: String,
+        sha: &str,
+        run: String,
+    ) -> CreateWorkspace {
+        CreateWorkspace {
+            project: self.id,
+            name,
+            checkout: Checkout::Commit {
+                sha: sha.to_owned(),
+            },
+            setup: Setup::None,
+            tag: FactoryTag {
+                project: self.id,
+                run,
+            },
+            turn_mode: TurnMode::default(),
+            login: view
+                .protocol(target)
+                .is_some_and(|since| since >= CREATE_LOGIN_SINCE)
+                .then(|| self.fleet_login.clone()),
         }
     }
 }
@@ -3576,3 +3606,68 @@ mod shared_fixtures {
 #[cfg(test)]
 #[cfg(not(macos_check))]
 mod tests;
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+mod read_only_workspace {
+    use foundry_proto::ids::MachineId;
+
+    use super::testing::*;
+    use super::*;
+    use crate::factory::worker::StoreView;
+
+    const NAME: &str = "a-session-name";
+    const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+    const RUN_TEXT: &str = "a-run-text";
+
+    fn machine() -> MachineId {
+        MachineId(uuid::Uuid::from_u128(7))
+    }
+
+    fn requested(view: &StoreView) -> CreateWorkspace {
+        Rig::new().project.read_only_workspace(
+            view,
+            Target::Machine(machine()),
+            NAME.into(),
+            SHA,
+            RUN_TEXT.into(),
+        )
+    }
+
+    fn request_with(login: Option<&str>) -> CreateWorkspace {
+        CreateWorkspace {
+            project: project_id(),
+            name: NAME.into(),
+            checkout: Checkout::Commit { sha: SHA.into() },
+            setup: Setup::None,
+            tag: FactoryTag {
+                project: project_id(),
+                run: RUN_TEXT.into(),
+            },
+            turn_mode: TurnMode::default(),
+            login: login.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn a_machine_that_speaks_the_create_login_is_sent_the_projects_login() {
+        let view = StoreView::builder()
+            .speaks(machine(), CREATE_LOGIN_SINCE)
+            .build();
+        assert_eq!(requested(&view), request_with(Some(LOGIN)));
+    }
+
+    #[test]
+    fn a_machine_below_the_create_login_is_sent_the_same_request_with_no_login() {
+        let view = StoreView::builder()
+            .speaks(machine(), CREATE_LOGIN_SINCE - 1)
+            .build();
+        assert_eq!(requested(&view), request_with(None));
+    }
+
+    #[test]
+    fn a_machine_whose_protocol_is_not_known_is_sent_the_same_request_with_no_login() {
+        let view = StoreView::builder().protocol_unknown(machine()).build();
+        assert_eq!(requested(&view), request_with(None));
+    }
+}

@@ -571,6 +571,19 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
         go(rig, run)
     }
 
+    mod read_only_workspace_tag {
+        use super::*;
+
+        #[test]
+        fn the_gate_session_workspace_is_tagged_with_its_run() {
+            let (rig, run, _hub) = on();
+            rig.worker.on_create(Ok(gate_ws(1)));
+            rig.worker.on_start_session(Ok(gsession(1)));
+            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(creates_of(&rig)[0].tag.run, run.to_string());
+        }
+    }
+
     #[test]
     fn a_ci_attempt_places_one_tokenless_gate_session_and_reads_nothing_yet() {
         let (rig, run, _hub) = on();

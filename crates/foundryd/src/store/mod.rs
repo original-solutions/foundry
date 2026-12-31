@@ -182,6 +182,7 @@ const MIGRATIONS: &[&str] = &[
              json_extract(record, '$.body.event') = 'step_changed'
              AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined '
          END;",
+    "CREATE INDEX cleanups_open ON cleanups (id) WHERE state <> 'done';",
 ];
 
 /// The session row with an id, by the records table's key.

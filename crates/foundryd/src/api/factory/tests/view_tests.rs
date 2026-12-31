@@ -1747,6 +1747,31 @@ async fn an_unknown_priority_is_refused_and_changes_nothing() {
     assert_eq!(answer["factory"]["priority"], "high");
 }
 
+mod declared_answers {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_recorded_stop_answers_with_exactly_its_declared_keys() {
+        let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+        let holder = &fleet[0];
+        holder.hold(LeaseState::Held { generation: 1 }, Arc::new(AlwaysHeld(1)));
+        building_run(holder, 1);
+
+        let (status, answer) = holder.post(&stop_path(), None).await;
+
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(
+            answer,
+            json!({
+                "already": false,
+                "message": requested_message(&run_id().to_string()),
+                "stopped": true,
+                "unreadable": false,
+            })
+        );
+    }
+}
+
 mod the_arbiter_login {
     use super::*;
 

@@ -238,6 +238,8 @@ export type RunChoice = { kind: string, text: string, };
 
 export type RunDecision = { pr_url: string, questions: Array<RunQuestion>, decided?: Array<RunRulingFinding>, };
 
+export type RunEvent = { run: RunId, generation: number, ts: string, ms: number, event: string, data: Record<string, unknown>, cause?: Record<string, unknown>, };
+
 export type RunId = string;
 
 export type RunOnHost = { kind: HostKind, workspace: string, unreachable: boolean, waits_on?: string, power?: Power, workspaces?: Array<OnHost>, };

@@ -905,9 +905,10 @@ const AS_FOUNDRY_NAMES_THEM: Names = Names {
     worktree: "c7e25f08-93b1-4e6a-8d04-2fa96b7c10e5/48f1a6d3-0e7c-4b92-a5d8-b36c92e07f1a",
 };
 
-fn with_another_end(name: &str) -> String {
-    let (start, end) = name.split_at(name.len() - 1);
-    format!("{start}{}", if end == "0" { "1" } else { "0" })
+fn with_another_8th_letter(path: &str) -> String {
+    let at = path.rfind('/').map_or(0, |slash| slash + 1) + 7;
+    let other = if &path[at..=at] == "0" { "1" } else { "0" };
+    format!("{}{other}{}", &path[..at], &path[at + 1..])
 }
 
 struct Rig {
@@ -2533,16 +2534,26 @@ mod c10 {
 
             let names = AS_FOUNDRY_NAMES_THEM;
             let project = names.clone.strip_suffix(".git").unwrap();
-            let beside = [
-                format!("sessions/{}/messages/file", with_another_end(names.session)),
-                format!("clones/{}.git/config", with_another_end(project)),
-                format!("worktrees/{}/file", with_another_end(project)),
-                format!("worktrees/{}/file", with_another_end(names.worktree)),
-            ]
-            .map(|name| rig.foundry.join(name));
-            for file in &beside {
-                write(file, SECRET);
-            }
+            let own = [
+                ("sessions", names.session, "", "messages/file"),
+                ("clones", project, ".git", "config"),
+                ("worktrees", project, "", "file"),
+                ("worktrees", names.worktree, "", "file"),
+            ];
+            let beside: Vec<_> = own
+                .iter()
+                .flat_map(|(folder, name, ending, file)| {
+                    let id = name.rfind('/').map_or(0, |slash| slash + 1);
+                    [
+                        format!("{folder}/{}{ending}/{file}", with_another_8th_letter(name)),
+                        format!("{folder}/{}/{file}", &name[..id + 8]),
+                        format!("{folder}/{}/{file}", &name[..id + 4]),
+                    ]
+                })
+                .map(|name| rig.foundry.join(name))
+                .collect();
+            let made_later = || beside.iter().for_each(|file| write(file, SECRET));
+            is_refused_each(&rig, &beside, made_later);
             is_refused_each(&rig, &beside, || ());
             is_refused_each(&rig, &rig.secret_files(), || ());
         };
@@ -3065,9 +3076,14 @@ mod rig {
     }
 
     #[test]
-    fn a_name_with_another_end_differs_in_its_last_letter_only() {
-        assert_eq!(with_another_end("c7e2"), "c7e0");
-        assert_eq!(with_another_end("c7e0"), "c7e1");
+    fn a_name_with_another_8th_letter_differs_in_that_letter_only() {
+        for (name, other) in [
+            ("c7e25f08-93b1", "c7e25f00-93b1"),
+            ("c7e25f00-93b1.git", "c7e25f01-93b1.git"),
+            ("c7e25f08-93b1/48f1a6d3-0e7c", "c7e25f08-93b1/48f1a6d0-0e7c"),
+        ] {
+            assert_eq!(with_another_8th_letter(name), other);
+        }
     }
 
     #[test]

@@ -4321,6 +4321,21 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
                 }
 
+                mod read_only_workspace_tag {
+                    use super::*;
+
+                    #[test]
+                    fn the_arbiter_workspace_is_tagged_with_its_run() {
+                        let mut flow = arbitrated();
+                        assert_eq!(asked(&mut flow), GateStep::Running);
+                        let create = creates_of(&flow.rig)
+                            .into_iter()
+                            .find(|request| request.name == gate::arbiter_name(&flow.run, 1))
+                            .expect("the arbiter workspace is made");
+                        assert_eq!(create.tag.run, flow.run.to_string());
+                    }
+                }
+
                 #[test]
                 fn a_stop_naming_an_open_finding_asks_the_arbiter_with_the_token_only_in_the_start()
                 {
