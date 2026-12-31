@@ -298,3 +298,21 @@ fn the_director_counts_declare_each_kinds_decided_and_unchanged() {
         "{text}"
     );
 }
+
+#[test]
+fn the_factory_answers_the_web_reads_are_declared() {
+    let text = build();
+    for declared in [
+        "RunEvents = { run: RunId, events: Array<RunEvent>, };",
+        "StopRecorded = { stopped: boolean, already: boolean, message: string, };",
+        "FleetSettingsSaved = { settings: FactorySettings, };",
+        "HostSettingsSaved = { settings: HostSettings, };",
+        "ProjectHostSaved = { host: ProjectHost, };",
+        "SignInStarted = { sign_in: string, terminal: TerminalId, };",
+    ] {
+        assert!(
+            text.contains(&format!("export type {declared}")),
+            "{declared} is not in:\n{text}"
+        );
+    }
+}
