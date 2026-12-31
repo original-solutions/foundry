@@ -3842,10 +3842,11 @@ describe("the Labs settings link at the foot of Up next", () => {
     expect(screen.getAllByRole("link", { name: "Labs settings" })).toHaveLength(1);
   });
 
-  it("comes after the blocked row on a phone", async () => {
+  it("comes after the blocked row on a phone, only while the experiment is on", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
-    setExperiment("unlocks", true);
     await showFlow(fleet({ factory: { p1: status("p1", { ready: [ready(1), ready(2, [1])] }) } }));
+    expect(screen.queryByRole("link", { name: "Labs settings" })).toBeNull();
+    act(() => setExperiment("unlocks", true));
     const blocked = screen.getByRole("button", { name: "1 blocked, waiting on other issues" });
     const [labs, ...others] = screen.getAllByRole("link", { name: "Labs settings" });
     expect(others).toEqual([]);
