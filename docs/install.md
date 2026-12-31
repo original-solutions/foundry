@@ -325,6 +325,22 @@ foundryd secret set plugin:<name>:<SECRET>
 
 `foundryd plugin list` shows what is kept, and `foundryd plugin remove <name>` removes a check and its secrets. No restart is needed. This version of Foundry keeps checks and lists them in the machine's record, and does not run them yet.
 
+### A script on this machine
+
+A script is a program a person writes for Foundry. It is to start on an event of a run, such as a pull request opening, and answer with a badge and facts to show. Write one, try it once on a sample event, and keep it on each machine that is to hold it:
+
+```sh
+foundryd plugin new <name>
+foundryd plugin try <name>
+foundryd plugin add <name>
+```
+
+`new` writes the folder `<name>` with a `plugin.json` and a `main.py` that needs only `python3`. `try` needs no install and no daemon. It really runs the script as you, and prints what each place in Foundry would show, the script's settings page, its log and what is wrong with its answer. It takes `--event <event>` for another event, `--action <id>` for one of the script's buttons, and `--set <id>=<value>` for a setting. `add` shows the script's name, version, command and secrets, and keeps a read-only copy of the folder after a yes. A script runs as you, with no sandbox: it can read and change anything you can. A script and a check cannot have the same name.
+
+A script's secrets are set as a check's are, and `foundryd plugin list` and `foundryd plugin remove <name>` work for both. This version of Foundry keeps scripts and lists them in the machine's record, and does not start them yet.
+
+JSON Schemas say what each file and message holds: [the manifest](guide/contracts/script-manifest.schema.json), [the input a script reads](guide/contracts/script-input.schema.json) and [the answer it writes](guide/contracts/script-answer.schema.json).
+
 ### The `factory-build` skill
 
 Each run is a Claude Code session that starts with `/factory-build`, unless its project names another [build workflow](guide/build-workflows.md). Install the skill from the public [`rawphp/skills`](https://github.com/rawphp/skills) repo, as the user the service runs as (on Linux, the service user):
