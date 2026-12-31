@@ -535,7 +535,7 @@ The factory looks a token up by its exact name. A machine whose own default logi
 
 To store a token:
 
-1. Click **Add token**, or **Manage tokens** when every machine that can take one already holds it. For a login that is not in the list, click **Add account** and type the **GitHub login**. A login that is not letters, digits, `-` and `_`, at most 39 characters, says so, and nothing can be sent. With no account in the fleet, the page opens on this form.
+1. Click **Add token**, or **Manage tokens** when every machine that can take one already holds it. For a login that is not in the list, click **Add account** and type the **GitHub login**. A login that differs from a listed one only in letter case is that account, and a machine that holds none gets the spelling listed. A login that is not letters, digits, `-` and `_`, at most 39 characters, says so, and nothing can be sent. With no account in the fleet, the page opens on this form.
 2. Type the **Personal access token**.
 3. Under **Choose machines**, tick the machines that should store it. Machines with no token start ticked. One that holds the login reads `Already stored` and starts unticked: ticking it replaces its token. A machine that is offline or needs an update has a lock and cannot be chosen.
 4. Click **Add token on 3 machines**, which names how many are ticked.

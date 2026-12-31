@@ -80,7 +80,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
 
   const confirmed = (target: Target, login: string) => !target.lock && holds(state.held[target.id], login);
   const has = (target: Target, login: string) => holds(state.held[target.id], login) || saved(transfers.get(loginKey(login))?.outcomes[target.id]);
-  const name = open?.login.trim() ?? "";
+  const name = open ? (chosen?.login ?? open.login.trim()) : "";
   const already = (target: Target) => LOGIN.test(name) && has(target, name);
   const picked = (target: Target) => {
     if (!open || target.lock) return false;
