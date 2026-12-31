@@ -9,7 +9,7 @@ The AI accounts page was built to a design under a pixel test: a left-aligned pa
 ## Decision
 
 - `Page` draws the accounts page's head for every other page: the name, an `intro` sentence that also describes the page's region, and an `action` slot at the top right. A page's add button goes in that slot with the `pageAction` look, and the accounts page's own Add account button takes its classes from `pageAction` too, so the look is written once. `accentButton` in `AddAccount.tsx` stays the dialogs' button, which has no icon.
-- `Section` draws a page part's head the same way as the accounts page's section heads: the title, an optional line under it that describes the region, an optional action, and a rule. A page part with a heading uses it rather than its own `h3`. Five parts keep their own: the Model gateway section on a machine's page, which is drawn to its pixel design; The week on Schedules and Right now on Factory, which are cards; and on Projects the project count, which heads the whole list and its default login, and the open project's header, which holds its name, its override count, Reset all to defaults and its menu.
+- `Section` draws a page part's head the same way as the accounts page's section heads: the title, an optional line under it that describes the region, an optional action, and a rule. A page part with a heading uses it rather than its own `h3`. Six parts keep their own: the Model gateway section on a machine's page, which is drawn to its pixel design; the Plugins page's head and its Built in section, drawn to theirs; The week on Schedules and Right now on Factory, which are cards; and on Projects the project count, which heads the whole list and its default login, and the open project's header, which holds its name, its override count, Reset all to defaults and its menu.
 - `Row` draws its label, help and rule in the `--set-*` palette at the accounts page's sizes.
 - `SettingsPage` sets each page but AI accounts in a left-aligned column at the accounts page's inset, in the Inter face. Factory and Projects fill the settings pane, since their cards and table use the width. The others are no wider than the settings main area at the pixel test's size. AI accounts keeps its own frame, so the pixel test is untouched.
 
@@ -17,3 +17,4 @@ The AI accounts page was built to a design under a pixel test: a left-aligned pa
 
 - `web/src/SettingsRow.tsx`: `Page`, `Section`, `pageAction`, `Row`
 - `web/src/SettingsPage.tsx`: `SettingsPage`
+- `web/src/SettingsPlugins.tsx`: `SettingsPlugins`

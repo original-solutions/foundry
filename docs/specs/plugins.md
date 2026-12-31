@@ -32,7 +32,7 @@ Exit criterion:
 In:
 
 - The stages of a run and the order things run in, named once, for people and for plugins.
-- The Director, the Council and Vims as built-in plugins, listed and set under Plugins.
+- The Director, the Council and Vims as built-in plugins, listed on the Plugins page.
 - Events, sent to services a person adds.
 - The list of reviewers of a project, and the result every reviewer returns.
 - Checks, which review beside the project's gate.
@@ -60,7 +60,7 @@ Out:
 | Term | Meaning |
 |---|---|
 | Stage | One of the six fixed parts of a run: Intake, Build, Gate, Review, Land, Recover |
-| Plugin | A part of the factory listed under Plugins in Settings: built in or added |
+| Plugin | A part of the factory listed on Settings → Plugins: built in or added |
 | Built-in plugin | The Director, the Council or Vims. It ships in Foundry's binary |
 | Added plugin | A listener, a check or a tracker that a person adds |
 | Listener | A service that receives events. It cannot affect a run |
@@ -163,7 +163,7 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 | Council | Answers questions, and can review at Review | Its place in a project's list of reviewers, and its own page | [council.md](council.md), and [council-decisions.md](council-decisions.md) |
 | Vims | Extra machines for Build | **Overflow to Vims**, for each project | [P2f-overflow.md](P2f-overflow.md) |
 
-- Each is listed under Plugins, and its settings page sits there. It has no version of its own and cannot be installed or removed.
+- Each is listed on the Plugins page as built in, which links to its settings page. In the menu it has an entry of its own, not one under Plugins (see [Settings](#settings)). It has no version of its own and cannot be installed or removed.
 - Nothing else about them changes: not their code, their switches, their stored settings, their secrets or what they may do. The limits on listeners, checks and trackers are for added plugins. The Director still answers, the Council may still be the reviewer that decides, and Vims still builds.
 - They share no interface with each other or with added plugins (PL1). Being built in is a fixed list of three in the web, not a setting or a wire type.
 - Review Gate, the merge queue and the Release Manager are not plugins.
@@ -494,7 +494,18 @@ This spec adds one thing that one does not have: checks from outside, which only
 
 ## Settings
 
-- **Integrations → Plugins** lists the built-in plugins first, then checks, listeners and trackers. In the menu, Director, Council and Vims sit under Plugins, indented, and leave the places they have today. Their addresses do not change, so a saved link still opens. `/settings/integrations`, which lists only Vims today, opens the Plugins page. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A listener has its address, its events, its projects and its last delivery. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.
+- **The menu** is grouped by what a person comes to do. Nothing is indented under Plugins: Director and Council are entries under Intelligence, and Vims is one beside Plugins. Review Gates shows once one of its pages is built.
+
+  | Group | Entries, in order |
+  |---|---|
+  | Operations | Factory, Projects, Schedules, Machines |
+  | Intelligence | AI accounts, Skills, Director, Council |
+  | Review Gates | Review Gate, Council Review Gate |
+  | Integrations | Plugins, Vims |
+  | Personal | Notifications, Appearance, Keyboard |
+
+  The pages keep their addresses, so a saved link still opens. `/settings/integrations`, which listed only Vims, opens the Plugins page.
+- **Integrations → Plugins** lists the built-in plugins first, then checks, listeners and trackers. A built-in plugin shows whether it is on and the projects that use it, and opens its page. A listener has its address, its events, its projects and its last delivery. A check has its version, its digest and the machines that hold it. A tracker has the connected person and the projects tied to it.
 - **Projects → a project → Workflow** shows the stages in order:
 
 ```
@@ -529,7 +540,7 @@ Designed in `~/Documents/foundry-board.pen` and exported to [plugins/](plugins/)
 
 Where this spec and a frame disagree on looks, the frame wins. Where they disagree on behaviour, this spec wins. Names, versions and counts in the frames are samples.
 
-- The drawn menu is not the app's. This spec adds only Plugins and the three under it. Credentials is not part of it.
+- The drawn menu is not the app's. The groups and entries under [Settings](#settings) are: where a frame puts Director, Council and Vims under Plugins, that table wins. Credentials is not part of it.
 - `check-findings` is drawn as a page of its own. The app shows a run in a peek, so its content goes there.
 - Not drawn: the form that adds a listener, and the confirmations for disconnecting a tracker and for going back to GitHub Issues.
 
@@ -588,7 +599,7 @@ Each part ships by itself and is useful without the next. The file splits alread
 |  |  | #2817 | `factory-build` reads its issue from the brief. Done by a person, outside this repo |
 |  | L | #2820 | Take tickets from, waiting tickets, and the pages |
 | 4. Build workflow | M | #2810 | `builder`, its setting, and the guide page |
-| 5. Built-in plugins | N | #2800 | The Plugins page, with Director, Council and Vims under Plugins in the menu, on the phone too |
+| 5. Built-in plugins | N | #2800 | The Plugins page, with Director, Council and Vims as built in, and the menu's groups, on the phone too |
 
 Parts 1, 2, 4 and 5 do not depend on each other. N adds the Plugins page, and the sections of parts 1 to 3 join it. Part 3 does not depend on them. tc-roadmap can build its side against the fake tracker's tests once I has merged. review-gate stays as it is: it gives the common result at its end, and moving it onto the check contract would change who posts its comments and how its findings are settled for no gain to a user.
 
@@ -619,7 +630,7 @@ Parts 1, 2, 4 and 5 do not depend on each other. N adds the Plugins page, and th
 14. A run never merges after Foundry has read that its claim is gone, and none merges while the tracker does not answer.
 15. A ticket reassigned to someone the setting leaves out ends its run, and gets one last write, the release.
 16. A run that ended stuck starts again only after a new press of Ready.
-17. Director, Council and Vims are under Plugins in Settings, on a computer and on a phone. Their old addresses open the same pages, and their settings and what they do are as before.
+17. Settings → Plugins lists Director, Council and Vims as built in, and the menu has the groups and entries under [Settings](#settings), with nothing indented under Plugins, on a computer and on a phone. Their old addresses open the same pages, and their settings and what they do are as before.
 
 ## Open questions
 

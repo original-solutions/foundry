@@ -51,7 +51,7 @@ While the page is open it reads both the disk and the log again every 30 seconds
 
 ## Vims pool
 
-While a project is switched to Vims in [Settings → Projects](settings.md#projects), a card headed **Vims** with a **Pool** tag follows the machine cards. Vims is not a machine of the fleet. Its card counts the vCPU that every Vims project's workspaces use against the account's limit, which you set in [Settings → Integrations](settings.md#integrations).
+While a project is switched to Vims in [Settings → Projects](settings.md#projects), a card headed **Vims** with a **Pool** tag follows the machine cards. Vims is not a machine of the fleet. Its card counts the vCPU that every Vims project's workspaces use against the account's limit, which you set in [Settings → Vims](settings.md#vims).
 
 - **Vims has room** or **Vims full**, and `6 of 8 vCPU in use` with a bar under it. A workspace counts while it is `running` or its state is `unknown`.
 - A list of what is waiting on Vims, such as a run waiting for a free slot, when there is one.

@@ -19,18 +19,22 @@ Settings takes the place of the Flow board, under the top bar. **Flow** or the F
 
 ## The categories
 
-The list on the left has two groups:
+The list on the left is grouped by what you come to do:
 
-- **Fleet**: **Factory**, **Director**, **Council**, **Projects**, **Schedules**, **Skills**, **Machines**, **AI accounts** and **Integrations**. A change here applies to every machine.
-- **This browser**: **Notifications**, **Appearance** and **Keyboard**. A change here stays in this browser, except under **When nobody is watching** in **Notifications**, which applies to every machine and browser.
+- **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
+- **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
+- **Integrations**: **Plugins** and **Vims**.
+- **Personal**: **Notifications**, **Appearance** and **Keyboard**.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Keyboard** and **Integrations** have no line of their own.
+A change under the first three applies to every machine. A change under **Personal** stays in this browser, except under **When nobody is watching** in **Notifications**, which applies to every machine and browser.
 
-Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page. Under **Integrations**, each integration has an entry with its own line, such as `shop-bot · 8 vCPU` for Vims, or `8 vCPU` before you set its login.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Plugins** and **Keyboard** have no line of their own.
+
+Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
 Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**). A page's parts sit under small headings with a rule beneath, such as **Side by side** and **Coordinator order** on **Machines**.
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the lines of values or the entries under Machines and Integrations. Reach a machine's page from **Machines** there, and an integration's from **Integrations**. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, each category with its line of values, every machine with its mark and Vims with its login, and one tap opens any of them.
+On a narrow screen the categories are one row that scrolls sideways above the page, without the group names, the lines of values or the entries under Machines. Reach a machine's page from **Machines** there. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, with the group names, each category with its line of values and every machine with its mark, and one tap opens any of them.
 
 ## Save your changes
 
@@ -42,7 +46,7 @@ If you try to leave the page, or close the tab, with changes not saved, Foundry 
 
 Each field on **Director** and **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Lens** and **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
 
 This browser's settings save the moment you change them. So do the coordinator order arrows under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
@@ -170,7 +174,7 @@ Under the allowed machines, and under the **Vims** block when the project has on
 
 Foundry checks both again when you save. A refused change shows the reason under **Mode** and stays in the bar. Choosing `Off` is never refused. Do not downgrade a machine while a queue is on.
 
-A project whose repo is on GitHub also has a **Vims** block, under its allowed machines and above its merge queue. See [Integrations](#integrations). The block holds:
+A project whose repo is on GitHub also has a **Vims** block, under its allowed machines and above its merge queue. See [Vims](#vims). The block holds:
 
 - **Idle**. When the factory leaves the project idle, an amber line at the top of the block reads `Idle:` and the reason, such as only **Overflow to Vims** being on while **Factory** is off.
 - **Overflow to Vims**. A switch. With it and **Factory** on, each claim goes to a fleet machine when one has room, and to Vims when no machine has room and Vims has. A run stays on the host it started on. With **Factory** off, it is kept and claims nothing. Turning it off while runs of the project are on Vims is allowed: each finishes on Vims, and while they do a line under the switch reads `1 run still finishing on Vims`, or the count of them. If Foundry refuses to turn it on, the reason shows under the switch.
@@ -496,11 +500,21 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 [Start Grok](sessions.md#start-grok) says how to start and resume a session, what it can reach and what was not tested.
 
-## Integrations
+## Plugins
 
-**Settings → Integrations** lists the hosts runs can build on besides the fleet's machines. Vims is the only one. Click it to open its page. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
+**Settings → Plugins** lists what the factory can use. **Built in** holds the three plugins that are part of Foundry: **Director**, **Council** and **Vims**. They cannot be installed or removed. Each row says what the plugin does, whether it is turned on for the fleet or for each project, the projects that use it, or `No projects`, and its status:
 
-![Settings → Integrations → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
+- **Director** reads `Running` or `Paused`, with a count such as `2 drafts to review` while some wait for you.
+- **Council** reads `Ready`, with how many voting members it has. It lists the projects where the council advises on reviews or decides them.
+- **Vims** reads `On` once a project has **Overflow to Vims** on, else `Off`, with the vCPU in use, such as `0 of 8 vCPU in use`.
+
+Click a row to change that plugin's settings. Each also has an entry of its own in the list on the left. On a narrow screen a row shows only the name and one line of values.
+
+## Vims
+
+**Settings → Vims** holds the settings of the one host runs can build on besides the fleet's machines. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
+
+![Settings → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
 
 - **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it. A project already on Vims then makes no new claims on Vims until the login is set back, as after any change of the login.
 - **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.

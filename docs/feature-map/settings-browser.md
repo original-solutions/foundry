@@ -16,7 +16,7 @@ Source: web/src/SettingsNotifications.tsx, web/src/SettingsAway.tsx, web/src/Set
 
 ## How to get to it (user POV)
 
-- Link `Notifications`, `Appearance` or `Keyboard` under `This browser` in navigation `Settings`, once Settings is open.
+- Link `Notifications`, `Appearance` or `Keyboard` under `Personal` in navigation `Settings`, once Settings is open.
 - Settings opens from link `Settings` in the top bar (the bottom bar on a phone), `Cmd+,` (`Ctrl+,` on a non-Mac keyboard) with focus outside a field, or the jump palette (`Settings`, `Settings: Notifications` and so on).
 - URLs `/settings/notifications`, `/settings/appearance`, `/settings/keyboard`.
 - In the jump palette, type a choice's words (`desktop`, `catch-up`): option `Desktop alerts` under section `Settings`, reading `Notifications` and `On`, `Off` or `Blocked`, opens `/settings/notifications#desktop` with its switch focused. `#cards` and `#away` land on the other two. Option `Theme` (`Appearance`, `Dark`, `Light` or `System`) opens `/settings/appearance`.
