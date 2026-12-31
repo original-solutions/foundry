@@ -444,6 +444,7 @@ The Director answers for you when a run stopped with questions. A read-only sess
 You can also ask the Director to act. Write to it on the Director page (`/director`), such as "unblock all stuck issues", and its reply does the work through the same buttons the cards have:
 
 - It retries, resumes or stops a run, answers a run that needs info or an open Director's question, and sets `factory:ready` or `factory:proposed` on an open issue with no live run. It can answer a run that needs info only while the run's card has an open draft, which needs **Run needs info** set to **Draft**. It sets `factory:ready` only when the issue's text is as an instructor approved it. When it is not, read the issue and add the label on GitHub yourself. It never merges, changes a setting or settles a review finding.
+- It sends a message to any live agent session, a factory's or your own, on any machine, such as "ask the session on foundry if it still needs the branch". The text arrives marked `From the Director, for a person's message`. A session that is working gets it when it is next idle, and one with text you have typed and not sent gets it after you send that text. After 30 minutes it is dropped and shown as `Refused` with the reason. When you ask for the answer, the session's next turn shows under the action, with any secret Foundry knows hidden. A setup terminal, a plain shell, a review, council, ruling or Release Manager session, and the Director's own sessions never get one.
 - Each action is a line under the reply, with a link to the issue or run and its result: `Doing`, `Done`, `Refused` with the reason, or `Not known` when Foundry could not tell whether it was done, or when answers were posted and the run is not known to have resumed. After a refusal the Director writes once more to say what is left for you.
 - When it is unsure about a run it leaves that run alone and asks you one question about it.
 - It does the first 20 actions of a message, and the page says how many are left.
@@ -458,7 +459,7 @@ You can also ask the Director about the factory on its own page, **Director** in
 - every live session: its project, machine, task, state and last message
 - each merge queue: its order, what is being tested, and what is held and why
 
-It reads an issue's text only while an instructor's approval of that text holds. For any other issue it is told only the number, the author and `not approved`. It is given a comment only when an instructor or the factory itself wrote it. It sees no source code and no terminal's screen. Its reply is text: to act, use the card.
+It reads an issue's text only while an instructor's approval of that text holds. For any other issue it is told only the number, the author and `not approved`. It is given a comment only when an instructor or the factory itself wrote it. It sees no source code and no terminal's screen. It holds no tool that can act: Foundry does the actions its reply asks for.
 
 When the Director's session runs on a machine with an older Foundry, it is not given these. Updating Foundry on that machine gives them.
 
