@@ -6,9 +6,8 @@ import type { FleetState, MachineView } from "./fleet";
 import { AddAccount, useAntigravitySignIn, type AddAccountOpen } from "./AddAccount";
 import { machineProviders, type MachineProvider } from "./machineFacts";
 import { AccountsLink } from "./MachinesHead";
+import { compactButton } from "./Modal";
 import { menu, menuItem } from "./SettingsAccounts";
-
-export const rowAction = "flex h-[34px] items-center justify-between gap-2 rounded-lg border border-(--set-border) bg-(--set-card) px-3 text-[12.5px] font-medium whitespace-nowrap text-(--set-text) enabled:hover:bg-(--set-raised) disabled:cursor-not-allowed disabled:opacity-50";
 
 function InstallIcon() {
   return (
@@ -57,7 +56,7 @@ export function MachineProviders({ state, machine, machines, here }: { state: Fl
 
 function Act({ row, offline, name, onSignIn }: { row: MachineProvider; offline: boolean; name: string; onSignIn: (row: MachineProvider, email?: string) => void }) {
   const why = row.older ? `Needs a newer Foundry on ${name}` : offline ? `${name} is offline` : undefined;
-  const shape = `${rowAction} w-[152px] shrink-0`;
+  const shape = `${compactButton} w-[152px] shrink-0`;
   if (row.missing)
     return (
       <button type="button" className={shape} aria-label={`Install ${row.label}`} disabled={why !== undefined} title={why} onClick={() => onSignIn(row)}>

@@ -524,6 +524,22 @@ fn free_disk_under_the_limit_raises_disk_low() {
 }
 
 #[test]
+fn free_disk_under_the_fleets_limit_raises_disk_low_on_a_machine_with_none_of_its_own() {
+    let mut world = World::new();
+    world.settings.fleet_limits = Some(Limits {
+        min_free_disk: Bytes(50 * GB),
+        ..Limits::NONE
+    });
+    world.sample(world.peer, 10 * GB, None);
+    let items = world.of(Kind::DiskLow);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(
+        items[0].what,
+        "trilogy-mac: free disk 10.0 GB under limit 50.0 GB"
+    );
+}
+
+#[test]
 fn free_disk_back_over_the_limit_clears_disk_low() {
     let mut world = World::new();
     let peer = world.peer;
@@ -1329,6 +1345,44 @@ fn a_skill_digest_with_a_multibyte_character_across_byte_eight_prints_its_first_
     };
     let text = value_text(&fleet, Some(&SettingValue::Skill(skill)));
     assert_eq!(text, "odd \u{b7} 5 \u{b7} abcdefg\u{e9}");
+}
+
+#[test]
+fn an_overwritten_limit_left_blank_follows_the_fleet_on_a_machine_and_is_none_for_the_fleet() {
+    let mut world = World::new();
+    let (me, peer) = (world.me, world.peer);
+    let limits = Limits {
+        max_sessions: 3,
+        ..Limits::NONE
+    };
+    for key in [SettingKey::Limits(peer), SettingKey::FleetLimits] {
+        world.settings.overwritten.insert(
+            key,
+            Overwritten {
+                kept: Some(SettingValue::Limits(limits.clone())),
+                lost: None,
+                lost_stamp: Stamp { seq: 2, by: me },
+            },
+        );
+    }
+    let items = world.of(Kind::SettingOverwritten);
+    let said = |key: &str| {
+        let item = items
+            .iter()
+            .find(|item| setting_of(item).ends_with(key))
+            .unwrap();
+        item.what.clone()
+    };
+    let own = said(&SettingKey::Limits(peer).to_string());
+    assert!(
+        own.contains("kept at most 3 sessions, the fleet's load limit, the fleet's disk limit"),
+        "{own}"
+    );
+    let fleet = said(&SettingKey::FleetLimits.to_string());
+    assert!(
+        fleet.contains("kept at most 3 sessions, no load limit, no disk limit"),
+        "{fleet}"
+    );
 }
 
 mod limit_left_blank {

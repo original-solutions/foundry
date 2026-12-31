@@ -11,6 +11,7 @@ import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { TelemetryContext } from "./FleetView";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -120,9 +121,39 @@ describe("SettingsMachine", () => {
     expect(calls).toEqual([{ url: `/api/machines/${OTHER}/limits`, method: "POST", body: { max_sessions: 0, max_load_per_core: 1.5, min_free_disk_gb: 20 } }]);
   });
 
-  it("says in Max sessions' help that 0 pauses the machine", async () => {
+  it("says what each control does in text on the page, tied to that control", async () => {
     await show(OTHER);
-    expect(row("Max sessions").title).toContain("0 pauses the machine: placement starts no new runs there.");
+    const help = (group: string) => document.getElementById(screen.getByRole("group", { name: group }).getAttribute("aria-describedby")!)!;
+    expect(help("Max sessions").textContent).toContain("0 pauses the machine: placement starts no new runs there.");
+    expect(help("Max load per core").textContent).toBe("Placement skips it at this load per core or more.");
+    expect(help("Min free disk (GB)").textContent).toBe("Placement skips it with less free disk than this.");
+    expect(help("New work").textContent).toContain("A paused laptop takes no new factory run");
+    expect(row("Max sessions").title).toBe("");
+  });
+
+  it("marks an edited limit's row, and marks it stale once the saved value moves under the edit", async () => {
+    const change = await live();
+    expect(row("Max sessions").hasAttribute("data-changed")).toBe(false);
+    type("Max sessions", "6");
+    expect([row("Max sessions").hasAttribute("data-changed"), row("Max sessions").hasAttribute("data-moved")]).toEqual([true, false]);
+    change({ limits: { [OTHER]: { max_sessions: 9, max_load_per_core: 1.5, min_free_disk: 20_000_000_000 } } });
+    expect(row("Max sessions").hasAttribute("data-moved")).toBe(true);
+    expect(row("Max load per core").hasAttribute("data-moved")).toBe(false);
+  });
+
+  it("shows a sample that came after the page loaded, in the limits and in what runs there", async () => {
+    const late = sample(OTHER, 9, { sessions: 4, load: 3 }) as AnyRecord & { kind: "machine_sample" };
+    const snapshot = { samples: {}, latest: { [OTHER]: late } };
+    const records = [at(ME, 1), at(OTHER, 1)];
+    await renderApp(
+      <TelemetryContext.Provider value={{ subscribe: () => () => {}, getSnapshot: () => snapshot }}>
+        <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited, records }, machines: fleet(records, limited, {}, [ME, OTHER]), here: ME })} machineId={OTHER} />
+      </TelemetryContext.Provider>,
+    );
+    expect(row("Max sessions").textContent).toContain("4 running · full");
+    expect(row("Max load per core").textContent).toContain("3.00 load per core now");
+    expect(screen.getByRole("region", { name: "On this machine" }).textContent).toContain("4 / 4");
+    expect(screen.getAllByRole("listitem", { name: "laptop" })[0].textContent).toContain("4 sessions");
   });
 
   it("says beside Max sessions that 0 pauses the machine, that gates still come and what stops them", async () => {
@@ -1175,7 +1206,7 @@ describe("machine pause", () => {
 
   it("says on the switch what a paused machine takes and keeps", async () => {
     await show(OTHER);
-    const text = section().title;
+    const text = document.getElementById(section().getAttribute("aria-describedby")!)!.textContent;
     expect(text).toContain("A paused laptop takes no new factory run, gate, review-gate round, Director session or ruling, and no task Foundry chooses a machine for. A task started on it by name still starts, work already on it carries on, and its limits stay as they are.");
     expect(text).not.toContain("does not act");
     expect(text).not.toContain("Max load per core");

@@ -6,24 +6,24 @@ import { CliUpdates, useCliRows } from "./CliUpdates";
 import { waitingReleases, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
-import { rowAction } from "./MachineProviders";
 import { AccountsLink, MachinesPage } from "./MachinesHead";
 import { limitNumbers, sendFleetLimits } from "./machineApi";
-import { machineProviders, newestSample } from "./machineFacts";
-import { FollowMark, MachineRow, providerColumn } from "./MachineRow";
+import { machineProviders } from "./machineFacts";
+import { FollowMark, limitBlock, limitColumn, MachineRow, providerColumn } from "./MachineRow";
 import { limitFields, limitTexts, savedTexts, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
-import { Modal } from "./Modal";
+import { compactButton, Modal } from "./Modal";
 import { StackIcon } from "./overrideIcons";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
-import { Section, type PageProps } from "./SettingsRow";
+import { changeMark, Section, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
 import { TokenEverywhere } from "./TokenEverywhere";
 import { UpdateChecklist, useInstalls } from "./UpdateChecklist";
 import { useMachineOrder } from "./useMachineOrder";
+import { useSamples } from "./useSamples";
 import { useSentOut } from "./useSentOut";
 
 const columnLabel: Record<LimitKey, string> = { max_sessions: "Max sessions", max_load_per_core: "Max load / core", min_free_disk_gb: "Min free disk" };
@@ -47,6 +47,7 @@ export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
 
 function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
   const { listed, count, reorder, error } = useMachineOrder(machines);
+  const sampleOf = useSamples(machines, state.records);
   const { now, sentOut } = useSentOut(limitTexts(state.settings.fleet_limits));
   const draft = useReviewDraft<Texts>(now, (a, b) => diff(a, b, defs));
   const [refusals, setRefusals] = useState<Refusal[]>([]);
@@ -97,22 +98,25 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
             </p>
             <p className="mt-1.5 text-[13px] text-(--set-muted)">Live sessions and load per core</p>
           </div>
-          <div className="flex flex-wrap gap-x-5 gap-y-4 @3xl:w-[66.7%] @3xl:shrink-0 @3xl:flex-nowrap @3xl:gap-0">
-            {limitFields.map((field) => (
-              <div key={field.key} data-changed={changes.some((c) => c.key === field.key) || undefined} className={`flex flex-col gap-2.5 @3xl:items-center @3xl:w-[22.2%] @3xl:shrink-0`}>
-                <span className="text-[12px] leading-4 font-medium whitespace-nowrap text-(--set-muted)">{columnLabel[field.key]}</span>
-                <LimitStepper
-                  limit={field.key}
-                  label={`${field.label} for all machines`}
-                  value={draft.values[field.key]}
-                  disabled={!access.editable}
-                  onChange={(value) => {
-                    setRefusals((r) => r.filter((x) => x.key !== field.key));
-                    draft.set({ [field.key]: value });
-                  }}
-                />
-              </div>
-            ))}
+          <div className={`flex flex-wrap gap-x-5 gap-y-4 ${limitBlock} @3xl:flex-nowrap @3xl:gap-0`}>
+            {limitFields.map((field) => {
+              const mark = changeMark({ changed: changes.some((c) => c.key === field.key), stale: stale.includes(field.key) });
+              return (
+                <div key={field.key} {...mark.attributes} className={`flex flex-col gap-2.5 pl-2 @3xl:items-center @3xl:pr-0.5 @3xl:pl-0 ${limitColumn} ${mark.className}`}>
+                  <span className="text-[12px] leading-4 font-medium whitespace-nowrap text-(--set-muted)">{columnLabel[field.key]}</span>
+                  <LimitStepper
+                    limit={field.key}
+                    label={`${field.label} for all machines`}
+                    value={draft.values[field.key]}
+                    disabled={!access.editable}
+                    onChange={(value) => {
+                      setRefusals((r) => r.filter((x) => x.key !== field.key));
+                      draft.set({ [field.key]: value });
+                    }}
+                  />
+                </div>
+              );
+            })}
             <div className={`hidden flex-col gap-2.5 @3xl:flex ${providerColumn}`}>
               <span className="text-[12px] leading-4 font-medium text-(--set-muted)">AI providers</span>
               <span className="flex h-[30px] items-center text-[13px] font-medium text-(--set-text)">Signed in</span>
@@ -122,7 +126,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
         </div>
         <ol aria-label="Coordinator order" className="[--rail:color-mix(in_oklab,var(--set-accent-text)_70%,var(--set-card))]">
           {listed.map((machine, i) => (
-            <MachineRow key={machine.id} machine={machine} position={i + 1} of={count} sample={newestSample(state.records, machine.id)} providers={machineProviders(state, here, machine.id)} reorder={reorder} first={i === 0} last={i === listed.length - 1} />
+            <MachineRow key={machine.id} machine={machine} position={i + 1} of={count} sample={sampleOf(machine.id)} providers={machineProviders(state, here, machine.id)} reorder={reorder} first={i === 0} last={i === listed.length - 1} />
           ))}
         </ol>
       </div>
@@ -222,7 +226,7 @@ function Tokens({ state, machines, here }: Pick<PageProps, "state" | "machines" 
   return (
     <div className="pt-3.5">
       <Modal open={open} onOpenChange={setOpen} wide trigger={
-          <button type="button" className={rowAction}>
+          <button type="button" className={compactButton}>
             Store a token
           </button>
         } title="Token on every machine" description="One GitHub login's token, on the machines you choose.">

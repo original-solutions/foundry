@@ -10,7 +10,8 @@ import { limitFields, limitShown, limitSteps, type LimitField } from "./machineL
 import type { Reorder } from "./useMachineOrder";
 import { BranchIcon } from "./SplitTasks";
 
-export const limitColumn = "w-[22.2%] shrink-0";
+export const limitBlock = "@3xl:w-[66.7%] @3xl:shrink-0";
+export const limitColumn = "@3xl:w-[22.2%] @3xl:shrink-0";
 export const providerColumn = "min-w-0 flex-1 pl-[10%]";
 export const columns = "hidden @3xl:flex";
 
@@ -152,7 +153,7 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
             params={{ machine: machine.id }}
             aria-current={chosen || undefined}
             title={machine.name}
-            className="w-[118px] shrink-0 truncate font-flow-mono text-[13px] font-medium text-(--set-text) outline-none after:absolute after:inset-0 focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent)"
+            className="w-[118px] shrink-0 truncate font-flow-mono text-[13px] font-medium text-(--set-text) outline-none after:absolute after:inset-0 after:z-[2] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent)"
           >
             {machine.name}
           </Link>
@@ -176,7 +177,7 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
         )}
       </span>
       {!compact && (
-        <span className={`self-stretch ${columns} w-[66.7%] shrink-0`}>
+        <span className={`self-stretch ${columns} ${limitBlock}`}>
           {own.map(({ field, text }) => (
             <Rail key={field.key} first={first} last={last}>
               {text === "" ? <FollowMark /> : <OverrideMark text={text} />}

@@ -5,6 +5,8 @@ export const buttonShape = "rounded border px-2 py-0.5 text-xs disabled:opacity-
 export const button = `${buttonShape} border-neutral-600 hover:bg-neutral-800`;
 export const largeButton =
   "inline-flex h-10 items-center justify-between gap-2.5 rounded-lg border border-(--set-border) bg-(--set-card) px-4 text-sm text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50";
+export const compactButton =
+  "flex h-[34px] items-center justify-between gap-2 rounded-lg border border-(--set-border) bg-(--set-card) px-3 text-[12.5px] font-medium whitespace-nowrap text-(--set-text) enabled:hover:bg-(--set-raised) disabled:cursor-not-allowed disabled:opacity-50";
 export const pressed = "aria-pressed:border-sky-400/50 aria-pressed:bg-sky-400/10 aria-pressed:text-sky-200";
 export const viewLook = { on: "bg-neutral-700 text-neutral-50", off: "text-neutral-400 hover:text-neutral-200" };
 export const primaryButton =

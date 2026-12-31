@@ -898,3 +898,37 @@ describe("MachineKept", () => {
     });
   });
 });
+
+describe("the Model gateway row", () => {
+  const change = () => fireEvent.click(screen.getByRole("button", { name: "Change model gateway" }));
+  const close = () => fireEvent.click(screen.getByRole("button", { name: "Close model gateway" }));
+  const url = () => screen.queryByLabelText<HTMLInputElement>("New gateway URL");
+  const typeUrl = () => {
+    fireEvent.click(within(screen.getByRole("group", { name: "Gateway URL" })).getByRole("button", { name: "Set" }));
+    fireEvent.change(url()!, { target: { value: "https://gw.example.test" } });
+  };
+  const open = () => show({ held: held({ gateway: { key: true, management: false, url: "none" } }), capabilities: { [OTHER]: { machine_settings: true, hosts: true } } });
+
+  it("shows a save's failure when the row was closed before the answer came", async () => {
+    const answer = pending504();
+    await open();
+    change();
+    typeUrl();
+    fireEvent.click(screen.getByRole("button", { name: "Save gateway URL" }));
+    close();
+    expect(screen.queryByRole("group", { name: "Gateway URL" })).toBeNull();
+    answer();
+    expect((await screen.findByRole("alert")).textContent).toBe(UNCONFIRMED);
+    change();
+    expect(screen.getByRole("alert").textContent).toBe(UNCONFIRMED);
+  });
+
+  it("forgets a typed URL when the row closes", async () => {
+    await open();
+    change();
+    typeUrl();
+    close();
+    change();
+    expect(url()).toBeNull();
+  });
+});

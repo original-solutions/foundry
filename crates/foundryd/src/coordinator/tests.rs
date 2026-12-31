@@ -3871,6 +3871,8 @@ mod edits_that_keep_the_rest;
 
 mod merge_queue_older;
 
+mod fleet_limits_older;
+
 mod agent_providers;
 
 mod relay_listing {

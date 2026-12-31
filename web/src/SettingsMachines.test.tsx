@@ -9,6 +9,7 @@ import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
 import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { TelemetryContext } from "./FleetView";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -278,6 +279,51 @@ describe("the fleet's limits", () => {
     expect(entry("laptop").textContent).toContain("Max sessions: 3");
     expect(entry("laptop").textContent).toContain("Max load per core: fleet default");
     expect(entry("studio").textContent).toContain("Max sessions: fleet default");
+  });
+
+  it("shows a sample that came after the page loaded, and marks a machine over the fleet's load or under its disk limit", async () => {
+    const machines = fleet(records, given, {}, [ME, OTHER]);
+    let latest = {};
+    const listeners = new Set<() => void>();
+    let snapshot = { samples: {}, latest };
+    const store = { subscribe: (l: () => void) => (listeners.add(l), () => void listeners.delete(l)), getSnapshot: () => snapshot };
+    const hear = (extra: Parameters<typeof sample>[2]) =>
+      act(() => {
+        latest = { [ME]: sample(ME, 2 + listeners.size + Object.keys(latest).length, extra) };
+        snapshot = { samples: {}, latest };
+        listeners.forEach((l) => l());
+      });
+    await renderApp(
+      <TelemetryContext.Provider value={store}>
+        <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given, records }, machines, here: ME })} />
+      </TelemetryContext.Provider>,
+    );
+    const facts = () => within(entry("studio")).getByText(/^\d+ sessions?$/).parentElement!;
+
+    hear({ sessions: 1, load: 1.9, disk: 60e9 });
+    expect(facts().textContent).toContain("1 session");
+    expect(facts().textContent).toContain("1.90 load");
+    expect(facts().textContent).not.toContain("GB free");
+    expect(facts().className).not.toContain("--set-err");
+
+    hear({ sessions: 6, load: 2, disk: 60e9 });
+    expect(facts().textContent).toContain("6 sessions");
+    expect(facts().className).toContain("--set-err");
+
+    hear({ sessions: 1, load: 0.1, disk: 10e9 });
+    expect(facts().textContent).toContain("10 GB free");
+    expect(facts().className).toContain("--set-err");
+  });
+
+  it("marks an edited limit, and marks it stale once the saved value moves under the edit", async () => {
+    const change = await live(given);
+    const cell = (label: string) => limit(label).closest("[data-row]")!;
+    fireEvent.change(limit("Max sessions"), { target: { value: "5" } });
+    expect([cell("Max sessions").hasAttribute("data-changed"), cell("Max sessions").hasAttribute("data-moved")]).toEqual([true, false]);
+    expect(cell("Max load per core").hasAttribute("data-changed")).toBe(false);
+    change({ ...given, seq: 9, fleet_limits: { ...defaults, max_sessions: 3 } });
+    expect(cell("Max sessions").hasAttribute("data-moved")).toBe(true);
+    expect(cell("Max load per core").hasAttribute("data-moved")).toBe(false);
   });
 
   it("changes nothing until saved, then sends all three in one request", async () => {

@@ -98,3 +98,17 @@ test("a machine paused from its page reads Paused on the machines board with its
   await expect(card.getByText(LIMITS, { exact: true })).toBeVisible();
   await expect(card.getByText("Paused", { exact: true })).toHaveCount(0);
 });
+
+test("a click on a machine row's limits or providers opens the machine's page", async ({ page }) => {
+  await fake(page);
+  await page.clock.setFixedTime(fixture.now);
+
+  for (const across of [0.4, 0.55, 0.7, 0.85]) {
+    await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines`);
+    const row = page.getByRole("listitem", { name: "foundry-w2", exact: true });
+    await expect(row).toBeVisible();
+    const box = (await row.boundingBox())!;
+    await page.mouse.click(box.x + box.width * across, box.y + box.height / 2);
+    await expect(page).toHaveURL(new RegExp(`/settings/machines/${W2}$`));
+  }
+});

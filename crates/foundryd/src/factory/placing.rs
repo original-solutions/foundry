@@ -5708,4 +5708,57 @@ mod tests {
             assert!(refused.unheard && !refused.paused);
         }
     }
+
+    mod fleet_limits {
+        use super::*;
+
+        fn followed(max_sessions: u32) -> (MachineId, SharedSettings) {
+            let (mac, _, settings) = two();
+            let settings = SharedSettings {
+                limits: Default::default(),
+                fleet_limits: Some(Limits {
+                    max_sessions,
+                    ..Limits::NONE
+                }),
+                ..settings
+            };
+            (mac, settings)
+        }
+
+        #[test]
+        fn a_claim_is_refused_at_the_fleets_session_limit() {
+            let (mac, settings) = followed(2);
+            let claimed = |sessions| {
+                let view = one(mac, sessions, holds(&[LOGIN], true), PROTOCOL);
+                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
+                    .map_err(|refused| refused.reasons)
+            };
+            assert_eq!(claimed(1), Ok(Target::Machine(mac)));
+            assert_eq!(
+                claimed(2),
+                Err(vec!["mac: sessions 2 at limit 2".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_gate_session_is_refused_at_a_fleet_limit_of_no_sessions() {
+            let held = MachineHeld {
+                review: true,
+                ..plain()
+            };
+            for (max_sessions, taken) in [(0, false), (1, true)] {
+                let (mac, settings) = followed(max_sessions);
+                let view = one(mac, 0, held.clone(), PROTOCOL);
+                let placed = place_check(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    Need::GateSession,
+                    &|_| 0,
+                    &ForGates::default(),
+                );
+                assert_eq!(placed.is_ok(), taken, "{placed:?}");
+            }
+        }
+    }
 }

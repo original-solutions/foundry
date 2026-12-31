@@ -42,7 +42,7 @@ If you try to leave the page, or close the tab, with changes not saved, Foundry 
 
 Each field on **Director** and **Council** ends its help with its default, such as `Default: Factory's model, sonnet`. Under a field whose value differs from its default, **Use default** puts the default back, through the bar. The **Lens** and **Agent** of a council seat, and the model and effort of a seat on Codex or Grok, have neither.
 
-While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, a machine's **Take new work** switch and **When nobody is watching** in **Notifications**.
+While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Integrations**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching** in **Notifications**.
 
 This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
@@ -339,7 +339,7 @@ A machine's page lists the other machines at its left, on a wide screen, so you 
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
 - **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
-![A machine's page: the other machines at the left, its name and switch, three placement limits with one overridden, its AI accounts, and under them what runs on it and what it keeps](images/settings-machine.png)
+![A machine's page: its name and switch, three placement limits with one overridden, what each control does, its AI accounts, and under them what runs on it](images/settings-machine.png)
 
 Under **Update**, while a release waits, the page says `v0.9.1 is ready`, with **Install**, which installs it on this machine alone. On the machine serving the page it first warns that the machine restarts, and that the page reconnects once it is back. Each agent CLI with an update has its own row there, with its own **Update** button.
 
@@ -361,7 +361,7 @@ Limits keep a machine from taking more work than you want. They apply when Found
 
 A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one.
 
-A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
 The machine's card then shows the limits in effect, its own and the fleet's together, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. A machine still on an older Foundry does not know the fleet's limits, so it places work by the machine's own alone. It also shows an inherited limit as the number Foundry stores for it: `4294967295` sessions, a load per core of `1.7976931348623157e+308`, and `0 GB disk free`. Each means the machine has no value of its own.
 

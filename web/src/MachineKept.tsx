@@ -1,5 +1,4 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { rowAction } from "./MachineProviders";
 import { MachineGateway, urlSource } from "./MachineGateway";
 import { ApiError, type Capabilities, type MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
@@ -8,7 +7,7 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
+import { button, compactButton, dangerButton, field, fieldLook, lostFocus, primaryButton } from "./Modal";
 import { Section } from "./SettingsRow";
 import { SignInWithGithub } from "./SignInWithGithub";
 
@@ -106,7 +105,7 @@ function KeptRow({ title, state, unset = false, action, children }: { title: str
 const panel = "pb-2 pl-[27px]";
 
 const RowAction = ({ label, name, disabled, onClick }: { label: string; name?: string; disabled?: boolean; onClick: () => void }) => (
-  <button type="button" aria-label={name} disabled={disabled} onClick={onClick} className={`${rowAction} shrink-0`}>
+  <button type="button" aria-label={name} disabled={disabled} onClick={onClick} className={`${compactButton} shrink-0`}>
     {label}
   </button>
 );
@@ -117,11 +116,9 @@ function Gateway({ machine, held, capabilities, here }: { machine: MachineView; 
   const state = url === undefined ? "unknown" : url === "none" ? "off" : "on";
   return (
     <KeptRow title="Model gateway" state={state} action={<RowAction label={open ? "Close" : "Change"} name={open ? "Close model gateway" : "Change model gateway"} onClick={() => setOpen(!open)} />}>
-      {open && (
-        <div className={panel}>
-          <MachineGateway machine={machine} held={held} capabilities={capabilities} here={here} />
-        </div>
-      )}
+      <div className={`${panel} empty:hidden`}>
+        <MachineGateway machine={machine} held={held} capabilities={capabilities} here={here} open={open} />
+      </div>
     </KeptRow>
   );
 }
@@ -440,14 +437,14 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
                     setValue(e.target.value);
                   }}
                 />
-                <button type="submit" className={rowAction} aria-label={`Save ${lower}`} disabled={!value || send.pending}>
+                <button type="submit" className={compactButton} aria-label={`Save ${lower}`} disabled={!value || send.pending}>
                   Save
                 </button>
                 {clearable && flag && !confirming && (
                   <button
                     ref={clearRef}
                     type="button"
-                    className={rowAction}
+                    className={compactButton}
                     aria-label={`Clear ${lower}`}
                     disabled={send.pending}
                     onClick={() => {
