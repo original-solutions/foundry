@@ -2611,6 +2611,26 @@ factory:
         const SETUP: &str = include_str!("../../../../.github/actions/setup/action.yml");
         const NEXTEST_INSTALL: &str = "cargo install cargo-nextest";
 
+        #[test]
+        fn only_a_run_on_main_saves_the_cargo_cache() {
+            let tree: Value = serde_yaml_ng::from_str(SETUP).unwrap();
+            let caches: Vec<&Value> = tree["runs"]["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .filter(|step| {
+                    step["uses"]
+                        .as_str()
+                        .is_some_and(|uses| uses.starts_with("Swatinem/rust-cache@"))
+                })
+                .collect();
+            assert_eq!(caches.len(), 1, "steps that use rust-cache");
+            assert_eq!(
+                caches[0]["with"]["save-if"].as_str(),
+                Some("${{ inputs.save-cache == 'true' && github.ref == 'refs/heads/main' }}")
+            );
+        }
+
         fn check_steps() -> Vec<Value> {
             let tree: Value = serde_yaml_ng::from_str(CHECK).unwrap();
             tree["jobs"]
