@@ -13,15 +13,12 @@ use serde_json::{Map, Value};
 use super::{Carry, Refused, View, ledger_here, on_tracker, run_named, to_json, to_lease_holder};
 use crate::api::actions::conflict;
 use crate::api::{ApiError, blocking, on_store, parse_id};
-use crate::factory::config;
-use crate::factory::github::write::create_label_if_missing;
+use crate::factory::github::write::{ApprovedText, approved_text, create_label_if_missing};
 use crate::factory::github::{Hosts, PullSummary, TrackerError};
-use crate::factory::ledger::events::{CauseStep, Event};
+use crate::factory::ledger::events::CauseStep;
 use crate::factory::ledger::list::issue_runs;
 use crate::factory::ledger::read::events;
-use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State as LifecycleState;
-use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
@@ -354,15 +351,7 @@ fn last_approval(
 ) -> Result<Option<String>, StoreError> {
     let store = lock(store);
     for run in store.runs_of_issue(repo, issue)?.iter().rev() {
-        let approved = events(&store, run)?.iter().find_map(|event| {
-            let Event::StepChanged { step } = Event::from_parts(&event.event, &event.data)? else {
-                return None;
-            };
-            match Step::parse(&step) {
-                Step::Approved { at } => Some(at),
-                _ => None,
-            }
-        });
+        let approved = read_progress(&events(&store, run)?).approved_at;
         if approved.is_some() {
             return Ok(approved);
         }
@@ -383,24 +372,20 @@ fn not_approved(
              read the issue, then add {ready} to it on GitHub"
         )));
     };
-    let instructors = match config::instructors(hosts.code.as_ref(), repo)? {
-        Ok(instructors) => instructors,
-        Err(why) => {
-            return Ok(Some(format!(
+    let (issues, code) = (hosts.issues.as_ref(), hosts.code.as_ref());
+    Ok(
+        match approved_text(issues, code, repo, issue, approved_at)? {
+            ApprovedText::Same => None,
+            ApprovedText::Changed => Some(format!(
+                "the text of issue {issue} is not as an instructor approved it, or that cannot be \
+                 told, so the label was not set: read the issue, then add {ready} to it on GitHub"
+            )),
+            ApprovedText::NoInstructors(why) => Some(format!(
                 "{why}, so the text of issue {issue} cannot be checked against its approval and \
                  the label was not set"
-            )));
-        }
-    };
-    let text = hosts
-        .issues
-        .text_check(repo, issue, approved_at, &instructors, &[])?;
-    Ok((text != TextCheck::Unchanged).then(|| {
-        format!(
-            "the text of issue {issue} is not as an instructor approved it, or that cannot be \
-             told, so the label was not set: read the issue, then add {ready} to it on GitHub"
-        )
-    }))
+            )),
+        },
+    )
 }
 
 async fn issue_labels_here(

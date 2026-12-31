@@ -54,6 +54,18 @@ async fn answers_the_route_could_not_post_are_refused_with_its_reason() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn answers_whose_label_move_got_no_answer_are_not_known() {
+    let fleet = waiting().await;
+    fleet[0].hub.lose(Op::RetryStuck, 1);
+    let DirectorActionState::Unknown { reason } = does(&fleet[0], answers()).await else {
+        panic!("the label move's result was taken as known");
+    };
+    assert!(reason.contains("answer lost"), "{reason}");
+    assert_eq!(posts(&fleet[0]).len(), 1);
+    assert!(is_ready(&fleet[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_is_asked_of_the_live_run() {
     let fleet = holder().await;
     building_run(&fleet[0], 3);

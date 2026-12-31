@@ -533,6 +533,7 @@ async fn a_resume_whose_answer_was_lost_counts_as_done_on_a_retry() {
     fleet[0].hub.lose(Op::RetryStuck, 1);
     let (_, shown) = go_on(&fleet[0]).await;
     assert_eq!(shown["given"]["failed"]["part"], "resume", "{shown}");
+    assert_eq!(shown["given"]["failed"]["unanswered"], true, "{shown}");
     let (_, shown) = retry(&fleet[0]).await;
     assert_eq!(shown["given"]["resumed"], true, "{shown}");
     assert_eq!(posts(&fleet[0]).len(), 1);
