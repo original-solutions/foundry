@@ -1523,6 +1523,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         context(self.world, self.ledger, self.settings, config, self.memo)
     }
 
+    fn config_of(&self, k: &Known) -> Result<ProjectConfig, RunError> {
+        let config = run_config(self.config, k.info.base.as_deref());
+        gating::with_its_reviewer(&self.ctx(self.config), &k.info.id, &k.events, config)
+    }
+
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
         if ["error: ", "the resume waits", START_WAITS]
@@ -1791,8 +1796,15 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let pending = feedback::round_pending(&k.events);
             if pending || k.info.state == Some(State::PrOpen) {
+                let config = match self.config_of(k) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        let said = ending(error)?;
+                        self.note(run, said);
+                        continue;
+                    }
+                };
                 if !pending && gating::pr_open_unfinished(&k.events) {
-                    let config = run_config(self.config, k.info.base.as_deref());
                     let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
                     let said = match self.gate(&ctx, run, false, None) {
                         Ok(said) => said,
@@ -1801,7 +1813,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.note(run, said);
                     continue;
                 }
-                let config = run_config(self.config, k.info.base.as_deref());
                 let next = {
                     let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
                     merging::next_step(&ctx, run, &k.events, &|| self.world.newest(), self.world.me)
@@ -2151,7 +2162,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let world = self.world;
         let run = &k.info.id;
         let state = k.info.state;
-        let config = run_config(self.config, k.info.base.as_deref());
+        let config = self.config_of(k)?;
         let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         let gate_holds = k.info.pr_reported || k.seen.pass.is_some();
         // A session that may be at work on a machine cut off for 15 minutes is an interruption
@@ -2383,7 +2394,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// given back when no round took it.
     fn feedback(&mut self, k: &Known, reserved: &mut Reserved<'_>) -> Result<String, RunError> {
         let run = &k.info.id;
-        let config = run_config(self.config, k.info.base.as_deref());
+        let config = self.config_of(k)?;
         let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {

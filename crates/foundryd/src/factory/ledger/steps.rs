@@ -436,6 +436,10 @@ pub(crate) fn council_number(id: &str) -> Option<u64> {
 
 const NONE_GIVEN: &str = "-";
 
+const COUNCIL_REVIEWER: &str = "council";
+
+const GATE_REVIEWER: &str = "review-gate";
+
 fn canonical_machine(text: &str) -> Option<MachineId> {
     let machine = MachineId(Uuid::parse_str(text).ok()?);
     (machine.to_string() == text).then_some(machine)
@@ -781,6 +785,10 @@ pub enum Step {
     },
     CouncilShadowStarted {
         k: u32,
+    },
+    GateSessionReviewer {
+        k: u32,
+        council: bool,
     },
     CouncilShadow {
         k: u32,
@@ -2138,6 +2146,17 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("council-shadow-started", Some(k)) => {
             Some(Step::CouncilShadowStarted { k: canonical(k)? })
         }
+        ("gate-session-reviewer", Some(rest)) => {
+            let (k, reviewer) = rest.split_once(' ')?;
+            Some(Step::GateSessionReviewer {
+                k: canonical(k)?,
+                council: match reviewer {
+                    COUNCIL_REVIEWER => true,
+                    GATE_REVIEWER => false,
+                    _ => return None,
+                },
+            })
+        }
         ("council-shadow", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [k, head, outcome, comment] = part[..] else {
@@ -2943,6 +2962,14 @@ impl fmt::Display for Step {
             }
             Step::CouncilShadowChosen { k } => write!(f, "council-shadow-chosen {k}"),
             Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
+            Step::GateSessionReviewer { k, council } => {
+                let reviewer = if *council {
+                    COUNCIL_REVIEWER
+                } else {
+                    GATE_REVIEWER
+                };
+                write!(f, "gate-session-reviewer {k} {reviewer}")
+            }
             Step::CouncilShadow {
                 k,
                 head,
@@ -3266,6 +3293,7 @@ mod tests {
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
                 Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
+                Step::GateSessionReviewer { .. } => "GateSessionReviewer",
                 Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::MergeWaiting { .. } => "MergeWaiting",
                 Step::MergeUnknown { .. } => "MergeUnknown",
@@ -3296,7 +3324,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 141);
+            assert_eq!(distinct.len(), 142);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3467,6 +3495,14 @@ mod tests {
                 },
                 Step::CouncilShadowChosen { k: 3 },
                 Step::CouncilShadowStarted { k: 3 },
+                Step::GateSessionReviewer {
+                    k: 3,
+                    council: true,
+                },
+                Step::GateSessionReviewer {
+                    k: 3,
+                    council: false,
+                },
                 Step::CouncilShadow {
                     k: 3,
                     head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
@@ -4021,7 +4057,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 141);
+            assert_eq!(named.len(), 142);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5079,6 +5115,7 @@ mod tests {
                             | Step::CouncilShadowAsked { .. }
                             | Step::CouncilShadowChosen { .. }
                             | Step::CouncilShadowStarted { .. }
+                            | Step::GateSessionReviewer { .. }
                             | Step::CouncilShadow { .. }
                             | Step::MergeWaiting { .. }
                             | Step::MergeUnknown { .. }
@@ -6945,6 +6982,7 @@ pub(crate) mod council_forms {
         "CouncilShadowAsked",
         "CouncilShadowChosen",
         "CouncilShadowStarted",
+        "GateSessionReviewer",
         "CouncilShadow",
     ];
 
@@ -7005,6 +7043,11 @@ pub(crate) mod council_forms {
         ),
         ("CouncilShadowChosen", r#"council-shadow-chosen 2"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 2 council"#),
+        (
+            "GateSessionReviewer",
+            r#"gate-session-reviewer 2 review-gate"#,
+        ),
         (
             "CouncilShadow",
             r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
@@ -7109,6 +7152,14 @@ pub(crate) mod council_forms {
         ("CouncilShadowStarted", r#"council-shadow-started"#),
         ("CouncilShadowStarted", r#"council-shadow-started 02"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2 3"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 2"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 02 council"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 2 shadow"#),
+        (
+            "GateSessionReviewer",
+            r#"gate-session-reviewer 2 council 3"#,
+        ),
         (
             "CouncilShadow",
             r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 done 99"#,

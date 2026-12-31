@@ -9,7 +9,7 @@ use foundry_proto::settings::{CouncilLens, SharedSettings};
 use super::binding;
 use super::gating::{
     COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
-    reviewed_by_review_gate,
+    reviewed_by_review_gate, with_its_reviewer,
 };
 use super::merging;
 use super::progress::{Seen, read_progress, run_of_build_name, step_text};
@@ -603,6 +603,10 @@ impl Driver<'_, '_> {
         let Some(pr) = pull_request_of(&seen).filter(|_| !seen.finished) else {
             return Ok(());
         };
+        let config = with_its_reviewer(self.ctx, run, &events, self.ctx.config.clone())?;
+        if config.review != Review::Shadow {
+            return Ok(());
+        }
         let mut taken = recorded(&events);
         taken.extend(
             live.iter()

@@ -465,7 +465,11 @@ async fn reach(
     }
 }
 
-fn read_at_tip(tracker: &dyn CodeHost, repo: &str, gate: CouncilGate) -> Result<FactoryConfig, TrackerError> {
+fn read_at_tip(
+    tracker: &dyn CodeHost,
+    repo: &str,
+    gate: CouncilGate,
+) -> Result<FactoryConfig, TrackerError> {
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
     let text = match tracker.file_at(repo, config::PATH, &head) {

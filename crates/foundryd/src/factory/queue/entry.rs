@@ -173,7 +173,7 @@ pub fn read<G: IssueHost + CodeHost + ?Sized>(
         ..
     } = *asked;
     let config = &project.config;
-    let pass = gating::gate_pass(events, config.review);
+    let pass = gating::gate_pass(events, config);
     let mut fault = None;
     let checks = pass.as_ref().and_then(|pass| {
         let of = Of {

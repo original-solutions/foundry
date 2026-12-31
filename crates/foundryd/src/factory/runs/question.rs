@@ -412,7 +412,7 @@ fn last_answered(events: &[RunEvent]) -> Option<Answered> {
     })
 }
 
-fn completed(events: &[RunEvent]) -> bool {
+pub(super) fn completed(events: &[RunEvent]) -> bool {
     events.iter().any(|event| {
         matches!(
             Event::from_parts(&event.event, &event.data),
