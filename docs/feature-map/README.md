@@ -56,3 +56,4 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [cli-join](cli-join.md): `foundryd join <address> <code>` adds this machine to a fleet.
 - [cli-secrets](cli-secrets.md): `foundryd secret set`, `foundryd secret clear` and `foundryd github default` keep keys and GitHub logins on this machine, and `foundryd keys show` prints its identity line for the gateway's issuer.
 - [cli-factory](cli-factory.md): `foundryd factory export` writes this machine's runs to a folder, `foundryd factory init` prints a starter `.dw/config.yml` and `foundryd factory check` checks one loads; the hidden `foundryd review-round` runs one review round.
+- [cli-tracker](cli-tracker.md): `foundryd tracker check <address>` checks that a ticket tracker keeps the seven promises of Foundry's tracker contract.

@@ -1,8 +1,8 @@
 /// <reference lib="dom" />
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Page } from "@playwright/test";
-import { diff, FACES, FONT_FACES, missingFonts, SHOT, size, TEST_CSS, textLines, THRESHOLD } from "./visual";
+import { Answer, appUrl, diff, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, textLines, THRESHOLD, writeRenders, type Guard, type Served } from "./visual";
 
 interface FactoryStatus {
   project: string;
@@ -21,17 +21,11 @@ interface Fixture {
   terminal: { id: string; bytes: string };
 }
 
-interface Guard {
-  check: () => void;
-}
-
 type Frame = "pipeline" | "peek";
 
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/flow-board.json"), "utf8")) as Fixture;
 const references = path.resolve(import.meta.dirname, "../../docs/specs/flow-board");
-const fonts = path.resolve(import.meta.dirname, "../src/fonts");
 const renders = path.resolve(import.meta.dirname, "../test-results/flow-visual");
-const REFERENCE = "http://reference.test";
 const WIDTH = 1440;
 const HEIGHT = 1420;
 const DRAWER = 900;
@@ -47,28 +41,10 @@ const QUALIFIERS: [string, string][] = [
 
 const lastTerminalLine = fixture.terminal.bytes.split("\r\n").at(-1) ?? "";
 
-function appUrl(): string {
-  const url = process.env.FOUNDRY_E2E_URL;
-  if (!url) throw new Error("FOUNDRY_E2E_URL is not set: the e2e global setup serves the app");
-  return url;
-}
-
-const VERSIONS: Record<Frame, string> = { pipeline: "v6", peek: "v8" };
-
-function referenceHtml(frame: Frame): string {
-  const html = readFileSync(path.join(references, `${frame}-${VERSIONS[frame]}.html`), "utf8");
-  const stripped = html.replace(/<link\s+rel="preconnect"[^>]*>\s*/g, "").replace(/<link\s+href="https:\/\/fonts\.googleapis\.com\/[^>]*>\s*/g, "");
-  if (/fonts\.(googleapis|gstatic)\.com/.test(stripped)) throw new Error(`the ${frame} reference still names Google Fonts after stripping its links`);
-  return stripped.replace("</head>", `<style>${FONT_FACES}</style></head>`);
-}
-
-function referenceAnswer(pathname: string): { body: string | Buffer; contentType: string } | undefined {
-  const page = /^\/(pipeline|peek)\.html$/.exec(pathname);
-  if (page) return { body: referenceHtml(page[1] as Frame), contentType: "text/html; charset=utf-8" };
-  const face = FACES.find(([, , file]) => pathname === `/fonts/${file}`);
-  if (face) return { body: readFileSync(path.join(fonts, face[2])), contentType: "font/woff2" };
-  return undefined;
-}
+const PAGES: Record<`/${Frame}.html`, string> = {
+  "/pipeline.html": path.join(references, "pipeline-v6.html"),
+  "/peek.html": path.join(references, "peek-v8.html"),
+};
 
 function factoryRead(board: Fixture): unknown {
   const { settings } = board.snapshot;
@@ -82,78 +58,30 @@ function factoryRead(board: Fixture): unknown {
   };
 }
 
-function answer(board: Fixture, key: string): { json: unknown } | undefined {
-  if (key === "GET /api/factory") return { json: factoryRead(board) };
-  return key in board.api ? { json: board.api[key] } : undefined;
-}
-
-async function own(page: Page, board: Fixture = fixture): Promise<Guard> {
-  const app = new URL(appUrl());
-  const unanswered: string[] = [];
-  await page.route(
-    () => true,
-    async (route) => {
-      const url = new URL(route.request().url());
-      if (url.origin === app.origin && !url.pathname.startsWith("/api/")) return route.continue();
-      if (url.origin === REFERENCE) {
-        const answer = referenceAnswer(url.pathname);
-        if (answer) return route.fulfill({ status: 200, ...answer });
-      }
-      unanswered.push(url.href);
-      return route.abort("blockedbyclient");
-    },
-  );
-  await page.route("**/api/**", async (route) => {
-    const request = route.request();
-    const url = new URL(request.url());
-    const key = `${request.method()} ${url.pathname}`;
-    const found = url.origin === app.origin && url.search === "" ? answer(board, key) : undefined;
-    if (found) return route.fulfill({ status: 200, ...found });
-    unanswered.push(url.href);
-    return route.abort("blockedbyclient");
-  });
-  await page.routeWebSocket(
-    () => true,
-    (ws) => {
-      const url = new URL(ws.url());
-      if (url.host === app.host && url.pathname === "/api/events") {
-        ws.onMessage(() => {});
-        ws.send(JSON.stringify(board.snapshot));
-        for (const status of board.factory) ws.send(JSON.stringify({ type: "factory_status", protocol: board.snapshot.protocol, status }));
-        return;
-      }
-      if (url.host === app.host && url.pathname === `/api/terminals/${encodeURIComponent(board.terminal.id)}`) {
+function served(board: Fixture = fixture): Served {
+  return {
+    pages: PAGES,
+    answer: (key) => (key === "GET /api/factory" ? new Answer(200, factoryRead(board)) : fromApi(board.api)(key)),
+    events: [board.snapshot, ...board.factory.map((status) => ({ type: "factory_status", protocol: board.snapshot.protocol, status }))],
+    terminal: {
+      path: `/api/terminals/${encodeURIComponent(board.terminal.id)}`,
+      play: (ws) => {
         ws.onMessage(() => {});
         ws.send(Buffer.from(board.terminal.bytes, "utf8"));
-        return;
-      }
-      unanswered.push(url.href);
-      void ws.close({ code: 1008, reason: "not in the fixture" });
-    },
-  );
-  return {
-    check: () => {
-      if (unanswered.length > 0) throw new Error(unanswered.map((url) => `unanswered request: ${url}`).join("\n"));
+      },
     },
   };
 }
 
 const test = base.extend<{ guard: Guard }>({
   guard: async ({ page }, provide) => {
-    const guard = await own(page);
+    const guard = await own(page, served());
     await provide(guard);
     guard.check();
   },
 });
 
 test.use({ viewport: { width: WIDTH, height: HEIGHT }, deviceScaleFactor: 1, timezoneId: "Australia/Brisbane", locale: "en-AU" });
-
-async function settle(page: Page, guard: Guard) {
-  guard.check();
-  expect(await missingFonts(page), "fonts that are not loaded").toEqual([]);
-  await page.mouse.move(0, 0);
-  guard.check();
-}
 
 async function referenceShot(page: Page, guard: Guard, frame: Frame, clipped = false): Promise<Buffer> {
   await page.goto(`${REFERENCE}/${frame}.html`);
@@ -207,21 +135,12 @@ async function appShot(page: Page, guard: Guard, frame: Frame): Promise<Buffer> 
   return page.screenshot(SHOT);
 }
 
-async function writeRenders(page: Page, frame: Frame, app: Buffer, reference: Buffer) {
-  const { count, png } = await diff(page, app, reference);
-  mkdirSync(renders, { recursive: true });
-  writeFileSync(path.join(renders, `${frame}-app.png`), app);
-  writeFileSync(path.join(renders, `${frame}-reference.png`), reference);
-  writeFileSync(path.join(renders, `${frame}-diff.png`), png);
-  writeFileSync(path.join(renders, `${frame}-diff.txt`), `${count}\n`);
-}
-
 test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(fixture.now);
 });
 
 test("a request or socket the fixture does not answer fails the test with its URL", async ({ page }) => {
-  const guard = await own(page);
+  const guard = await own(page, served());
   await page.goto(`${appUrl()}/`);
   await expect(page.getByRole("article", { name: fixture.peek, exact: true })).toBeVisible();
   const api = `${appUrl()}/api/not-in-the-fixture`;
@@ -275,7 +194,7 @@ test("the fixture's terminal bytes draw the reference's live tail, line for line
 test("the factory read answers each project's status from the one copy the events socket sends", async ({ page }) => {
   const board = structuredClone(fixture);
   board.factory[0].typical_minutes = 999;
-  const guard = await own(page, board);
+  const guard = await own(page, served(board));
   await page.goto(`${appUrl()}/`);
   await expect(page.getByRole("article", { name: board.peek, exact: true })).toBeVisible();
   const overview = (await page.evaluate(async (url) => (await fetch(url)).json(), `${appUrl()}/api/factory`)) as {
@@ -356,26 +275,15 @@ test("the two reference frames draw the same board left of the drawer", async ({
   expect(count, `pixels that differ at threshold ${THRESHOLD}`).toBeLessThanOrEqual(MAX_DIFF_PIXELS);
 });
 
-function snapshotOf(frame: Frame, reference: Buffer): string {
-  const info = test.info();
-  expect(info.config.updateSnapshots, "the update-snapshots mode, which may not overwrite a reference").toBe("none");
-  const name = `${frame}.png`;
-  const file = info.snapshotPath(name, { kind: "screenshot" });
-  expect(path.dirname(file), "the snapshot directory").toBe(renders);
-  mkdirSync(renders, { recursive: true });
-  writeFileSync(file, reference);
-  return name;
-}
-
 const MATCH = { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS };
 
 for (const frame of ["pipeline", "peek"] as const) {
   test(`${frame} frame: the app and its reference render from one fixture`, async ({ page, guard }) => {
     const reference = await referenceShot(page, guard, frame);
     const referenceText = await textLines(page);
-    const name = snapshotOf(frame, reference);
+    const name = snapshotOf(renders, `${frame}.png`, reference);
     const app = await appShot(page, guard, frame);
-    await test.step("write renders", () => writeRenders(page, frame, app, reference));
+    await test.step("write renders", () => writeRenders(page, renders, frame, app, reference));
     await expect.soft(page, `the app's ${frame} frame against its reference`).toHaveScreenshot(name, MATCH);
     expect(await textLines(page), `the ${frame} frame's text, line by line`).toEqual(referenceText);
   });
@@ -436,7 +344,7 @@ const CONTROLS: [string, (page: Page) => Promise<void>][] = [
 for (const [change, apply] of CONTROLS) {
   test(`negative control: the comparison fails with ${change}`, async ({ page, guard }) => {
     const reference = await referenceShot(page, guard, "pipeline");
-    const name = snapshotOf("pipeline", reference);
+    const name = snapshotOf(renders, "pipeline.png", reference);
     await appShot(page, guard, "pipeline");
     await apply(page);
     await settle(page, guard);
@@ -512,7 +420,7 @@ test.describe("a Need you card's Dismiss", () => {
     const board = structuredClone(fixture);
     board.terminal.id = "591cb254-a6c4-5a16-9283-919fa6be00aa";
     board.api["POST /api/sessions/b6fe5698-3c12-54b3-913f-1c42f735bc15/trail"] = board.api["POST /api/sessions/5015d61e-f2c1-589e-b280-f024744750e6/trail"];
-    const guard = await own(page, board);
+    const guard = await own(page, served(board));
     await phoneBoard(page, guard);
     await page.getByRole("region", { name: "Need you", exact: true }).getByRole("article").filter({ hasText: "#2384" }).locator("h3").click();
     await page.mouse.move(0, 0);
@@ -780,7 +688,7 @@ test.describe("on a phone", () => {
     board.api["GET /api/attention"] = { items: [] };
     for (const status of statuses) status.held_up = [];
     snapshot.records = snapshot.records.filter(({ body }) => !held.has(body.id ?? "") && !held.has(body.workspace ?? ""));
-    const guard = await own(page, board);
+    const guard = await own(page, served(board));
     await page.goto(`${appUrl()}/`);
     await expect(page.getByRole("region", { name: "Slots" })).toContainText("16/16");
     await expect(page.getByRole("region", { name: "Ready for merge", exact: true })).toBeVisible();
@@ -807,7 +715,7 @@ for (const [where, width] of [
     board.api[`POST /api/workspaces/${terminal?.body.workspace}/pr`] = { branch: "main", pushed: true, unpushed: 0, pr: null, unreachable: false };
     const [{ held_up: stopped }] = board.factory as unknown as { held_up: { run: string; workspaces: string[]; sessions: string[] }[] }[];
     for (let issue = 9001; issue <= 9009; issue++) stopped.push({ ...stopped[0], run: `example__tally-sheets__${issue}__1`, workspaces: [], sessions: [] });
-    const guard = await own(page, board);
+    const guard = await own(page, served(board));
     await page.goto(`${appUrl()}/terminals/${board.terminal.id}`);
     const bar = page.getByRole("navigation", { name: "Foundry" });
     const row = ["Flow, 12 need you", "Machines , 1 offline", "Director", "Settings, release waiting"].map((name) => bar.getByRole("link", { name, exact: true }));

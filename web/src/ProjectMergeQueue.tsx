@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { get, type Project } from "./api";
 import type { MergeQueueGate } from "./generated/rest";
 import type { MergeQueue } from "./generated/wire";
+import { projectSpot, readProjectPart, useLanding } from "./landing";
 import { keyMergeQueue, keyReleaseManager, MERGE_QUEUES } from "./projectFields";
 import { LockedReason } from "./SettingsFactory";
 import { SettingSelect } from "./SettingSelect";
@@ -40,13 +41,17 @@ export function MergeQueueBlock({
   const id = useId();
   const gate = useQuery({ queryKey: ["merge-queue", project.id], queryFn: () => readQueueGate(project.id), retry: false }).data;
   const modeKey = keyMergeQueue(project.id);
+  const block = useRef<HTMLDivElement>(null);
+  const spot = projectSpot(project.id, "merge-queue");
+  useLanding(block, "merge-queue", readProjectPart);
   if (gate === undefined) return null;
   if (!gate.open) {
     if (stored === "off") return null;
     return (
-      <div className="px-3 pb-3">
+      <div ref={block} className="px-3 pb-3">
         <Row
           label="Merges through its queue"
+          land={spot}
           help="This build has no merge queue yet. While this is on, Foundry merges none of this project's pull requests."
           htmlFor={`${id}-stored`}
           {...marksOf(modeKey)}
@@ -65,11 +70,12 @@ export function MergeQueueBlock({
   const onlyOff = gate.waits_for.length > 0 || gate.refused !== "";
   const managerKey = keyReleaseManager(project.id);
   return (
-    <div className="px-3 pb-3">
+    <div ref={block} className="px-3 pb-3">
       <div data-testid="merge-queue-block" className="mt-1 border-t border-(--set-border) pt-3">
         <h4 className="text-xs font-semibold tracking-wide text-(--set-muted) uppercase">Merge queue</h4>
         <Row
           label="Mode"
+          land={spot}
           help="When I press: only a person's press adds a pull request to the queue. Automatic: a pull request that passed its gate and its review joins by itself."
           htmlFor={`${id}-mode`}
           {...marksOf(modeKey)}
