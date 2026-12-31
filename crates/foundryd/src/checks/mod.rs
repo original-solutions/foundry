@@ -167,7 +167,7 @@ impl Runner {
     }
 
     pub fn run(&self, check: &Check<'_>) -> Outcome {
-        let secrets = match named(check) {
+        let secrets = match spoken(check.package).and_then(|()| named(check)) {
             Ok(secrets) => secrets,
             Err(failed) => return outcome(Err(failed), &Hidden::of(&BTreeMap::new())),
         };
@@ -233,6 +233,28 @@ fn emptied(scratch: &Path) -> io::Result<()> {
     Ok(())
 }
 
+fn spoken(package: &Package) -> Result<(), Failed> {
+    if package.contract != CONTRACT {
+        return Err(Failed::new(
+            Reason::WrongContract,
+            format!(
+                "the package is for contract {}, not {CONTRACT}",
+                package.contract
+            ),
+        ));
+    }
+    if package.stage != STAGE {
+        return Err(Failed::new(
+            Reason::WrongStage,
+            format!(
+                "the package is for the stage {}, not {STAGE}",
+                package.stage
+            ),
+        ));
+    }
+    Ok(())
+}
+
 fn named<'a>(check: &Check<'a>) -> Result<BTreeMap<&'a str, &'a str>, Failed> {
     let mut held = BTreeMap::new();
     let mut missing = Vec::new();
@@ -274,7 +296,7 @@ fn judged(
     head: &str,
     hidden: &Hidden,
 ) -> Result<(Vec<Finding>, String), Failed> {
-    let (code, stdout, stderr, truncated) = match ran {
+    let (code, stdout, stderr, stdout_cut, stderr_cut) = match ran {
         Ran::NotStarted(error) => return Err(Failed::unavailable(&error)),
         Ran::TimedOut | Ran::Exit { held: true, .. } => {
             return Err(Failed::new(
@@ -286,11 +308,12 @@ fn judged(
             code,
             stdout,
             stderr,
-            truncated,
+            stdout_cut,
+            stderr_cut,
             ..
-        } => (code, stdout, stderr, truncated),
+        } => (code, stdout, stderr, stdout_cut, stderr_cut),
     };
-    let said = hidden.text(&stderr, truncated);
+    let said = hidden.text(&stderr, stderr_cut);
     let Some(answer) = stdout.strip_prefix(start::STARTED) else {
         return Err(Failed {
             printed: said,
@@ -298,10 +321,10 @@ fn judged(
         });
     };
     let failed = |reason, detail: String| Failed {
-        printed: format!("{said}{}", hidden.text(answer, truncated)),
+        printed: format!("{said}{}", hidden.text(answer, stdout_cut)),
         ..Failed::new(reason, detail)
     };
-    if truncated || answer.len() > ANSWER_AT_MOST {
+    if stdout_cut || stderr_cut || answer.len() > ANSWER_AT_MOST {
         return Err(failed(
             Reason::OutputTooLarge,
             "the output is over 1 MiB".into(),
@@ -345,7 +368,6 @@ fn cut(mut text: String) -> String {
 }
 
 struct Hidden {
-    values: Vec<String>,
     hider: Hider,
 }
 
@@ -360,41 +382,19 @@ impl Hidden {
             .collect();
         Self {
             hider: Hider::from_values(&values),
-            values,
         }
     }
 
-    fn text(&self, printed: &[u8], truncated: bool) -> String {
-        let end = if truncated {
-            self.end_before_a_part(printed)
-        } else {
-            printed.len()
-        };
-        self.hider.hide(&String::from_utf8_lossy(&printed[..end]))
-    }
-
-    fn end_before_a_part(&self, printed: &[u8]) -> usize {
-        let part = self
-            .values
-            .iter()
-            .flat_map(|value| {
-                (1..value.len()).filter(|len| printed.ends_with(&value.as_bytes()[..*len]))
-            })
-            .max()
-            .unwrap_or_default();
-        let mut end = printed.len() - part;
-        while let Some(start) = self
-            .values
-            .iter()
-            .flat_map(|value| {
-                (end.saturating_sub(value.len() - 1)..end)
-                    .filter(|at| printed[*at..].starts_with(value.as_bytes()))
-            })
-            .min()
-        {
-            end = start;
+    fn text(&self, printed: &[u8], cut: bool) -> String {
+        if !cut {
+            return self.hider.hide(&String::from_utf8_lossy(printed));
         }
-        end
+        let torn = printed
+            .utf8_chunks()
+            .last()
+            .map_or(0, |chunk| chunk.invalid().len());
+        let whole = &printed[..printed.len() - torn];
+        self.hider.hide_cut(&String::from_utf8_lossy(whole))
     }
 
     fn finding(&self, finding: &Finding) -> Finding {

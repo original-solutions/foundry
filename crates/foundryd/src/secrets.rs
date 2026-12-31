@@ -485,7 +485,24 @@ impl Hider {
         if text.len() < self.min_bytes {
             return redact(text);
         }
-        redact(&hide_with_patterns(text, &self.whole, &self.split, &mut 0))
+        redact(&hide_with_patterns(
+            text,
+            false,
+            &self.whole,
+            &self.split,
+            &mut 0,
+        ))
+    }
+
+    pub(crate) fn hide_cut(&self, text: &str) -> String {
+        let text = &text[..before_a_cut_escape(text)];
+        redact(&hide_with_patterns(
+            text,
+            true,
+            &self.whole,
+            &self.split,
+            &mut 0,
+        ))
     }
 }
 
@@ -537,7 +554,13 @@ const GAP_MAX: usize = 32;
 /// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
 /// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
 /// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
-fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut usize) -> String {
+fn hide_with_patterns(
+    text: &str,
+    cut: bool,
+    whole: &Patterns,
+    split: &Patterns,
+    work: &mut usize,
+) -> String {
     let mut matched = vec![0; whole.all.len()];
     let mut matching: Vec<usize> = Vec::new();
     let mut splits: Vec<Option<Split<'_>>> = split.all.iter().map(|_| None).collect();
@@ -586,6 +609,13 @@ fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut
                 !split.is_idle()
             })
         });
+    }
+    if cut {
+        let parts = matching
+            .iter()
+            .map(|&i| text.len() - whole.all[i].bytes_of_first(matched[i]))
+            .chain(splits.iter().flatten().filter_map(Split::unfinished_from));
+        spans.extend(parts.map(|start| (start, text.len())));
     }
     spans.sort_unstable();
     let mut hidden = String::with_capacity(text.len());
@@ -652,6 +682,15 @@ impl<'a> Split<'a> {
 
     fn is_idle(&self) -> bool {
         self.waiting.is_empty() && matches!(&self.states[..], [state] if state.kept.is_empty())
+    }
+
+    fn unfinished_from(&self) -> Option<usize> {
+        let waiting = self.waiting.iter().map(|(_, state)| state);
+        self.states
+            .iter()
+            .chain(waiting)
+            .filter_map(|state| state.kept.front().copied())
+            .min()
     }
 
     fn wake(&mut self, at: usize, escape_end: usize) {
@@ -770,6 +809,20 @@ fn is_gap(c: char) -> bool {
     )
 }
 
+fn before_a_cut_escape(text: &str) -> usize {
+    text.char_indices()
+        .rev()
+        .take(GAP_MAX)
+        .filter(|(at, c)| {
+            matches!(
+                c,
+                '\u{1b}' | '\u{90}' | '\u{98}' | '\u{9b}' | '\u{9d}'..='\u{9f}'
+            ) && escape(&text[*at..], &mut 0).is_none()
+        })
+        .last()
+        .map_or(text.len(), |(at, _)| at)
+}
+
 /// The length, in bytes and in characters, of the whole ECMA-48 escape sequence `rest` starts
 /// with: a control sequence (`ESC [` or CSI), a control string (`ESC ]`, `P`, `X`, `^`, `_`
 /// or their C1 forms, ended by BEL, ST or `ESC \`), or an escape with its intermediates.
@@ -850,6 +903,10 @@ impl Pattern {
             value,
             back,
         }
+    }
+
+    fn bytes_of_first(&self, matched: usize) -> usize {
+        self.value[..matched].iter().map(|c| c.len_utf8()).sum()
     }
 
     /// How many of the value's first characters a stream ends with, when it ended with
@@ -1951,7 +2008,7 @@ mod tests {
 
     fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
         let hider = Hider::from_values(values);
-        hide_with_patterns(text, &hider.whole, &hider.split, work)
+        hide_with_patterns(text, false, &hider.whole, &hider.split, work)
     }
 
     fn file() -> (tempfile::TempDir, FileSecrets) {

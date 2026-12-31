@@ -15,7 +15,8 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 - The sandbox always has its own network namespace. With `network: true` one Unix socket is mounted in it, and `check-start` carries a loopback port to that socket. The daemon's proxy is at the other end.
 - The proxy resolves the name, refuses the request when any address it got is refused, and connects to an address it judged. It never resolves a name twice. An IPv4 address written inside an IPv6 one is refused. When the machine's own addresses cannot be listed, everything is refused.
 - The proxy carries HTTP to port 80 and TLS to port 443. A tunnel whose first bytes are not a TLS handshake is closed.
-- Output is read up to 1 MiB. A secret's exact value is hidden before anything is kept, logged or returned.
+- A package for another contract version or another stage is refused before anything starts.
+- Each output stream is read up to 1 MiB. A secret's exact value is hidden before anything is kept, logged or returned. In a stream that was cut at the limit, the start of a value at its end is hidden too, wrapped or coloured as the hider reads it. A stream that ended by itself is kept to its last character, whatever the other did.
 
 ## Consequences
 
@@ -36,4 +37,5 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 - `crates/foundryd/src/interfaces.rs`: `interface_addresses`
 - `crates/foundryd/src/checks/answer.rs`: `Finding`
 - `crates/foundryd/src/git_auth.rs`: `with_only_path`
+- `crates/foundryd/src/secrets.rs`: `hide_cut`
 - `crates/foundryd/tests/check_sandbox.rs`
