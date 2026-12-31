@@ -13,8 +13,8 @@ use super::super::gating::read_required_checks;
 use super::super::progress::{RunNames, read_progress, run_names};
 use super::{
     APP_UNKNOWN, APPROVAL_GONE, BEING_SENT, COMMENTED, KIND_OFF, LABEL_GONE, MERGED, NEWER_RUN,
-    NO_RECORD, NO_STOP_COMMENT, NO_TEXT_TO_EDIT, NOT_REACHED, NOT_YET, PAUSED, POST_NOT_FOUND,
-    POST_UNKNOWN, POSTED_NOT_READIED, SENT, STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT,
+    NO_RECORD, NO_STOP_COMMENT, NO_TEXT_TO_EDIT, NOT_REACHED, NOT_YET, PAUSED, POST_UNKNOWN,
+    POST_UNSEEN, POSTED_NOT_READIED, SENT, STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT,
     edit_length, happened, trimmed_edit,
 };
 use crate::factory::director;
@@ -315,9 +315,7 @@ impl Desk<'_> {
             }
             Ok(record) if matches!(record.state, DirectorState::Drafted | DirectorState::Dead) => {
                 if let Some(error) = no_answer {
-                    return Ok(Err(NotSent::Unanswered(format!(
-                        "{POST_NOT_FOUND} {error}"
-                    ))));
+                    return Ok(Err(NotSent::Unanswered(format!("{POST_UNSEEN} {error}"))));
                 }
                 let reason = record.reason.clone();
                 Ok(Err(reason.unwrap_or_else(|| not_sendable(&record)).into()))

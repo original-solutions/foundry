@@ -3399,7 +3399,7 @@ mod sending {
     const TIMED_OUT: &str = "`gh api` timed out after 30 s";
     const POST_UNKNOWN: &str =
         "The post's result is not known yet; a pass will look for it on the issue.";
-    const POST_NOT_FOUND: &str = "The post got no answer, and its comment was not on the issue yet. Look at the issue before you send again.";
+    const POST_UNSEEN: &str = "The post got no answer, and its comment was not on the issue yet. Look at the issue before you send again.";
     const BEING_SENT: &str = "The answer is being sent.";
 
     #[derive(Clone, Copy, PartialEq)]
@@ -4352,10 +4352,7 @@ mod sending {
         let (run, hand) = sendable(&mut rig);
         hand.faults().posts.push_back(Fault::Fail);
 
-        assert_eq!(
-            send(&rig, &run),
-            Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
-        );
+        assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
 
         let back = record(&rig, &run).unwrap();
         assert_eq!(
@@ -4382,16 +4379,10 @@ mod sending {
         hand.faults().posts.push_back(Fault::Fail);
         hand.faults().posts.push_back(Fault::Fail);
 
-        assert_eq!(
-            send(&rig, &run),
-            Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
-        );
+        assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
         directed(&mut rig, DIRECTOR);
         let first = shown_draft(&rig, &run).expect("the draft is shown");
-        assert_eq!(
-            send(&rig, &run),
-            Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
-        );
+        assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
         directed(&mut rig, DIRECTOR);
         let second = shown_draft(&rig, &run).expect("the draft is shown");
 
@@ -5616,10 +5607,7 @@ mod sending {
             let (run, hand) = as_the_project(&mut rig);
             hand.posts_as(APP_BOT);
             hand.faults().posts.push_back(Fault::Fail);
-            assert_eq!(
-                send(&rig, &run),
-                Err(format!("{POST_NOT_FOUND} {TIMED_OUT}"))
-            );
+            assert_eq!(send(&rig, &run), Err(format!("{POST_UNSEEN} {TIMED_OUT}")));
             let back = record(&rig, &run).unwrap();
             assert_eq!(back.state, DirectorState::Drafted);
             assert_eq!(
@@ -6125,7 +6113,7 @@ mod sending {
 
                 assert_eq!(
                     sent,
-                    Err(Refused::Unanswered(format!("{POST_NOT_FOUND} {TIMED_OUT}")))
+                    Err(Refused::Unanswered(format!("{POST_UNSEEN} {TIMED_OUT}")))
                 );
                 assert_eq!(
                     super::state_of(&rig, &run),

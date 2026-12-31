@@ -84,7 +84,7 @@ pub const SENT: &str = "The answer has already been sent.";
 pub const NOT_YET: &str = "The answer is not drafted yet.";
 pub const POST_UNKNOWN: &str =
     "The post's result is not known yet; a pass will look for it on the issue.";
-pub const POST_NOT_FOUND: &str = "The post got no answer, and its comment was not on the issue yet. Look at the issue before you send again.";
+pub const POST_UNSEEN: &str = "The post got no answer, and its comment was not on the issue yet. Look at the issue before you send again.";
 pub const POSTED_NOT_READIED: &str =
     "The Director's comment was posted on the issue, but the issue was not set to factory:ready.";
 pub const SERVER_FAILED: &str =
