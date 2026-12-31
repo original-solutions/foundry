@@ -396,6 +396,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
     };
 
     let work = FactoryWork::of(fleet, factory, &on);
+    let limits = fleet.settings.limits_in_effect();
     for record in &fleet.records {
         match record {
             AnyRecord::Session(r) if !r.deleted && !work.session(&r.body) => {
@@ -469,7 +470,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             }
             AnyRecord::MachineSample(r) if !r.deleted => {
                 let name = fleet.name(r.owner);
-                if let Some(limits) = fleet.settings.limits.get(&r.owner) {
+                if let Some(limits) = limits.get(&r.owner) {
                     for reason in over_limits(r, limits) {
                         if matches!(reason.over, Over::Disk { .. }) {
                             items.push(fleet.item_detailed(
@@ -600,6 +601,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Director => "the Director setting".to_owned(),
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
+            SettingKey::FleetLimits => "the fleet's default limits".to_owned(),
             SettingKey::ProjectQueue(id) => {
                 let named = fleet.settings.project(*id);
                 match named {
@@ -615,6 +617,9 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
         let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
             (SettingKey::Dismissed(_), None) => "restored".to_owned(),
+            (SettingKey::Limits(_), Some(SettingValue::Limits(limits))) => {
+                limits_text(limits, "the fleet's")
+            }
             _ => value_text(fleet, value),
         };
         items.push(fleet.item_detailed(
@@ -1094,6 +1099,26 @@ fn defaults_text(defaults: &ProjectDefaults) -> String {
     )
 }
 
+fn limits_text(limits: &foundry_proto::settings::Limits, blank: &str) -> String {
+    use foundry_proto::settings::Limits;
+    let sessions = if limits.max_sessions == Limits::NO_MAX_SESSIONS {
+        format!("{blank} session limit")
+    } else {
+        format!("at most {} sessions", limits.max_sessions)
+    };
+    let load = if limits.max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE {
+        format!("{blank} load limit")
+    } else {
+        format!("load per core under {}", limits.max_load_per_core)
+    };
+    let disk = if limits.min_free_disk == Limits::NO_MIN_FREE_DISK {
+        format!("{blank} disk limit")
+    } else {
+        format!("{:.1} GB free disk", limits.min_free_disk.0 as f64 / 1e9)
+    };
+    format!("{sessions}, {load}, {disk}")
+}
+
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
@@ -1110,25 +1135,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Project(project)) => {
             format!("{} ({})", project.name, redact(&project.repo))
         }
-        Some(SettingValue::Limits(limits)) => {
-            use foundry_proto::settings::Limits;
-            let sessions = if limits.max_sessions == Limits::NO_MAX_SESSIONS {
-                "no session limit".to_owned()
-            } else {
-                format!("at most {} sessions", limits.max_sessions)
-            };
-            let load = if limits.max_load_per_core == Limits::NO_MAX_LOAD_PER_CORE {
-                "no load limit".to_owned()
-            } else {
-                format!("load per core under {}", limits.max_load_per_core)
-            };
-            let disk = if limits.min_free_disk == Limits::NO_MIN_FREE_DISK {
-                "no disk limit".to_owned()
-            } else {
-                format!("{:.1} GB free disk", limits.min_free_disk.0 as f64 / 1e9)
-            };
-            format!("{sessions}, {load}, {disk}")
-        }
+        Some(SettingValue::Limits(limits)) => limits_text(limits, "no"),
         Some(SettingValue::Factory(factory)) => format!(
             "{}{} runs, {} gates, a pass every {} s, feedback every {} s, {} at {} effort{}",
             if factory.paused {

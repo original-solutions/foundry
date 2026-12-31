@@ -12,4 +12,4 @@ A machine lists itself under its own Tailscale name, which can differ from the f
 
 ## Code
 
-- `web/src/SettingsMachines.tsx`: `AddMachine`
+- `web/src/AddMachine.tsx`: `AddMachine`
