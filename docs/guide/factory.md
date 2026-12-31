@@ -452,4 +452,6 @@ You can also ask the Director about the factory on its own page, **Director** in
 
 It reads an issue's text only while an instructor's approval of that text holds. For any other issue it is told only the number, the author and `not approved`. It is given a comment only when an instructor or the factory itself wrote it. It sees no source code and no terminal's screen. Its reply is text: to act, use the card.
 
+When the Director's session runs on a machine with an older Foundry, it is not given these. Updating Foundry on that machine gives them.
+
 [When something needs you](board.md#when-something-needs-you) shows the card and its buttons, and [Director](settings.md#director) the settings.
