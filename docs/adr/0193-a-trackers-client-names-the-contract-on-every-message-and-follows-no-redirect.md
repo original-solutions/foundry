@@ -1,4 +1,4 @@
-# 192. A tracker's client names the contract on every message and follows no redirect
+# 193. A tracker's client names the contract on every message and follows no redirect
 
 Status: accepted, 2026-12-31.
 
