@@ -863,6 +863,7 @@ mod one_finding_for_one_defect {
                 head: NEXT,
                 base: BASE,
                 seats: &[],
+                started: &[],
                 open: &open,
                 passed: false,
             },
@@ -1664,7 +1665,7 @@ mod shadow_did_not_pass {
     }
 
     fn would(facts: &MergeFacts, ready: &[bool], open: &[&Held]) -> String {
-        shadow_text(facts, &seats(ready), open, &str::to_owned)
+        shadow_text(facts, &seats(ready), &[], open, &str::to_owned)
             .lines()
             .find_map(|line| line.strip_prefix(SAID))
             .expect("a would-merge line")
@@ -1766,6 +1767,7 @@ mod council {
                 head: HEAD,
                 base: BASE,
                 seats: &seats,
+                started: &[],
                 open,
                 passed,
             },

@@ -103,6 +103,11 @@ fn council_finding_settled(flow: &Flow, id: &str) {
         ms: 1,
     };
     assert_eq!(flow.rig.ctx().ledger.settle_council(&[asked]).unwrap(), 1);
+    another_pass(flow);
+}
+
+fn another_pass(flow: &Flow) {
+    flow.rig.reads.lock().unwrap().begin_pass();
 }
 
 fn open_ids(flow: &Flow) -> Vec<String> {
@@ -376,4 +381,24 @@ mod a_review_that_backs_off {
             assert_eq!(flow.count("council-requested "), 0, "{gate:?}");
         }
     }
+}
+
+#[test]
+fn who_reviews_a_run_is_read_once_in_a_pass_and_again_in_the_next() {
+    let flow = left_with_a_council_finding();
+    let gate = CouncilGate::Off;
+    another_pass(&flow);
+    assert_eq!(reviewer_under(&flow, gate), Review::Council);
+    let asked = CouncilSettleRecord {
+        run: flow.run.clone(),
+        repo: REPO.into(),
+        pr: 12,
+        finding: "c1".into(),
+        reason: "that is intended".into(),
+        ms: 1,
+    };
+    assert_eq!(flow.rig.ctx().ledger.settle_council(&[asked]).unwrap(), 1);
+    assert_eq!(reviewer_under(&flow, gate), Review::Council);
+    another_pass(&flow);
+    assert_eq!(reviewer_under(&flow, gate), Review::ReviewGate);
 }
