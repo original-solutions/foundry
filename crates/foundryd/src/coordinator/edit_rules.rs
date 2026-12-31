@@ -249,6 +249,19 @@ fn next_tracker(
     stored.unwrap_or_default().tracker_with(factory, fields)
 }
 
+fn tickets_for_another(
+    stored: Option<&TrackerConnection>,
+    sent: &ProjectFactory,
+    fields: &[String],
+) -> bool {
+    let named = |name: &str| fields.iter().any(|field| field == name);
+    let sent = sent.tracker.as_ref().map(|sent| sent.id);
+    named(ProjectFactory::TRACKER_TICKETS)
+        && !named(ProjectFactory::TRACKER)
+        && sent.is_some()
+        && sent != stored.map(|stored| stored.id)
+}
+
 fn tracker_fault(tracker: &TrackerConnection) -> Option<&'static str> {
     if !is_tracker_address(&tracker.address) {
         return Some(
@@ -838,6 +851,7 @@ pub(super) fn changes_tracker(edit: &Edit, held: Held) -> bool {
     };
     let stored = held.project.cloned().unwrap_or_default();
     stored.tracker_with(factory, fields) != stored.tracker
+        || tickets_for_another(stored.tracker.as_ref(), factory, fields)
 }
 
 pub(super) fn held_back_for_tracker(edit: &Edit, speaks: u16, held: Held) -> bool {
@@ -931,6 +945,15 @@ pub(super) fn keep_unnamed(
         }
     }
     let sent = factory.clone();
+    let stored = held.project_factory.get(project);
+    let stored = stored.and_then(|stored| stored.tracker.as_ref());
+    if tickets_for_another(stored, &sent, fields) {
+        return Err(Refusal::of(
+            "takes no change of whose tickets it takes for a tracker it is not connected to: \
+             its tracker connection changed, load it again",
+            Some(field::TRACKER),
+        ));
+    }
     fill_unnamed(held, project, factory, keeps);
     factory.tracker = next_tracker(held, project, &sent, fields);
     if let Some(why) = taken_default_refusal(held, project, &sent, factory) {

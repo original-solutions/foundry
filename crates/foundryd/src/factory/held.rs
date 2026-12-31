@@ -1020,10 +1020,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         claude,
         unheard,
         cli_updates,
-        trackers: names
-            .as_deref()
-            .map(secrets::tracker_projects)
-            .unwrap_or_default(),
+        trackers: names.as_deref().map(secrets::tracker_projects),
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -1629,7 +1626,7 @@ pub(crate) mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
-                trackers: Vec::new(),
+                trackers: Some(Vec::new()),
                 notify_webhook: Some(false),
             })
         );
@@ -5823,16 +5820,27 @@ pub(crate) mod tests {
         }
 
         #[test]
+        fn names_that_cannot_be_read_leave_it_none() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = EverySecondListFails {
+                inner: FileSecrets::new(dir.path().join("secrets.json")),
+                lists: AtomicUsize::new(0),
+            };
+            secrets.set(&named(4), TOKEN).unwrap();
+            assert_eq!(reported(&store, me, &secrets).trackers, None);
+        }
+
+        #[test]
         fn the_record_says_which_projects_it_holds_one_for_and_never_a_token() {
             let (_dir, store, _, me) = rig_without_a_task();
             let secrets = MemorySecrets::default();
             secrets.set("gateway", "gw-key").unwrap();
             secrets.set("tracker:not-a-project", TOKEN).unwrap();
-            assert_eq!(reported(&store, me, &secrets).trackers, Vec::new());
+            assert_eq!(reported(&store, me, &secrets).trackers, Some(Vec::new()));
             secrets.set(&named(9), TOKEN).unwrap();
             secrets.set(&named(4), TOKEN).unwrap();
             let held = reported(&store, me, &secrets);
-            assert_eq!(held.trackers, [project(4), project(9)]);
+            assert_eq!(held.trackers, Some(vec![project(4), project(9)]));
             assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
             let json = serde_json::to_string(&held).unwrap();
             assert!(!json.contains("unique-tracker-mark"), "{json}");
@@ -5842,11 +5850,11 @@ pub(crate) mod tests {
         async fn a_token_stored_while_the_daemon_runs_is_reported_at_the_next_check() {
             let rig = rig();
             let first = version_after(&rig, None).await;
-            assert_eq!(held(&rig).unwrap().trackers, Vec::new());
+            assert_eq!(held(&rig).unwrap().trackers, Some(Vec::new()));
             crate::secrets::store_value(&*rig.secrets, &named(4), TOKEN).unwrap();
             pass(&rig, CHECK_EVERY).await;
             version_after(&rig, first).await;
-            assert_eq!(held(&rig).unwrap().trackers, [project(4)]);
+            assert_eq!(held(&rig).unwrap().trackers, Some(vec![project(4)]));
         }
     }
 }

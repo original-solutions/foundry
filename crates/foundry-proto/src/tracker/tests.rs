@@ -322,10 +322,10 @@ mod the_machines_that_hold_a_token {
     use crate::ids::ProjectId;
 
     #[test]
-    fn a_machine_names_its_projects_and_writes_none_when_it_holds_none() {
+    fn a_machine_names_its_projects_and_says_when_it_holds_none_or_cannot_tell() {
         let project = ProjectId::random();
         let held = MachineHeld {
-            trackers: vec![project],
+            trackers: Some(vec![project]),
             ..MachineHeld::default()
         };
         let json = serde_json::to_value(&held).unwrap();
@@ -334,7 +334,14 @@ mod the_machines_that_hold_a_token {
         let none = serde_json::to_value(MachineHeld::default()).unwrap();
         assert!(none.get("trackers").is_none());
         let old: MachineHeld = serde_json::from_value(none).unwrap();
-        assert!(old.trackers.is_empty());
+        assert_eq!(old.trackers, None);
+        let empty = MachineHeld {
+            trackers: Some(Vec::new()),
+            ..MachineHeld::default()
+        };
+        let json = serde_json::to_value(&empty).unwrap();
+        assert_eq!(json["trackers"], serde_json::json!([]));
+        assert_eq!(serde_json::from_value::<MachineHeld>(json).unwrap(), empty);
     }
 }
 

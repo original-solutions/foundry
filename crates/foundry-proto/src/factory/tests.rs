@@ -684,7 +684,7 @@ pub(crate) fn held() -> MachineHeld {
         hub: None,
         skipped: Vec::new(),
         unheard: Vec::new(),
-        trackers: Vec::new(),
+        trackers: None,
         cli_updates: Vec::new(),
     }
 }
@@ -1502,7 +1502,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             hub: None,
             skipped: Vec::new(),
             unheard: Vec::new(),
-            trackers: Vec::new(),
+            trackers: None,
             cli_updates: Vec::new(),
         }
     );
