@@ -810,12 +810,13 @@ describe("the login's spelling", () => {
       { name: "github:FM_BOT", value: TOKEN },
     ];
 
-    it.each([
-      ["no token", []],
-      ["only the project default's", ["fm_bot"]],
-      ["only its own default's", ["FM_BOT"]],
-    ])("is stored as both when the machine holds %s, and confirmed once both are reported", async (_, logins) => {
-      const { calls, report, client } = await show(split(logins));
+    const replace = () => {
+      press("Manage tokens");
+      fireEvent.click(box("studio"));
+    };
+
+    it("is stored as both when the machine holds no token, and confirmed once either is reported", async () => {
+      const { calls, report, client } = await show(split([]));
       expect(account(/^fm_bot/).textContent).toBe("fm_botProject default1 of 2");
       expect(bar(/^fm_bot/)).toEqual(["none", "confirmed"]);
       expect(within(row("studio")).getByText("No token")).toBeTruthy();
@@ -830,8 +831,29 @@ describe("the login's spelling", () => {
       expect(screen.getByText("Token saved on 1 machine")).toBeTruthy();
       expectNoToken(client);
       await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
-      expect(screen.getByText("1 of 2 machines confirmed")).toBeTruthy();
-      await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
+      expect(screen.getByText("2 of 2 machines confirmed")).toBeTruthy();
+      await report({ [ME]: holding([], "FM_BOT") });
+      expect(within(row("studio")).getByText("No token")).toBeTruthy();
+    });
+
+    it.each([
+      ["the project default's", ["fm_bot"]],
+      ["its own default's", ["FM_BOT"]],
+    ])("holds the account's token when it is only in %s, and a replacement is sent as both", async (_, logins) => {
+      const { calls, report } = await show(split(logins));
+      expect(account(/^fm_bot/).textContent).toBe("fm_botProject default2 of 2");
+      expect(bar(/^fm_bot/)).toEqual(["confirmed", "confirmed"]);
+      expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+      expect(linked("studio")).toBe(`/settings/machines/${ME}`);
+      expect(screen.getByText("2 of 2 machines confirmed")).toBeTruthy();
+      press("Manage tokens");
+      expect(within(choice("studio")).getByText("Already stored")).toBeTruthy();
+      expect(ticked()).toEqual([]);
+      fireEvent.click(box("studio"));
+      await send();
+      expect(calls.map((c) => c.body)).toEqual(both);
+      await report({ [ME]: holding([...logins, "zed"], "FM_BOT") });
+      expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
       expect(screen.getByText("2 of 2 machines confirmed")).toBeTruthy();
     });
 
@@ -839,8 +861,7 @@ describe("the login's spelling", () => {
       const { calls } = await show(split(["FM_BOT", "fm_bot"]));
       expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
       expect(screen.getByText("2 of 2 machines confirmed")).toBeTruthy();
-      press("Manage tokens");
-      fireEvent.click(box("studio"));
+      replace();
       await send();
       expect(calls.map((c) => c.body)).toEqual(both);
     });
@@ -877,7 +898,7 @@ describe("the login's spelling", () => {
 
     it.each(outcomes)("still reads %s after a report that shows only the first when the second is %s", async (reads, _, second) => {
       const { report } = await show(split(["FM_BOT"], [stored(), second()]));
-      press("Add token");
+      replace();
       await send();
       await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
       expect(within(row("studio")).getByText(reads)).toBeTruthy();
@@ -887,7 +908,7 @@ describe("the login's spelling", () => {
     it.each(outcomes)("reads %s when the first is reported while the second is out and then %s", async (reads, _, second) => {
       const answer = pending();
       const { report } = await show(split(["FM_BOT"], [stored(), answer.promise]));
-      press("Add token");
+      replace();
       await send();
       await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
       await answer.resolve(second());
@@ -906,7 +927,7 @@ describe("the login's spelling", () => {
 
     it("stops reading Not confirmed at the report after the one that shows the first", async () => {
       const { report } = await show(split(["FM_BOT"], [stored(), lost()]));
-      press("Add token");
+      replace();
       await send();
       await report({ [ME]: holding(["FM_BOT", "fm_bot"], "FM_BOT") });
       await report({ [ME]: holding(["FM_BOT", "fm_bot", "zed"], "FM_BOT") });
@@ -915,8 +936,7 @@ describe("the login's spelling", () => {
 
     it("stops reading Not confirmed at any report when the machine already held both", async () => {
       const { report } = await show(split(["FM_BOT", "fm_bot"], [stored(), lost()]));
-      press("Manage tokens");
-      fireEvent.click(box("studio"));
+      replace();
       await send();
       expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
       await report({ [ME]: holding(["FM_BOT", "fm_bot", "zed"], "FM_BOT") });
@@ -928,7 +948,7 @@ describe("the login's spelling", () => {
       press("Add token");
       await send();
       await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
-      expect(within(row("studio")).getByText("No token")).toBeTruthy();
+      expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
     });
 
     it("reads Token stored when the second is reported before its answer is lost", async () => {
