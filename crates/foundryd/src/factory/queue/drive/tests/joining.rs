@@ -1,5 +1,6 @@
 use super::direct::{joins_and_waits, that_wait};
 use super::*;
+use crate::test_log::Logged;
 
 #[test]
 fn a_ready_pull_request_joins_with_a_step_and_its_card_says_its_place() {
@@ -156,6 +157,31 @@ fn a_run_whose_state_moved_on_leaves() {
         "{:?}",
         queue.steps(12)
     );
+}
+
+#[test]
+fn a_fault_is_logged_once_until_a_pass_without_it() {
+    let queue = that_wait(&[12]);
+    queue.pass();
+    let logged = Logged::default();
+    let _capture = logged.capture();
+    let said = || {
+        logged
+            .text()
+            .matches("the merge queue waits for a later pass")
+            .count()
+    };
+    let fails = || {
+        queue.rig.fake.fail(Op::HasPullLabel, 1);
+        queue.try_pass().unwrap();
+        assert_eq!(queue.faults().len(), 1, "{:?}", queue.faults());
+    };
+    fails();
+    fails();
+    assert_eq!(said(), 1, "{}", logged.text());
+    queue.pass();
+    fails();
+    assert_eq!(said(), 2, "{}", logged.text());
 }
 
 #[test]

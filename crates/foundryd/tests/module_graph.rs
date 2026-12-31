@@ -4266,6 +4266,56 @@ mod rules_still_copied_after_185 {
             "use session_job::Failed, which says why a job's files or session failed"
         );
     }
+
+    #[test]
+    fn a_pass_says_a_fault_once_until_it_changes_in_one_place() {
+        assert_eq!(
+            counted(|tokens| count(tokens, &["faults", ":", "BTreeMap"])),
+            pinned(&[]),
+            "keep them in runs::faults::Faults"
+        );
+        assert_eq!(
+            counted(
+                |tokens| count(tokens, &["reads", ".", "queue", ".", "faults", "."])
+                    + count(tokens, &["reads", ".", "shadows", ".", "faults", "."])
+            ),
+            pinned(&[]),
+            "ask Faults::settle"
+        );
+    }
+
+    #[test]
+    fn what_vims_printed_is_cut_and_hidden_in_one_place() {
+        assert_eq!(
+            files_that_name("FAILURE_CHARS"),
+            set(&["factory/vims/relay/mod.rs"]),
+            "ask relay::failure_text"
+        );
+    }
+
+    #[test]
+    fn the_attempt_a_vims_step_is_at_is_read_in_one_place() {
+        let shape = [
+            "to_string",
+            "(",
+            ")",
+            ")",
+            ".",
+            "copied",
+            "(",
+            ")",
+            ".",
+            "unwrap_or",
+            "(",
+            "1",
+            ")",
+        ];
+        assert_eq!(
+            counted(|tokens| count(tokens, &shape)),
+            pinned(&[("factory/vims/keys.rs", 1)]),
+            "ask keys::attempt_held"
+        );
+    }
 }
 
 mod cause_words {
