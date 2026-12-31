@@ -209,6 +209,7 @@ async fn a_tracker_with_no_plain_https_address_or_no_ids_is_refused_without_repe
         (at("s3cret"), "address"),
         (at("https://tom:s3cret@acme.example"), "address"),
         (at("https://s3cret@acme.example"), "address"),
+        (at("https://:s3cret@acme.example"), "address"),
         (at("https://acme.example/?token=s3cret"), "address"),
         (at("https://acme.example/#s3cret"), "address"),
         (prefixed, "key prefix"),
