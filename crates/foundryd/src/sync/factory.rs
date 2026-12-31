@@ -37,9 +37,9 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE,
-    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE,
+    NEWER_KINDS_SINCE, NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -97,11 +97,12 @@ pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId,
 }
 
 fn held_back(carries: u16) -> Vec<&'static str> {
-    HELD_BACK
-        .iter()
-        .filter(|&&(_, since)| since > carries)
-        .map(|&(kind, _)| kind)
-        .collect()
+    let mut kinds: Vec<_> = kinds_since()
+        .filter(|&(_, since)| since > carries)
+        .map(|(kind, _)| kind)
+        .collect();
+    kinds.dedup();
+    kinds
 }
 
 #[derive(Default)]
@@ -159,10 +160,15 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
+const NEWER_OF_A_KIND: [(&str, u16); 1] = [("director_action", DIRECTOR_COMMENTS_SINCE)];
+
+fn kinds_since() -> impl Iterator<Item = (&'static str, u16)> {
+    HELD_BACK.into_iter().chain(NEWER_OF_A_KIND)
+}
+
 fn owed(speak: u16) -> Option<u16> {
-    HELD_BACK
-        .iter()
-        .map(|&(_, since)| since)
+    kinds_since()
+        .map(|(_, since)| since)
         .filter(|&since| since <= speak)
         .max()
 }
@@ -331,11 +337,11 @@ impl Cursor {
     }
 
     fn again(asked: NewerKinds, speak: u16) -> Self {
-        let kinds = HELD_BACK
-            .iter()
-            .filter(|&&(_, since)| asked.done < since && since <= speak)
-            .map(|&(kind, _)| kind)
+        let mut kinds: Vec<_> = kinds_since()
+            .filter(|&(_, since)| asked.done < since && since <= speak)
+            .map(|(kind, _)| kind)
             .collect();
+        kinds.dedup();
         Self {
             more: true,
             only: Some(Only {
@@ -2208,6 +2214,7 @@ mod tests {
         fn comment(owner: MachineId, version: u64) -> FactoryRecord {
             let mut record = action(owner, version);
             if let FactoryBody::DirectorAction(action) = &mut record.body {
+                action.index = 1;
                 action.act = DirectorAct::Comment {
                     repo: "original-solutions/foundry".into(),
                     issue: 12,

@@ -420,6 +420,8 @@ fn asked_for(act: &DirectorAct) -> String {
         DirectorAct::Answer { run, .. } => format!("answer {}", run_name(run)),
         DirectorAct::Stop { run } => format!("stop {}", run_name(run)),
         DirectorAct::Label { repo, issue, label } => format!("label {repo}#{issue} {label}"),
+        DirectorAct::Comment { repo, issue, .. } => format!("comment on {repo}#{issue}"),
+        DirectorAct::Close { repo, issue, .. } => format!("close {repo}#{issue}"),
         DirectorAct::NotTaken { name, .. } => name.clone(),
         DirectorAct::Unknown => "an action this build does not know".to_owned(),
     }

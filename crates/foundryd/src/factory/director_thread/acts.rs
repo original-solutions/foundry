@@ -184,6 +184,24 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
             issue,
             label,
         },
+        DirectorAct::Comment { repo, issue, text } => DirectorAct::Comment {
+            repo: hide(&repo),
+            issue,
+            text: hide(&text),
+        },
+        DirectorAct::Close {
+            repo,
+            issue,
+            reason,
+            other,
+            why,
+        } => DirectorAct::Close {
+            repo: hide(&repo),
+            issue,
+            reason,
+            other: other.map(|other| hide(&other)),
+            why: why.map(|why| hide(&why)),
+        },
         DirectorAct::NotTaken { name, reason } => DirectorAct::NotTaken {
             name: hide(&name),
             reason: hide(&reason),
@@ -386,6 +404,7 @@ impl Acting {
             at: format_ts((self.wall)()),
             act: act.clone(),
             before: None,
+            releases: Vec::new(),
             state: DirectorActionState::Asked,
         };
         if let Some(begun) = begun {
@@ -494,6 +513,9 @@ impl Acting {
                     Some(json!({ "label": label })),
                 )
             }
+            DirectorAct::Comment { .. } | DirectorAct::Close { .. } => {
+                return Err(NOT_AN_ACTION.to_owned());
+            }
             DirectorAct::NotTaken { reason, .. } => return Err(reason.clone()),
             DirectorAct::Unknown => return Err(NEWER_ACT.to_owned()),
         })
@@ -574,7 +596,10 @@ impl Acting {
                 Some(labels) if before == Some(states(&labels).as_str()) => Looked::NotDone,
                 Some(_) => Looked::Unsure(LABEL_MOVED),
             },
-            DirectorAct::NotTaken { .. } | DirectorAct::Unknown => Looked::NotDone,
+            DirectorAct::Comment { .. }
+            | DirectorAct::Close { .. }
+            | DirectorAct::NotTaken { .. }
+            | DirectorAct::Unknown => Looked::NotDone,
         })
     }
 

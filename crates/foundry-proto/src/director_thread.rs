@@ -752,10 +752,7 @@ pub(crate) mod director_acts {
             since(close(CloseReason::NotNeeded, None, Some("Gone."))),
             DIRECTOR_COMMENTS_SINCE
         );
-        assert_eq!(
-            since(DirectorAct::Stop { run: run() }),
-            DIRECTOR_ACTS_SINCE
-        );
+        assert_eq!(since(DirectorAct::Stop { run: run() }), DIRECTOR_ACTS_SINCE);
     }
 
     #[test]
@@ -842,11 +839,19 @@ pub(crate) mod director_acts {
                 json!({"do": "comment", "repo": "original-solutions/foundry", "issue": 12, "text": "Keep the old name."}),
             ),
             (
-                close(CloseReason::Duplicate, Some("original-solutions/foundry#9"), None),
+                close(
+                    CloseReason::Duplicate,
+                    Some("original-solutions/foundry#9"),
+                    None,
+                ),
                 json!({"do": "close", "repo": "original-solutions/foundry", "issue": 12, "reason": "duplicate", "other": "original-solutions/foundry#9"}),
             ),
             (
-                close(CloseReason::Replaced, Some("original-solutions/foundry#9"), None),
+                close(
+                    CloseReason::Replaced,
+                    Some("original-solutions/foundry#9"),
+                    None,
+                ),
                 json!({"do": "close", "repo": "original-solutions/foundry", "issue": 12, "reason": "replaced", "other": "original-solutions/foundry#9"}),
             ),
             (

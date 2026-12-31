@@ -2570,6 +2570,9 @@ struct Covered {
 impl Covered {
     fn names(&mut self, tx: &Transaction<'_>, body: &FactoryBody) -> Result<bool, StoreError> {
         let (place, answers) = match body {
+            FactoryBody::DirectorAction(action) if outlives_its_summary(action) => {
+                return Ok(false);
+            }
             FactoryBody::DirectorEvent(event) => (&event.place, None),
             FactoryBody::DirectorMessage(message) => (&message.place, None),
             FactoryBody::DirectorReply(reply) => (&reply.place, Some(reply.message)),
@@ -2664,6 +2667,10 @@ fn is_covered(tx: &Transaction<'_>, entry: &str) -> Result<bool, StoreError> {
         .exists([entry])?)
 }
 
+fn outlives_its_summary(action: &DirectorAction) -> bool {
+    matches!(action.act, DirectorAct::Comment { .. })
+}
+
 fn emptied(body: FactoryBody) -> FactoryBody {
     match body {
         FactoryBody::DirectorEvent(event) => FactoryBody::DirectorEvent(DirectorEvent {
@@ -2693,6 +2700,7 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             at: String::new(),
             act: DirectorAct::Unknown,
             before: None,
+            releases: Vec::new(),
             state: DirectorActionState::Later,
             ..action
         }),
@@ -2746,8 +2754,9 @@ fn discard_covered(tx: &Transaction<'_>) -> Result<(), StoreError> {
                 continue;
             }
             FactoryBody::DirectorAction(action)
-                if !is_covered(tx, &place_key(&action.reply))?
-                    && !is_covered(tx, &action.message.0.to_string())? =>
+                if outlives_its_summary(action)
+                    || (!is_covered(tx, &place_key(&action.reply))?
+                        && !is_covered(tx, &action.message.0.to_string())?) =>
             {
                 continue;
             }
