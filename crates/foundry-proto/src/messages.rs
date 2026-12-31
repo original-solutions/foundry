@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = PROJECT_DEFAULTS_SINCE;
+pub const PROTOCOL: u16 = TRACKERS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -128,6 +128,7 @@ pub const COUNCIL_LIST_SINCE: u16 = 79;
 pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
+pub const TRACKERS_SINCE: u16 = 83;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1561,6 +1562,7 @@ mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
+                trackers: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);

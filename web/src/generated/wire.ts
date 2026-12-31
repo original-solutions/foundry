@@ -46,6 +46,8 @@ export type CliUpdate = { provider: Provider, installed: string, latest: string,
 
 export type CompactAt = number;
 
+export type ConnectionId = string;
+
 export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown";
 
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, };
@@ -158,7 +160,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, };
 
 export type MachineId = string;
 
@@ -204,7 +206,7 @@ export type Project = { id: ProjectId, name: string, repo: string, };
 
 export type ProjectDefaults = { login: string, on: boolean, priority: Priority, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, follows?: Follows, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, follows?: Follows, tracker?: TrackerConnection, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 
@@ -301,6 +303,14 @@ export type Terminal = { id: TerminalId, workspace: WorkspaceId, state: Terminal
 export type TerminalId = string;
 
 export type TerminalState = "running" | "exited" | "unreachable";
+
+export type Tickets = { "whose": "me" } | { "whose": "people", people: Array<TrackerPerson>, } | { "whose": "everyone" } | { "whose": "unknown" };
+
+export type TrackerConnection = { address: string, scope: TrackerScope, prefix?: string, id: ConnectionId, person: TrackerPerson, tickets?: Tickets, };
+
+export type TrackerPerson = { id: string, name: string, };
+
+export type TrackerScope = { id: string, name: string, };
 
 export type TrailEvent = { "event": "fired", name: string, } | { "event": "placed", machine: MachineId, workspace: WorkspaceId, } | { "event": "place_failed", reason: string, } | { "event": "started", session: SessionId, limit_minutes: number, on_limit: OnLimit, } | { "event": "first_prompt", transcript?: string, } | { "event": "prompted" } | { "event": "state", to: TrailState, waiting_for?: string, } | { "event": "over_limit", action: OnLimit, limit_minutes: number, } | { "event": "limit_done", action: OnLimit, } | { "event": "stop_failed" } | { "event": "ended", code?: number, } | { "event": "archived" } | { "event": "unknown" };
 
