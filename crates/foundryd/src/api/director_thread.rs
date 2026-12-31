@@ -1213,6 +1213,7 @@ mod tests {
                         at: AT.into(),
                         act: stop(u64::from(index) + 1),
                         before: None,
+                        releases: Vec::new(),
                         state,
                     }));
                 }

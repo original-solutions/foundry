@@ -845,6 +845,7 @@ mod tests {
                 at: days_ago(20),
                 act: stop(),
                 before: None,
+                releases: Vec::new(),
                 state,
             })
         }

@@ -2785,6 +2785,7 @@ mod tests {
                 at: format_ts(T0),
                 act: reply.actions[index as usize].clone(),
                 before: None,
+                releases: Vec::new(),
                 state,
             };
             rig.store
@@ -2872,6 +2873,7 @@ mod tests {
                     at: format_ts(T0),
                     act,
                     before: None,
+                    releases: Vec::new(),
                     state: refused(),
                 };
                 rig.store

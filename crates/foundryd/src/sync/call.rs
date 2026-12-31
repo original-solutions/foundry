@@ -765,6 +765,32 @@ mod tests {
         }
     }
 
+    mod director_comments {
+        use super::*;
+        use foundry_proto::messages::DIRECTOR_COMMENTS_SINCE;
+
+        #[tokio::test]
+        async fn a_comment_or_close_call_to_a_machine_below_the_constant_names_it_and_is_never_sent()
+        {
+            for route in ["director-comment", "director-close"] {
+                let (me, old) = (MachineId::random(), MachineId::random());
+                let (_dir, peers, dialed) = listing(me, old);
+                peers.inner.heard_from(old);
+                let (link, _unread) = mpsc::channel(4);
+                let _open = peers.inner.opened(old, DIRECTOR_COMMENTS_SINCE - 1, link);
+                let path = format!("/api/projects/{}/issues/7/{route}", uuid::Uuid::new_v4());
+                match peers
+                    .call(old, &path, Some("application/json"), b"{}")
+                    .await
+                {
+                    Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                    other => panic!("{route} is not refused as older: {other:?}"),
+                }
+                assert!(lock(&dialed).is_empty());
+            }
+        }
+    }
+
     mod director_acts {
         use super::*;
         use foundry_proto::messages::DIRECTOR_ACTS_SINCE;

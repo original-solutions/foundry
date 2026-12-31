@@ -2199,9 +2199,38 @@ mod tests {
                     at: "2026-12-31T09:00:00.000Z".into(),
                     act: DirectorAct::Unknown,
                     before: None,
+                    releases: Vec::new(),
                     state: DirectorActionState::Asked,
                 }),
             }
+        }
+
+        fn comment(owner: MachineId, version: u64) -> FactoryRecord {
+            let mut record = action(owner, version);
+            if let FactoryBody::DirectorAction(action) = &mut record.body {
+                action.act = DirectorAct::Comment {
+                    repo: "original-solutions/foundry".into(),
+                    issue: 12,
+                    text: "Keep the old name.".into(),
+                };
+            }
+            record
+        }
+
+        #[tokio::test]
+        async fn a_link_that_knows_the_first_actions_only_is_sent_no_comment() {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in [action(me, 1), comment(me, 2)] {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            assert_eq!(sent_to(&peers, DIRECTOR_ACTS_SINCE).await, (vec![1], 2));
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_COMMENTS_SINCE).await,
+                (vec![1, 2], 2)
+            );
         }
 
         #[tokio::test]
@@ -2340,15 +2369,16 @@ mod tests {
                 ["queue"]
             );
             assert_eq!(kinds(RUN_ANSWER_SINCE, PROTOCOL), ["director_action"]);
-            assert!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL).is_empty());
+            assert_eq!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL), ["director_action"]);
+            assert!(kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
             for (done, newer) in [
-                (DIRECTOR_ACTS_SINCE - 1, true),
-                (DIRECTOR_ACTS_SINCE, false),
+                (DIRECTOR_COMMENTS_SINCE - 1, true),
+                (DIRECTOR_COMMENTS_SINCE, false),
             ] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)

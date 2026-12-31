@@ -5882,6 +5882,7 @@ mod thread_revision {
                     at: AT.into(),
                     act: DirectorAct::Unknown,
                     before: None,
+                    releases: Vec::new(),
                     state: DirectorActionState::Asked,
                 }),
             )

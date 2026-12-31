@@ -6565,6 +6565,7 @@ mod hand_off {
                 reason: "the secret of an action".into(),
             },
             before: Some("the secret before an action".into()),
+            releases: vec!["the secret/released#3".into()],
             state,
         })
     }
@@ -6668,6 +6669,45 @@ mod hand_off {
                 store.director_thread().unwrap(),
                 [message(place(1, 1), 7), FactoryBody::DirectorReply(plain)]
             );
+        }
+
+        fn comment(reply: Stamp, id: u128, state: DirectorActionState) -> FactoryBody {
+            let FactoryBody::DirectorAction(plain) = action(reply, id, state) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorAction(DirectorAction {
+                act: DirectorAct::Comment {
+                    repo: "original-solutions/foundry".into(),
+                    issue: 12,
+                    text: "Keep the old name.".into(),
+                },
+                ..plain
+            })
+        }
+
+        #[test]
+        fn a_comment_is_kept_when_a_summary_covers_its_message_so_a_later_build_still_reads_it() {
+            let (_dir, mut store) = open();
+            put(&mut store, 1, 1, message(place(1, 1), 7));
+            put(&mut store, 1, 2, reply(place(2, 1), 7));
+            let first = comment(place(2, 1), 7, DirectorActionState::Done);
+            put(&mut store, 1, 3, first.clone());
+            put(&mut store, 1, 4, message(place(9, 1), 9));
+            put(
+                &mut store,
+                2,
+                1,
+                summary(place(3, 2), vec![place(1, 1), place(2, 1)]),
+            );
+            let late = comment(place(2, 1), 7, DirectorActionState::Asked);
+            put(&mut store, 3, 1, late.clone());
+            let kept: Vec<_> = store
+                .director_actions()
+                .unwrap()
+                .into_iter()
+                .map(FactoryBody::DirectorAction)
+                .collect();
+            assert_eq!(kept, [late, first]);
         }
 
         #[test]

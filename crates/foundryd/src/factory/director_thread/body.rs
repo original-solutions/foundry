@@ -739,6 +739,7 @@ mod tests {
                         at: reply.at.clone(),
                         act,
                         before: None,
+                        releases: Vec::new(),
                         state,
                     })
                     .collect();
