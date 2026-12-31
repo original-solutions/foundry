@@ -52,7 +52,7 @@ Out:
 Routes:
 
 - `/settings`, which opens the first category, Factory.
-- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `plugins`, `notifications`, `appearance`, `keyboard` or `labs`. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens Plugins.
+- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `credentials`, `plugins`, `notifications`, `appearance`, `keyboard` or `labs`. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens Plugins.
 - `/settings/machines/$machine`, where `$machine` is the machine's id.
 
 Ways in:
@@ -79,6 +79,7 @@ INTELLIGENCE
   Director         needs info: off · retry: off · disputed: off · 1 answer per issue
   Council          Factory's model
 INTEGRATIONS
+  Credentials      Services and tokens
   Plugins
   Vims             8 vCPU
 PERSONAL

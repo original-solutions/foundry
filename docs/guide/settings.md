@@ -30,7 +30,7 @@ Each group has its own icon and colour, and the category you have open is marked
 
 A change under the first three applies to every machine. A change under **Personal** stays in this browser, except under **When nobody is watching** in **Notifications**, which applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Labs** always reads `Experimental features`. **Plugins** and **Keyboard** have no line of their own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, **Notifications** reads `cards · catch-up`, or `all off` with all three off, adding the morning digest and the webhook once **When nobody is watching** has been saved, such as `cards · catch-up · digest 07:30 · webhook on 2 of 3`, and **Appearance** reads `dark`. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Credentials** always reads `Services and tokens`, and **Labs** always reads `Experimental features`. **Plugins** and **Keyboard** have no line of their own.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
@@ -518,18 +518,20 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 **Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
 
-Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. When the default login cannot be read, the list says `The project default login could not be read.` Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
+Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. When the default login cannot be read, the list says `The project default login could not be read: ` and the reason. Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
 
 Click an account to see its machines. Under **Machine access**, each reads one of these:
 
 | Status | What it means |
 |--------|---------------|
-| `Token stored` | The machine can be reached and last reported that it holds the token. |
+| `Token stored` | The machine can be reached, takes settings and last reported that it holds the token. |
 | `No token` | The machine can take the token and does not hold it. |
 | `Offline` | The machine cannot be reached, so what it holds is not counted. A machine whose Foundry is too old for the fleet to link to reads `Offline` too. |
 | `Update needed` | The machine can be reached, but its Foundry is too old to take a token from here. |
 
-Only machines that read `Token stored` count as confirmed. The name of a machine that last reported the token links to its page, whatever its row reads.
+A machine counts as confirmed when it can be reached, takes settings and last reported that it holds the token, whatever the last save did. A row that reads `Save failed` or `Not confirmed` can still count, for the token the machine held before. The name of a machine that last reported the token links to its page, whatever its row reads.
+
+The factory looks a token up by its exact name. A machine whose own default login has the account's spelling, and that holds the token only in another letter case, reads `No token` and is not counted: storing the token adds the spelling it lacks.
 
 To store a token:
 
@@ -538,7 +540,7 @@ To store a token:
 3. Under **Choose machines**, tick the machines that should store it. Machines with no token start ticked. One that holds the login reads `Already stored` and starts unticked: ticking it replaces its token. A machine that is offline or needs an update has a lock and cannot be chosen.
 4. Click **Add token on 3 machines**, which names how many are ticked.
 
-Each machine stores its own copy, one after another in the order shown. One machine failing does not stop the rest. A machine that holds the login in another letter case keeps the spelling it holds. When the last machine has answered, the token is cleared from the page, whatever the answers, and each machine reads one of these:
+Each machine stores its own copy, one after another in the order shown. One machine failing does not stop the rest. A machine that holds the login in another letter case keeps the spelling it holds, unless its own default login is the spelling being stored. When the last machine has answered, the token is cleared from the page, whatever the answers, and each machine reads one of these:
 
 - `Token saved`: it stored the token.
 - `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked. If a machine that failed goes offline, it reads `Offline`, and **Retry** is back when the machine is.
