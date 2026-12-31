@@ -18,7 +18,7 @@ export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
 export type AgentModel = { model: string, effort: string, };
 
-export type AnswerFailure = { part: AnswerPart, reason: string, };
+export type AnswerFailure = { part: AnswerPart, reason: string, unanswered?: boolean, };
 
 export type AnswerKind = "settle" | "fix";
 

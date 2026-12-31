@@ -1296,6 +1296,7 @@ impl crate::attention::Desking for FactoryDesk {
                 Refused::Conflict(reason) => Refusal::Conflict(reason),
                 Refused::Unavailable(reason) => Refusal::Unavailable(reason),
                 Refused::Upstream(reason) => Refusal::Upstream(reason),
+                Refused::Unanswered(reason) => Refusal::NoAnswer(reason),
                 Refused::Failed(reason) => Refusal::Failed(reason),
             })
     }

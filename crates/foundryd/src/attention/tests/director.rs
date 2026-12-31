@@ -161,6 +161,41 @@ mod sending {
     }
 
     #[tokio::test]
+    async fn the_directors_answer_sends_its_text_and_a_refusal_there_is_the_actions() {
+        use crate::factory::director_thread::acts::testing::acted_on;
+        use foundry_proto::director_thread::DirectorActionState;
+        let refused = DirectorActionState::Refused {
+            reason: "the draft was sent already".into(),
+        };
+        for (refusal, ends) in [
+            (None, DirectorActionState::Done),
+            (Some("the draft was sent already"), refused),
+        ] {
+            let desk = desk(refusal);
+            let (served, _) = at_desk(
+                Some(desk.clone()),
+                HeldUpKind::NeedsInfo,
+                MachineId::random(),
+            )
+            .await;
+            let item = serde_json::json!({
+                "do": "answer", "run": run(12), "text": "Use staging.",
+            });
+            let state = acted_on(served.store.clone(), served.me, served.addr, item).await;
+            assert_eq!(state, ends);
+            assert_eq!(
+                *desk.acts.lock().unwrap(),
+                [(
+                    run(12),
+                    Act::Edited("Use staging.".to_owned()),
+                    served.me,
+                    "forge-mac".to_owned()
+                )]
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn a_dismissed_runs_draft_can_still_be_sent_or_left() {
         for (act, does) in acts() {
             let desk = desk(None);

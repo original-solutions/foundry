@@ -134,6 +134,71 @@ mod tests {
         assert!(matches!(presses.press("/api/a", None), Pressed::Lost(_)));
     }
 
+    fn reading(answer: &str) -> (tempfile::TempDir, tempfile::TempDir, Presses) {
+        let (dir, store) = open_store();
+        let project = foundry_proto::ids::ProjectId(uuid::Uuid::from_u128(1));
+        {
+            let mut store = lock(&store);
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.push(foundry_proto::settings::Project {
+                id: project,
+                name: "app".into(),
+                repo: "https://github.com/acme/app".into(),
+            });
+            settings.project_factory.insert(
+                project,
+                foundry_proto::factory::ProjectFactory {
+                    on: true,
+                    logins: vec!["softfac-bot".into()],
+                    ..Default::default()
+                },
+            );
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        let secrets = Arc::new(Switch::default());
+        crate::secrets::Secrets::set(&*secrets, "github:softfac-bot", "t0ken").unwrap();
+        let bin = tempfile::tempdir().unwrap();
+        let named = json!({ "data": { "repository": { "nameWithOwner": "acme/app" } } });
+        let gh = crate::factory::github::gh::testing::fake_gh(
+            bin.path(),
+            &format!(
+                "case \"$*\" in\n*u12=https://github.com/acme/app/issues/12*) {answer} ;;\n\
+                 *) printf '%s' '{named}' ;;\nesac"
+            ),
+        );
+        let trackers = Trackers::new(secrets, Arc::new(FakeClock::new())).with_program(gh);
+        let presses = Presses::new(([127, 0, 0, 1], 9).into(), store, trackers);
+        (dir, bin, presses)
+    }
+
+    #[test]
+    fn the_labels_are_those_github_gives_for_the_issue_of_the_projects_repo() {
+        let held = json!({ "data": { "i12": {
+            "number": 12,
+            "state": "OPEN",
+            "labels": { "nodes": [{ "name": "factory:stuck" }, { "name": "bug" }] },
+        } } });
+        let (_dir, _bin, presses) = reading(&format!("printf '%s' '{held}'"));
+        assert_eq!(
+            presses.labels("Acme/App", 12),
+            Some(vec!["factory:stuck".to_owned(), "bug".to_owned()])
+        );
+        assert_eq!(presses.labels("acme/other", 12), None);
+    }
+
+    #[test]
+    fn the_labels_are_not_known_when_github_fails_or_has_no_such_issue() {
+        let missing = json!({ "data": { "i12": null } });
+        for answer in [
+            format!("printf '%s' '{missing}'"),
+            "echo 'HTTP 502' >&2; exit 1".to_owned(),
+        ] {
+            let (_dir, _bin, presses) = reading(&answer);
+            assert_eq!(presses.labels("acme/app", 12), None, "{answer}");
+        }
+    }
+
     #[test]
     fn the_labels_of_a_repo_no_project_names_are_not_known() {
         let (_dir, presses) = presses(([127, 0, 0, 1], 9).into());

@@ -30,17 +30,17 @@ const ACTIONS: &str = "[\n\
 ]";
 const RULES: &str = "\
 - A run is named `owner__name__issue__attempt`: owner/name#12, attempt 1 is `owner__name__12__1`.\n\
-- `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` while no run of the issue is live.\n\
+- `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. It does either only while the run's card has an open draft; for a run with none, ask the person to answer on the issue. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` on an open issue while no run of it is live, and `factory:ready` only when the issue's text is as an instructor approved it.\n\
 - A person's question asks for an answer, not an action.\n\
 - When you are less than 80% sure what to do about a run, do not act on it and do not guess. Ask the person one question about it. Do the rest of the list first, in the same reply, and ask one question for each run you are unsure of.\n\
-- Only the first 20 actions of a reply are done.\n\
 - You never merge, add to the merge queue, waive a hold, change a setting, settle a review finding, edit an issue, write code, archive a workspace or run a command. Say so when a person asks.";
 const FULL_LIST: &str =
     "The full list, with every open line, is in `projects.md`, beside this file.";
 
 pub(super) fn can_do() -> String {
     let list = named_block("actions", ACTIONS);
-    format!("{CAN_ACT}\n\n{list}\n\n{RULES}\n\n")
+    let limit = format!("- Only the first {MOST_ACTIONS} actions of a reply are done.");
+    format!("{CAN_ACT}\n\n{list}\n\n{RULES}\n{limit}\n\n")
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -724,6 +724,7 @@ mod tests {
                     "ask one question for each run you are unsure of",
                     "Do the rest of the list first",
                     "Only the first 20 actions of a reply are done.",
+                    "It does either only while the run's card has an open draft",
                     "You never merge",
                     "owner/name#12, attempt 1 is `owner__name__12__1`",
                 ] {

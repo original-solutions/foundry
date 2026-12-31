@@ -5020,6 +5020,7 @@ mod run_answers {
             failed: Some(AnswerFailure {
                 part: AnswerPart::Resume,
                 reason: "GitHub did not answer".into(),
+                unanswered: true,
             }),
             ..given()
         };
@@ -5027,6 +5028,11 @@ mod run_answers {
         let json = serde_json::to_string(&answer).unwrap();
         assert!(json.contains(r#""part":"resume""#), "{json}");
         parse_error::<RunAnswerRecord>(&json.replace(r#""resume""#, r#""guess""#));
+        let before = json.replace(r#","unanswered":true"#, "");
+        assert_ne!(before, json);
+        let read = serde_json::from_str::<RunAnswerRecord>(&before).unwrap();
+        assert!(!read.failed.as_ref().unwrap().unanswered);
+        assert_eq!(serde_json::to_string(&read).unwrap(), before);
         let later = json.replacen('{', r#"{"asked_by":"someone","#, 1);
         assert_eq!(
             serde_json::from_str::<RunAnswerRecord>(&later).unwrap(),

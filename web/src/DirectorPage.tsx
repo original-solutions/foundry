@@ -4,7 +4,7 @@ import { useId, useState, type ReactNode } from "react";
 import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
 import { issueUrl, parseRun } from "./factory";
-import { DIRECTOR_MESSAGE_LIMIT } from "./generated/limits";
+import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
 import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { DirectorAct, RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
@@ -240,7 +240,7 @@ function Reply({ entry }: { entry: DirectorReplyEntry }) {
   );
 }
 
-const leftOf = (left: number) => `The Director does the first 20 actions of a message. ${left === 1 ? "1 action is" : `${count.format(left)} actions are`} left.`;
+const leftOf = (left: number) => `The Director does the first ${DIRECTOR_MOST_ACTIONS} actions of a message. ${left === 1 ? "1 action is" : `${count.format(left)} actions are`} left.`;
 
 function Action({ line }: { line: DirectorActionLine }) {
   const { act } = line;

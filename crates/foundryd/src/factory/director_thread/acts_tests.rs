@@ -1,11 +1,13 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use foundry_proto::director_thread::{
     DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorSummary, DirectorWork,
 };
 use foundry_proto::factory::{
-    AnswerFailure, AnswerPart, DirectorRecord, DirectorStop, FactoryRecord, ResumeAsker,
-    ResumeState, RunAnswerRecord, RunEvent,
+    AnswerFailure, AnswerPart, DirectorRecord, DirectorStop, FactoryRecord, ProjectFactory,
+    ResumeAsker, ResumeState, RunAnswerRecord, RunEvent,
 };
 use foundry_proto::ids::{ProjectId, SessionId};
 use foundry_proto::settings::{NeedsInfoMode, Project};
@@ -552,15 +554,19 @@ mod pressing_the_card {
         }
     }
 
+    fn lost() -> Vec<Pressed> {
+        let answered = [500, 502, 504].map(|status| Pressed::Answered {
+            status,
+            body: json!({ "error": "The answer did not come." }),
+        });
+        let mut says = vec![Pressed::Lost("The answer did not come.".into())];
+        says.extend(answered);
+        says
+    }
+
     #[test]
     fn a_press_whose_answer_was_lost_is_unknown_and_not_pressed_again() {
-        for says in [
-            Pressed::Lost("The answer did not come.".into()),
-            Pressed::Answered {
-                status: 504,
-                body: json!({ "error": "The answer did not come." }),
-            },
-        ] {
+        for says in lost() {
             let mut me = Machine::says(ME, says);
             me.asked_to(&json!([{ "do": "retry", "run": run(1) }]));
             me.settle();
@@ -571,22 +577,106 @@ mod pressing_the_card {
 
     #[test]
     fn a_lost_answer_whose_effect_is_there_is_done() {
-        let labels = github(&["factory:stuck"]);
+        for says in lost() {
+            let labels = github(&["factory:stuck"]);
+            let mut me = Machine::with(
+                ME,
+                &labels.clone(),
+                says.clone(),
+                shown(),
+                |_| {
+                    Some(Box::new(move || {
+                        *labels.lock().unwrap() = Some(vec!["factory:ready".into()]);
+                    }))
+                },
+                false,
+            );
+            me.asked_to(&json!([{ "do": "retry", "run": run(1) }]));
+            me.settle();
+            assert_eq!(me.states(), [DirectorActionState::Done], "{says:?}");
+        }
+    }
+
+    #[test]
+    fn an_answer_whose_post_got_no_answer_is_unknown() {
+        let body = json!({ "given": { "failed": {
+            "part": "post", "reason": "GitHub timed out.", "unanswered": true } } });
+        let mut me = Machine::says(ME, Pressed::Answered { status: 200, body });
+        me.asked_to(&json!([{ "do": "answer", "run": run(1),
+            "answers": [{ "id": "a", "kind": "fix", "text": "b" }] }]));
+        me.settle();
+        assert_eq!(me.states(), [unknown("GitHub timed out.")]);
+        assert_eq!(me.presses().len(), 1);
+    }
+
+    #[test]
+    fn a_label_goes_to_the_project_the_factory_watches() {
+        let mut me = Machine::new(ME, &github(&[]));
+        let watched = ProjectId(Uuid::from_u128(10));
+        {
+            let mut store = me.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.push(Project {
+                id: watched,
+                name: "the watched one".into(),
+                repo: format!("https://github.com/{REPO}"),
+            });
+            settings.project_factory.insert(
+                watched,
+                ProjectFactory {
+                    on: true,
+                    logins: vec!["tom".into()],
+                    ..ProjectFactory::default()
+                },
+            );
+            store.apply_settings(settings).unwrap();
+        }
+        me.asked_to(&json!([{ "do": "label", "repo": "Acme/App", "issue": 6,
+            "label": "factory:proposed" }]));
+        me.settle();
+        assert_eq!(
+            me.presses()[0].0,
+            format!("/api/projects/{}/issues/6/state-label", watched.0)
+        );
+    }
+
+    fn beside(folder: &Path) -> rusqlite::Connection {
+        rusqlite::Connection::open(folder.join("foundry.db")).unwrap()
+    }
+
+    #[test]
+    fn a_result_that_could_not_be_stored_is_kept_and_the_button_is_not_pressed_again() {
+        let folder = Arc::new(OnceLock::<PathBuf>::new());
         let mut me = Machine::with(
             ME,
-            &labels.clone(),
-            Pressed::Lost("The answer did not come.".into()),
+            &github(&["factory:stuck"]),
+            Pressed::Answered {
+                status: 409,
+                body: json!({ "error": "The run is live." }),
+            },
             shown(),
             |_| {
+                let folder = folder.clone();
                 Some(Box::new(move || {
-                    *labels.lock().unwrap() = Some(vec!["factory:ready".into()]);
+                    let full = "CREATE TRIGGER full BEFORE INSERT ON factory_records BEGIN \
+                                SELECT RAISE(ABORT, 'the disk is full'); END;";
+                    beside(folder.get().unwrap()).execute_batch(full).unwrap();
                 }))
             },
             false,
         );
+        folder.set(me._dir.path().to_path_buf()).unwrap();
         me.asked_to(&json!([{ "do": "retry", "run": run(1) }]));
+        assert!(me.acting.turn().is_err());
+        assert_eq!(me.states(), [DirectorActionState::Asked]);
+        assert!(me.acting.turn().is_err());
+        beside(me._dir.path())
+            .execute_batch("DROP TRIGGER full")
+            .unwrap();
         me.settle();
-        assert_eq!(me.states(), [DirectorActionState::Done]);
+        assert_eq!(me.states(), [refusal("The run is live.")]);
+        assert_eq!(me.presses().len(), 1);
     }
 
     #[test]
@@ -798,14 +888,14 @@ mod a_takeover_in_the_middle {
         }]
     }
 
-    fn run_answer(text: &str, failed: Option<AnswerFailure>) -> FactoryBody {
+    fn run_answer(text: &str, resumed: bool, failed: Option<AnswerFailure>) -> FactoryBody {
         FactoryBody::RunAnswer(RunAnswerRecord {
             run: run(1),
             generation: 1,
             answers: given(text),
             logins: vec![],
             posted: None,
-            resumed: false,
+            resumed,
             failed,
         })
     }
@@ -881,8 +971,8 @@ mod a_takeover_in_the_middle {
                 name: "answer with the question's answers",
                 act: json!({ "do": "answer", "run": run(1), "answers": given("b") }),
                 ready: vec![],
-                effect: writes(|| run_answer("b", None)),
-                elsewhere: Some(writes(|| run_answer("a person's words", None))),
+                effect: writes(|| run_answer("b", true, None)),
+                elsewhere: Some(writes(|| run_answer("a person's words", true, None))),
             },
             Case {
                 name: "answer with text",
@@ -1024,18 +1114,30 @@ mod a_takeover_in_the_middle {
         assert_eq!(next.states(), [DirectorActionState::Done]);
     }
 
+    fn post_failed(unanswered: bool) -> AnswerFailure {
+        AnswerFailure {
+            part: AnswerPart::Post,
+            reason: "GitHub said no.".into(),
+            unanswered,
+        }
+    }
+
+    #[test]
+    fn an_answer_kept_and_not_known_to_be_posted_and_resumed_is_unknown() {
+        for failed in [None, Some(post_failed(true))] {
+            let case = cases().remove(2);
+            let kept = failed.clone();
+            let kept = writes(move || run_answer("b", false, kept.clone()));
+            let next = taken_over(&case, Some(kept), &github(&["factory:stuck"]));
+            assert_eq!(next.presses(), []);
+            assert_eq!(next.states(), [unknown(ANSWER_UNFINISHED)], "{failed:?}");
+        }
+    }
+
     #[test]
     fn an_answer_that_was_kept_and_then_failed_is_refused_with_its_reason() {
         let case = cases().remove(2);
-        let failed = writes(|| {
-            run_answer(
-                "b",
-                Some(AnswerFailure {
-                    part: AnswerPart::Post,
-                    reason: "GitHub said no.".into(),
-                }),
-            )
-        });
+        let failed = writes(|| run_answer("b", false, Some(post_failed(false))));
         let next = taken_over(&case, Some(failed), &github(&["factory:stuck"]));
         assert_eq!(next.presses(), []);
         assert_eq!(next.states(), [refusal("GitHub said no.")]);

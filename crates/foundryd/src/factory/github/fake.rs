@@ -1073,7 +1073,7 @@ impl FakeDirector {
         let answer = match entered(self.lock(), op, line) {
             None => run(),
             Some(Fault::Fail) => Err(injected(op, "injected failure")),
-            Some(Fault::Lose) => run().and_then(|_| Err(injected(op, "answer lost"))),
+            Some(Fault::Lose) => run().and_then(|_| Err(unanswered(op))),
         };
         self.stops(op, true);
         answer
@@ -1292,6 +1292,13 @@ fn take(faults: &mut [(Op, usize)], op: Op) -> bool {
             true
         }
         None => false,
+    }
+}
+
+fn unanswered(op: Op) -> TrackerError {
+    TrackerError::Other {
+        kind: OtherKind::NoAnswer,
+        message: format!("`{op:?}` failed: answer lost"),
     }
 }
 

@@ -6043,6 +6043,23 @@ mod sending {
         }
 
         #[test]
+        fn a_send_whose_post_got_no_answer_is_unanswered_and_stays_sending() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            hand.faults().posts.push_back(Fault::Lose);
+            hand.faults().reads = 1;
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+            assert_eq!(
+                sent,
+                Err(Refused::Unanswered(format!("{POST_UNKNOWN} {TIMED_OUT}")))
+            );
+            assert_eq!(record(&rig, &run).unwrap().state, DirectorState::Sending);
+            assert_eq!(hand.posts(), 1);
+        }
+
+        #[test]
         fn a_leave_at_the_counter_stores_the_decision_of_the_machine_that_asked() {
             let mut rig = Rig::new();
             let (run, hand) = counted(&mut rig);

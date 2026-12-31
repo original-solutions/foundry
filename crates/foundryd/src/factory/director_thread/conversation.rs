@@ -2847,6 +2847,67 @@ mod tests {
             assert_eq!(rig.reply(1), Some(says("I start both.")));
         }
 
+        fn asked_to_say_what_was_refused() -> Rig {
+            let mut rig = asked_to_act();
+            rig.ask(2);
+            result(&rig, 0, DirectorActionState::Done);
+            result(&rig, 1, refused());
+            rig.reads([at_rest(1, TWO, Some(10))]);
+            assert!(rig.sends()[0].2.starts_with("Say what your actions for "));
+            rig
+        }
+
+        fn only_follow_up(rig: &Rig) -> DirectorReply {
+            let [follow_up] = rig
+                .replies()
+                .into_iter()
+                .filter(|reply| reply.follow_up)
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            follow_up
+        }
+
+        #[test]
+        fn a_follow_up_turn_that_fails_twice_is_a_failed_reply_and_the_next_message_goes_on() {
+            let mut rig = asked_to_say_what_was_refused();
+            rig.reads([ended("API error")]);
+            let again = rig.starts().pop().unwrap().1.line;
+            assert!(again.starts_with("Say what your actions for "), "{again}");
+            assert_eq!(rig.replies().len(), 1);
+
+            rig.reads([Err(WorkerError::Gone("it exited".into()))]);
+            let follow_up = only_follow_up(&rig);
+            assert_eq!(follow_up.message, id(1));
+            assert_eq!(follow_up.answer, fails("it exited"));
+
+            rig.tick();
+            assert_eq!(only_follow_up(&rig), follow_up);
+            let next = rig.starts().pop().unwrap().1.line;
+            assert!(next.starts_with("Answer message "), "{next}");
+            assert!(next.contains(&id(2).0.to_string()), "{next}");
+        }
+
+        #[test]
+        fn a_follow_up_turn_past_its_ten_minutes_is_a_failed_reply_and_is_not_tried_again() {
+            let mut rig = asked_to_say_what_was_refused();
+            rig.pass(REPLY_LIMIT_MS);
+            rig.tick();
+            let follow_up = only_follow_up(&rig);
+            assert_eq!(follow_up.message, id(1));
+            assert_eq!(
+                follow_up.answer,
+                fails("the reply took longer than 10 minutes")
+            );
+            assert_eq!(rig.ends().len(), 1);
+
+            rig.tick();
+            assert_eq!(only_follow_up(&rig), follow_up);
+            let next = rig.starts().pop().unwrap().1.line;
+            assert!(next.starts_with("Answer message "), "{next}");
+            assert!(next.contains(&id(2).0.to_string()), "{next}");
+        }
+
         #[test]
         fn both_lines_fit_the_limit() {
             for follow_up in [false, true] {

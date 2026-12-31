@@ -16,10 +16,10 @@ use serde_json::{Value, json};
 use super::conversation::Part;
 use super::sessions::ThreadSessions;
 use super::{DirectorThreadError, settled};
-use crate::factory::github_repo;
 use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::factory::lifecycle::State;
+use crate::factory::{github_repo, watched};
 use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
 
@@ -38,6 +38,7 @@ const LABELS_UNREAD: &str =
     "The coordinator moved while this was done, and the issue's labels could not be read.";
 const LABEL_MOVED: &str =
     "The coordinator moved while this was done, and the issue's label changed since.";
+const ANSWER_UNFINISHED: &str = "Foundry stopped before the answer was known to be posted and the run resumed. The run's card shows what is left.";
 const MOVED_ON: &str =
     "The coordinator moved while this was done, and the run changed in a way it cannot check.";
 
@@ -418,6 +419,9 @@ impl Acting {
         let state = match self.cards.press(&path, body.as_ref()) {
             Pressed::Answered { status, body } => match (status, not_given(&body)) {
                 (200..=299, None) => DirectorActionState::Done,
+                (200..=299, Some(reason)) if unanswered(&body) => {
+                    self.checked(act, &asked, reason)?
+                }
                 (200..=299, Some(reason)) => refused(&(self.hide)(&reason)),
                 (500 | 502 | 504, _) => self.checked(act, &asked, said(status, &body))?,
                 _ => refused(&(self.hide)(&said(status, &body))),
@@ -463,16 +467,20 @@ impl Acting {
             ),
             DirectorAct::Stop { run } => (format!("/api/factory/runs/{run}/stop"), None),
             DirectorAct::Label { repo, issue, label } => {
-                let project = settings
-                    .projects
-                    .iter()
-                    .find(|project| {
-                        github_repo(&project.repo)
-                            .is_some_and(|held| held.eq_ignore_ascii_case(repo))
+                let project = watched(settings)
+                    .into_iter()
+                    .find(|held| held.repo.eq_ignore_ascii_case(repo))
+                    .map(|held| held.project)
+                    .or_else(|| {
+                        let named = settings.projects.iter().find(|project| {
+                            github_repo(&project.repo)
+                                .is_some_and(|held| held.eq_ignore_ascii_case(repo))
+                        });
+                        named.map(|project| project.id)
                     })
                     .ok_or_else(|| format!("No project works {repo}."))?;
                 (
-                    format!("/api/projects/{}/issues/{issue}/state-label", project.id.0),
+                    format!("/api/projects/{}/issues/{issue}/state-label", project.0),
                     Some(json!({ "label": label })),
                 )
             }
@@ -526,8 +534,9 @@ impl Acting {
                 match self.lock().run_answer(run)? {
                     None => Looked::NotDone,
                     Some(held) if held.record.answers == *answers => match held.record.failed {
-                        Some(failed) => Looked::Refused(failed.reason),
-                        None => Looked::Done,
+                        _ if held.record.resumed => Looked::Done,
+                        Some(failed) if !failed.unanswered => Looked::Refused(failed.reason),
+                        _ => Looked::Unsure(ANSWER_UNFINISHED),
                     },
                     Some(_) => Looked::Unsure(MOVED_ON),
                 }
@@ -650,6 +659,10 @@ fn said(status: u16, body: &Value) -> String {
         .map_or_else(|| format!("Foundry answered {status}."), str::to_owned)
 }
 
+fn unanswered(body: &Value) -> bool {
+    body.pointer("/given/failed/unanswered") == Some(&Value::Bool(true))
+}
+
 fn not_given(body: &Value) -> Option<String> {
     let given = body.get("given").filter(|given| !given.is_null());
     match given {
@@ -663,6 +676,11 @@ fn not_given(body: &Value) -> Option<String> {
             .map(str::to_owned),
     }
 }
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+#[path = "acts_testing.rs"]
+pub(crate) mod testing;
 
 #[cfg(test)]
 #[cfg(not(macos_check))]

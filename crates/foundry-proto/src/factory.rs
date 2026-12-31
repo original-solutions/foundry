@@ -775,6 +775,9 @@ pub enum AnswerKind {
 pub struct AnswerFailure {
     pub part: AnswerPart,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub unanswered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

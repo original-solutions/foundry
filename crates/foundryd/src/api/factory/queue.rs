@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::Bytes;
 use axum::extract::{Path, State};
@@ -13,11 +13,15 @@ use serde_json::{Map, Value};
 use super::{Carry, Refused, View, ledger_here, on_tracker, run_named, to_json, to_lease_holder};
 use crate::api::actions::conflict;
 use crate::api::{ApiError, blocking, on_store, parse_id};
-use crate::factory::github::PullSummary;
+use crate::factory::config;
 use crate::factory::github::write::create_label_if_missing;
-use crate::factory::ledger::events::CauseStep;
+use crate::factory::github::{Hosts, PullSummary, TrackerError};
+use crate::factory::ledger::events::{CauseStep, Event};
 use crate::factory::ledger::list::issue_runs;
+use crate::factory::ledger::read::events;
+use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State as LifecycleState;
+use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::pass::{BOARD_LABELS, POSTPONED, PRIORITY_HIGH};
 use crate::factory::queue_records::{self, QueueError, QueueRecords};
 use crate::factory::runs::feedback::{ConflictsAsk, ask_to_resolve_conflicts};
@@ -26,6 +30,7 @@ use crate::factory::runs::{RunError, merging};
 use crate::factory::worker::{Guard, LeaseLost};
 use crate::factory::{Leased, github_repo};
 use crate::lock::lock;
+use crate::store::{Store, StoreError};
 
 fn merges_through_its_queue(
     settings: &SharedSettings,
@@ -146,34 +151,43 @@ struct LabelChange {
     postponed: Option<bool>,
 }
 
-pub(super) async fn issue_labels(
-    State(view): State<Arc<View>>,
-    Path((id, issue)): Path<(String, String)>,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Result<Response, ApiError> {
-    let project = parse_id(&id, "project", ProjectId)?;
-    let issue: u64 = issue
+enum IssueRoute {
+    Here {
+        repo: String,
+        settings: Box<SharedSettings>,
+    },
+    Answered(Response),
+}
+
+struct IssuePost<'a> {
+    suffix: &'a str,
+    not_done: &'a str,
+    holder_does: &'a str,
+}
+
+fn issue_ids(id: &str, issue: &str) -> Result<(ProjectId, u64), ApiError> {
+    let project = parse_id(id, "project", ProjectId)?;
+    let issue = issue
         .parse()
         .map_err(|_| ApiError::NotFound(format!("no issue {issue} here")))?;
-    let change = match serde_json::from_slice::<LabelChange>(&body) {
-        Ok(change) if change.priority.is_some() || change.postponed.is_some() => change,
-        _ => {
-            return Err(ApiError::Rejected(
-                StatusCode::BAD_REQUEST,
-                "send priority as \"high\" or \"normal\", postponed as true or false, or both"
-                    .to_owned(),
-            ));
-        }
-    };
+    Ok((project, issue))
+}
+
+async fn issue_route(
+    view: &View,
+    headers: &HeaderMap,
+    body: &[u8],
+    (project, issue): (ProjectId, u64),
+    post: IssuePost<'_>,
+) -> Result<IssueRoute, ApiError> {
     let settings = on_store(&view.store, |store| store.settings()).await?;
     let Some(known) = settings.project(project) else {
         return Err(ApiError::NotFound(format!("no project {project} here")));
     };
     let Some(repo) = github_repo(&known.repo) else {
         return Err(conflict(format!(
-            "project {:?} names no GitHub repo, so the labels were not set",
-            known.name
+            "project {:?} names no GitHub repo, so {}",
+            known.name, post.not_done
         )));
     };
     let held =
@@ -184,22 +198,56 @@ pub(super) async fn issue_labels(
             });
     if !held {
         return to_lease_holder(
-            &view,
-            &headers,
+            view,
+            headers,
             &repo,
             Carry {
-                path: &format!("/api/projects/{project}/issues/{issue}/labels"),
+                path: &format!("/api/projects/{project}/issues/{issue}/{}", post.suffix),
                 content_type: Some("application/json"),
-                body: &body,
-                not_done: "the labels were not set",
-                holder_does: "sets them",
+                body,
+                not_done: post.not_done,
+                holder_does: post.holder_does,
                 project: Some(project),
             },
         )
-        .await;
+        .await
+        .map(IssueRoute::Answered);
     }
     view.readable().await?;
-    issue_labels_here(&view, &settings, project, &repo, issue, change).await
+    Ok(IssueRoute::Here {
+        repo,
+        settings: Box::new(settings),
+    })
+}
+
+pub(super) async fn issue_labels(
+    State(view): State<Arc<View>>,
+    Path((id, issue)): Path<(String, String)>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, ApiError> {
+    let ids @ (project, issue) = issue_ids(&id, &issue)?;
+    let change = match serde_json::from_slice::<LabelChange>(&body) {
+        Ok(change) if change.priority.is_some() || change.postponed.is_some() => change,
+        _ => {
+            return Err(ApiError::Rejected(
+                StatusCode::BAD_REQUEST,
+                "send priority as \"high\" or \"normal\", postponed as true or false, or both"
+                    .to_owned(),
+            ));
+        }
+    };
+    let post = IssuePost {
+        suffix: "labels",
+        not_done: "the labels were not set",
+        holder_does: "sets them",
+    };
+    match issue_route(&view, &headers, &body, ids, post).await? {
+        IssueRoute::Answered(answer) => Ok(answer),
+        IssueRoute::Here { repo, settings } => {
+            issue_labels_here(&view, &settings, project, &repo, issue, change).await
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -213,10 +261,7 @@ pub(super) async fn issue_state_label(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let project = parse_id(&id, "project", ProjectId)?;
-    let issue: u64 = issue
-        .parse()
-        .map_err(|_| ApiError::NotFound(format!("no issue {issue} here")))?;
+    let ids @ (project, issue) = issue_ids(&id, &issue)?;
     let asked = serde_json::from_slice::<StateLabelAsk>(&body)
         .ok()
         .and_then(|ask| LifecycleState::from_label(&ask.label));
@@ -226,40 +271,17 @@ pub(super) async fn issue_state_label(
             "send label as \"factory:ready\" or \"factory:proposed\"".to_owned(),
         ));
     };
-    let settings = on_store(&view.store, |store| store.settings()).await?;
-    let Some(known) = settings.project(project) else {
-        return Err(ApiError::NotFound(format!("no project {project} here")));
+    let post = IssuePost {
+        suffix: "state-label",
+        not_done: "the label was not set",
+        holder_does: "sets it",
     };
-    let Some(repo) = github_repo(&known.repo) else {
-        return Err(conflict(format!(
-            "project {:?} names no GitHub repo, so the label was not set",
-            known.name
-        )));
-    };
-    let held =
-        view.leases
-            .of_repo(&repo)
-            .is_some_and(|(leased_project, leased): (ProjectId, Leased)| {
-                leased_project == project && leased.holding().is_some()
-            });
-    if !held {
-        return to_lease_holder(
-            &view,
-            &headers,
-            &repo,
-            Carry {
-                path: &format!("/api/projects/{project}/issues/{issue}/state-label"),
-                content_type: Some("application/json"),
-                body: &body,
-                not_done: "the label was not set",
-                holder_does: "sets it",
-                project: Some(project),
-            },
-        )
-        .await;
+    match issue_route(&view, &headers, &body, ids, post).await? {
+        IssueRoute::Answered(answer) => Ok(answer),
+        IssueRoute::Here { repo, settings } => {
+            issue_state_label_here(&view, &settings, project, &repo, issue, state).await
+        }
     }
-    view.readable().await?;
-    issue_state_label_here(&view, &settings, project, &repo, issue, state).await
 }
 
 async fn issue_state_label_here(
@@ -278,7 +300,9 @@ async fn issue_state_label_here(
             run.id
         )));
     }
-    let taken = on_tracker(
+    let (store, looked) = (view.store.clone(), repo.to_owned());
+    let approved = blocking(move || last_approval(&store, &looked, issue)).await??;
+    let refused = on_tracker(
         view,
         settings,
         project,
@@ -286,30 +310,97 @@ async fn issue_state_label_here(
         "the label was not set",
         move |hosts, repo| {
             let tracker = hosts.issues.as_ref();
-            let taken = tracker
-                .issue_labels(repo, &[issue])?
-                .remove(&issue)
-                .and_then(|now| {
-                    [LifecycleState::Triage, LifecycleState::Building]
-                        .into_iter()
-                        .find(|state| now.labels.iter().any(|label| label == state.label()))
-                });
-            if taken.is_none() {
-                tracker.set_state(repo, issue, state)?;
+            let Some(now) = tracker.issue_labels(repo, &[issue])?.remove(&issue) else {
+                return Ok(Some(format!(
+                    "issue {issue} is not on GitHub, so the label was not set"
+                )));
+            };
+            if now.closed {
+                return Ok(Some(format!(
+                    "issue {issue} is closed, so the label was not set"
+                )));
             }
-            Ok(taken)
+            if let Some(taken) = [LifecycleState::Triage, LifecycleState::Building]
+                .into_iter()
+                .find(|state| now.labels.iter().any(|label| label == state.label()))
+            {
+                return Ok(Some(format!(
+                    "the issue carries {}, so a run of it is live and the label was not set",
+                    taken.label()
+                )));
+            }
+            if state == LifecycleState::Ready
+                && let Some(why) = not_approved(hosts, repo, issue, approved.as_deref())?
+            {
+                return Ok(Some(why));
+            }
+            tracker.set_state(repo, issue, state)?;
+            Ok(None)
         },
     )
     .await?;
-    if let Some(taken) = taken {
-        return Err(conflict(format!(
-            "the issue carries {}, so a run of it is live and the label was not set",
-            taken.label()
-        )));
+    if let Some(why) = refused {
+        return Err(conflict(why));
     }
     let mut done = Map::new();
     done.insert("label".to_owned(), Value::from(state.label()));
     view.answer_made(Value::Object(done)).await
+}
+
+fn last_approval(
+    store: &Mutex<Store>,
+    repo: &str,
+    issue: u64,
+) -> Result<Option<String>, StoreError> {
+    let store = lock(store);
+    for run in store.runs_of_issue(repo, issue)?.iter().rev() {
+        let approved = events(&store, run)?.iter().find_map(|event| {
+            let Event::StepChanged { step } = Event::from_parts(&event.event, &event.data)? else {
+                return None;
+            };
+            match Step::parse(&step) {
+                Step::Approved { at } => Some(at),
+                _ => None,
+            }
+        });
+        if approved.is_some() {
+            return Ok(approved);
+        }
+    }
+    Ok(None)
+}
+
+fn not_approved(
+    hosts: &Hosts,
+    repo: &str,
+    issue: u64,
+    approved_at: Option<&str>,
+) -> Result<Option<String>, TrackerError> {
+    let ready = LifecycleState::Ready.label();
+    let Some(approved_at) = approved_at else {
+        return Ok(Some(format!(
+            "no approval of the text of issue {issue} is recorded, so the label was not set: \
+             read the issue, then add {ready} to it on GitHub"
+        )));
+    };
+    let instructors = match config::instructors(hosts.code.as_ref(), repo)? {
+        Ok(instructors) => instructors,
+        Err(why) => {
+            return Ok(Some(format!(
+                "{why}, so the text of issue {issue} cannot be checked against its approval and \
+                 the label was not set"
+            )));
+        }
+    };
+    let text = hosts
+        .issues
+        .text_check(repo, issue, approved_at, &instructors, &[])?;
+    Ok((text != TextCheck::Unchanged).then(|| {
+        format!(
+            "the text of issue {issue} is not as an instructor approved it, or that cannot be \
+             told, so the label was not set: read the issue, then add {ready} to it on GitHub"
+        )
+    }))
 }
 
 async fn issue_labels_here(

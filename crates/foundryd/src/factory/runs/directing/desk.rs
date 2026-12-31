@@ -953,6 +953,7 @@ pub enum Refused {
     Conflict(String),
     Unavailable(String),
     Upstream(String),
+    Unanswered(String),
     Failed(String),
 }
 
@@ -1050,6 +1051,9 @@ impl Counter<'_> {
         };
         match decided {
             Ok(Ok(())) => Ok(()),
+            Ok(Err(reason)) if reason.starts_with(POST_UNKNOWN) => {
+                Err(Refused::Unanswered(hide(&reason)))
+            }
             Ok(Err(reason)) => Err(Refused::Conflict(hide(&reason))),
             Err(_) => Err(Refused::Conflict(format!(
                 "this machine lost the lease of {repo}, so the draft was left as it stood; try again"
