@@ -1489,6 +1489,20 @@ mod no_progress_marks {
     }
 
     #[test]
+    fn another_set_between_two_equal_ones_starts_the_count_again() {
+        let returned = [
+            review(&["c1"], true),
+            review(&["c1"], true),
+            review(&["c2"], true),
+            review(&["c1"], false),
+        ];
+        assert!(!no_progress(&returned));
+        assert!(!repeats(&returned));
+        assert!(repeats(&returned[..2]));
+        assert!(!repeats(&returned[..3]));
+    }
+
+    #[test]
     fn the_same_open_ids_as_only_the_last_sent_back_review_is_progress() {
         assert!(!no_progress(&[
             review(&["c1", "c2"], true),
