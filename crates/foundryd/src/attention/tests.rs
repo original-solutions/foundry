@@ -8,6 +8,7 @@ use foundry_proto::settings::{Limits, Machine, Outcome, Overwritten, Project, St
 use futures::future::BoxFuture;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+use crate::factory::github::OtherKind;
 use foundry_proto::factory::{
     FactoryBody, FactoryRecord, FactoryStatus, ForeignClaim, HeldUp, HeldUpKind, HostKind, LiveRun,
     NotHolding, ProjectFactory, RunId, Target,

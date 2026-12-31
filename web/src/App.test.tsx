@@ -1732,7 +1732,7 @@ describe("App", () => {
         const r = await open("/settings", live);
         const nav = await screen.findByRole("navigation", { name: "Settings" });
         const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
-        expect(links.findIndex((t) => t.startsWith("Director"))).toBe(links.findIndex((t) => t.startsWith("Factory")) + 1);
+        expect(links.findIndex((t) => t.startsWith("Director"))).toBe(links.findIndex((t) => t.startsWith("Skills")) + 1);
         const director = within(nav).getByRole("link", { name: /^Director/ });
         expect(director.textContent).toContain("needs info: off · retry: off · disputed: off · 1 answer per issue");
         fireEvent.click(director);

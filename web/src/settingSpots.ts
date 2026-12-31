@@ -249,7 +249,7 @@ export function settingsToFind(input: FindInput): Setting[] {
     ...vimsFields.map((f) => {
       const raw = vims[f.key];
       const shown = f.show ? f.show(raw) : String(raw);
-      return setting("/settings/integrations/vims", "Integrations › Vims", { key: f.key, label: f.name, help: f.help }, shown === "" ? undefined : shown, "vims");
+      return setting("/settings/integrations/vims", "Vims", { key: f.key, label: f.name, help: f.help }, shown === "" ? undefined : shown, "vims");
     }),
     ...notifyKeys.map((key) => setting("/settings/notifications", "Notifications", { key, ...notifyChoices[key] }, notifyValue[key], "notify alerts")),
     {

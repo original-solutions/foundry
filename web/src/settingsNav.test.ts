@@ -4,7 +4,7 @@ import type { MachineView } from "./fleet";
 import type { AccountRecord, AwaySettings } from "./generated/wire";
 import { settingsLine } from "./factory";
 import type { Notify } from "./notify";
-import { navEntries, type NavEntry, type NavInput } from "./settingsNav";
+import { categories, categoryOf, navEntries, type NavEntry, type NavInput } from "./settingsNav";
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const projects: Project[] = ["a", "b", "c"].map((id) => ({ id, name: id, repo: `https://github.com/o/${id}` }));
@@ -88,11 +88,11 @@ describe("director", () => {
 });
 
 describe("council", () => {
-  it("follows Director in the Fleet group, labelled Council", () => {
-    const fleet = navEntries(input())[0].entries;
-    const at = fleet.findIndex((e) => e.category === "council");
-    expect(fleet[at - 1].category).toBe("director");
-    expect(fleet[at].label).toBe("Council");
+  it("follows Director in the Intelligence group, labelled Council", () => {
+    const intelligence = navEntries(input()).find((g) => g.title === "Intelligence")!.entries;
+    const at = intelligence.findIndex((e) => e.category === "council");
+    expect(intelligence[at - 1].category).toBe("director");
+    expect(intelligence[at].label).toBe("Council");
   });
 
   it("summarises Council as each seat's own model in lens order, with Factory's for a seat with none", () => {
@@ -124,13 +124,15 @@ describe("council", () => {
 });
 
 describe("navEntries", () => {
-  it("groups the categories as Fleet and This browser", () => {
+  it("groups the categories by what a person comes to do", () => {
     const groups = navEntries(input());
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
-      ["Fleet", ["factory", "director", "council", "projects", "schedules", "skills", "machines", "accounts", "integrations"]],
-      ["This browser", ["notifications", "appearance", "keyboard"]],
+      ["Operations", ["factory", "projects", "schedules", "machines"]],
+      ["Intelligence", ["accounts", "skills", "director", "council"]],
+      ["Integrations", ["plugins", "vims"]],
+      ["Personal", ["notifications", "appearance", "keyboard"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Director", "Council", "Projects", "Schedules", "Skills", "Machines", "AI accounts", "Integrations", "Notifications", "Appearance", "Keyboard"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "Notifications", "Appearance", "Keyboard"]);
   });
 
   it("summarises Factory as settingsLine, and nothing before the settings are read", () => {
@@ -196,11 +198,20 @@ describe("navEntries", () => {
     expect(entry("machines").summary).toBe("3 machines");
   });
 
-  it("lists Vims under Integrations with its summary built from host:vims", () => {
-    const e = entry("integrations", { host: { vims: { kind: "vims", login: "bot", vcpu_limit: 4 } } });
-    expect(e.label).toBe("Integrations");
-    expect(e.integrations).toEqual([{ id: "vims", name: "Vims", summary: "bot · 4 vCPU" }]);
-    expect(entry("integrations").integrations).toEqual([{ id: "vims", name: "Vims", summary: "8 vCPU" }]);
+  it("lists Vims as an entry of its own with its summary built from host:vims, and nothing under Plugins", () => {
+    expect(entry("vims", { host: { vims: { kind: "vims", login: "bot", vcpu_limit: 4 } } })).toEqual({ category: "vims", label: "Vims", summary: "bot · 4 vCPU" });
+    expect(entry("vims").summary).toBe("8 vCPU");
+    expect(entry("plugins")).toEqual({ category: "plugins", label: "Plugins" });
+  });
+
+  it("lists every category once, in the order the pages of Jump to have", () => {
+    expect(entries().map((e) => ({ category: e.category, label: e.label }))).toEqual(categories);
+  });
+
+  it("opens the Plugins page at the address the Integrations page had", () => {
+    expect(categoryOf("integrations")).toBe("plugins");
+    expect(categoryOf("plugins")).toBe("plugins");
+    expect(categoryOf("nowhere")).toBe("factory");
   });
 
   it("summarises Notifications as the choices that are on", () => {

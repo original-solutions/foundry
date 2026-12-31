@@ -21,7 +21,7 @@ Source: web/src/SettingsSkills.tsx, web/src/SkillFinder.tsx, web/src/findSkills.
 ## How to get to it (user POV)
 
 - URL `/settings/skills`.
-- Link `Settings` in the top bar (role `banner`), then `Skills` in the settings list (fleet group). On a narrow screen the categories are a row above the page.
+- Link `Settings` in the top bar (role `banner`), then `Skills` in the settings list (group `Intelligence`). On a narrow screen the categories are a row above the page.
 - Button `Jump to`, then the settings row for Skills if listed.
 
 ## Driving it

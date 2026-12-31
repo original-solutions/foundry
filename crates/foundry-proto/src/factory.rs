@@ -7,7 +7,8 @@ use serde_json::Value;
 
 use crate::away::{AwayPost, ScheduleEvent};
 use crate::director_thread::{
-    DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary, place_key,
+    DirectorAction, DirectorEvent, DirectorMessage, DirectorReply, DirectorSaved, DirectorSummary,
+    place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::script::HeldScript;
@@ -475,6 +476,8 @@ pub enum FactoryBody {
     Queue(QueueRecord),
     #[serde(rename = "run_answer")]
     RunAnswer(RunAnswerRecord),
+    #[serde(rename = "director_action")]
+    DirectorAction(DirectorAction),
 }
 
 impl FactoryBody {
@@ -500,6 +503,7 @@ impl FactoryBody {
             Self::CouncilSettle(_) => "council_settle",
             Self::Queue(_) => "queue",
             Self::RunAnswer(_) => "run_answer",
+            Self::DirectorAction(_) => "director_action",
         }
     }
 
@@ -518,6 +522,7 @@ impl FactoryBody {
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
+            Self::DirectorAction(_) => crate::messages::DIRECTOR_ACTS_SINCE,
             Self::RunEvent(_)
             | Self::Status(_)
             | Self::Held(_)
@@ -533,6 +538,7 @@ impl FactoryBody {
             Self::DirectorReply(reply) => Some(reply.place),
             Self::DirectorSummary(summary) => Some(summary.place),
             Self::DirectorSaved(_)
+            | Self::DirectorAction(_)
             | Self::RunEvent(_)
             | Self::Status(_)
             | Self::Held(_)
@@ -597,6 +603,12 @@ impl FactoryRecord {
             }
             FactoryBody::Queue(queue) => format!("{}/{}", queue.project, queue.generation),
             FactoryBody::RunAnswer(answer) => format!("{}/{}", answer.run, answer.generation),
+            FactoryBody::DirectorAction(action) => format!(
+                "{}/{:05}/{}",
+                place_key(&action.reply),
+                action.index,
+                self.owner
+            ),
         };
         FactoryKey {
             kind: self.body.kind(),
@@ -765,6 +777,9 @@ pub enum AnswerKind {
 pub struct AnswerFailure {
     pub part: AnswerPart,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub unanswered: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1594,6 +1609,25 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub app_to_install: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub council: Option<CouncilRole>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub config_unread: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub runs_unlisted: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CouncilRole {
+    Advises,
+    Decides,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

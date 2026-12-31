@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::factory::RunId;
+use crate::factory::{GivenAnswer, RunId};
 use crate::ids::{MachineId, ProjectId};
 use crate::settings::Stamp;
 
@@ -97,6 +97,101 @@ pub struct DirectorReply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub work: Option<DirectorWork>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<DirectorAct>>", optional)
+    )]
+    pub actions: Vec<DirectorAct>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<u32>", optional))]
+    pub left: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<bool>", optional))]
+    pub follow_up: bool,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum DirectorAct {
+    Retry {
+        run: RunId,
+    },
+    Resume {
+        run: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        message: Option<String>,
+    },
+    Answer {
+        run: RunId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        text: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(as = "Option<Vec<GivenAnswer>>", optional)
+        )]
+        answers: Vec<GivenAnswer>,
+    },
+    Stop {
+        run: RunId,
+    },
+    Label {
+        repo: String,
+        #[cfg_attr(any(test, feature = "ts"), ts(type = "number"))]
+        issue: u64,
+        label: String,
+    },
+    NotTaken {
+        name: String,
+        reason: String,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorAction {
+    pub message: DirectorMessageId,
+    pub reply: Stamp,
+    pub index: u32,
+    pub at: String,
+    pub act: DirectorAct,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub before: Option<String>,
+    #[serde(flatten)]
+    pub state: DirectorActionState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum DirectorActionState {
+    Asked,
+    Done,
+    Refused {
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
+    #[serde(other)]
+    Later,
+}
+
+impl DirectorActionState {
+    pub fn ended(&self) -> bool {
+        !matches!(self, Self::Asked)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +314,9 @@ mod tests {
             at: "2026-12-22T09:02:00.000Z".into(),
             answer,
             work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
         }
     }
 
@@ -541,5 +639,184 @@ mod tests {
             .map(|(_, body)| body.place().map(|place| place.seq))
             .collect();
         assert_eq!(places, [Some(7), Some(8), Some(9), Some(10), None]);
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod director_acts {
+    use serde_json::json;
+
+    use super::*;
+    use crate::assert_round_trip;
+    use crate::factory::{AnswerKind, FactoryBody, FactoryRecord, GivenAnswer};
+    use crate::messages::DIRECTOR_ACTS_SINCE;
+
+    fn run() -> RunId {
+        RunId::new("original-solutions/foundry", 2783, 1).unwrap()
+    }
+
+    fn message() -> DirectorMessageId {
+        DirectorMessageId(Uuid::from_u128(7))
+    }
+
+    fn place() -> Stamp {
+        Stamp {
+            seq: 12,
+            by: MachineId(Uuid::from_u128(1)),
+        }
+    }
+
+    pub(crate) fn action(state: DirectorActionState) -> DirectorAction {
+        DirectorAction {
+            message: message(),
+            reply: place(),
+            index: 3,
+            at: "2026-12-31T10:00:00.000Z".into(),
+            act: DirectorAct::Retry { run: run() },
+            before: None,
+            state,
+        }
+    }
+
+    #[test]
+    fn each_action_is_written_by_its_word() {
+        for (act, json) in [
+            (
+                DirectorAct::Retry { run: run() },
+                json!({"do": "retry", "run": run()}),
+            ),
+            (
+                DirectorAct::Resume {
+                    run: run(),
+                    message: Some("Go on.".into()),
+                },
+                json!({"do": "resume", "run": run(), "message": "Go on."}),
+            ),
+            (
+                DirectorAct::Answer {
+                    run: run(),
+                    text: Some("Use the second.".into()),
+                    answers: Vec::new(),
+                },
+                json!({"do": "answer", "run": run(), "text": "Use the second."}),
+            ),
+            (
+                DirectorAct::Answer {
+                    run: run(),
+                    text: None,
+                    answers: vec![GivenAnswer {
+                        id: "f3".into(),
+                        kind: AnswerKind::Fix,
+                        text: "Fix it.".into(),
+                    }],
+                },
+                json!({"do": "answer", "run": run(), "answers": [{"id": "f3", "kind": "fix", "text": "Fix it."}]}),
+            ),
+            (
+                DirectorAct::Stop { run: run() },
+                json!({"do": "stop", "run": run()}),
+            ),
+            (
+                DirectorAct::Label {
+                    repo: "original-solutions/foundry".into(),
+                    issue: 12,
+                    label: "factory:ready".into(),
+                },
+                json!({"do": "label", "repo": "original-solutions/foundry", "issue": 12, "label": "factory:ready"}),
+            ),
+            (
+                DirectorAct::NotTaken {
+                    name: "merge".into(),
+                    reason: "no".into(),
+                },
+                json!({"do": "not_taken", "name": "merge", "reason": "no"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&act).unwrap(), json);
+            assert_round_trip(&act);
+        }
+    }
+
+    #[test]
+    fn an_action_record_is_keyed_by_its_replys_place_its_index_and_its_writer() {
+        let owner = MachineId(Uuid::from_u128(2));
+        let record = FactoryRecord {
+            owner,
+            version: 4,
+            body: FactoryBody::DirectorAction(action(DirectorActionState::Asked)),
+        };
+        assert_eq!(record.key().kind, "director_action");
+        assert_eq!(
+            record.key().id,
+            format!("{}/00003/{owner}", place_key(&place()))
+        );
+        assert_eq!(record.body.since(), DIRECTOR_ACTS_SINCE);
+        assert_eq!(record.body.place(), None);
+        assert_round_trip(&record);
+    }
+
+    #[test]
+    fn an_action_ends_done_refused_or_unknown() {
+        for (state, ended) in [
+            (DirectorActionState::Asked, false),
+            (DirectorActionState::Done, true),
+            (DirectorActionState::Refused { reason: "a".into() }, true),
+            (DirectorActionState::Unknown { reason: "b".into() }, true),
+            (DirectorActionState::Later, true),
+        ] {
+            assert_eq!(state.ended(), ended, "{state:?}");
+            if state != DirectorActionState::Later {
+                assert_round_trip(&action(state));
+            }
+        }
+    }
+
+    #[test]
+    fn an_action_kind_and_a_state_a_later_build_adds_are_read_as_unknown() {
+        let mut json = serde_json::to_value(FactoryRecord {
+            owner: MachineId(Uuid::from_u128(1)),
+            version: 4,
+            body: FactoryBody::DirectorAction(action(DirectorActionState::Done)),
+        })
+        .unwrap();
+        json["body"]["act"] = json!({"do": "close", "pr": 4});
+        json["body"]["state"] = json!("pondering");
+        let read: FactoryRecord = serde_json::from_value(json).unwrap();
+        let FactoryBody::DirectorAction(read) = read.body else {
+            panic!("an action");
+        };
+        assert_eq!(read.act, DirectorAct::Unknown);
+        assert_eq!(read.state, DirectorActionState::Later);
+    }
+
+    #[test]
+    fn a_reply_carries_its_actions_and_one_written_before_them_still_parses() {
+        let plain = DirectorReply {
+            message: message(),
+            place: place(),
+            at: "2026-12-31T10:00:00.000Z".into(),
+            answer: DirectorAnswer::Answered {
+                text: "Yes.".into(),
+            },
+            work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        for field in ["actions", "left", "follow_up"] {
+            assert!(json.get(field).is_none(), "{field}: {json}");
+        }
+        assert_round_trip(&plain);
+        assert_round_trip(&DirectorReply {
+            actions: vec![DirectorAct::Stop { run: run() }],
+            left: 2,
+            follow_up: true,
+            ..plain.clone()
+        });
+        let mut later = json;
+        later["actions"] = json!([{"do": "close", "pr": 4}]);
+        let read: DirectorReply = serde_json::from_value(later).unwrap();
+        assert_eq!(read.actions, [DirectorAct::Unknown]);
     }
 }

@@ -331,8 +331,12 @@ pub fn code_span(text: &str) -> String {
 }
 
 pub fn code_block(text: &str) -> String {
+    named_block("text", text)
+}
+
+pub fn named_block(name: &str, text: &str) -> String {
     let fence = "`".repeat(3.max(longest_run(text, '`') + 1));
-    format!("{fence}text\n{text}\n{fence}")
+    format!("{fence}{name}\n{text}\n{fence}")
 }
 
 pub fn data_block(label: &str, text: &str) -> String {

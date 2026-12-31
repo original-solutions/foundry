@@ -22,19 +22,20 @@ async function at(path: string, host?: { vims?: { kind: "vims"; login: string; v
 const nav = () => screen.getByRole("navigation", { name: "Settings" });
 
 describe("SettingsPage integrations", () => {
-  it("lists Integrations in the Fleet group after AI accounts, with Vims and its summary under it", async () => {
+  it("lists Vims beside Plugins with its summary, and marks Plugins open at the old Integrations address", async () => {
     await at("/settings/integrations", { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } });
     const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
-    expect(links.indexOf("/settings/integrations")).toBe(links.indexOf("/settings/accounts") + 1);
-    expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBe("page");
+    expect(links).not.toContain("/settings/integrations");
+    expect(links.indexOf("/settings/integrations/vims")).toBe(links.indexOf("/settings/plugins") + 1);
+    expect(within(nav()).getByRole("link", { name: /^Plugins/ }).getAttribute("aria-current")).toBe("page");
     const vims = within(nav()).getByRole("link", { name: /Vims/ });
     expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
     expect(vims.textContent).toMatch(/^Vims\s*tomkaczocha · 8 vCPU$/);
   });
 
-  it("shows the Integrations list page at /settings/integrations", async () => {
-    await at("/settings/integrations");
-    expect(screen.getByRole("heading", { name: "Integrations" })).toBeDefined();
+  it.each(["/settings/plugins", "/settings/integrations"])("shows the Plugins page at %s", async (path) => {
+    await at(path);
+    expect(screen.getByRole("heading", { name: "Plugins" })).toBeDefined();
     expect(screen.getAllByRole("link", { name: /Vims/ }).length).toBe(2);
   });
 
@@ -43,7 +44,37 @@ describe("SettingsPage integrations", () => {
     expect(screen.getByRole("heading", { name: "Vims" })).toBeDefined();
     expect(screen.getByLabelText("Login")).toBeDefined();
     expect(within(nav()).getByRole("link", { name: /Vims/ }).getAttribute("aria-current")).toBe("page");
-    expect(within(nav()).getByRole("link", { name: /^Integrations/ }).getAttribute("aria-current")).toBeNull();
+    expect(within(nav()).getByRole("link", { name: /^Plugins/ }).getAttribute("aria-current")).toBeNull();
+  });
+
+  it("says so at the address of an integration there is none of, under Plugins", async () => {
+    await at("/settings/integrations/nope");
+    expect(screen.getByText("No integration nope")).toBeDefined();
+    const plugins = within(nav()).getByRole("link", { name: /^Plugins/ });
+    expect(plugins.getAttribute("aria-current")).toBeNull();
+    expect(plugins.hasAttribute("data-open")).toBe(true);
+  });
+
+  it.each([
+    ["/settings/director", "Director"],
+    ["/settings/council", "Council"],
+    ["/settings/vims", "Vims"],
+    ["/settings/integrations/vims", "Vims"],
+    ["/settings/integrations/vims#vcpu_limit", "Vims"],
+    ["/settings/plugins", "Plugins"],
+  ])("opens %s with only its own entry marked open in the menu", async (path, title) => {
+    await at(path);
+    expect(screen.getByRole("heading", { level: 2, name: title })).toBeDefined();
+    const open = nav().querySelectorAll('[aria-current="page"]');
+    expect([...open].map((l) => l.querySelector("span")!.textContent)).toEqual([title]);
+    expect([...nav().querySelectorAll("[data-open]")].map((l) => l.querySelector("span")!.textContent)).toEqual([title]);
+  });
+
+  it("keeps each entry's own address in the menu", async () => {
+    await at("/settings/factory");
+    expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "plugins", "integrations/vims", "notifications", "appearance", "keyboard"].map((at) => `/settings/${at}`),
+    );
   });
 });
 
@@ -55,10 +86,13 @@ describe("SettingsPage on a phone's tab row", () => {
       scrolled.push(this);
     };
     try {
-      await at("/settings/integrations/vims");
-      const integrations = within(nav()).getByRole("link", { name: /^Integrations/ });
-      expect(scrolled).toContain(integrations);
-      expect(integrations.className.split(" ")).toContain("max-[719px]:bg-(--set-raised)");
+      mockFetch(json(200, overview), json(200, overview), json(200, overview));
+      const machines: MachineView[] = [{ id: "m1", name: "studio", listed: true, status: "online", sample: null, workspaces: [] }];
+      await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings() }, machines })} />, "/settings/machines/m1");
+      const entry = within(nav()).getByRole("link", { name: /^Machines/ });
+      expect(scrolled).toContain(entry);
+      expect(entry.className.split(" ")).toContain("max-[719px]:bg-(--group-wash)");
+      expect(entry.querySelector("span")!.className.split(" ")).toContain("max-[719px]:text-(--group)");
     } finally {
       if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -83,13 +117,12 @@ describe("SettingsPage's All settings on a phone", () => {
     return { ...view, sheet: await screen.findByRole("dialog", { name: "All settings" }) };
   }
 
-  it("opens every category in a dialog with what it holds now, the machines with their chips and the integrations, the open page marked", async () => {
+  it("opens every category in a dialog with what it holds now, the machines with their chips and the group names, the open page marked", async () => {
     const { sheet } = await phone("/settings/notifications");
     const links = within(sheet).getAllByRole("link");
     const row = document.querySelector<HTMLElement>('nav[aria-label="Settings"]')!;
     expect(links.map((l) => l.getAttribute("href"))).toEqual([...row.querySelectorAll("a")].map((l) => l.getAttribute("href")));
-    expect(within(sheet).getByText("Fleet")).toBeDefined();
-    expect(within(sheet).getByText("This browser")).toBeDefined();
+    expect([...sheet.querySelectorAll("p.uppercase")].map((p) => p.textContent)).toEqual(["Operations", "Intelligence", "Integrations", "Personal"]);
     expect(within(sheet).getByRole("link", { name: /^Machines/ }).textContent).toContain("2 machines · 1 offline");
     expect(within(sheet).getByRole("link", { name: /^build-box/ }).textContent).toContain("offline");
     expect(within(sheet).getByRole("link", { name: /^studio/ }).textContent).toContain("coordinator");
@@ -115,7 +148,7 @@ describe("SettingsPage's All settings on a phone", () => {
 });
 
 describe("SettingsPage AI accounts", () => {
-  it("lists AI accounts in the Fleet group directly after Machines, summarised from the account records, and shows its page at /settings/accounts", async () => {
+  it("lists AI accounts directly after Machines, summarised from the account records, and shows its page at /settings/accounts", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
     const accounts = [
       { id: "a1", owner: "machine-1", provider: "claude" as const, identity: "org/alex@acme.dev", email: "alex@acme.dev", directory: "/h/a1", status: "ready" as const },
@@ -143,14 +176,49 @@ describe("SettingsPage AI accounts nav palette", () => {
     const machines = [{ id: "w4", name: "foundry-w4", listed: true, status: "online" as const, sample, workspaces: [] }];
     await renderApp(<SettingsPage {...pageProps({ state, machines })} />, "/settings/integrations/vims");
     const sublists = within(nav()).getAllByRole("list");
-    expect(sublists.length).toBeGreaterThan(1);
+    expect(sublists).toHaveLength(1);
     const classes = [nav(), ...nav().querySelectorAll("*")].map((element) => element.getAttribute("class") ?? "");
     expect(classes.filter((c) => /neutral-/.test(c))).toEqual([]);
   });
 });
 
+describe("SettingsPage's menu look", () => {
+  const colours = { Operations: "--set-operations", Intelligence: "--set-intelligence", Integrations: "--set-integrations", Personal: "--set-personal" };
+  const headings = (scope: HTMLElement) => [...scope.querySelectorAll<HTMLElement>("p.uppercase")];
+  const groupColour = (element: Element) => element.closest<HTMLElement>("[data-group]")!.style.getPropertyValue("--group");
+
+  it("heads each group with its icon, its name and a line, all in the group's colour, and its entries take the same one", async () => {
+    await at("/settings/factory");
+    expect(Object.fromEntries(headings(nav()).map((h) => [h.textContent, groupColour(h)]))).toEqual(Object.fromEntries(Object.entries(colours).map(([title, token]) => [title, `var(${token})`])));
+    const icons = headings(nav()).map((h) => h.querySelector("svg[aria-hidden]")!.innerHTML);
+    expect(new Set(icons).size).toBe(4);
+    for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Vims", colours.Integrations], ["Keyboard", colours.Personal]]) {
+      expect(groupColour(within(nav()).getByRole("link", { name: new RegExp(`^${name}`) }))).toBe(`var(${token})`);
+    }
+  });
+
+  it("marks a machine's row, not the Machines entry, while that machine's page is open", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    const machines: MachineView[] = ["studio", "build-box"].map((name, i) => ({ id: `m${i + 1}`, name, listed: true, status: "online", sample: null, workspaces: [] }));
+    await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings() }, machines })} />, "/settings/machines/m2");
+    const washed = [...nav().querySelectorAll("a")].filter((a) => a.className.split(" ").includes("bg-(--group-wash)"));
+    expect(washed.map((a) => a.textContent)).toEqual(["build-box"]);
+    expect(washed[0]!.getAttribute("aria-current")).toBe("page");
+  });
+
+  it("ends each entry in All settings with a › a screen reader does not say, and the menu's entries with none", async () => {
+    await at("/settings/factory");
+    expect(nav().textContent).not.toContain("›");
+    fireEvent.click(screen.getByRole("button", { name: "All settings" }));
+    const sheet = await screen.findByRole("dialog", { name: "All settings" });
+    const links = within(sheet).getAllByRole("link");
+    expect(links.map((l) => l.lastElementChild!.textContent)).toEqual(links.map(() => "›"));
+    expect(links.every((l) => l.lastElementChild!.getAttribute("aria-hidden") === "true")).toBe(true);
+  });
+});
+
 describe("SettingsPage schedules", () => {
-  it("lists Schedules in the Fleet group directly after Projects, counted from the settings, and shows its page at /settings/schedules", async () => {
+  it("lists Schedules directly after Projects, counted from the settings, and shows its page at /settings/schedules", async () => {
     const schedule = { project: "p1", base: "", model: "opus", prompt: "Bump the deps", when: { every: "day" as const, hour: 9, minute: 0 }, zone: "UTC", armed: 0, fired: null };
     const schedules = { s1: { ...schedule, id: "s1", name: "a", paused: false }, s2: { ...schedule, id: "s2", name: "b", paused: true } };
     vi.stubGlobal(
@@ -171,14 +239,14 @@ describe("SettingsPage schedules", () => {
 });
 
 describe("SettingsPage skills", () => {
-  it("lists Skills in the Fleet group directly after Schedules, counted from the machines' hubs, and shows its page at /settings/skills", async () => {
+  it("lists Skills directly after AI accounts, counted from the machines' hubs, and shows its page at /settings/skills", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
     const hub = (...names: string[]) => names.map((name) => ({ name, description: "d" }));
     const machineHeld = (names: string[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, hub: hub(...names) });
     const state = { ...emptyState, synced: true, settings: settings(), held: { m1: machineHeld(["a", "b"]), m2: machineHeld(["b"]) } };
     await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/skills");
     const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
-    expect(links.indexOf("/settings/skills")).toBe(links.indexOf("/settings/schedules") + 1);
+    expect(links.indexOf("/settings/skills")).toBe(links.indexOf("/settings/accounts") + 1);
     const entry = within(nav()).getByRole("link", { name: /^Skills/ });
     expect(entry.getAttribute("aria-current")).toBe("page");
     expect(entry.textContent).toContain("2 skills");
@@ -249,7 +317,7 @@ describe("SettingsPage's one frame", () => {
     ["/settings/skills", "Skills"],
     ["/settings/machines", "Machines"],
     ["/settings/machines/machine-1", "Machines"],
-    ["/settings/integrations", "Integrations"],
+    ["/settings/plugins", "Plugins"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/notifications", "Notifications"],
     ["/settings/appearance", "Appearance"],
