@@ -61,7 +61,7 @@ Out:
 |---|---|
 | Stage | One of the six fixed parts of a run: Intake, Build, Gate, Review, Land, Recover |
 | Plugin | A part of the factory listed on Settings → Plugins: built in or added |
-| Built-in plugin | The Director, the Council or Vims. It ships in Foundry's binary |
+| Built-in plugin | The Director, the Council, Council Review Gate, Vims or Roadmap. It ships in Foundry's binary |
 | Added plugin | A script, a check or a tracker that a person adds |
 | Script | A program that is given events and shows a result on a run. It changes no step of one ([plugin-architecture.md](plugin-architecture.md)) |
 | Reviewer | What looks at a change at the Review stage: Review Gate, the council, or a check |
@@ -160,11 +160,12 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 | Plugin | What it does | Where it is turned on and off | Its rules |
 |---|---|---|---|
 | Director | Helps a stopped run, at Recover | **Run the Director**, for the fleet | [director.md](director.md) |
-| Council | Answers questions, and can review at Review | Its place in a project's list of reviewers, and its own page | [council.md](council.md), and [council-decisions.md](council-decisions.md) |
+| Council, with Council Review Gate | Council answers questions. Council Review Gate reviews at Review | Council: its own page. Council Review Gate: its place in a project's list of reviewers | [council.md](council.md), and [council-decisions.md](council-decisions.md) |
 | Vims | Extra machines for Build | **Overflow to Vims**, for each project | [P2f-overflow.md](P2f-overflow.md) |
 
 - Each is listed on the Plugins page as built in, which links to its settings page. In the menu it has an entry of its own, not one under Plugins (see [Settings](#settings)). It has no version of its own and cannot be installed or removed.
-- Their code moves behind a boundary for each, as [plugin-architecture.md](plugin-architecture.md) has it, which also makes plugins of Council Review Gate and Roadmap. Nothing else about them changes: not their switches, their stored settings, their secrets or what they may do. The limits on scripts, checks and trackers are for added plugins. The Director still answers, the Council may still be the reviewer that decides, and Vims still builds.
+- Their code moves behind a boundary for each, as [plugin-architecture.md](plugin-architecture.md) has it, which also makes plugins of Council Review Gate and Roadmap. Nothing else about them changes: not their switches, their stored settings, their secrets or what they may do. The limits on scripts, checks and trackers are for added plugins. The Director still answers, Council Review Gate may still be the reviewer that decides, and Vims still builds.
+- **The council in a project's list of reviewers is Council Review Gate,** wherever this spec says that the council reviews, advises or decides, and in `council` as a reviewer's name. Council itself is in no list. The Plugins page has one row for the two, named Council, until [plugin-architecture.md](plugin-architecture.md)'s issue H gives each its own.
 - They share no interface with each other or with added plugins (PL1). Being built in is a fixed list in the web, not a setting or a wire type: these three with #2800, and then the one table of [plugin-architecture.md](plugin-architecture.md), "A page of Foundry's own".
 - Review Gate, the merge queue and the Release Manager are not plugins.
 

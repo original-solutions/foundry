@@ -149,12 +149,15 @@ On its standard output, and it exits 0:
 - It answers the browser at once. The buttons of that script on that run are off for everyone until it ends, and then the peek shows its message or its failure.
 - It starts after an event that is running, and does not wait for one that will be tried again.
 
-**When it is stopped.** A machine that no longer holds the lease stops the process groups of its scripts for that project. So does turning a script off, taking a project away from it, changing its version, and safe mode. A press that was stopped shows "It is not known if this finished". So does one whose record says it is running on a machine that does not hold the lease. So does one that a daemon finds, as it starts, in its own record as running: the process went with the daemon that ran it, even when this machine still holds the lease. The daemon stops what is left of that process group, and writes the end in its record. In each case the buttons come back, and it is not run again.
+**When it is stopped.** A machine that no longer holds the lease stops the process groups of its scripts for that project. So does turning a script off, taking a project away from it, changing its version, and safe mode. A press that was stopped shows "It is not known if this finished". So does one whose record says it is running on a machine that does not hold the lease. In each case the buttons come back, and it is not run again.
+
+**When the daemon itself stops.** A script can outlive the daemon that started it. So the record of every start, an event's or a press's, is written before the script starts, and names its process group. A daemon that starts does this before it runs any script, whether or not it holds the lease: it stops each process group its own records say is running, and writes that the start was cut off. For an event, that start counts as one of the five tries, and the event is sent again or dropped by the same rule. A press ends as "It is not known if this finished".
 
 **What is kept.** For each script and run, a machine writes one record, and only its own. It syncs as the factory's records do. It holds
 
 - the id the script's entry for that project had ("Adding one"). A record with any other id is not read;
-- the `id` of each event settled, whether it was answered or dropped, and the number of tries at the next one;
+- the `id` of each event settled, whether it was answered or dropped, and the number of tries at the next one, each counted before its script starts;
+- the start that is running, if one is, with its process group;
 - the badge and the facts, each with its place;
 - the last press, and whether it is running, ended or failed, and the ids of the ones before it.
 
@@ -285,7 +288,7 @@ Each is made for its own job. None is shared with another, and a script gets non
 
 - How each is chosen and turned on does not change.
 - **Council Review Gate's evidence.** Where today's rule for merging with no person asks for the council's evidence, Council Review Gate gives it beside the common result, tied to the head, the base and the attempt it looked at. With any of it missing, that pull request is not merged with no person. Review Gate, the shadow review, `review: off` and a merge by a person stay as they are, and so does the rule, in the core.
-- **Council and Council Review Gate** are two plugins that use one module for seats. The council in a project's list of reviewers is Council Review Gate. Council answers questions and does not review.
+- **Council and Council Review Gate** are two plugins that use one module for seats. The council in a project's list of reviewers is Council Review Gate. Council answers questions and does not review. Until H gives each its own row on the Plugins page, the Council row there covers both.
 - **Vims** fills the part of `Worker` that runs work on a machine, and not the part that starts Foundry's own sessions. Its spec says where the cut goes.
 - **When one fails,** the run does what that plugin's spec says today.
 
@@ -327,6 +330,7 @@ plugins.md is changed to match in the pull request that brings this spec. Everyt
 
 - `AGENTS.md`: "One binary per machine" gains scripts as an exception. The token invariant says that Foundry hands no script a GitHub token, and that a script runs as the user and could find one. A row is added to the area table.
 - [P1-core.md](P1-core.md) and `docs/guide/`: scripts in place of listeners.
+- [director.md](director.md), [P2c-vims-host.md](P2c-vims-host.md) and [council-decisions.md](council-decisions.md) change with this spec: each gives its page's place in the menu as "The menu" has it. The menu in [P3-settings.md](P3-settings.md) (S1 and its routes) changes with #2800, which builds it.
 
 ## Protocol and mixed builds
 
@@ -382,6 +386,7 @@ A to F and H are the first release, and ship with none of the others. C, D and F
 - An event that fails and is tried again never covers the answer to a later one, or to a press made while it waited. After a takeover, a later press covers an earlier one.
 - An older coordinator's lines sync after the new one has sent events of its own. No `id` changes, no two events have the same one, nothing settled is sent again, the late public events are sent once, and their answers cover no newer badge.
 - A daemon that dies in the middle of a press and starts again on the same machine, with the lease still its own, ends that press as not known and gives the buttons back.
+- One that dies in the middle of an event stops the script left running before it sends that event again, so two never run at once on that machine for one event. A script that ends the daemon each time is started five times for an event and no more.
 - An event is dropped and the next one is answered: the item for the drop still stands, and the one for failures is gone. After it is dismissed, another drop raises it again.
 - A machine that loses the lease stops its scripts, and a press it was running is not run again. When it dies in the middle of a press, the buttons come back and say what is not known.
 - The environment a script gets has only the names listed. Its secrets are in no log, record or answer.
