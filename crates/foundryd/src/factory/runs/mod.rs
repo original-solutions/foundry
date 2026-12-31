@@ -7862,6 +7862,65 @@ mod tests {
         }
     }
 
+    mod read_only_workspace {
+        use foundry_proto::messages::CREATE_LOGIN_SINCE;
+
+        use super::*;
+        use crate::factory::worker::CreateWorkspace;
+        use crate::workspaces::{Checkout, FactoryTag, Setup};
+
+        const NAME: &str = "a-session-name";
+        const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
+        const RUN_TEXT: &str = "a-run-text";
+
+        fn requested(view: &StoreView) -> CreateWorkspace {
+            Rig::new().project.read_only_workspace(
+                view,
+                Target::Machine(machine()),
+                NAME.into(),
+                SHA,
+                RUN_TEXT.into(),
+            )
+        }
+
+        fn request_with(login: Option<&str>) -> CreateWorkspace {
+            CreateWorkspace {
+                project: project_id(),
+                name: NAME.into(),
+                checkout: Checkout::Commit { sha: SHA.into() },
+                setup: Setup::None,
+                tag: FactoryTag {
+                    project: project_id(),
+                    run: RUN_TEXT.into(),
+                },
+                turn_mode: TurnMode::default(),
+                login: login.map(str::to_owned),
+            }
+        }
+
+        #[test]
+        fn a_machine_that_speaks_the_create_login_is_sent_the_projects_login() {
+            let view = StoreView::builder()
+                .speaks(machine(), CREATE_LOGIN_SINCE)
+                .build();
+            assert_eq!(requested(&view), request_with(Some(LOGIN)));
+        }
+
+        #[test]
+        fn a_machine_below_the_create_login_is_sent_the_same_request_with_no_login() {
+            let view = StoreView::builder()
+                .speaks(machine(), CREATE_LOGIN_SINCE - 1)
+                .build();
+            assert_eq!(requested(&view), request_with(None));
+        }
+
+        #[test]
+        fn a_machine_whose_protocol_is_not_known_is_sent_the_same_request_with_no_login() {
+            let view = StoreView::builder().protocol_unknown(machine()).build();
+            assert_eq!(requested(&view), request_with(None));
+        }
+    }
+
     mod an_orphaned_wind_up {
         use foundry_proto::state::SessionState;
 
