@@ -127,11 +127,12 @@ The list is a setting of the project. It replaces `review` and `review_gate` in 
 | The file says | The list it reads as |
 |---|---|
 | `review: off`, or neither key | empty |
-| `review: review-gate`, or `review_gate: true` alone | Review Gate decides |
+| `review: review-gate` | Review Gate decides |
+| `review_gate: true` alone | What the project's council gate says ([council-decisions.md](council-decisions.md), CD5): Review Gate decides while it is `off` |
 | `review: shadow` | Review Gate decides, the council advises |
 | `review: council` | The council decides |
 
-- Until a person saves a list for a project, the file is read as above, or as `council-decisions.md` CD5 has it when that is built. Once one is saved, the list wins, and the page says the keys in the file are not read any more and can go.
+- Until a person saves a list for a project, the file is read as above. Once one is saved, the list wins, and the page says the keys in the file are not read any more and can go.
 - Both the file's default branch and Settings are out of a pull request's reach, so this loosens nothing.
 - Rules that ask for `review: council`, such as `autonomy: merge` ([council.md](council.md), CN8), ask for the council as the one that decides.
 
