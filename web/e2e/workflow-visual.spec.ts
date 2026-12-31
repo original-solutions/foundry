@@ -4,7 +4,7 @@ import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import type { FactoryConfig } from "../src/generated/rest";
 import type { DirectorSettings, ProjectFactory } from "../src/generated/wire";
-import { appUrl, REFERENCE, SHOT, size, TEST_CSS, THRESHOLD, visualHarness, type Api, type Guard, type Snapshot } from "./visual";
+import { appUrl, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served, type Snapshot } from "./visual";
 
 type Theme = "dark" | "light";
 
@@ -84,11 +84,11 @@ const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep:
   },
 };
 
-const { own, settle, snapshotOf, writeRenders } = visualHarness({ references, renders, boards: ["workflow", "mobile-workflow"], api, snapshot });
+const served: Served = { pages: themedPages(references, ["workflow", "mobile-workflow"]), answer: fromApi(api), events: [snapshot] };
 
 const test = base.extend<{ guard: Guard }>({
   guard: async ({ page }, provide) => {
-    const guard = await own(page);
+    const guard = await own(page, served);
     await provide(guard);
     guard.check();
   },
@@ -171,7 +171,7 @@ async function openWorkflow(page: Page, guard: Guard, theme: Theme): Promise<Loc
 }
 
 test("a request or socket the fixture does not answer fails the test with its URL", async ({ page }) => {
-  const guard = await own(page);
+  const guard = await own(page, served);
   await page.goto(`${appUrl()}/settings/projects/${PROJECT}/workflow`);
   await expect(page.getByRole("region", { name: `${NAME} · Workflow`, exact: true })).toBeVisible();
   guard.check();
@@ -201,9 +201,9 @@ for (const board of ["workflow", "mobile-workflow"] as const) {
           });
         }
         const name = `${board}-${theme}.png`;
-        snapshotOf(name, reference.png);
+        snapshotOf(renders, name, reference.png);
         const app = await region.screenshot(SHOT);
-        await test.step("write the renders", () => writeRenders(page, `${board}-${theme}`, app, reference.png));
+        await test.step("write the renders", () => writeRenders(page, renders, `${board}-${theme}`, app, reference.png));
         expect(size(app), `the ${theme} page's size against its reference`).toBe(size(reference.png));
         await expect.soft(region, `the app's ${theme} page against its reference`).toHaveScreenshot(name, { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS });
         expect(await lines(region), `the ${theme} page's text`).toEqual(reference.text);
