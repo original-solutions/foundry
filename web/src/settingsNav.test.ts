@@ -128,10 +128,10 @@ describe("navEntries", () => {
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
       ["Operations", ["factory", "projects", "schedules", "machines"]],
       ["Intelligence", ["accounts", "skills", "director", "council"]],
-      ["Integrations", ["plugins", "vims"]],
+      ["Integrations", ["credentials", "plugins", "vims"]],
       ["Personal", ["browser", "labs"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Plugins", "Vims", "This browser", "Labs"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Credentials", "Plugins", "Vims", "This browser", "Labs"]);
   });
 
   it("says Labs holds experimental features", () => {
@@ -199,6 +199,11 @@ describe("navEntries", () => {
   it("summarises Machines as how many, and how many are offline", () => {
     expect(entry("machines", { machines: [machine("m1"), machine("m2"), machine("m3", { status: "offline" })] }).summary).toBe("3 machines · 1 offline");
     expect(entry("machines").summary).toBe("3 machines");
+  });
+
+  it("lists Credentials first in Integrations, with what it holds as its summary", () => {
+    expect(entry("credentials")).toEqual({ category: "credentials", label: "Credentials", summary: "Services and tokens" });
+    expect(categoryOf("credentials")).toBe("credentials");
   });
 
   it("lists Vims as an entry of its own with its summary built from host:vims, and nothing under Plugins", () => {
