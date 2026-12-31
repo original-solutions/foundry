@@ -216,6 +216,7 @@ fn pass_with(rig: &mut Rig, reviewed: bool) -> PassReport {
     let world = World {
         director: "",
         credential: None,
+        app_to_install: None,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

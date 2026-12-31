@@ -20,6 +20,7 @@ pub struct Trackers {
     bots: Arc<Bots>,
     mints_failing: Arc<Mutex<BTreeMap<String, Duration>>>,
     pub(super) reached: Arc<Mutex<BTreeMap<String, (bool, Duration)>>>,
+    to_install: Arc<Mutex<BTreeMap<String, (u64, String)>>>,
     wall: crate::factory::ledger::WallClock,
     chosen: Arc<Mutex<BTreeMap<String, Chose>>>,
     #[cfg(test)]
@@ -102,6 +103,7 @@ impl Trackers {
             bots: Arc::default(),
             mints_failing: Arc::default(),
             reached: Arc::default(),
+            to_install: Arc::default(),
             wall: Arc::new(crate::wall::system_ms),
             chosen: Arc::default(),
             #[cfg(test)]
@@ -183,6 +185,7 @@ impl Trackers {
         match self.app_tokens.token(owner) {
             Ok(held) => {
                 self.mint_went_well(owner);
+                self.forget_to_install(owner);
                 Some(Credential::App {
                     owner: owner.to_owned(),
                     slug: held
@@ -194,6 +197,9 @@ impl Trackers {
                 })
             }
             Err(error) => {
+                if matches!(error, github::app::MintError::NoInstallation { .. }) {
+                    self.keep_to_install(owner, owner);
+                }
                 self.mint_failed(owner, &error, now);
                 None
             }
@@ -207,13 +213,27 @@ impl Trackers {
         {
             return Ok(reached);
         }
+        let owner = super::repo_owner(repo);
         let reached = match self.app_tokens.reaches(repo) {
-            Ok(reached) => reached,
+            Ok(reached) => {
+                self.forget_to_install(owner);
+                if reached {
+                    self.forget_to_install(repo);
+                } else {
+                    self.keep_to_install(repo, owner);
+                }
+                reached
+            }
             Err(github::app::MintError::RateLimited { call: LISTING, .. }) => {
                 let kept = lock(&self.reached).get(&key).map(|(reached, _)| *reached);
                 kept.unwrap_or(true)
             }
-            Err(error) => return Err(error),
+            Err(error) => {
+                if matches!(error, github::app::MintError::NoInstallation { .. }) {
+                    self.keep_to_install(owner, owner);
+                }
+                return Err(error);
+            }
         };
         lock(&self.reached).insert(key, (reached, now));
         Ok(reached)
@@ -290,6 +310,42 @@ impl Trackers {
             None => gh,
         };
         Some((gh, acting))
+    }
+
+    fn keep_to_install(&self, repo_or_owner: &str, owner: &str) {
+        let Ok(mark) = self.app_tokens.held_mark(owner) else {
+            return;
+        };
+        if let Some(slug) = self.app_tokens.kept_slug(mark) {
+            lock(&self.to_install).insert(repo_or_owner.to_ascii_lowercase(), (mark, slug));
+        }
+    }
+
+    fn forget_to_install(&self, repo_or_owner: &str) {
+        lock(&self.to_install).remove(&repo_or_owner.to_ascii_lowercase());
+    }
+
+    pub(crate) fn app_to_install(&self, repo: &str) -> Option<String> {
+        let owner = super::repo_owner(repo);
+        let held = match self.app_tokens.held_mark(owner) {
+            Ok(mark) => Some(mark),
+            Err(github::app::MintError::NoApp { .. }) => {
+                self.forget_to_install(owner);
+                self.forget_to_install(repo);
+                return None;
+            }
+            Err(_) => None,
+        };
+        let mut kept = lock(&self.to_install);
+        [owner, repo].into_iter().find_map(|name| {
+            let name = name.to_ascii_lowercase();
+            let (mark, slug) = kept.get(&name).cloned()?;
+            if held.is_some_and(|held| held != mark) {
+                kept.remove(&name);
+                return None;
+            }
+            Some(slug)
+        })
     }
 
     pub(crate) fn git_token(&self, repo: &str, logins: &[String]) -> Option<(String, String)> {
