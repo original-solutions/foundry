@@ -3,6 +3,7 @@ import { Link, useSearch } from "@tanstack/react-router";
 import { type ComponentType, type MouseEvent, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
+import { issueShown } from "../factory";
 import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
@@ -541,10 +542,10 @@ function DirectorPeek({ card, edit }: { card: Placed; edit: Editing | null }) {
         </section>
       )}
       {edit && editable !== undefined && <EditField card={card} edit={edit} draft={editable} />}
-      {decidable(draft) && (
+      {decidable(draft) && card.issue !== undefined && (
         <dl>
           {rests?.checks?.map((check) => row(check, rests.commit ? `failing on the default branch at ${rests.commit}` : "failing on the default branch"))}
-          {row("Then", `comments on #${card.issue}, sets factory:ready`)}
+          {row("Then", `comments on ${issueShown(card.issue)}, sets factory:ready`)}
         </dl>
       )}
     </div>

@@ -1,5 +1,5 @@
-import type { Project } from "../api";
-import { issueUrl } from "../factory";
+import type { IssueKey, Project } from "../api";
+import { inRepo, issueUrl } from "../factory";
 import type { IssueRef } from "../generated/wire";
 import { githubRepo } from "../integrations";
 import { blockerKeys, COLUMNS, type FlowBoard, type FlowCard, issueOf, upNextGroups } from "./place";
@@ -17,7 +17,7 @@ export interface Behind {
 export interface Hold {
   key: string;
   id: string;
-  number: number;
+  number: IssueKey;
   project?: string;
   url?: string;
   card?: FlowCard;
@@ -27,7 +27,7 @@ export interface Hold {
   atOnce: number;
 }
 
-type Link = { key: string; id: string; number: number; project?: string; url?: string };
+type Link = { key: string; id: string; number: IssueKey; project?: string; url?: string };
 
 function linkOf(card: FlowCard, ref: IssueRef, projects: Project[], known: Map<string, FlowCard>): Link {
   const keys = blockerKeys(card, ref, projects);
@@ -37,7 +37,7 @@ function linkOf(card: FlowCard, ref: IssueRef, projects: Project[], known: Map<s
   const url = repo && issueUrl({ ...repo, issue: ref.number });
   return {
     key: key ?? `${ref.repo?.toLowerCase()}#${ref.number}`,
-    id: key === undefined ? `${ref.repo}#${ref.number}` : `#${ref.number}`,
+    id: inRepo(key === undefined ? ref.repo : undefined, ref.number),
     number: ref.number,
     ...(project !== undefined && { project }),
     ...(url && { url }),

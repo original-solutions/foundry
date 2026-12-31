@@ -1,5 +1,6 @@
 import { type RefObject, useState } from "react";
 import type { FactoryStatus, MachineHeld, Project } from "../api";
+import { issueShown } from "../factory";
 import type { MachineView } from "../fleet";
 import { plural } from "../labels";
 import { readStored, store } from "../storage";
@@ -40,7 +41,7 @@ function nextOf(lane: Lane, ahead: RunAhead | undefined): string | undefined {
   return ahead?.ready?.left === undefined ? undefined : `ready in ~${about(ahead.ready.left)}`;
 }
 
-const named = (card: FlowCard) => (card.issue === undefined ? titleOf(card) : `#${card.issue}`);
+const named = (card: FlowCard) => (card.issue === undefined ? titleOf(card) : issueShown(card.issue));
 
 const LEAD = "cursor-pointer text-left underline decoration-(--flow-dim) underline-offset-2 hover:decoration-current max-md:min-h-10";
 
@@ -68,7 +69,7 @@ function Row({ lane, ahead, projects, machines, reachOf, selected, onGo }: { lan
     <>
       <span className="flex w-full items-baseline gap-1.5">
         {chip && <span className={chip.look}>{chip.letters}</span>}
-        {lane.issue !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-muted)">#{lane.issue}</span>}
+        {lane.issue !== undefined && <span className="font-flow-mono text-[11px] text-(--flow-muted)">{issueShown(lane.issue)}</span>}
         <span title={lane.title} className="min-w-0 flex-1 truncate text-xs text-(--flow-text)">
           {lane.title}
         </span>
@@ -158,7 +159,7 @@ export function SlotsView({
         {lanes.length > 0 && <span className={past > 0 ? TONE.warn : "text-(--flow-muted)"}>{pace}</span>}
         {closest?.card && (
           <button type="button" onClick={() => onGo(closest.card?.key ?? closest.run)} className={LEAD}>
-            {`${closest.issue === undefined ? closest.title : `#${closest.issue}`} has ${minutesText(closest.left ?? 0)} of work before the factory stops it`}
+            {`${closest.issue === undefined ? closest.title : issueShown(closest.issue)} has ${minutesText(closest.left ?? 0)} of work before the factory stops it`}
           </button>
         )}
         {slot && (

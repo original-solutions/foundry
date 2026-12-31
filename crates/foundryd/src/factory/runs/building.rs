@@ -99,7 +99,7 @@
 
 use std::time::Duration;
 
-use foundry_proto::factory::{RunEvent, RunId, SessionTurn};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::SessionId;
 use foundry_proto::state::SessionState;
 
@@ -646,7 +646,7 @@ pub(super) fn sandbox_waiting_since(events: &[RunEvent]) -> Option<u64> {
 /// written nothing.
 fn release_old_claim(
     ctx: &RunContext<'_>,
-    issue: u64,
+    issue: IssueKey,
     read: Option<Issue>,
 ) -> Result<(), RunError> {
     let detail = match read {

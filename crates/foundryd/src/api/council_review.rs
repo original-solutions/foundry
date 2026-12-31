@@ -1816,6 +1816,37 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    mod a_prefixed_key {
+        use super::*;
+
+        #[test]
+        fn a_council_and_a_shadow_council_of_its_run_are_read_back() {
+            let run = RunId::new(
+                "acme/widgets",
+                "ISS-123"
+                    .parse::<foundry_proto::factory::IssueKey>()
+                    .unwrap(),
+                1,
+            )
+            .unwrap();
+            for name in ["ISS-123-1-s2", "ISS-123-1-a2"] {
+                assert_eq!(
+                    run_name("acme/widgets", name),
+                    Some((run.clone(), 2)),
+                    "{name}"
+                );
+            }
+            for bad in [
+                "ISS-123-s2",
+                "iss-123-1-s2",
+                "ISS-0123-1-s2",
+                "ISS-123-1-s02",
+            ] {
+                assert_eq!(run_name("acme/widgets", bad), None, "{bad}");
+            }
+        }
+    }
+
     struct Repo {
         dir: tempfile::TempDir,
         path: PathBuf,

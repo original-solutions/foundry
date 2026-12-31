@@ -3075,7 +3075,7 @@ fn a_password_in_a_statuses_text_is_hidden_from_every_factory_item() {
         .held_up
         .push(held_up(14, HeldUpKind::NeedsInfo, secret));
     status.foreign.push(ForeignClaim {
-        issue: 21,
+        issue: 21.into(),
         title: secret.into(),
         state: "building".into(),
     });
@@ -3104,7 +3104,7 @@ fn a_foreign_claim_in_the_status_raises_foreign_claim() {
     let project = world.factory_project(true);
     let mut status = holding(project, 3, 7);
     status.foreign.push(ForeignClaim {
-        issue: 21,
+        issue: 21.into(),
         title: "port the gate".into(),
         state: "building".into(),
     });
@@ -3125,7 +3125,7 @@ fn a_foreign_claim_the_status_no_longer_lists_clears() {
     let project = world.factory_project(true);
     let mut status = holding(project, 3, 7);
     status.foreign.push(ForeignClaim {
-        issue: 21,
+        issue: 21.into(),
         title: "port the gate".into(),
         state: "triage".into(),
     });
@@ -3401,7 +3401,7 @@ fn busy_status(project: ProjectId, generation: u64) -> FactoryStatus {
         .push(held_up(14, HeldUpKind::NeedsInfo, "which login"));
     status.gate_infra.push(run(30));
     status.foreign.push(ForeignClaim {
-        issue: 21,
+        issue: 21.into(),
         title: "port the gate".into(),
         state: "building".into(),
     });
@@ -5438,7 +5438,7 @@ mod title_and_detail {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.foreign.push(ForeignClaim {
-            issue: 21,
+            issue: 21.into(),
             title: "feat: add login".into(),
             state: "building".into(),
         });
@@ -5605,7 +5605,7 @@ mod title_and_detail {
         let project = world.factory_project(true);
         let mut status = holding(project, 3, 7);
         status.foreign.push(ForeignClaim {
-            issue: 21,
+            issue: 21.into(),
             title: "port the gate".into(),
             state: "building".into(),
         });

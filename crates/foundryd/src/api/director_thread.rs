@@ -15,7 +15,7 @@ use foundry_proto::director_thread::{
     DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent, DirectorEventKind,
     DirectorMessageId, DirectorReply, DirectorWork,
 };
-use foundry_proto::factory::{FactoryBody, Provider, RunId};
+use foundry_proto::factory::{FactoryBody, IssueKey, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::settings::Stamp;
 use foundry_proto::state::SessionState;
@@ -216,8 +216,8 @@ struct DirectorEventEntry {
     #[cfg_attr(test, ts(optional))]
     project_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional, type = "number"))]
-    issue: Option<u64>,
+    #[cfg_attr(test, ts(optional))]
+    issue: Option<IssueKey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     run: Option<RunId>,
@@ -1066,7 +1066,7 @@ mod tests {
                 2,
                 FactoryBody::DirectorEvent(DirectorEvent {
                     project: Some(project),
-                    issue: Some(12),
+                    issue: Some(12.into()),
                     run: Some(run.clone()),
                     ..plain(Stamp { seq: 1, by: peer }, "first")
                 }),

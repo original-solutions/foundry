@@ -705,7 +705,7 @@ fn a_building_run_with_no_session_recorded_is_an_error() {
 fn launch_sent_again() -> Call {
     Call::Send {
         session: session(),
-        message: messages::launch(REPO, ISSUE, LOGIN, None, BODY_PATH),
+        message: messages::launch(REPO, ISSUE.into(), LOGIN, None, BODY_PATH),
         only_if_prompts: Some(0),
     }
 }

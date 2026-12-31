@@ -1,0 +1,502 @@
+{
+  "comments": [
+    "Claimed by Foundry.\n\n<!-- foundry:claim rawphp__softfac__8__1 00000000-0000-0000-0000-000000000002 -->",
+    "**Factory status:** pr-open\n- Machine: 00000000-0000-0000-0000-000000000002\n- Session: •••\n- PR: #12\n\n<!-- softfac:status -->",
+    "**Factory gate: passed** (attempt 1, run by the factory in a fresh checkout of the pull request's head `0123456`, not merged with the base branch, whose tip was `aaaaaaa`)\n\n| Command | Exit | Time |\n|---|---|---|\n| `cargo test` | 0 | 0.0 s |\n\n<!-- softfac -->"
+  ],
+  "ledger": [
+    {
+      "cause": {
+        "actor": "tom",
+        "reason": "approved",
+        "step": "start"
+      },
+      "data": {
+        "step": "approved 2026-10-04T10:00:00Z"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108796123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:16.123Z"
+    },
+    {
+      "cause": {
+        "reason": "claimed",
+        "step": "start"
+      },
+      "data": {
+        "github_user": "softfac-bot",
+        "machine": "00000000-0000-0000-0000-000000000002"
+      },
+      "event": "claimed",
+      "generation": 1,
+      "ms": 1791108797123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:17.123Z"
+    },
+    {
+      "cause": {
+        "reason": "claimed",
+        "step": "start"
+      },
+      "data": {
+        "from": "ready",
+        "to": "triage"
+      },
+      "event": "state_changed",
+      "generation": 1,
+      "ms": 1791108798123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:18.123Z"
+    },
+    {
+      "cause": {
+        "reason": "launch-decided",
+        "step": "start"
+      },
+      "data": {
+        "step": "launch-model opus"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108799123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:19.123Z"
+    },
+    {
+      "cause": {
+        "reason": "launch-decided",
+        "step": "start"
+      },
+      "data": {
+        "step": "workspace-requested fac/8-1"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108800123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:20.123Z"
+    },
+    {
+      "cause": {
+        "reason": "workspace-created",
+        "step": "start"
+      },
+      "data": {
+        "step": "workspace-created 00000000-0000-0000-0000-000000000a11"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108801123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:21.123Z"
+    },
+    {
+      "cause": {
+        "reason": "approval-rechecked",
+        "step": "start"
+      },
+      "data": {
+        "step": "approval-rechecked"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108802123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:22.123Z"
+    },
+    {
+      "cause": {
+        "reason": "launch-sending",
+        "step": "start"
+      },
+      "data": {
+        "step": "launch-sending"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108803123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:23.123Z"
+    },
+    {
+      "cause": {
+        "reason": "session-launched",
+        "step": "start"
+      },
+      "data": {
+        "base": "main",
+        "branch": "fac/8-1",
+        "model": "opus",
+        "model_instance": null,
+        "model_options": [
+          {
+            "id": "effort",
+            "value": "high"
+          }
+        ],
+        "resumed_from": null,
+        "thread_id": "00000000-0000-0000-0000-0000000005e5",
+        "title": "Make it faster",
+        "worktree": "00000000-0000-0000-0000-000000000a11"
+      },
+      "event": "session_launched",
+      "generation": 1,
+      "ms": 1791108804123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:24.123Z"
+    },
+    {
+      "cause": {
+        "reason": "session-started",
+        "step": "start"
+      },
+      "data": {
+        "from": "triage",
+        "to": "building"
+      },
+      "event": "state_changed",
+      "generation": 1,
+      "ms": 1791108805123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:25.123Z"
+    },
+    {
+      "cause": {
+        "reason": "pr-opened",
+        "step": "advance"
+      },
+      "data": {
+        "pr": 12,
+        "url": "https://github.com/rawphp/softfac/pull/12"
+      },
+      "event": "pr_opened",
+      "generation": 1,
+      "ms": 1791108806123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:26.123Z"
+    },
+    {
+      "cause": {
+        "reason": "turn-read",
+        "step": "advance"
+      },
+      "data": {
+        "step": "turn-read 1"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108807123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:27.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-requested",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-requested 1 1 0123456789abcdef0123456789abcdef01234567 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 00000000-0000-0000-0000-000000000002"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108808123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:28.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-created",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-created 1 00000000-0000-0000-0000-000000000b01"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108809123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:29.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-checkout",
+        "step": "gate"
+      },
+      "data": {
+        "attempt": 1,
+        "base_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "dir": "fac/8-1-g1",
+        "sha": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "event": "gate_checkout",
+      "generation": 1,
+      "ms": 1791108810123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:30.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-output",
+        "step": "gate"
+      },
+      "data": {
+        "dir": "fac/8-1-g1",
+        "error": "$ cargo test\nrunning 3 tests\n"
+      },
+      "event": "gate_cleanup_failed",
+      "generation": 1,
+      "ms": 1791108811123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:31.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-ended",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-ended 1 0"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108812123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:32.123Z"
+    },
+    {
+      "cause": {
+        "reason": "gate-archiving",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-archiving 1"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108813123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:33.123Z"
+    },
+    {
+      "cause": {
+        "reason": "gate-archived",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-archived 1"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108814123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:34.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-command",
+        "step": "gate"
+      },
+      "data": {
+        "attempt": 1,
+        "command": "cargo test",
+        "duration_ms": 0,
+        "exit_code": 0
+      },
+      "event": "gate_command",
+      "generation": 1,
+      "ms": 1791108815123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:35.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-finished",
+        "step": "gate"
+      },
+      "data": {
+        "attempt": 1,
+        "total_ms": 0
+      },
+      "event": "gate_finished",
+      "generation": 1,
+      "ms": 1791108816123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:36.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-passed",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-passed 0123456789abcdef0123456789abcdef01234567 1"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108817123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:37.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-ready-marked",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-ready-marked 1"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108818123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:38.123Z"
+    },
+    {
+      "cause": {
+        "reason": "build-session-ended",
+        "step": "gate"
+      },
+      "data": {
+        "step": "build-session-ended"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108819123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:39.123Z"
+    },
+    {
+      "cause": {
+        "reason": "gate-results-commenting",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-results-commenting 0"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108820123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:40.123Z"
+    },
+    {
+      "cause": {
+        "reason": "gate-results-posted",
+        "step": "gate"
+      },
+      "data": {
+        "step": "gate-results-posted"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108821123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:41.123Z"
+    },
+    {
+      "cause": {
+        "attempt": 1,
+        "reason": "gate-passed",
+        "step": "gate"
+      },
+      "data": {
+        "from": "building",
+        "to": "pr-open"
+      },
+      "event": "state_changed",
+      "generation": 1,
+      "ms": 1791108822123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:42.123Z"
+    },
+    {
+      "cause": {
+        "reason": "build-archiving",
+        "step": "gate"
+      },
+      "data": {
+        "step": "build-archiving"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108823123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:43.123Z"
+    },
+    {
+      "cause": {
+        "reason": "build-archived",
+        "step": "gate"
+      },
+      "data": {
+        "step": "build-archived"
+      },
+      "event": "step_changed",
+      "generation": 1,
+      "ms": 1791108824123,
+      "run": "rawphp__softfac__8__1",
+      "ts": "2026-10-04T10:13:44.123Z"
+    }
+  ],
+  "run": "rawphp__softfac__8__1",
+  "workspaces": [
+    {
+      "checkout": {
+        "base": "main",
+        "branch": "fac/8-1",
+        "kind": "new_branch"
+      },
+      "name": "fac/8-1",
+      "project": "00000000-0000-0000-0000-000000007001",
+      "setup": {
+        "kind": "own"
+      },
+      "tag": {
+        "project": "00000000-0000-0000-0000-000000007001",
+        "run": "rawphp__softfac__8__1"
+      }
+    },
+    {
+      "checkout": {
+        "kind": "commit",
+        "sha": "0123456789abcdef0123456789abcdef01234567"
+      },
+      "name": "fac/8-1-g1",
+      "project": "00000000-0000-0000-0000-000000007001",
+      "setup": {
+        "commands": [
+          "cargo test"
+        ],
+        "kind": "commands",
+        "limit_secs": 1800
+      },
+      "tag": {
+        "project": "00000000-0000-0000-0000-000000007001",
+        "run": "rawphp__softfac__8__1"
+      }
+    }
+  ],
+  "writes": [
+    "issue comment 8 --repo rawphp/softfac --body Claimed by Foundry.\n\n<!-- foundry:claim rawphp__softfac__8__1 00000000-0000-0000-0000-000000000002 -->",
+    "issue edit 8 --repo rawphp/softfac --add-label factory:triage --remove-label factory:ready",
+    "issue edit 8 --repo rawphp/softfac --add-assignee softfac-bot",
+    "issue comment 8 --repo rawphp/softfac --body **Factory status:** triage\n- Machine: 00000000-0000-0000-0000-000000000002\n- Session: none\n- PR: none\n\n<!-- softfac:status -->",
+    "issue edit 8 --repo rawphp/softfac --add-label factory:building --remove-label factory:triage",
+    "api -X PATCH repos/rawphp/softfac/issues/comments/101 -f body=**Factory status:** building\n- Machine: 00000000-0000-0000-0000-000000000002\n- Session: •••\n- PR: none\n\n<!-- softfac:status -->",
+    "pr ready 12 --repo rawphp/softfac",
+    "pr comment 12 --repo rawphp/softfac --body **Factory gate: passed** (attempt 1, run by the factory in a fresh checkout of the pull request's head `0123456`, not merged with the base branch, whose tip was `aaaaaaa`)\n\n| Command | Exit | Time |\n|---|---|---|\n| `cargo test` | 0 | 0.0 s |\n\n<!-- softfac -->",
+    "issue edit 8 --repo rawphp/softfac --add-label factory:pr-open --remove-label factory:building",
+    "api -X PATCH repos/rawphp/softfac/issues/comments/101 -f body=**Factory status:** pr-open\n- Machine: 00000000-0000-0000-0000-000000000002\n- Session: •••\n- PR: #12\n\n<!-- softfac:status -->"
+  ]
+}

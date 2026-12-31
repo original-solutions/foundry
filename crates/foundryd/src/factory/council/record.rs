@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) use foundry_proto::factory::RunEvent;
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 
 use super::{Finding, FindingId, SETTLE, Site, Verdict, cut};
 use crate::factory::github::read::is_instructor;
@@ -78,7 +78,7 @@ impl Record {
     pub fn read(
         ledger: &Ledger,
         repo: &str,
-        issue: u64,
+        issue: IssueKey,
         pr: u64,
         kind: CouncilKind,
     ) -> Result<Record, StoreError> {
@@ -531,7 +531,7 @@ pub struct Reviewed {
 pub fn reviews(
     ledger: &Ledger,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     pr: u64,
 ) -> Result<Vec<Reviewed>, StoreError> {
     Ok(ledger

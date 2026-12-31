@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = DIRECTOR_ACTS_SINCE;
+pub const PROTOCOL: u16 = ISSUE_KEYS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -134,6 +134,7 @@ pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
 pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 pub const DIRECTOR_ACTS_SINCE: u16 = 88;
+pub const ISSUE_KEYS_SINCE: u16 = 89;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2392,6 +2393,17 @@ mod trackers {
 }
 
 #[cfg(test)]
+mod issue_keys {
+    use super::*;
+
+    #[test]
+    fn an_issues_key_with_a_prefix_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ISSUE_KEYS_SINCE, DIRECTOR_ACTS_SINCE + 1);
+        assert_eq!(PROTOCOL, ISSUE_KEYS_SINCE);
+    }
+}
+
+#[cfg(test)]
 mod director_sight {
     use super::*;
 
@@ -2498,8 +2510,8 @@ mod director_acts {
     use super::*;
 
     #[test]
-    fn the_directors_actions_are_the_newest_thing_this_build_speaks() {
+    fn the_directors_actions_are_newer_than_what_it_sees() {
         assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
-        assert_eq!(PROTOCOL, DIRECTOR_ACTS_SINCE);
+        const { assert!(PROTOCOL >= DIRECTOR_ACTS_SINCE) };
     }
 }

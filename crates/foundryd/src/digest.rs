@@ -796,7 +796,7 @@ mod digest {
 
     fn issues(runs: &[DigestRun]) -> Vec<(&str, u64, u32)> {
         runs.iter()
-            .map(|r| (r.project_name.as_str(), r.issue, r.run.attempt()))
+            .map(|r| (r.project_name.as_str(), r.issue.number(), r.run.attempt()))
             .collect()
     }
 
@@ -944,9 +944,9 @@ mod digest {
                 project,
                 project_name: "alpha".into(),
                 run,
-                issue: 7,
+                issue: 7.into(),
                 title: Some("Fix the parser".into()),
-                issue_url: "https://github.com/o/alpha/issues/7".into(),
+                issue_url: Some("https://github.com/o/alpha/issues/7".into()),
                 pr_url: None,
                 code: Some(StuckCode::SessionGone),
                 reason: Some("the session is gone".into()),
@@ -1103,7 +1103,7 @@ mod digest {
             let listed: Vec<(&str, u64, &str)> = digest
                 .held
                 .iter()
-                .map(|h| (h.project_name.as_str(), h.issue, h.title.as_str()))
+                .map(|h| (h.project_name.as_str(), h.issue.number(), h.title.as_str()))
                 .collect();
             assert_eq!(
                 listed,

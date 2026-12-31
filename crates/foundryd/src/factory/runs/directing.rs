@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use foundry_proto::director_thread::DirectorEventKind;
 use foundry_proto::factory::{
     DirectorDraft, DirectorRecord, DirectorState, DirectorStateName, DirectorStop, HeldDraft,
-    HostKind, RunId,
+    HostKind, IssueKey, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DirectorSettings, NeedsInfoMode, SharedSettings, StuckRetryMode};
@@ -348,7 +348,7 @@ pub struct Director<'a> {
     pub tracker: &'a dyn Commenting,
     pub settings: &'a DirectorSettings,
     pub snapshot: Option<&'a IssueSnapshot>,
-    pub endings: Vec<(u64, Option<Ending>)>,
+    pub endings: Vec<(IssueKey, Option<Ending>)>,
     pub rounds: Rounds,
     pub never: OnceCell<Option<String>>,
     pub checks: Checks<'a>,
@@ -436,8 +436,8 @@ impl Director<'_> {
     pub fn sweep(
         &self,
         waiting: &[DirectorRecord],
-        labelled: &BTreeSet<u64>,
-        newest: &BTreeMap<u64, &RunId>,
+        labelled: &BTreeSet<IssueKey>,
+        newest: &BTreeMap<IssueKey, &RunId>,
     ) -> Result<(), LeaseLost> {
         for record in waiting {
             let issue = record.run.issue();
@@ -514,8 +514,8 @@ impl Director<'_> {
     pub fn sweep_retries(
         &self,
         retries: &[DirectorRecord],
-        labelled: &BTreeSet<u64>,
-        newest: &BTreeMap<u64, &RunId>,
+        labelled: &BTreeSet<IssueKey>,
+        newest: &BTreeMap<IssueKey, &RunId>,
     ) -> Result<(), LeaseLost> {
         for record in retries {
             let issue = record.run.issue();
@@ -716,7 +716,7 @@ impl Director<'_> {
         ))
     }
 
-    fn leaves(&self, issue: u64, held: &[StoredDirector]) -> Option<String> {
+    fn leaves(&self, issue: IssueKey, held: &[StoredDirector]) -> Option<String> {
         self.held(issue).or_else(|| {
             (answered(held) >= usize::from(self.settings.answers_per_issue.get()))
                 .then(|| ANSWERED.to_owned())
@@ -732,7 +732,7 @@ impl Director<'_> {
         Ok(self.ledger.at(generation).director_records())
     }
 
-    fn held(&self, issue: u64) -> Option<String> {
+    fn held(&self, issue: IssueKey) -> Option<String> {
         let endings: Vec<Option<Ending>> = self
             .endings
             .iter()
@@ -1311,7 +1311,7 @@ mod tests {
         use std::sync::{Arc, Mutex};
 
         use foundry_proto::factory::{
-            DirectorDraft, DirectorState, DirectorStop, RunId, RunOutcome, StuckCode,
+            DirectorDraft, DirectorState, DirectorStop, IssueKey, RunId, RunOutcome, StuckCode,
         };
         use foundry_proto::ids::MachineId;
         use foundry_proto::settings::{AnswersPerIssue, DirectorSettings, StuckRetryMode};
@@ -1815,7 +1815,7 @@ mod tests {
             settings: DirectorSettings,
             project: RunProject,
             required: Vec<String>,
-            endings: Vec<(u64, Option<Ending>)>,
+            endings: Vec<(IssueKey, Option<Ending>)>,
             stuck_rounds: u64,
         }
 
@@ -2000,7 +2000,7 @@ mod tests {
             let mut rig = Rig::new();
             rig.stuck_rounds = 1;
             rig.endings = vec![(
-                5,
+                5.into(),
                 Some(Ending {
                     run: run(),
                     outcome: RunOutcome::Stuck,
@@ -2154,7 +2154,7 @@ mod tests {
             let director = rig.director();
             let retries = director.retries(&[rig.record().unwrap()]);
             director
-                .sweep_retries(&retries, &BTreeSet::from([5]), &BTreeMap::new())
+                .sweep_retries(&retries, &BTreeSet::from([5.into()]), &BTreeMap::new())
                 .unwrap();
             assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
             director
@@ -2194,8 +2194,8 @@ mod tests {
             director
                 .sweep_retries(
                     &retries,
-                    &BTreeSet::from([5]),
-                    &BTreeMap::from([(5, &same)]),
+                    &BTreeSet::from([5.into()]),
+                    &BTreeMap::from([(5.into(), &same)]),
                 )
                 .unwrap();
             assert_eq!(rig.record().unwrap().record.state, DirectorState::Drafted);
@@ -2203,8 +2203,8 @@ mod tests {
             director
                 .sweep_retries(
                     &retries,
-                    &BTreeSet::from([5]),
-                    &BTreeMap::from([(5, &newer)]),
+                    &BTreeSet::from([5.into()]),
+                    &BTreeMap::from([(5.into(), &newer)]),
                 )
                 .unwrap();
             let dead = rig.record().unwrap().record;
@@ -2263,7 +2263,7 @@ mod tests {
             waiting_with_no_draft(&rig);
             rig.stuck_rounds = 1;
             rig.endings = vec![(
-                5,
+                5.into(),
                 Some(Ending {
                     run: run(),
                     outcome: RunOutcome::Stuck,
@@ -2633,7 +2633,10 @@ mod tests {
                 assert_eq!(made.text, reason);
                 assert_eq!(made.work, None);
                 assert_eq!(made.project, Some(rig.project.id));
-                assert_eq!((made.issue, made.run.clone()), (Some(5), Some(run())));
+                assert_eq!(
+                    (made.issue, made.run.clone()),
+                    (Some(5.into()), Some(run()))
+                );
             }
 
             #[test]

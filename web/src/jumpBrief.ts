@@ -1,3 +1,4 @@
+import { issueShown } from "./factory";
 import { joined, standingHeading, type Destination } from "./jump";
 
 const AT_MOST = 3;
@@ -24,7 +25,7 @@ export function section(d: Destination | undefined): string | undefined {
 }
 
 function nameOf(d: Destination): string {
-  if (d.kind === "terminal") return d.work ? `#${d.work.issue}` : d.place;
+  if (d.kind === "terminal") return d.work ? issueShown(d.work.issue) : d.place;
   if (d.kind === "shell") return d.title.replace(/^New shell in /, "");
   return d.title;
 }

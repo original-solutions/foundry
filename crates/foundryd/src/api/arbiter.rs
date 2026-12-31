@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
 
 pub(crate) use super::session_job::Look;
@@ -15,6 +15,7 @@ use super::session_job::{
 };
 use crate::factory::arbiter::{self as ruling, Finding, Request, Ruling, Verdict};
 use crate::factory::decision;
+use crate::factory::gate;
 use crate::factory::job_failure::JobFailure;
 use crate::factory::messages::Message;
 use crate::factory::worker::{RulingStart, RulingStop};
@@ -122,13 +123,7 @@ pub(crate) fn without_transcript(result: &str) -> (String, Option<String>) {
 }
 
 pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
-    let mut parts = run.split('-');
-    let issue: u64 = crate::factory::text::digits(parts.next()?)?;
-    let attempt: u32 = crate::factory::text::digits(parts.next()?)?;
-    let k: u32 = crate::factory::text::digits(parts.next()?.strip_prefix('a')?)?;
-    if parts.next().is_some() || issue == 0 || attempt == 0 || k == 0 {
-        return None;
-    }
+    let (issue, attempt, k) = gate::read_worker_run(run, 'a')?;
     Some((RunId::new(repo, issue, attempt).ok()?, k))
 }
 
@@ -349,7 +344,7 @@ impl Job {
         }
     }
 
-    fn files(&self, issue: u64) -> Files {
+    fn files(&self, issue: IssueKey) -> Files {
         let hidden = |text: &str| self.hide(text);
         let findings: Vec<String> = self.start.findings.iter().map(|f| hidden(f)).collect();
         let (issue_body, title, pull_request_body, message) = (
@@ -1802,7 +1797,7 @@ mod tests {
         #[test]
         fn a_run_name_is_the_issue_the_attempt_and_the_ruling() {
             let (run, k) = run_name("rawphp/softfac", "1304-2-a3").unwrap();
-            assert_eq!((run.issue(), run.attempt(), k), (1304, 2, 3));
+            assert_eq!((run.issue(), run.attempt(), k), (1304.into(), 2, 3));
             for bad in [
                 "1304-2",
                 "1304-2-3",
@@ -1815,6 +1810,27 @@ mod tests {
                 assert!(run_name("rawphp/softfac", bad).is_none(), "{bad}");
             }
             assert!(run_name("not a repo", "1-1-a1").is_none());
+        }
+
+        #[test]
+        fn a_run_name_of_a_prefixed_key_is_its_run_and_its_ruling() {
+            let (run, k) = run_name("rawphp/softfac", "ISS-123-2-a3").unwrap();
+            assert_eq!(run.to_string(), "rawphp__softfac__ISS-123__2");
+            assert_eq!(k, 3);
+            assert_eq!(crate::factory::gate::worker_run(&run, k), "ISS-123-2-a3");
+            for bad in [
+                "ISS-123-a3",
+                "iss-123-2-a3",
+                "ISS-0123-2-a3",
+                "ISS-0-2-a3",
+                "ISS-123-0-a3",
+                "ISS-123-2-a0",
+                "ISS-123-2-d3",
+                "ISS-123-2-a3-x",
+                "1-123-2-a3",
+            ] {
+                assert!(run_name("rawphp/softfac", bad).is_none(), "{bad}");
+            }
         }
 
         #[test]

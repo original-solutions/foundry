@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use foundry_proto::factory::RunId;
+use foundry_proto::factory::{IssueKey, RunId};
 
 use crate::factory::github::{
     Commenting, FactoryIdentity, IssueHost, MergedHold, MergedPull, TrackerError, own_comments,
@@ -14,7 +14,7 @@ use crate::store::StoreError;
 
 const MARKER: &str = "foundry:merged-hold";
 
-type Issue = (String, u64);
+type Issue = (String, IssueKey);
 
 static TELLING: Mutex<BTreeMap<Issue, Arc<Mutex<()>>>> = Mutex::new(BTreeMap::new());
 
@@ -22,7 +22,7 @@ fn telling() -> MutexGuard<'static, BTreeMap<Issue, Arc<Mutex<()>>>> {
     lock(&TELLING)
 }
 
-fn one_at_a_time<T>(repo: &str, issue: u64, tell: impl FnOnce() -> T) -> T {
+fn one_at_a_time<T>(repo: &str, issue: IssueKey, tell: impl FnOnce() -> T) -> T {
     let own = telling()
         .entry((repo.to_ascii_lowercase(), issue))
         .or_default()
@@ -62,9 +62,9 @@ pub fn told(body: &str) -> Option<u64> {
     })
 }
 
-pub fn reason(issue: u64, pr: u64) -> String {
+pub fn reason(issue: IssueKey, pr: u64) -> String {
     format!(
-        "issue #{issue} is held: its pull request #{pr} has merged and no instructor has edited the issue's body since"
+        "issue {issue:#} is held: its pull request #{pr} has merged and no instructor has edited the issue's body since"
     )
 }
 
@@ -72,7 +72,7 @@ pub fn judge(
     ledger: &Ledger,
     tracker: &(impl Commenting + ?Sized),
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     instructors: &[String],
 ) -> Result<Judged, StoreError> {
     let mut prs = BTreeSet::new();
@@ -91,11 +91,11 @@ pub fn judge(
             Ok(MergedHold::Clear) => Judged::Clear,
             Ok(MergedHold::Held(pull)) => Judged::Held(pull),
             Ok(MergedHold::EditsCut(pull)) => Judged::Waits(format!(
-                "issue #{issue} waits: its pull request #{} has merged, and GitHub's list of the edits of the issue's body is cut off, so an instructor's edit since could not be looked for",
+                "issue {issue:#} waits: its pull request #{} has merged, and GitHub's list of the edits of the issue's body is cut off, so an instructor's edit since could not be looked for",
                 pull.number
             )),
             Err(error) => Judged::Waits(format!(
-                "issue #{issue} waits: whether a pull request of its runs has merged, or its body was edited since, could not be read: {}",
+                "issue {issue:#} waits: whether a pull request of its runs has merged, or its body was edited since, could not be read: {}",
                 tracker.hide(&error.to_string())
             )),
         },
@@ -105,13 +105,13 @@ pub fn judge(
 pub fn put_back(
     tracker: &(impl Commenting + ?Sized),
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     identity: &FactoryIdentity,
     pr: u64,
 ) -> Result<(), String> {
     tell_and_move(tracker, repo, issue, identity, pr).map_err(|error| {
         format!(
-            "issue #{issue} waits: its pull request #{pr} has merged, and the issue could not be put back to {}: {}",
+            "issue {issue:#} waits: its pull request #{pr} has merged, and the issue could not be put back to {}: {}",
             State::Proposed.label(),
             tracker.hide(&error.to_string())
         )
@@ -121,7 +121,7 @@ pub fn put_back(
 fn tell_and_move(
     tracker: &(impl Commenting + ?Sized),
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
     identity: &FactoryIdentity,
     pr: u64,
 ) -> Result<(), TrackerError> {
@@ -192,7 +192,7 @@ mod tests {
                 )
                 .unwrap();
         }
-        judge(&ledger, hub, REPO, 7, &["tom".to_owned()]).unwrap()
+        judge(&ledger, hub, REPO, 7.into(), &["tom".to_owned()]).unwrap()
     }
 
     fn held(number: u64, at: &str) -> Judged {
@@ -258,12 +258,12 @@ mod tests {
         for op in [Op::PostComment, Op::SetState] {
             let hub = hub();
             hub.lose(op, 1);
-            let why = put_back(&hub, REPO, 7, &factory(), 12).unwrap_err();
+            let why = put_back(&hub, REPO, 7.into(), &factory(), 12).unwrap_err();
             assert!(
                 why.contains("could not be put back to factory:proposed"),
                 "{why}"
             );
-            assert_eq!(put_back(&hub, REPO, 7, &factory(), 12), Ok(()));
+            assert_eq!(put_back(&hub, REPO, 7.into(), &factory(), 12), Ok(()));
             assert_eq!(hub.comments(REPO, 7).len(), 1, "{op:?}");
             assert_eq!(hub.labels(REPO, 7), ["factory:proposed"], "{op:?}");
         }
@@ -275,31 +275,31 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel::<()>();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                one_at_a_time("rawphp/one", 7, || {
+                one_at_a_time("rawphp/one", 7.into(), || {
                     entered.send(()).unwrap();
                     released.recv().unwrap();
                 });
             });
             inside.recv().unwrap();
-            assert_eq!(one_at_a_time("rawphp/one", 8, || 8), 8);
-            assert_eq!(one_at_a_time("rawphp/two", 7, || 7), 7);
+            assert_eq!(one_at_a_time("rawphp/one", 8.into(), || 8), 8);
+            assert_eq!(one_at_a_time("rawphp/two", 7.into(), || 7), 7);
             let held = telling()
-                .get(&("rawphp/one".to_owned(), 7))
+                .get(&("rawphp/one".to_owned(), 7.into()))
                 .cloned()
                 .unwrap();
             assert!(held.try_lock().is_err());
             drop(held);
             release.send(()).unwrap();
         });
-        assert_eq!(one_at_a_time("rawphp/one", 7, || 7), 7);
-        assert!(!telling().contains_key(&("rawphp/one".to_owned(), 7)));
+        assert_eq!(one_at_a_time("rawphp/one", 7.into(), || 7), 7);
+        assert!(!telling().contains_key(&("rawphp/one".to_owned(), 7.into())));
     }
 
     #[test]
     fn each_merged_pull_request_is_said_once() {
         let hub = hub();
         for pr in [1, 12, 1, 12] {
-            put_back(&hub, REPO, 7, &factory(), pr).unwrap();
+            put_back(&hub, REPO, 7.into(), &factory(), pr).unwrap();
         }
         let said = hub.comments(REPO, 7);
         assert_eq!(said.len(), 2, "{said:?}");
@@ -312,7 +312,7 @@ mod tests {
         for op in [Op::IssueComments, Op::PostComment] {
             let hub = hub();
             hub.fail(op, 1);
-            put_back(&hub, REPO, 7, &factory(), 12).unwrap_err();
+            put_back(&hub, REPO, 7.into(), &factory(), 12).unwrap_err();
             assert_eq!(hub.labels(REPO, 7), ["factory:ready"], "{op:?}");
             assert_eq!(hub.comments(REPO, 7).len(), 0, "{op:?}");
         }

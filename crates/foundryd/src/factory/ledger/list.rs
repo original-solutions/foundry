@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::sync::Mutex;
 
-use foundry_proto::factory::{RunEvent, RunId};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId};
 
 use super::Ledger;
 use super::events::{Event, PrEnd, names};
@@ -45,12 +45,12 @@ impl Ledger {
     }
 
     /// [`issue_runs`] of the ledger's store.
-    pub fn issue_runs(&self, repo: &str, issue: u64) -> Result<Vec<RunInfo>, StoreError> {
+    pub fn issue_runs(&self, repo: &str, issue: IssueKey) -> Result<Vec<RunInfo>, StoreError> {
         issue_runs(&self.store, repo, issue)
     }
 
     /// [`next_attempt`] of the ledger's store.
-    pub fn next_attempt(&self, repo: &str, issue: u64) -> Result<u32, StoreError> {
+    pub fn next_attempt(&self, repo: &str, issue: IssueKey) -> Result<u32, StoreError> {
         next_attempt(&self.lock(), repo, issue)
     }
 
@@ -274,7 +274,7 @@ fn unless_finished(store: &Store, run: &RunId) -> Result<Option<Vec<RunEvent>>, 
 pub fn issue_runs(
     store: &Mutex<Store>,
     repo: &str,
-    issue: u64,
+    issue: IssueKey,
 ) -> Result<Vec<RunInfo>, StoreError> {
     let pending = lock(store).runs_of_issue(repo, issue)?;
     Ok(unfinished(pending, |id| unless_finished(&lock(store), id)).runs)
@@ -282,7 +282,7 @@ pub fn issue_runs(
 
 /// The attempt number for a new run of `issue` in `repo`: one past the highest attempt the
 /// ledger holds, never above the largest, or 1 when there is none.
-pub fn next_attempt(store: &Store, repo: &str, issue: u64) -> Result<u32, StoreError> {
+pub fn next_attempt(store: &Store, repo: &str, issue: IssueKey) -> Result<u32, StoreError> {
     let highest = store
         .runs_of_issue(repo, issue)?
         .into_iter()
@@ -712,11 +712,19 @@ mod tests {
                 .finish(),
         );
         assert_eq!(ledger.runs("rawphp/softfac").unwrap().len(), 3);
-        assert_eq!(ledger.issue_runs("rawphp/softfac", 2).unwrap().len(), 1);
+        assert_eq!(
+            ledger.issue_runs("rawphp/softfac", 2.into()).unwrap().len(),
+            1
+        );
         assert_eq!(ledger.summaries("rawphp/softfac").unwrap().len(), 3);
         // The functions over the store itself list the same way.
         assert_eq!(runs(&store, "rawphp/softfac").unwrap().len(), 3);
-        assert_eq!(issue_runs(&store, "rawphp/softfac", 2).unwrap().len(), 1);
+        assert_eq!(
+            issue_runs(&store, "rawphp/softfac", 2.into())
+                .unwrap()
+                .len(),
+            1
+        );
         assert_eq!(summaries(&store, "rawphp/softfac").unwrap().len(), 3);
         assert_eq!(warned.load(Ordering::SeqCst), 6);
         assert_eq!(locked.load(Ordering::SeqCst), 0);
@@ -809,7 +817,7 @@ mod tests {
         // A run of this issue that cannot be read is listed last, so it still holds its slot.
         unreadable_run(dir.path(), &rid(1, "rawphp/softfac", 3));
         assert_eq!(
-            issue_runs(&store, "RawPhp/Softfac", 1).unwrap(),
+            issue_runs(&store, "RawPhp/Softfac", 1.into()).unwrap(),
             [
                 info(softfac(1), Some(State::Triage), true),
                 info(rid(1, "rawphp/softfac", 2), Some(State::Building), true),
@@ -884,7 +892,7 @@ mod tests {
             .unwrap();
         let sessions: Vec<(u64, bool, bool)> = listed(&store, "rawphp/softfac")
             .into_iter()
-            .map(|run| (run.id.issue(), run.session, run.confirmed))
+            .map(|run| (run.id.issue().number(), run.session, run.confirmed))
             .collect();
         // A launched session confirms a run that recorded no approval; a launch sent does not.
         assert_eq!(
@@ -1265,7 +1273,7 @@ mod tests {
         let read = summaries_of(&store, "rawphp/softfac");
         let flags: Vec<(u64, bool)> = read
             .iter()
-            .map(|run| (run.id.issue(), run.unreadable))
+            .map(|run| (run.id.issue().number(), run.unreadable))
             .collect();
         assert_eq!(flags, [(8, false), (2, true)]);
         assert_eq!(
@@ -1331,14 +1339,14 @@ mod tests {
         }
         let order: Vec<(u64, u32)> = summaries_of(&store, "rawphp/softfac")
             .into_iter()
-            .map(|run| (run.id.issue(), run.id.attempt()))
+            .map(|run| (run.id.issue().number(), run.id.attempt()))
             .collect();
         assert_eq!(order, [(9, 1), (9, 2), (9, 10), (10, 1)]);
     }
 
     /// A finished run of `id` with `events` after the claim.
     fn finished_run(store: &Arc<Mutex<Store>>, id: &RunId, events: &[Event], outcome: Outcome) {
-        let ledger = at(store, T0 + id.issue() * 60_000);
+        let ledger = at(store, T0 + id.issue().number() * 60_000);
         ledger.write(id, &claimed(), &test_cause()).unwrap();
         for event in events {
             ledger.write(id, event, &test_cause()).unwrap();
@@ -1351,7 +1359,7 @@ mod tests {
     fn title_and_reason(store: &Arc<Mutex<Store>>) -> Vec<(u64, Option<String>, Option<String>)> {
         summaries_of(store, "rawphp/softfac")
             .into_iter()
-            .map(|run| (run.id.issue(), run.title, run.reason))
+            .map(|run| (run.id.issue().number(), run.title, run.reason))
             .collect()
     }
 
@@ -1596,7 +1604,7 @@ mod tests {
     fn next_attempt_is_one_when_there_are_no_runs() {
         let (_dir, store) = open_store();
         assert_eq!(
-            next_attempt(&store.lock().unwrap(), "rawphp/softfac", 8).unwrap(),
+            next_attempt(&store.lock().unwrap(), "rawphp/softfac", 8.into()).unwrap(),
             1
         );
     }
@@ -1617,14 +1625,17 @@ mod tests {
             run_at(&store, &id, T0, None, false, true);
         }
         let store = store.lock().unwrap();
-        assert_eq!(next_attempt(&store, "rawphp/softfac", 8).unwrap(), 5);
-        assert_eq!(next_attempt(&store, "rawphp/softfac", 9).unwrap(), 8);
-        assert_eq!(next_attempt(&store, "rawphp/softfac", 10).unwrap(), 1);
-        assert_eq!(next_attempt(&store, "rawphp/other", 8).unwrap(), 10);
-        assert_eq!(next_attempt(&store, "rawphp/my_app", 8).unwrap(), 4);
-        assert_eq!(next_attempt(&store, "Rawphp/My__App", 8).unwrap(), 7);
-        assert_eq!(next_attempt(&store, "RAWPHP/SoftFac", 8).unwrap(), 5);
-        assert_eq!(next_attempt(&store, "../x", 8).unwrap(), 1);
+        assert_eq!(next_attempt(&store, "rawphp/softfac", 8.into()).unwrap(), 5);
+        assert_eq!(next_attempt(&store, "rawphp/softfac", 9.into()).unwrap(), 8);
+        assert_eq!(
+            next_attempt(&store, "rawphp/softfac", 10.into()).unwrap(),
+            1
+        );
+        assert_eq!(next_attempt(&store, "rawphp/other", 8.into()).unwrap(), 10);
+        assert_eq!(next_attempt(&store, "rawphp/my_app", 8.into()).unwrap(), 4);
+        assert_eq!(next_attempt(&store, "Rawphp/My__App", 8.into()).unwrap(), 7);
+        assert_eq!(next_attempt(&store, "RAWPHP/SoftFac", 8.into()).unwrap(), 5);
+        assert_eq!(next_attempt(&store, "../x", 8.into()).unwrap(), 1);
     }
 
     #[test]
@@ -1642,7 +1653,7 @@ mod tests {
             true,
         );
         assert_eq!(
-            next_attempt(&store.lock().unwrap(), "RawPHP/SoftFac", 8).unwrap(),
+            next_attempt(&store.lock().unwrap(), "RawPHP/SoftFac", 8.into()).unwrap(),
             u32::MAX
         );
     }
@@ -1689,7 +1700,7 @@ mod tests {
 
         let before = read();
         assert_eq!(
-            issue_runs(&store, "rawphp/softfac", 1).unwrap(),
+            issue_runs(&store, "rawphp/softfac", 1.into()).unwrap(),
             Vec::<RunInfo>::new()
         );
         assert_eq!(read() - before, 1);
@@ -1715,7 +1726,7 @@ mod tests {
         ];
         assert_eq!(listed(&store, "rawphp/softfac"), expected);
         assert_eq!(
-            issue_runs(&store, "rawphp/softfac", 6).unwrap(),
+            issue_runs(&store, "rawphp/softfac", 6.into()).unwrap(),
             [expected[1].clone()]
         );
     }
@@ -1726,7 +1737,7 @@ mod tests {
         run_at(&store, &softfac(4), T0, Some(State::Building), true, true);
         unreadable_run(dir.path(), &softfac(4));
         assert_eq!(listed(&store, "rawphp/softfac"), []);
-        assert_eq!(issue_runs(&store, "rawphp/softfac", 4).unwrap(), []);
+        assert_eq!(issue_runs(&store, "rawphp/softfac", 4.into()).unwrap(), []);
     }
 
     #[test]
@@ -1860,7 +1871,7 @@ mod tests {
         fn next_attempt_reads_only_the_runs_of_the_issue() {
             let (_dir, store) = two_attempts_among_fifty_other_issues();
             let store = store.lock().unwrap();
-            let (attempt, rows) = rows_read(|| next_attempt(&store, REPO, 8).unwrap());
+            let (attempt, rows) = rows_read(|| next_attempt(&store, REPO, 8.into()).unwrap());
             assert_eq!((attempt, rows), (3, 2));
         }
 
@@ -1868,7 +1879,7 @@ mod tests {
         fn issue_events_reads_only_the_runs_of_the_issue() {
             let (_dir, store) = two_attempts_among_fifty_other_issues();
             let store = store.lock().unwrap();
-            let (events, rows) = rows_read(|| issue_events(&store, REPO, 8).unwrap());
+            let (events, rows) = rows_read(|| issue_events(&store, REPO, 8.into()).unwrap());
             let runs: Vec<_> = events.into_iter().map(|event| event.run).collect();
             let [first, second] =
                 [1, 2].map(|attempt| vec![rid(8, REPO, attempt); EVENTS_OF_A_RUN]);
@@ -1879,7 +1890,7 @@ mod tests {
         #[test]
         fn issue_runs_reads_only_the_runs_of_the_issue() {
             let (_dir, store) = two_attempts_among_fifty_other_issues();
-            let (runs, rows) = rows_read(|| issue_runs(&store, REPO, 8).unwrap());
+            let (runs, rows) = rows_read(|| issue_runs(&store, REPO, 8.into()).unwrap());
             let expected = [1, 2].map(|n| info(rid(8, REPO, n), Some(State::Building), true));
             assert_eq!(runs, expected);
             assert_eq!(rows, 2 + 2 * EVENTS_OF_A_RUN);

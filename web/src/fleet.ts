@@ -1,5 +1,5 @@
 import { limitsInEffect } from "./machineLimits";
-import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
+import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, IssueKey, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
 import type { AccountRecord, Provider } from "./generated/wire";
 import { followCliRuns } from "./cliRuns";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
@@ -566,7 +566,7 @@ export function fleet(
 
 export interface FactoryRun {
   run: string;
-  issue?: number;
+  issue?: IssueKey;
   url?: string;
   title?: string;
   held?: HeldUp["kind"];
@@ -595,7 +595,8 @@ export function factoryRuns(statuses: Record<string, FactoryStatus> | undefined)
       ...status.held_up.map((h) => ({ workspaces: h.workspaces ?? [], parts: runParts(h), stands: { run: h.run, ...(h.title && { title: h.title }), held: h.kind, ...(h.held_since !== undefined && { heldSince: h.held_since }), reason: h.reason, ...(h.pr_url && { prUrl: h.pr_url }) } })),
     ];
     for (const { workspaces, parts, stands } of runs) {
-      const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue, url: issueUrl(parts) }) };
+      const url = parts && issueUrl(parts);
+      const mark: FactoryRun = { ...stands, ...(parts && { issue: parts.issue }), ...(url && { url }) };
       for (const workspace of workspaces) named.set(`${status.project}/${workspace}`, mark);
       if (parts && !stands.held) live.set(`${status.project}/${runWorkspace(parts)}`, { ...mark, unlisted: true });
     }

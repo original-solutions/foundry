@@ -1,6 +1,6 @@
 use super::arbiter::{Finding, Ruling, SETTLE, Verdict, for_github, last_line, names};
 use super::text::{code_block, digits, reason_line, sanitize};
-use foundry_proto::factory::{AnswerKind, GivenAnswer, RunId};
+use foundry_proto::factory::{AnswerKind, GivenAnswer, IssueKey, RunId};
 use serde::{Deserialize, Serialize};
 
 pub const QUESTION_LINE: &str = "FACTORY-QUESTION: ";
@@ -417,9 +417,9 @@ pub fn is_marker(line: &str) -> bool {
     line.strip_prefix(MARKER_PREFIX)
         .and_then(|rest| rest.strip_prefix(' '))
         .and_then(|rest| rest.strip_suffix(" -->"))
-        .and_then(|rest| rest.split_once('-'))
+        .and_then(|rest| rest.rsplit_once('-'))
         .is_some_and(|(issue, attempt)| {
-            digits::<u64>(issue).is_some() && digits::<u32>(attempt).is_some()
+            issue.parse::<IssueKey>().is_ok() && digits::<u32>(attempt).is_some()
         })
 }
 
@@ -783,6 +783,21 @@ mod tests {
         #[test]
         fn it_names_the_issue_and_the_attempt() {
             assert_eq!(marker(&run()), "<!-- foundry-decision 2098-3 -->");
+        }
+
+        #[test]
+        fn it_names_a_prefixed_key_and_is_one() {
+            let run = "acme__widgets__ISS-123__2".parse().unwrap();
+            assert_eq!(marker(&run), "<!-- foundry-decision ISS-123-2 -->");
+            assert!(is_marker(&marker(&run)));
+            for other in [
+                "<!-- foundry-decision ISS-123 -->",
+                "<!-- foundry-decision iss-123-2 -->",
+                "<!-- foundry-decision ISS-123-x -->",
+                "<!-- foundry-decision 1-123-2 -->",
+            ] {
+                assert!(!is_marker(other), "{other}");
+            }
         }
 
         #[test]
