@@ -820,8 +820,8 @@ async fn a_call_a_peer_at_the_floor_cannot_take_or_on_no_link_is_refused_before_
         peers.online().contains(&old)
     })
     .await;
-    let default = format!("/api/machines/{old}/github/default");
-    match peers.call(old, &default, None, b"{}").await {
+    let update = format!("/api/machines/{old}/cli-update");
+    match peers.call(old, &update, None, b"{}").await {
         Err(CallError::Older(name)) => assert_eq!(name, "machine-1"),
         other => panic!("not refused as older: {other:?}"),
     }
