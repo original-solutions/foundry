@@ -309,6 +309,22 @@ The App ID is the first line and the PEM key follows it. No restart is needed. T
 
 Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning and the runs finish as before.
 
+### A check on this machine
+
+A check is a program that looks at a pull request in review. Foundry downloads none: a person adds one from a folder that holds its `plugin.json`, on each machine that is to hold it.
+
+```sh
+foundryd plugin add <folder>
+```
+
+It shows the check's name, version, command, network use and secrets and what adding it agrees to, and keeps a copy of the folder after a yes. Set each secret the check names, read as one line from stdin:
+
+```sh
+foundryd secret set plugin:<name>:<SECRET>
+```
+
+`foundryd plugin list` shows what is kept, and `foundryd plugin remove <name>` removes a check and its secrets. No restart is needed. This version of Foundry keeps checks and lists them in the machine's record, and does not run them yet.
+
 ### The `factory-build` skill
 
 Each run is a Claude Code session that starts with `/factory-build`. Install the skill from the public [`rawphp/skills`](https://github.com/rawphp/skills) repo, as the user the service runs as (on Linux, the service user):
