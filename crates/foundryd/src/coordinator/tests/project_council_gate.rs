@@ -139,3 +139,31 @@ fn a_gate_lost_on_the_way_through_an_older_machine_comes_back_with_the_same_chan
         assert_eq!(gate_of(&out), OFF);
     }
 }
+
+#[test]
+fn a_refused_project_passed_between_it_and_an_older_machine_stops_changing() {
+    let project = SettingKey::ProjectFactory(portal().id);
+    let stale = held();
+    let cleared = numbered(&stale, &edit_of(gated(None)), id(A));
+    let relayed = without_gate(&cleared);
+    let speaks = BTreeMap::from([(id(A), COUNCIL_MEMBERS_SINCE), (id(B), BEFORE_GATE)]);
+    for mut at_b in [
+        relayed.clone(),
+        numbered(&relayed, &edit_of(paused(None)), id(B)),
+    ] {
+        let mut at_c = stale.clone();
+        let mut seqs = Vec::new();
+        for _ in 0..20 {
+            let (next, refused) = with_copy_among(&at_c, BEFORE_GATE, at_b.clone(), &speaks);
+            assert_eq!(refused, BTreeSet::from([project.clone()]));
+            at_c = next;
+            at_b = merged(&at_b, &without_gate(&at_c));
+            seqs.push((at_c.seq, at_b.seq));
+        }
+        assert!(seqs[2..].iter().all(|seq| *seq == seqs[2]), "{seqs:?}");
+        assert_eq!(at_c.project_factory[&portal().id], gated(OFF));
+        let linked = with_copy(&at_c, COUNCIL_MEMBERS_SINCE, cleared.clone());
+        assert_eq!(gate_of(&linked), None);
+        assert!(linked.seq > at_c.seq);
+    }
+}
