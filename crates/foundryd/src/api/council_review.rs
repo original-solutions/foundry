@@ -2352,7 +2352,7 @@ mod tests {
             assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
             let worktree = std::fs::canonicalize(&repo.path).unwrap();
             let mut started = host.started();
-            started.sort_by_key(|(_, start, _)| start.lens as u8);
+            started.sort_by_key(|(_, start, _)| start.lens.place());
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                 let (provider, brief) = if lens == CouncilLens::ALL[1] {
                     (Provider::Codex, council::codex_brief(lens, 3, &worktree))
@@ -2499,7 +2499,7 @@ mod tests {
                 assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
                 let worktree = std::fs::canonicalize(&repo.path).unwrap();
                 let mut started = host.started();
-                started.sort_by_key(|(_, start, _)| start.lens as u8);
+                started.sort_by_key(|(_, start, _)| start.lens.place());
                 for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                     let (provider, brief) = if lens == CouncilLens::ALL[1] {
                         let brief = council::antigravity_brief(lens, 3, &worktree);

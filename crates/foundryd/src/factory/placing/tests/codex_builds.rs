@@ -174,6 +174,7 @@ fn a_machine_that_does_not_report_it_can_run_a_build_is_passed_over_with_a_reaso
             Some(AgentCan {
                 can: false,
                 why: Some("bwrap is not installed".into()),
+                account_only: false,
             }),
             "bwrap is not installed",
         ),
