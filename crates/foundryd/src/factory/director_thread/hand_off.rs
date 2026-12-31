@@ -781,6 +781,9 @@ mod tests {
             at: days_ago(days),
             answer,
             work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
         })
     }
 

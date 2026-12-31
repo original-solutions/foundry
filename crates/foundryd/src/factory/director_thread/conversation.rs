@@ -1237,6 +1237,9 @@ mod tests {
             message: id(n),
             answer,
             work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
         })
     }
 

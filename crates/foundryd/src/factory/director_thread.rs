@@ -172,6 +172,9 @@ impl DirectorThread {
                 at,
                 answer,
                 work,
+                actions: Vec::new(),
+                left: 0,
+                follow_up: false,
             },
             FactoryBody::DirectorReply,
         )

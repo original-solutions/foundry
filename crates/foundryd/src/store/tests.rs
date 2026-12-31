@@ -5815,6 +5815,9 @@ mod thread_revision {
                 message: DirectorMessageId(uuid::Uuid::from_u128(7)),
                 answer: DirectorAnswer::Answered { text: "So.".into() },
                 work: None,
+                actions: Vec::new(),
+                left: 0,
+                follow_up: false,
             }),
             FactoryBody::DirectorEvent(DirectorEvent {
                 place,
@@ -5857,6 +5860,29 @@ mod thread_revision {
             store.apply_factory(&fr(peer, seq, theirs), peer).unwrap();
             assert_eq!(revisions(&store), (thread + 2, fleet + 2), "peer {seq}");
         }
+    }
+
+    #[test]
+    fn an_actions_record_moves_it() {
+        use foundry_proto::director_thread::{DirectorAct, DirectorAction, DirectorActionState};
+        let (_dir, mut store) = open();
+        let me = MachineId::random();
+        let (thread, fleet) = revisions(&store);
+        store
+            .write_own_factory(
+                me,
+                FactoryBody::DirectorAction(DirectorAction {
+                    message: DirectorMessageId(uuid::Uuid::from_u128(7)),
+                    reply: Stamp { seq: 1, by: me },
+                    index: 0,
+                    at: AT.into(),
+                    act: DirectorAct::Unknown,
+                    before: None,
+                    state: DirectorActionState::Asked,
+                }),
+            )
+            .unwrap();
+        assert_eq!(revisions(&store), (thread + 1, fleet + 1));
     }
 
     #[test]

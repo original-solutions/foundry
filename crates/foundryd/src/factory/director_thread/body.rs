@@ -440,6 +440,9 @@ mod tests {
                 at: format!("time-{seq}"),
                 answer,
                 work: None,
+                actions: Vec::new(),
+                left: 0,
+                follow_up: false,
             })
         }
 

@@ -1081,6 +1081,9 @@ mod tests {
                     text: "Because it was unclear.".into(),
                 },
                 work: None,
+                actions: Vec::new(),
+                left: 0,
+                follow_up: false,
             }));
             assert_eq!(served.entries().await, Vec::<Value>::new());
 
@@ -1734,6 +1737,9 @@ mod tests {
                         text: "Because it was unclear.".into(),
                     },
                     work,
+                    actions: Vec::new(),
+                    left: 0,
+                    follow_up: false,
                 })
             }
 
@@ -1789,6 +1795,9 @@ mod tests {
                         reason: "it timed out".into(),
                     },
                     work: Some(on(me, &path, Some(message_id(5)))),
+                    actions: Vec::new(),
+                    left: 0,
+                    follow_up: false,
                 }));
                 assert_eq!(served.steps(place).await, json!([said("Looking first")]));
                 std::fs::remove_file(&path).unwrap();
@@ -1893,6 +1902,9 @@ mod tests {
                         },
                     },
                     work: None,
+                    actions: Vec::new(),
+                    left: 0,
+                    follow_up: false,
                 })
             }
 

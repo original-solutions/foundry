@@ -37,9 +37,9 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE, NewerKinds, PROTOCOL,
-    PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE,
+    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -140,7 +140,7 @@ pub(super) async fn watch(
     Ok(())
 }
 
-const HELD_BACK: [(&str, u16); 15] = [
+const HELD_BACK: [(&str, u16); 16] = [
     ("host_session", HOST_SESSIONS_SINCE),
     ("host_workspace", HOST_SESSIONS_SINCE),
     ("account", ACCOUNTS_SINCE),
@@ -156,6 +156,7 @@ const HELD_BACK: [(&str, u16); 15] = [
     ("director_saved", DIRECTOR_THREAD_SINCE),
     ("queue", QUEUE_RECORD_SINCE),
     ("run_answer", RUN_ANSWER_SINCE),
+    ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
 fn owed(speak: u16) -> Option<u16> {
@@ -1533,6 +1534,7 @@ mod tests {
                 super::settle_from_foundry::settle(MachineId::random(), 9).body,
                 super::merge_queue::queue(10).body,
                 super::run_answers::answer(MachineId::random(), 11).body,
+                super::director_acts::action(MachineId::random(), 12).body,
             ];
             let thread = super::director_thread::thread(MachineId::random(), 7);
             samples.extend(thread.into_iter().map(|record| record.body));
@@ -2178,6 +2180,60 @@ mod tests {
         }
     }
 
+    mod director_acts {
+        use foundry_proto::director_thread::{
+            DirectorAct, DirectorAction, DirectorActionState, DirectorMessageId,
+        };
+        use foundry_proto::settings::Stamp;
+
+        use super::*;
+
+        pub(super) fn action(owner: MachineId, version: u64) -> FactoryRecord {
+            FactoryRecord {
+                owner,
+                version,
+                body: FactoryBody::DirectorAction(DirectorAction {
+                    message: DirectorMessageId(uuid::Uuid::from_u128(7)),
+                    reply: Stamp { seq: 3, by: owner },
+                    index: 0,
+                    at: "2026-12-31T09:00:00.000Z".into(),
+                    act: DirectorAct::Unknown,
+                    before: None,
+                    state: DirectorActionState::Asked,
+                }),
+            }
+        }
+
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_no_action_and_its_cursor_moves_past() {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in [
+                FactoryRecord {
+                    owner: me,
+                    ..event(1, 10)
+                },
+                action(me, 2),
+                FactoryRecord {
+                    owner: me,
+                    ..event(3, 10)
+                },
+            ] {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_ACTS_SINCE - 1).await,
+                (vec![1, 3], 3)
+            );
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_ACTS_SINCE).await,
+                (vec![1, 2, 3], 3)
+            );
+        }
+    }
+
     mod carried_versions {
         use futures::FutureExt as _;
 
@@ -2575,6 +2631,9 @@ mod tests {
                         reason: "The session ended.".into(),
                     },
                     work: None,
+                    actions: Vec::new(),
+                    left: 0,
+                    follow_up: false,
                 }),
                 FactoryBody::DirectorSummary(DirectorSummary {
                     place: place(4),
