@@ -95,7 +95,7 @@ The card and the peek already show a ruling (#1842, on `main`). M10's change of 
 ## Risks
 
 - **One token in more places.** The Director's token travels to a worker for a ruling's post, and every fleet machine can already become coordinator and hold it at rest. It is read for a ruling, or for a person's decision on one, only: no answer and no `factory:ready` is posted with it ([director.md](director.md), D10). Moving the settle post to the coordinator, which Scope leaves out, is the fix if this must change.
-- **A wait that never ends.** A ruling waits while no coordinator holds the token (M6), and each waiting run holds a run slot. The card says so, the coverage line is amber, the run is listed as needing a person after 30 minutes, and Pause or `off` ends it. Setting the token machine by machine is the likely cause, and the one form in Settings → Machines (#1848) removes it.
+- **A wait that never ends.** A ruling waits while no coordinator holds the token (M6), and each waiting run holds a run slot. The card says so, the coverage line is amber, the run is listed as needing a person after 30 minutes, and Pause or `off` ends it. Setting the token machine by machine is the likely cause, and the one form in Settings → Credentials (#1848, #2824) removes it.
 
 ## Where the council stands, 2026-12-19
 

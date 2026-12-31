@@ -270,7 +270,7 @@ The band says when no machine has it on: `No machine writes lessons. Run foundry
 
 ## Machines
 
-**Settings → Machines** holds what spans the fleet: the limits every machine shares, the machines in coordinator order, **Add machine**, the release, the agent CLI updates, the other hosts, and a GitHub token for every machine. Each machine's own settings are on its page.
+**Settings → Machines** holds what spans the fleet: the limits every machine shares, the machines in coordinator order, **Add machine**, the release, the agent CLI updates and the other hosts. Each machine's own settings are on its page. To store a GitHub token on many machines at once, use [Credentials](#credentials).
 
 ![Settings → Machines with the All machines limits above the machines in coordinator order, the legend, and the release line](images/settings-machines.png)
 
@@ -518,7 +518,7 @@ A machine with an older Foundry shows `<machine> runs an older Foundry, which ca
 
 **Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
 
-Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
+Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. When the default login cannot be read, the list says `The project default login could not be read.` Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
 
 Click an account to see its machines. Under **Machine access**, each reads one of these:
 
@@ -526,8 +526,8 @@ Click an account to see its machines. Under **Machine access**, each reads one o
 |--------|---------------|
 | `Token stored` | The machine can be reached and last reported that it holds the token. Its name links to its page. |
 | `No token` | The machine can take the token and does not hold it. |
-| `Offline` | The machine cannot be reached, so what it holds is not counted. |
-| `Update needed` | The machine's Foundry is too old to take a token from here. |
+| `Offline` | The machine cannot be reached, so what it holds is not counted. A machine whose Foundry is too old for the fleet to link to reads `Offline` too. |
+| `Update needed` | The machine can be reached, but its Foundry is too old to take a token from here. |
 
 Only machines that read `Token stored` count as confirmed.
 
@@ -541,7 +541,7 @@ To store a token:
 Each machine stores its own copy, one after another in the order shown. One machine failing does not stop the rest. A machine that holds the login in another letter case keeps the spelling it holds. When the last machine has answered, the token is cleared from the page, whatever the answers, and each machine reads one of these:
 
 - `Token saved`: it stored the token.
-- `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked.
+- `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked. If a machine that failed goes offline, it reads `Offline`, and **Retry** is back when the machine is.
 - `Not confirmed`: no answer came back. It is counted as neither saved nor failed, and the row goes back to its reported status when the machine reports again.
 
 Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.

@@ -498,7 +498,7 @@ This spec adds one thing that one does not have: checks from outside, which only
   | Operations | Factory, Projects, Schedules, Machines |
   | Intelligence | AI accounts, Skills, Director, Council |
   | Review Gates | Review Gate, Council Review Gate |
-  | Integrations | Plugins, Vims, then each script |
+  | Integrations | Credentials, Plugins, Vims, then each script |
   | Personal | Notifications, Appearance, Keyboard |
 
   The pages keep their addresses, so a saved link still opens. `/settings/integrations`, which listed only Vims, opens the Plugins page.
