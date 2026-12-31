@@ -34,20 +34,29 @@ fn an_answer_is_kept_past_the_session_s_end_and_a_later_turn_does_not_replace_it
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join(TOLD);
     write(&home, "a", &typed()).unwrap();
-    let turn = |text: &str| {
-        note(&home, |told| {
-            if told.prompts > 0 {
-                told.answer = Some(text.to_owned());
-            }
-        })
-        .unwrap();
-    };
+    let turn = |text: &str| note(&home, |told| told.turn_ended(text)).unwrap();
     turn("the turn before");
+    assert_eq!(read(&file(&home, "a")).unwrap(), Some(typed()));
     note(&home, |told| told.prompts += 1).unwrap();
     turn("the answer");
     turn("a later turn");
     let told = read(&file(&home, "a")).unwrap().unwrap();
     assert_eq!(told.heard(None, 0), Heard::Answered("the answer".into()));
+}
+
+#[test]
+fn a_session_that_ended_before_its_answer_leaves_it_unsure_only_when_one_was_asked_for() {
+    let taken = Told {
+        prompts: 1,
+        ..typed()
+    };
+    let unasked = Told {
+        wants: false,
+        ..taken.clone()
+    };
+    assert_eq!(taken.heard(None, 0), Heard::Unsure(ENDED_UNANSWERED.into()));
+    assert_eq!(taken.heard(Some(SessionState::Working), 0), Heard::Sent);
+    assert_eq!(unasked.heard(None, 0), Heard::Sent);
 }
 
 #[test]

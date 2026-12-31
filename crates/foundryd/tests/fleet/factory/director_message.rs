@@ -195,8 +195,8 @@ async fn a_question_is_answered_in_the_thread() {
     let h = Harness::start(Options::default()).await;
     let answer = format!("{ANSWER}, with {TOKEN}");
     let target = format!(
-        "{}- wait_prompt\n- stop: {{last_assistant_message: {}}}\n- wait_input",
-        first_turn("conv-target", "ready"),
+        "- hook: {{event: SessionStart}}\n- wait_prompt\n\
+         - stop: {{last_assistant_message: {}}}\n- wait_input",
         serde_json::to_string(&answer).unwrap(),
     );
     whole(&h.scripts, "HEAD/1.sh", &target);

@@ -96,6 +96,12 @@ impl Told {
         u128::from(now.saturating_sub(self.at)) >= limit.as_millis()
     }
 
+    fn turn_ended(&mut self, said: &str) {
+        if self.prompts > 0 {
+            self.answer = Some(said.to_owned());
+        }
+    }
+
     fn heard(&self, state: Option<SessionState>, now: u64) -> Heard {
         if self.dropped {
             return Heard::refused(DROPPED);
@@ -261,11 +267,7 @@ impl Inner {
         };
         blocking(move || match ended {
             None => note(&home, |told| told.prompts += 1),
-            Some(text) => note(&home, |told| {
-                if told.prompts > 0 {
-                    told.answer = Some(kept(&hider, &text));
-                }
-            }),
+            Some(text) => note(&home, |told| told.turn_ended(&kept(&hider, &text))),
         })
         .await?
     }
@@ -407,6 +409,5 @@ impl Sessions {
 }
 
 #[cfg(test)]
-#[cfg(not(macos_check))]
 #[path = "told_tests.rs"]
 mod tests;

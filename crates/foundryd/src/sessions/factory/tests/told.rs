@@ -5,15 +5,17 @@ use crate::terminals::Typed;
 
 const MARKED: &str = "From the Director, for a person's message\n\nDo you still need the branch?";
 
-const READY: &str = "
-- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/a.jsonl}
-- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}
-- hook: {event: Stop, session_id: conv-a, transcript_path: /t/a.jsonl, last_assistant_message: ready}
+const STARTED: &str = "- hook: {event: SessionStart}\n";
+
+const READY: &str = "\
+- hook: {event: SessionStart}
+- wait_prompt
+- stop: {last_assistant_message: ready}
 ";
 
-fn answering(answer: &str) -> String {
+fn answering(opening: &str, answer: &str) -> String {
     format!(
-        "{READY}- wait_prompt
+        "{opening}- wait_prompt
 - stop: {{last_assistant_message: \"{answer}\"}}
 - wait_prompt
 - stop: {{last_assistant_message: \"a later turn\"}}
@@ -77,7 +79,7 @@ fn is_answered(heard: &Heard) -> bool {
 
 #[tokio::test]
 async fn a_factory_session_s_next_turn_is_the_answer_and_the_message_is_typed_once() {
-    let f = Fx::new(&answering("yes, until Friday")).await;
+    let f = Fx::new(&answering(READY, "yes, until Friday")).await;
     let id = f
         .start_factory(WorkspaceId::random(), ProjectId::random())
         .await;
@@ -90,16 +92,16 @@ async fn a_factory_session_s_next_turn_is_the_answer_and_the_message_is_typed_on
     f.type_keys(id, b"next\n".to_vec()).await;
     f.until_turn(id, 3, 3).await;
     assert_eq!(tell(&f, &ask).await, heard);
-    let shown = f.shown(id, |seen| prompts(seen).len() >= 2).await;
+    let shown = f.shown(id, |seen| prompts(seen).len() >= 3).await;
     assert_eq!(
-        prompts(&shown),
+        prompts(&shown)[1..],
         [serde_json::json!(MARKED).to_string(), "\"next\"".to_owned()]
     );
 }
 
 #[tokio::test]
 async fn a_person_s_own_session_is_told_and_answers() {
-    let f = Fx::new(&answering("it is mine")).await;
+    let f = Fx::new(&answering(STARTED, "it is mine")).await;
     let id = f
         .sessions
         .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -116,7 +118,7 @@ async fn a_person_s_own_session_is_told_and_answers() {
 
 #[tokio::test]
 async fn a_message_that_wants_no_answer_is_sent_and_no_more() {
-    let f = Fx::new(&answering("unasked")).await;
+    let f = Fx::new(&answering(READY, "unasked")).await;
     let id = f
         .start_factory(WorkspaceId::random(), ProjectId::random())
         .await;
@@ -135,7 +137,7 @@ async fn a_message_that_wants_no_answer_is_sent_and_no_more() {
 #[tokio::test]
 async fn a_working_session_is_told_when_it_is_next_idle() {
     let f = Fx::new(&format!(
-        "{READY}- hook: {{event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/a.jsonl}}
+        "{READY}- hook: {{event: UserPromptSubmit}}
 - wait_input
 - stop: {{last_assistant_message: \"the work\"}}
 - wait_prompt
@@ -164,7 +166,7 @@ async fn a_working_session_is_told_when_it_is_next_idle() {
 
 #[tokio::test]
 async fn a_half_typed_line_is_never_joined_to_a_message() {
-    let f = Fx::new(&answering("the person's turn")).await;
+    let f = Fx::new(&answering(STARTED, "the person's turn")).await;
     let id = f
         .sessions
         .start(WorkspaceId::random(), f.worktree.path(), MODEL)
@@ -173,12 +175,10 @@ async fn a_half_typed_line_is_never_joined_to_a_message() {
     idle(&f, id).await;
     let ask = ask(id);
 
+    let held = Heard::Waiting("A person has typed into the session and not sent it yet.".into());
     typed(&f, id, "half a li").await;
     for _ in 0..3 {
-        assert_eq!(
-            tell(&f, &ask).await,
-            Heard::Waiting("A person has typed into the session and not sent it yet.".into())
-        );
+        assert_eq!(tell(&f, &ask).await, held);
     }
     typed(&f, id, "ne\n").await;
 
@@ -198,7 +198,7 @@ async fn a_half_typed_line_is_never_joined_to_a_message() {
 
 #[tokio::test]
 async fn a_message_that_was_dropped_while_it_waited_is_never_typed() {
-    let f = Fx::new(&answering("no")).await;
+    let f = Fx::new(&answering(READY, "no")).await;
     let id = f
         .start_factory(WorkspaceId::random(), ProjectId::random())
         .await;
@@ -250,7 +250,7 @@ async fn after_a_restart_a_message_is_not_typed_again_and_its_answer_is_read() {
 
 #[tokio::test]
 async fn a_known_secret_in_an_answer_is_hidden_and_not_kept() {
-    let f = Fx::new(&answering(&format!("the token is {TOKEN} here"))).await;
+    let f = Fx::new(&answering(READY, &format!("the token is {TOKEN} here"))).await;
     let id = f
         .start_factory(WorkspaceId::random(), ProjectId::random())
         .await;
@@ -274,7 +274,7 @@ async fn a_known_secret_in_an_answer_is_hidden_and_not_kept() {
 
 #[tokio::test]
 async fn a_session_that_judges_or_is_the_director_s_own_is_refused_and_types_nothing() {
-    let f = Fx::new(&answering("never")).await;
+    let f = Fx::new(&answering(READY, "never")).await;
     let project = ProjectId::random();
     let (ws, tree) = (WorkspaceId::random, f.worktree.path());
     let review = f
@@ -323,7 +323,7 @@ async fn a_session_that_judges_or_is_the_director_s_own_is_refused_and_types_not
 
 #[tokio::test]
 async fn a_factory_session_whose_mark_names_no_kind_is_refused() {
-    let mut f = Fx::new(&answering("never")).await;
+    let mut f = Fx::new(&answering(READY, "never")).await;
     let project = ProjectId::random();
     let id = f.start_factory(WorkspaceId::random(), project).await;
     f.until_turn(id, 1, 1).await;
