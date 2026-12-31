@@ -113,7 +113,7 @@ use crate::store::factory::relay_read;
 use crate::store::{Store, StoreError};
 use crate::sync::{OFFLINE_AFTER, Peers, as_seen, at_one_revision, on_store, store_revision};
 
-impl Source for crate::sessions::claude::Login {
+impl Source for crate::sessions::account_choice::Login {
     fn items(&self, fleet: &Fleet) -> Vec<Item> {
         self.logged_out()
             .filter(|out| {

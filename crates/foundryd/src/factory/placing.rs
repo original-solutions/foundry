@@ -45,7 +45,8 @@ use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
 use crate::placement;
 use crate::sandbox::SANDBOX_REASON;
-use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING, factory_candidate};
+use crate::sessions::account_choice::factory_candidate;
+use crate::sessions::claude::{ClaudeVersion, OLDEST_PASSING};
 use crate::sessions::factory::CouncilStart;
 
 /// The runs placed on each machine, each counting its machine one session fuller for every
