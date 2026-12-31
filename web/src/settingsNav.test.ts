@@ -3,7 +3,7 @@ import type { FactorySettings, Lesson, MachineHeld, MachineSample, Project, Proj
 import type { MachineView } from "./fleet";
 import type { AccountRecord, AwaySettings } from "./generated/wire";
 import { settingsLine } from "./factory";
-import { categories, categoryOf, navEntries, watchingLine, type NavEntry, type NavInput } from "./settingsNav";
+import { categories, categoryOf, movedToBrowser, navEntries, watchingLine, type NavEntry, type NavInput } from "./settingsNav";
 
 const factory: FactorySettings = { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" };
 const projects: Project[] = ["a", "b", "c"].map((id) => ({ id, name: id, repo: `https://github.com/o/${id}` }));
@@ -215,6 +215,11 @@ describe("navEntries", () => {
 
   it("opens This browser at the names its sections and When nobody is watching have", () => {
     for (const name of ["browser", "notifications", "appearance", "keyboard", "watching"]) expect(categoryOf(name)).toBe("browser");
+  });
+
+  it("opens Factory at a name every object has", () => {
+    expect(categoryOf("constructor")).toBe("factory");
+    expect(movedToBrowser.get("constructor")).toBeUndefined();
   });
 
   it("sums up This browser as its notifications, its theme and its keys", () => {

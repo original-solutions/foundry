@@ -71,11 +71,15 @@ export const categories: { category: Category; label: string }[] = [
 export const categoryLink = (category: Category) =>
   integrationOf(category) ? linkOptions({ to: "/settings/integrations/$integration", params: { integration: category } }) : linkOptions({ to: "/settings/$category", params: { category } });
 
-const onBrowser = ["notifications", "appearance", "keyboard", "watching"];
+export const movedToBrowser: ReadonlyMap<string, string> = new Map([
+  ["notifications", "notifications"],
+  ["appearance", "theme"],
+  ["keyboard", "keyboard"],
+]);
 
 export function categoryOf(name: string | undefined): Category {
   if (name === "integrations") return "plugins";
-  if (name !== undefined && onBrowser.includes(name)) return "browser";
+  if (name !== undefined && (name === "watching" || movedToBrowser.has(name))) return "browser";
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
 

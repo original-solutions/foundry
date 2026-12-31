@@ -25,6 +25,7 @@ import { TerminalActions } from "./TerminalMenu";
 import { locate, machineName, needsYouIn, terminalRunning, workspaceIn, type MachineView } from "./fleet";
 import { useSettingsKey, useShortcut } from "./shortcut";
 import { spotOn, useSettingsToFind } from "./settingSpots";
+import { movedToBrowser } from "./settingsNav";
 import { Announcer, useAlerts } from "./AlertsBell";
 import { KeySheet, useHelpKey } from "./KeySheet";
 import { Away } from "./Away";
@@ -38,7 +39,6 @@ import type { ProjectFactory } from "./api";
 import { DirectorRoute, MachinesRoute, SettingsRoute, Shell, StorageRoute } from "./pages";
 import { PageError, WindowError } from "./PageError";
 
-const movedToBrowser: Partial<Record<string, string>> = { notifications: "notifications", appearance: "theme", keyboard: "keyboard" };
 const EMPTY_FACTORY: Record<string, ProjectFactory> = {};
 
 function Layout() {
@@ -350,7 +350,7 @@ const settingsCategoryRoute = createRoute({
   getParentRoute: () => settingsRoute,
   path: "$category",
   beforeLoad: ({ params, location }) => {
-    const section = movedToBrowser[params.category];
+    const section = movedToBrowser.get(params.category);
     if (section) throw redirect({ to: "/settings/$category", params: { category: "browser" }, hash: spotOn("browser")(location.hash) ? location.hash : section, replace: true });
   },
 });
