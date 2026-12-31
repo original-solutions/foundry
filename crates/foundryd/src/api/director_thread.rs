@@ -12,7 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::director_thread::{
-    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessageId, DirectorWork,
+    DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent, DirectorEventKind,
+    DirectorMessageId, DirectorReply, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -27,6 +28,7 @@ use super::{
     ApiError, acting_elsewhere, answered, hidden, not_carried, on_store, parse_id, untaken,
 };
 use crate::coordinator::Coordinator;
+use crate::factory::director_thread::acts::Results;
 use crate::factory::director_thread::conversation::{running, waiting};
 use crate::factory::director_thread::sessions::{ThreadKind, ThreadSessions, conversation_folder};
 use crate::factory::director_thread::{DirectorThread, DirectorThreadError, settled};
@@ -38,6 +40,7 @@ use crate::sync::Peers;
 use crate::sync::call::CallError;
 
 const REMOVED_PROJECT: &str = "a removed project";
+const LATER_STATE: &str = "A later build wrote the result.";
 const PROJECTS: &str = "projects";
 const MESSAGES: &str = "/api/director/messages";
 pub(crate) const MESSAGE_LIMIT: usize = 8_000;
@@ -246,6 +249,42 @@ struct DirectorReplyEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     work: Option<MachineId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<DirectorActionLine>>"))]
+    actions: Vec<DirectorActionLine>,
+    #[serde(skip_serializing_if = "none_left")]
+    #[cfg_attr(test, ts(optional, as = "Option<u32>"))]
+    left: u32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    follow_up: bool,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct DirectorActionLine {
+    act: DirectorAct,
+    #[serde(flatten)]
+    state: DirectorActionState,
+}
+
+fn none_left(left: &u32) -> bool {
+    *left == 0
+}
+
+fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionLine> {
+    results
+        .each(reply)
+        .map(|(_, act, state)| DirectorActionLine {
+            act: act.clone(),
+            state: match state {
+                DirectorActionState::Later => DirectorActionState::Unknown {
+                    reason: LATER_STATE.to_owned(),
+                },
+                known => known.clone(),
+            },
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -281,6 +320,7 @@ async fn thread(State(held): State<Arc<Held>>) -> Result<Json<DirectorThreadList
             .map(|saved| (saved.summary, saved.proposal))
             .collect();
         let thread = settled(store.director_thread()?);
+        let results = Results::of(store.director_actions()?);
         let session = running(store, &thread)?;
         let waits = waiting(&thread).map(|message| message.id);
         let works = session
@@ -288,7 +328,7 @@ async fn thread(State(held): State<Arc<Held>>) -> Result<Json<DirectorThreadList
             .is_some_and(|session| session.body.state == SessionState::Working);
         let replying = waits.filter(|_| works);
         let list = DirectorThreadList {
-            entries: entries(thread, &names, &saved),
+            entries: entries(thread, &names, &saved, &results),
             paused: settings.director.paused,
             conversation: session.map(|session| DirectorConversation {
                 machine: session.owner,
@@ -319,6 +359,7 @@ fn entries(
     thread: Vec<FactoryBody>,
     names: &HashMap<ProjectId, String>,
     saved: &HashSet<(Stamp, u32)>,
+    results: &Results,
 ) -> Vec<DirectorThreadEntry> {
     let asked: HashMap<DirectorMessageId, String> = thread
         .iter()
@@ -343,11 +384,15 @@ fn entries(
             }
             FactoryBody::DirectorReply(reply) => {
                 let asked = asked.get(&reply.message)?.clone();
+                let actions = action_lines(&reply, results);
                 Some(DirectorThreadEntry::Reply(DirectorReplyEntry {
                     stamp: reply.place,
                     at: reply.at,
                     message: reply.message,
                     asked,
+                    actions,
+                    left: reply.left,
+                    follow_up: reply.follow_up,
                     answer: reply.answer,
                     work: reply.work.map(|work| work.machine),
                 }))
@@ -1118,6 +1163,80 @@ mod tests {
                     }),
                 ]
             );
+        }
+
+        mod director_acts {
+            use foundry_proto::director_thread::{
+                DirectorAct, DirectorAction, DirectorActionState,
+            };
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_reply_shows_each_action_with_its_result_and_how_many_are_left() {
+                let served = Served::new().await;
+                let me = served.me;
+                served.own(FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message_id(5),
+                    place: Stamp { seq: 1, by: me },
+                    at: AT.into(),
+                    text: "Stop them.".into(),
+                }));
+                let stop = |issue| DirectorAct::Stop {
+                    run: RunId::new("acme/app", issue, 1).unwrap(),
+                };
+                let place = Stamp { seq: 2, by: me };
+                served.own(FactoryBody::DirectorReply(DirectorReply {
+                    message: message_id(5),
+                    place,
+                    at: AT.into(),
+                    answer: DirectorAnswer::Answered {
+                        text: "Stopping.".into(),
+                    },
+                    work: None,
+                    actions: (1..=4).map(stop).collect(),
+                    left: 3,
+                    follow_up: false,
+                }));
+                let refused = DirectorActionState::Refused {
+                    reason: "the run is not live".into(),
+                };
+                for (index, state) in [
+                    (0, DirectorActionState::Done),
+                    (1, refused),
+                    (2, DirectorActionState::Later),
+                ] {
+                    served.own(FactoryBody::DirectorAction(DirectorAction {
+                        message: message_id(5),
+                        reply: place,
+                        index,
+                        at: AT.into(),
+                        act: stop(u64::from(index) + 1),
+                        before: None,
+                        state,
+                    }));
+                }
+                let entries = served.entries().await;
+                assert_eq!(entries.len(), 2, "{entries:?}");
+                assert_eq!(entries[0].get("actions"), None);
+                let reply = &entries[1];
+                let act = |issue| json!({ "do": "stop", "run": RunId::new("acme/app", issue, 1).unwrap() });
+                assert_eq!(
+                    reply["actions"],
+                    json!([
+                        { "act": act(1), "state": "done" },
+                        { "act": act(2), "state": "refused", "reason": "the run is not live" },
+                        {
+                            "act": act(3),
+                            "state": "unknown",
+                            "reason": "A later build wrote the result.",
+                        },
+                        { "act": act(4), "state": "asked" },
+                    ])
+                );
+                assert_eq!(reply["left"], 3);
+                assert_eq!(reply.get("follow_up"), None);
+            }
         }
 
         #[tokio::test]

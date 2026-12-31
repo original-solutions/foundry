@@ -30,6 +30,7 @@ use crate::cli_update::CliUpdates;
 use crate::clock::{self, Clock};
 use crate::coordinator::Coordinator;
 use crate::factory::director_thread::conversation;
+use crate::factory::director_thread::press::Presses;
 use crate::factory::director_thread::sessions::ThreadSessions;
 use crate::factory::fleet::FleetThreads;
 use crate::factory::ledger::Hide;
@@ -770,6 +771,11 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     // Every GitHub call of a login, the factory's and a stuck run's retry, counts in one budget.
     let trackers = crate::factory::Trackers::new(secrets.clone(), clock.clone());
+    let director_cards = Arc::new(Presses::new(
+        loopback(port),
+        store.clone(),
+        trackers.clone(),
+    ));
     let webhook = Arc::new(crate::digest::webhook::Failing::default());
     let attention = attention(
         me,
@@ -1078,6 +1084,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 clock: clock.clone(),
                 acts: coordinator.clone(),
                 sessions: director_threads,
+                cards: director_cards,
             })),
         ),
         ("the relay", Box::pin(relay.run())),

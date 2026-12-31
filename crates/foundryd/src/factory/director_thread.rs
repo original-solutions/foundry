@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
-    DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
-    DirectorQuote, DirectorReply, DirectorSummary, DirectorWork, ProposedLearning, in_thread_order,
+    DirectorAct, DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage,
+    DirectorMessageId, DirectorQuote, DirectorReply, DirectorSummary, DirectorWork,
+    ProposedLearning, in_thread_order,
 };
 use foundry_proto::factory::{FactoryBody, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -13,9 +14,11 @@ use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
 
+pub mod acts;
 pub mod body;
 pub mod conversation;
 pub mod hand_off;
+pub mod press;
 pub mod sessions;
 pub mod tokens;
 
@@ -29,21 +32,23 @@ pub(crate) fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> boo
 }
 
 pub(crate) fn settled(entries: Vec<FactoryBody>) -> Vec<FactoryBody> {
-    let mut kept: HashMap<DirectorMessageId, DirectorReply> = HashMap::new();
+    let mut kept: HashMap<(DirectorMessageId, bool), DirectorReply> = HashMap::new();
     for body in &entries {
         if let FactoryBody::DirectorReply(reply) = body {
             let better = kept
-                .get(&reply.message)
+                .get(&(reply.message, reply.follow_up))
                 .is_none_or(|held| settles_before(reply, held));
             if better {
-                kept.insert(reply.message, reply.clone());
+                kept.insert((reply.message, reply.follow_up), reply.clone());
             }
         }
     }
     entries
         .into_iter()
         .filter(|body| match body {
-            FactoryBody::DirectorReply(reply) => kept.get(&reply.message) == Some(reply),
+            FactoryBody::DirectorReply(reply) => {
+                kept.get(&(reply.message, reply.follow_up)) == Some(reply)
+            }
             _ => true,
         })
         .collect()
@@ -65,6 +70,13 @@ pub struct Happened {
     pub event: DirectorEventKind,
     pub text: String,
     pub work: Option<DirectorWork>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Acted {
+    pub actions: Vec<DirectorAct>,
+    pub left: u32,
+    pub follow_up: bool,
 }
 
 #[derive(Clone)]
@@ -154,6 +166,25 @@ impl DirectorThread {
         answer: DirectorAnswer,
         work: Option<DirectorWork>,
     ) -> Result<DirectorReply, DirectorThreadError> {
+        self.reply_with(message, answer, work, Acted::default())
+    }
+
+    pub fn reply_with(
+        &self,
+        message: DirectorMessageId,
+        answer: DirectorAnswer,
+        work: Option<DirectorWork>,
+        acted: Acted,
+    ) -> Result<DirectorReply, DirectorThreadError> {
+        let Acted {
+            actions,
+            left,
+            follow_up,
+        } = acted;
+        let actions = actions
+            .into_iter()
+            .map(|act| acts::hidden(act, &*self.hide))
+            .collect();
         let answer = match answer {
             DirectorAnswer::Answered { text } => DirectorAnswer::Answered {
                 text: self.hidden(&text),
@@ -172,9 +203,9 @@ impl DirectorThread {
                 at,
                 answer,
                 work,
-                actions: Vec::new(),
-                left: 0,
-                follow_up: false,
+                actions,
+                left,
+                follow_up,
             },
             FactoryBody::DirectorReply,
         )
