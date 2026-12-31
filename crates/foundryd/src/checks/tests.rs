@@ -404,6 +404,13 @@ mod hiding {
             assert_eq!(text, kept, "{printed:?}");
         }
     }
+
+    #[test]
+    fn a_cut_coloured_secret_that_repeats_its_own_start_is_hidden_from_its_first_character() {
+        let secrets = [("A", "K9v-Tq27-K9v-Zr81")].into();
+        let text = Hidden::of(&secrets).text(b"said K9v-\x1b[31mTq27-K9v-", true);
+        assert_eq!(text, "said ***");
+    }
 }
 
 mod the_proxy {
