@@ -4718,13 +4718,13 @@ impl FakeRetrier {
 }
 
 impl Retrier for FakeRetrier {
-    fn tracker(&self, login: &str) -> Option<Arc<dyn crate::factory::github::Tracker>> {
+    fn tracker(&self, login: &str) -> Option<crate::factory::github::Hosts> {
         self.asked.lock().unwrap().push(login.to_owned());
         if self.only.is_some_and(|only| only != login) {
             return None;
         }
         let tracker = self.tracker.clone()?;
-        Some(tracker)
+        Some(tracker.into())
     }
 
     fn hide(&self, text: &str) -> String {

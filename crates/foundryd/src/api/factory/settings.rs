@@ -386,8 +386,8 @@ async fn queue_cannot_run(
     let repo = github_repo(repo);
     let read = blocking(move || {
         let repo = repo?;
-        let tracker = github.as_ref().and_then(|github| github(&repo, &logins))?;
-        Some(entry::project(&*tracker, &repo).map(drop))
+        let hosts = github.as_ref().and_then(|github| github(&repo, &logins))?;
+        Some(entry::project(&*hosts.code, &repo).map(drop))
     });
     Ok(match read.await? {
         None => QueueRuns::Unread,
@@ -640,8 +640,8 @@ pub(super) async fn project_factory(
             let readers = logins.clone();
             let read = blocking(move || {
                 let repo = repo?;
-                let tracker = github.as_ref().and_then(|github| github(&repo, &readers))?;
-                config::instructors(&*tracker, &repo).ok()?.ok()
+                let hosts = github.as_ref().and_then(|github| github(&repo, &readers))?;
+                config::instructors(&*hosts.code, &repo).ok()?.ok()
             })
             .await?;
             let Some(instructors) = read else {

@@ -16,7 +16,7 @@ use super::{QUESTIONS_HEADER, RunProject, STUCK_HEADER, StuckCode, StuckStop};
 use crate::factory::director;
 use crate::factory::director_records::{DirectorRecordError, DirectorRecords, Move, New};
 use crate::factory::github::{
-    CheckState, CheckStatus, Commenting, IssueSnapshot, NoPoster, PullRequest, Tracker,
+    CheckState, CheckStatus, CodeHost, Commenting, IssueSnapshot, NoPoster, PullRequest,
     TrackerError,
 };
 use crate::factory::ledger::Ledger;
@@ -116,7 +116,7 @@ fn never_retried(seen: &Seen, code: &StuckCode) -> bool {
         || NEVER_RETRIED.contains(code)
 }
 
-pub fn classify<T: Tracker + ?Sized>(
+pub fn classify<T: CodeHost + ?Sized>(
     tracker: &T,
     repo: &str,
     run: &RunId,
@@ -186,7 +186,7 @@ fn failed_in(read: &[CheckStatus], name: &str) -> bool {
         .any(|check| check.name == name && check.state == CheckState::Failed)
 }
 
-fn open_head<T: Tracker + ?Sized>(
+fn open_head<T: CodeHost + ?Sized>(
     tracker: &T,
     repo: &str,
     run: &RunId,
