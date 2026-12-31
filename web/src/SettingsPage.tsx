@@ -67,9 +67,8 @@ export function SettingsPage({ notify, machines, here, state, onSchedule }: Page
         <nav
           ref={nav}
           aria-label="Settings"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 max-[719px]:scroll-pr-20 max-[719px]:pr-20 max-[719px]:[scrollbar-width:none] min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
+          className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 max-[719px]:scroll-pr-20 max-[719px]:pr-20 max-[719px]:[scrollbar-width:none] min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:bg-(--set-menu) min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
         >
-          <div aria-hidden="true" className="hidden h-0.5 w-px shrink-0 min-[720px]:block" />
           <NavGroups groups={groups} where={where} />
         </nav>
         <AllSettings groups={groups} where={where} />

@@ -5,6 +5,7 @@ import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSetti
 import { settingsLine } from "./factory";
 import { offlineCount, rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
+import { BrainCircuitIcon, LayersIcon, PlugIcon, ShieldCheckIcon, UserRoundIcon } from "./icons";
 import { integrationOf } from "./integrations";
 import { plural } from "./labels";
 import { councilSeats, FACTORYS, seatNamed } from "./settingSpots";
@@ -41,8 +42,16 @@ export interface NavEntry {
   machines?: { id: string; name: string; chip?: "offline" | "paused" | "update ready" | "coordinator" }[];
 }
 
+export const groupLooks = {
+  Operations: { Icon: LayersIcon, colour: "--set-operations" },
+  Intelligence: { Icon: BrainCircuitIcon, colour: "--set-intelligence" },
+  "Review Gates": { Icon: ShieldCheckIcon, colour: "--set-review-gates" },
+  Integrations: { Icon: PlugIcon, colour: "--set-integrations" },
+  Personal: { Icon: UserRoundIcon, colour: "--set-personal" },
+};
+
 export interface NavGroup {
-  title: "Operations" | "Intelligence" | "Integrations" | "Personal";
+  title: keyof typeof groupLooks;
   entries: NavEntry[];
 }
 
