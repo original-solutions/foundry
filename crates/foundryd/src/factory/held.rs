@@ -38,6 +38,7 @@ use crate::file_stamp::FileStamp;
 use crate::lock::lock;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
+use crate::scripts::ScriptWatch;
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::account_choice;
@@ -787,6 +788,7 @@ pub(crate) async fn run(config: HeldConfig) {
                     cli_updates: noted.updates,
                     freshness: freshness.as_deref(),
                     checks: home.as_deref().map(|home| (&*checks, home)),
+                    scripts: None,
                 })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -918,6 +920,7 @@ struct Check<'a> {
     cli_updates: Vec<CliUpdate>,
     freshness: Option<&'a Freshness>,
     checks: Option<(&'a CheckWatch, &'a Path)>,
+    scripts: Option<(&'a ScriptWatch, &'a Path)>,
 }
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
@@ -941,6 +944,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         cli_updates,
         freshness,
         checks,
+        scripts: _,
     } = check;
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
@@ -993,6 +997,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
     let held = MachineHeld {
         checks_unable,
         checks,
+        scripts: Vec::new(),
         agents,
         unread_agents,
         logins,
@@ -1592,6 +1597,7 @@ pub(crate) mod tests {
             cli_updates: Vec::new(),
             freshness: None,
             checks: None,
+            scripts: None,
         }
     }
 
@@ -1662,6 +1668,7 @@ pub(crate) mod tests {
                 trackers: Some(Vec::new()),
                 checks: Vec::new(),
                 checks_unable: None,
+                scripts: Vec::new(),
                 notify_webhook: Some(false),
             })
         );
@@ -5805,6 +5812,123 @@ pub(crate) mod tests {
                 review_link(Some("/home/svc".into())),
                 Some(Path::new("/home/svc/.claude/skills/review-gate").to_path_buf())
             );
+        }
+    }
+
+    mod scripts_held {
+        use foundry_proto::factory::CheckSecret;
+        use foundry_proto::script::HeldScript;
+
+        use super::*;
+        use crate::checks::kept::Copy;
+        use crate::checks::kept::tests::add_package;
+        use crate::scripts::manifest;
+        use crate::scripts::package::tests::add_script;
+        use crate::secrets::MemorySecrets;
+
+        const VALUE: &str = "unique-script-secret-mark";
+
+        fn reported(
+            (store, me): (&Mutex<Store>, MachineId),
+            secrets: &dyn Secrets,
+            home: &Path,
+        ) -> MachineHeld {
+            check(Check {
+                checks: Some((&CheckWatch::default(), home)),
+                scripts: Some((&ScriptWatch::default(), home)),
+                ..bare_check(store, me, secrets)
+            })
+            .unwrap()
+        }
+
+        fn expected(copy: &Copy, set: bool) -> Vec<HeldScript> {
+            let manifest =
+                manifest::parse(&std::fs::read(copy.folder.join("plugin.json")).unwrap()).unwrap();
+            assert!(!manifest.secrets.is_empty());
+            vec![HeldScript {
+                digest: copy.digest.clone(),
+                secrets: manifest
+                    .secrets
+                    .iter()
+                    .map(|name| CheckSecret {
+                        name: name.clone(),
+                        set,
+                    })
+                    .collect(),
+                manifest,
+            }]
+        }
+
+        #[test]
+        fn the_record_lists_a_script_with_its_manifest_and_whether_its_secrets_are_set() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = MemorySecrets::default();
+            let copy = add_script(dir.path(), "preview", "1.2.0");
+            let held = reported((&store, me), &secrets, dir.path());
+            assert_eq!(held.scripts, expected(&copy, false));
+            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
+            for named in &held.scripts[0].secrets {
+                secrets
+                    .set(
+                        &crate::secrets::plugin_secret("preview", &named.name),
+                        VALUE,
+                    )
+                    .unwrap();
+            }
+            let held = reported((&store, me), &secrets, dir.path());
+            assert_eq!(held.scripts, expected(&copy, true));
+            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
+            let json = serde_json::to_string(&held).unwrap();
+            assert!(!json.contains(VALUE), "{json}");
+        }
+
+        #[test]
+        fn a_read_that_fails_keeps_what_was_said_of_scripts() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            let copy = add_script(dir.path(), "preview", "1.2.0");
+            let last = reported((&store, me), &secrets, dir.path());
+            assert_eq!(last.scripts, expected(&copy, false));
+            let scripts = dir.path().join("scripts");
+            std::fs::rename(&scripts, dir.path().join("aside")).unwrap();
+            std::fs::write(&scripts, "").unwrap();
+            let held = reported((&store, me), &secrets, dir.path());
+            assert_eq!(held.scripts, last.scripts);
+            std::fs::remove_file(&scripts).unwrap();
+            let held = reported((&store, me), &secrets, dir.path());
+            assert_eq!(held.scripts, Vec::new());
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_running_daemon_shows_an_add_and_a_remove_and_drops_one_changed_by_hand() {
+            use std::os::unix::fs::PermissionsExt as _;
+
+            let rig = rig();
+            let home = rig.dir.path();
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().scripts, Vec::new());
+            add_package(home, "licence", "1.0.0");
+            let copy = add_script(home, "preview", "1.2.0");
+            pass(&rig, CHECK_EVERY).await;
+            let second = version_after(&rig, first).await;
+            let now = held(&rig).unwrap();
+            assert_eq!(now.scripts, expected(&copy, false));
+            assert_eq!(now.checks.len(), 1);
+            crate::checks::kept::remove(home, "preview").unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            let third = version_after(&rig, second).await;
+            assert_eq!(held(&rig).unwrap().scripts, Vec::new());
+            let copy = add_script(home, "preview", "1.2.0");
+            pass(&rig, CHECK_EVERY).await;
+            let fourth = version_after(&rig, third).await;
+            assert_eq!(held(&rig).unwrap().scripts.len(), 1);
+            let main = copy.folder.join("main.py");
+            std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::write(&main, "print('changed')\n").unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            version_after(&rig, fourth).await;
+            let now = held(&rig).unwrap();
+            assert_eq!(now.scripts, Vec::new());
+            assert_eq!(now.checks.len(), 1);
         }
     }
 

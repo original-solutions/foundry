@@ -332,7 +332,7 @@ fn delete_or_warn(folder: &Path) {
     }
 }
 
-fn delete(folder: &Path) -> io::Result<()> {
+pub(crate) fn delete(folder: &Path) -> io::Result<()> {
     working::step();
     if !folder.try_exists()? {
         return Ok(());
