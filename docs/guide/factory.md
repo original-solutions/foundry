@@ -431,6 +431,14 @@ The Director answers for you when a run stopped with questions. A read-only sess
 - A person sends every answer. Sending posts it on the issue through the connection the project's own comments use, its GitHub App where the App is installed on the repo, else its login, and sets `factory:ready`, so the next run reads it.
 - A retry for a run stuck on a fault that is not its own is drafted the same way when **Stuck on a fault that is not the run's** is **Draft**. With **Send**, the Director posts the retry itself, with the line "No person sent this.", and sets `factory:ready` with no person. It sends only a retry first drafted under **Send**. A retry for a check that is failing on the default branch too is held, and its card reads `DIRECTOR · RETRY HELD`, until every check it names passes on the default branch's head. Turning **Run the Director** off stops it: nothing is posted and no label is moved while it is off.
 
+You can also ask the Director to act. Write to it on the Director page (`/director`), such as "unblock all stuck issues", and its reply does the work through the same buttons the cards have:
+
+- It retries, resumes or stops a run, answers a run that needs info or an open Director's question, and sets `factory:ready` or `factory:proposed` on an issue with no live run. It never merges, changes a setting or settles a review finding.
+- Each action is a line under the reply, with a link to the issue or run and its result: `Doing`, `Done`, `Refused` with the reason, or `Not known` when Foundry could not tell whether it was done. After a refusal the Director writes once more to say what is left for you.
+- When it is unsure about a run it leaves that run alone and asks you one question about it.
+- It does the first 20 actions of a message, and the page says how many are left.
+- While **Run the Director** is off it still answers, and every action is refused with "The Director is paused."
+
 To set it up, once every fleet machine runs a Foundry that has the Director, set the modes in Settings → Director. None of its work needs a second GitHub account: answers, retries and rulings on review-gate findings all post through the project's own connection. To have rulings post under an account of their own, create a director login, make it a dedicated account that is no person's, give it write access to the repo, set its token with `foundryd secret set github:<login>` on every machine that can coordinate, and name it in Settings → Projects.
 
 [When something needs you](board.md#when-something-needs-you) shows the card and its buttons, and [Director](settings.md#director) the settings.
