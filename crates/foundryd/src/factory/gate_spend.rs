@@ -76,9 +76,16 @@ pub struct Tally {
     pub gate_retries: u64,
     pub review_rounds: u64,
     pub last_review: Option<Open>,
+    pub repeated: bool,
 }
 
 impl Tally {
+    pub fn repeats(&self, open: &Open) -> bool {
+        self.last_review
+            .as_ref()
+            .is_some_and(|last| open.same_findings_as(last))
+    }
+
     pub fn spend(&mut self, event: Event, limits: &Limits) -> Spend {
         match event {
             Event::SuiteRed(suite) => {
@@ -110,18 +117,16 @@ impl Tally {
             }
             Event::ReviewOpen(open) => {
                 self.review_rounds += 1;
+                let repeats = self.repeats(&open);
                 let stuck = if self.review_rounds >= limits.review_rounds {
                     Some(Stuck::ReviewRoundsSpent)
-                } else if self
-                    .last_review
-                    .as_ref()
-                    .is_some_and(|last| open.same_findings_as(last))
-                {
+                } else if repeats && self.repeated {
                     Some(Stuck::ReviewNoProgress)
                 } else {
                     None
                 };
                 self.last_review = Some(open);
+                self.repeated = repeats;
                 Spend {
                     counter: Some(Counter::ReviewRounds),
                     stuck,

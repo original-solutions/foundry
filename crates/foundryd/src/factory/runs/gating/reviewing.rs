@@ -1989,6 +1989,7 @@ impl Gate<'_, '_> {
                     "{}#issuecomment-{comment}",
                     crate::factory::pull_url(self.ctx.repo(), self.pr)
                 ),
+                council::repeats(&council::marks(&self.ctx.ledger.read(self.run)?)),
                 &findings,
                 BODY_PATH,
                 room,
@@ -2000,6 +2001,7 @@ impl Gate<'_, '_> {
         let saved = file.last.ok_or_else(not_on_record)?;
         Ok(messages::review_found_within(
             &saved,
+            log.tally(attempt).repeats(&saved.open),
             &file.findings,
             BODY_PATH,
             room,
