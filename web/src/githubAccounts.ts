@@ -10,6 +10,7 @@ export interface Unsaved {
   kind: "failed" | "unconfirmed";
   text: string;
   login: string;
+  unsent?: true;
 }
 interface Storing {
   kind: "storing";
@@ -88,7 +89,7 @@ function reported(outcome: Outcome, now: MachineHeld | undefined, account: Login
   if (outcome.kind === "saved") return has ? { ...outcome, seen: true } : outcome.seen ? undefined : outcome;
   const awaited = outcome.awaited.filter((login) => !logins.includes(login));
   const arriving = awaited.length < outcome.awaited.length;
-  const left = outcome.left.filter((one) => (one.kind === "failed" || arriving) && (one.held || !logins.includes(one.login)));
+  const left = outcome.left.filter((one) => (one.kind === "failed" || one.unsent || arriving) && (one.held || !logins.includes(one.login)));
   return unsavedOutcome(
     left.map((one) => ({ ...one, held: logins.includes(one.login) })),
     awaited,

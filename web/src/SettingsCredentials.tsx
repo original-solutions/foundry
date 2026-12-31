@@ -63,6 +63,10 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   const [sending, setSending] = useState(false);
   const title = useRef<HTMLHeadingElement>(null);
   const closed = useRef(false);
+  const latest = useRef(state.held);
+  useEffect(() => {
+    latest.current = state.held;
+  }, [state.held]);
   useEffect(() => {
     if (closed.current && lostFocus()) title.current?.focus();
     closed.current = false;
@@ -70,6 +74,8 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
 
   const targets = targetsOf(machines, state.capabilities, here);
   const accounts = accountsOf(targets, state.held, overview.data?.settings.project_defaults?.login ?? "", added);
+  const unread = overview.data === undefined ? overview.error?.message : undefined;
+  const waiting = !state.synced || (!overview.data && !overview.error && accounts.length === 0 && draft === null);
   const auto = state.synced && overview.data !== undefined && accounts.length === 0;
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
@@ -134,10 +140,11 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
         </button>
       }
     >
-      {state.synced && (
+      {waiting && <p className="text-sm text-(--set-muted)">Loading…</p>}
+      {state.synced && !waiting && (
         <div className="grid items-start gap-5 lg:grid-cols-[337px_minmax(0,1fr)]">
           <div className="flex min-w-0 flex-col gap-5">
-            <Accounts entries={accounts.map(entry)} unread={overview.data === undefined ? overview.error?.message : undefined} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: named.login, segments: segments(named, true) } : undefined} />
+            <Accounts entries={accounts.map(entry)} unread={open ? undefined : unread} disabled={sending} adding={open?.kind === "new" && !chosen ? { login: named.login, segments: segments(named, true) } : undefined} />
             <div className={`${card} flex gap-3 p-4`}>
               <span className="pt-0.5">
                 <KeyIcon />
@@ -153,8 +160,10 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               key={open.id}
               titleRef={title}
               draft={open}
-              rows={targets.map((target) => ({ ...target, logins: copies(state.held[target.id], named), held: state.held[target.id]?.logins ?? [], has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
+              rows={targets.map((target) => ({ ...target, has: already(target), picked: picked(target), outcome: sending ? transfer?.outcomes[target.id] : undefined }))}
               sending={sending}
+              defaultRead={overview.data !== undefined}
+              unread={unread}
               onTouch={() => setDraft(open)}
               onLogin={(login) => setDraft({ ...open, login })}
               onPick={(id, on) => setDraft({ ...open, chosen: { ...open.chosen, [id]: on } })}
@@ -166,7 +175,11 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
                 if (!chosen) setAdded((now) => new Map(now).set(key, named.login));
                 setTransfers((now) => begin(now, named, run, targets.some((target) => target.lock)));
               }}
-              onStoring={(id) => setTransfers((now) => storing(now, key, id, state.held))}
+              onStoring={(id) => {
+                const held = latest.current;
+                setTransfers((now) => storing(now, key, id, held));
+                return { logins: copies(held[id], named), held: held[id]?.logins ?? [] };
+              }}
               onAnswer={(id, answer) => setTransfers((now) => settle(now, key, id, answer))}
               onDone={() => {
                 setSending(false);
@@ -189,6 +202,14 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     </Page>
   );
 };
+
+function Unread({ reason, className }: { reason: string; className: string }) {
+  return (
+    <p role="alert" className={`text-sm break-words text-(--set-err) ${className}`}>
+      The project default login could not be read: {reason}
+    </p>
+  );
+}
 
 interface Entry {
   key: string;
@@ -213,11 +234,7 @@ function Accounts({ entries, unread, adding, disabled }: { entries: Entry[]; unr
         ))}
         {adding && <AccountRow login={adding.login} note="New account" segments={adding.segments} count={0} current disabled={disabled} onOpen={() => {}} />}
       </ul>
-      {unread !== undefined && (
-        <p role="alert" className={`px-4 py-3 text-sm text-(--set-err) ${entries.length > 0 ? "border-t border-(--set-border)" : ""}`}>
-          The project default login could not be read: {unread}
-        </p>
-      )}
+      {unread !== undefined && <Unread reason={unread} className={`px-4 py-3 ${entries.length > 0 ? "border-t border-(--set-border)" : ""}`} />}
       <div className="border-t border-(--set-border) px-4 py-3">
         <Link to="/settings/$category" params={{ category: "projects" }} className={textLink}>
           Project login settings →
@@ -383,7 +400,7 @@ function Banner({ tone, title, children }: { tone: keyof typeof BANNER; title: s
   );
 }
 
-type FormRow = Target & { logins: string[]; held: string[]; has: boolean; picked: boolean; outcome: Outcome | undefined };
+type FormRow = Target & { has: boolean; picked: boolean; outcome: Outcome | undefined };
 
 const SENDING: Record<Outcome["kind"], string> = { storing: "Storing…", saved: "Token saved", failed: "Save failed", unconfirmed: "Not confirmed" };
 
@@ -397,6 +414,8 @@ function TokenForm({
   draft,
   rows,
   sending,
+  defaultRead,
+  unread,
   onTouch,
   onLogin,
   onPick,
@@ -410,12 +429,14 @@ function TokenForm({
   draft: Draft;
   rows: FormRow[];
   sending: boolean;
+  defaultRead: boolean;
+  unread?: string;
   onTouch: () => void;
   onLogin: (login: string) => void;
   onPick: (id: string, on: boolean) => void;
   onCancel: () => void;
   onStart: (run: string[]) => void;
-  onStoring: (id: string) => void;
+  onStoring: (id: string) => { logins: string[]; held: string[] };
   onAnswer: (id: string, answer: Answer) => void;
   onDone: () => void;
 }) {
@@ -432,20 +453,20 @@ function TokenForm({
   const name = draft.login.trim();
   const bad = name !== "" && !LOGIN.test(name);
   const picked = rows.filter((row) => row.picked);
-  const ready = name !== "" && !bad && token !== "" && picked.length > 0 && !sending;
+  const ready = defaultRead && name !== "" && !bad && token !== "" && picked.length > 0 && !sending;
   const title = phone ? "Share a token" : draft.kind === "new" ? "Add GitHub account" : draft.login;
 
   async function send() {
     value.current = token;
-    const run = picked.map((row) => ({ id: row.id, name: row.name, logins: row.logins, held: row.held }));
+    const run = picked.map((row) => ({ id: row.id, name: row.name }));
     onStart(run.map((target) => target.id));
     for (const target of run) {
-      onStoring(target.id);
+      const { logins, held } = onStoring(target.id);
       const unsaved: Unsaved[] = [];
-      for (const login of target.logins) {
-        const failed = heldBack(login, target.held, unsaved);
+      for (const login of logins) {
+        const failed = heldBack(login, held, unsaved);
         if (failed) {
-          unsaved.push({ ...failed, login });
+          unsaved.push({ ...failed, login, unsent: true });
           continue;
         }
         if (value.current === null) return;
@@ -456,7 +477,7 @@ function TokenForm({
           unsaved.push({ kind: tone === "refused" ? "failed" : "unconfirmed", text, login });
         }
       }
-      onAnswer(target.id, { needed: target.logins, unsaved });
+      onAnswer(target.id, { needed: logins, unsaved });
     }
     value.current = null;
     setToken("");
@@ -526,6 +547,8 @@ function TokenForm({
             </li>
           ))}
         </ul>
+        {unread !== undefined && <Unread reason={unread} className="border-t border-(--set-border) px-4 py-3" />}
+        {!defaultRead && unread === undefined && <p className="border-t border-(--set-border) px-4 py-3 text-sm text-(--set-muted)">Loading…</p>}
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-t border-(--set-border) px-4 py-3">
           <p className={`min-w-0 flex-1 basis-56 ${quiet}`}>The token field clears after this transfer.</p>
           <div className="flex items-center gap-2">

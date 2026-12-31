@@ -51,10 +51,11 @@ interface Setup {
   capabilities?: Record<string, Capabilities>;
   fallback?: string;
   answers?: (Response | Promise<Response>)[];
-  factory?: () => Response;
+  waiting?: boolean;
+  factory?: () => Response | Promise<Response>;
 }
 
-async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]) }, capabilities = speaking, fallback = "octo", answers = [], factory = overview(fallback) }: Setup = {}) {
+async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER]: holding(["Work-Bot"]) }, capabilities = speaking, fallback = "octo", answers = [], factory = overview(fallback), waiting = false }: Setup = {}) {
   const daemon: FakeDaemon = fakeDaemon({ "GET /api/factory": factory }, ...answers);
   let report: (next: Record<string, MachineHeld>) => void = () => {};
   let fleet: (next: MachineView[]) => void = () => {};
@@ -67,7 +68,7 @@ async function show({ machines = mixed, held = { [ME]: holding(["octo"]), [OTHER
     return <SettingsCredentials {...pageProps({ state, machines: listed, here: ME })} />;
   }
   const view = await renderApp(<Shell />, "/settings/credentials");
-  await waitFor(() => expect(view.client.getQueryState(["factory"])?.status).toMatch(/success|error/));
+  if (!waiting) await waitFor(() => expect(view.client.getQueryState(["factory"])?.status).toMatch(/success|error/));
   return { ...view, ...daemon, report: (next: Record<string, MachineHeld>) => act(async () => report(next)), relist: (next: MachineView[]) => act(async () => fleet(next)) };
 }
 
@@ -631,6 +632,29 @@ describe("a report", () => {
   });
 });
 
+describe("a report about a machine whose turn has not come", () => {
+  const turn = async (answers: Response[]) => {
+    const first = pending();
+    const view = await show({ machines: [studio, laptop], held: {}, answers: [first.promise, ...answers] });
+    press("Add token");
+    await send();
+    await view.report({ [OTHER]: holding(["octo", "OCTO"], "zed") });
+    await first.resolve(stored());
+    return view;
+  };
+
+  it("is what its save goes by, so every copy it now holds is replaced", async () => {
+    const { calls } = await turn([stored(), stored()]);
+    expect(calls.map((c) => c.body)).toEqual(["octo", "octo", "OCTO"].map((held) => ({ name: `github:${held}`, value: TOKEN })));
+  });
+
+  it("does not clear the refusal of a login it reported before its turn", async () => {
+    const { report } = await turn([refusal("the disk is full"), refusal("the disk is full")]);
+    await report({ [OTHER]: holding(["octo", "OCTO", "bot"], "zed") });
+    expect(within(row("laptop")).getByText("Save failed")).toBeTruthy();
+  });
+});
+
 describe("a machine that goes offline after its save", () => {
   const away = [studio, { ...laptop, status: "offline" as const }, tower];
   const sent = async (...answers: Response[]) => {
@@ -1039,12 +1063,47 @@ describe("the login's spelling", () => {
       expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
     });
 
-    it("does not read Token stored at the report that shows an unanswered first, since the second was not sent", async () => {
+    it.each([
+      ["the first", ["fm_bot"]],
+      ["neither", []],
+    ])("reads Not confirmed through every report that shows %s after an unanswered first, until the second that was held back is there", async (_, logins) => {
       const { report } = await show(split([], [lost()]));
       press("Add token");
       await send();
+      for (const others of [[], ["zed"], ["bot", "zed"]]) {
+        await report({ [ME]: holding([...logins, ...others], "FM_BOT") });
+        expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+      }
+      await report({ [ME]: holding(["FM_BOT", ...logins], "FM_BOT") });
+      expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    });
+
+    it("stops reading Not confirmed once the token is sent again as both", async () => {
+      const { calls, report } = await show(split([], [lost(), stored(), stored()]));
+      press("Add token");
+      await send();
       await report({ [ME]: holding(["fm_bot"], "FM_BOT") });
-      expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+      await report({ [ME]: holding(["fm_bot", "zed"], "FM_BOT") });
+      replace();
+      await send();
+      expect(calls.slice(1).map((c) => c.body)).toEqual(both);
+      expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
+    });
+
+    it("cannot be sent while the project default is unknown, and goes as both once it is read", async () => {
+      const answer = pending();
+      const { calls } = await show({ ...split([]), machines: [studio], waiting: true, factory: () => answer.promise });
+      press("Add account");
+      type(login(), "fm_bot");
+      type(token(), TOKEN);
+      expect(ticked()).toEqual(["studio"]);
+      expect(add().disabled).toBe(true);
+      fireEvent.submit(add().closest("form")!);
+      expect(calls).toEqual([]);
+      await answer.resolve(overview("fm_bot")());
+      await waitFor(() => expect(add().disabled).toBe(false));
+      await act(async () => fireEvent.click(add()));
+      expect(calls.map((c) => c.body)).toEqual(both);
     });
 
     it("still reads Save failed when only the refused first is reported, since the second was not sent", async () => {
@@ -1224,6 +1283,23 @@ describe("what a screen reader hears", () => {
   });
 });
 
+describe("a project default that is still being read", () => {
+  it("is Loading… while there is no account to list, until it arrives", async () => {
+    const answer = pending();
+    await show({ held: {}, waiting: true, factory: () => answer.promise });
+    expect(screen.getByText("Loading…")).toBeTruthy();
+    await answer.resolve(overview("octo")());
+    await waitFor(() => expect(accounts()).toHaveLength(1));
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+
+  it("is not Loading… beside the accounts the machines hold", async () => {
+    await show({ waiting: true, factory: () => new Promise<Response>(() => {}) });
+    expect(accounts()).toHaveLength(2);
+    expect(screen.queryByText("Loading…")).toBeNull();
+  });
+});
+
 describe("a project default that cannot be read", () => {
   const broken = () => json(500, { error: "the store is locked" });
 
@@ -1236,9 +1312,39 @@ describe("a project default that cannot be read", () => {
   it("does not open the form for a new account", async () => {
     await show({ factory: broken, held: {} });
     expect(await screen.findByText("The project default login could not be read: the store is locked")).toBeTruthy();
+    expect(screen.queryByText("Loading…")).toBeNull();
     expect(screen.queryByRole("list", { name: "Choose machines" })).toBeNull();
     press("Add account");
     expect(login().value).toBe("");
+  });
+
+  it("keeps a token from being sent, says why in the form, and lets it go once a later read succeeds", async () => {
+    let factory: () => Response | Promise<Response> = () => new Promise<Response>(() => {});
+    const { client, calls } = await show({ waiting: true, held: {}, machines: [studio], answers: [stored()], factory: () => factory() });
+    const read = async (next: typeof factory) => {
+      factory = next;
+      await act(async () => {
+        await client.cancelQueries({ queryKey: ["factory"] });
+        await client.refetchQueries({ queryKey: ["factory"] });
+      });
+    };
+    press("Add account");
+    type(login(), "octo");
+    type(token(), TOKEN);
+    expect(add().disabled).toBe(true);
+    expect(within(add().closest("form")!).getByText("Loading…")).toBeTruthy();
+    await read(broken);
+    await waitFor(() => expect(within(add().closest("form")!).getByRole("alert").textContent).toBe("The project default login could not be read: the store is locked"));
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+    expect(add().disabled).toBe(true);
+    fireEvent.submit(add().closest("form")!);
+    expect(calls).toEqual([]);
+    await read(overview("octo"));
+    await waitFor(() => expect(add().disabled).toBe(false));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(token().value).toBe(TOKEN);
+    await act(async () => fireEvent.click(add()));
+    expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
   });
 
   it("is not said when the default was read", async () => {
