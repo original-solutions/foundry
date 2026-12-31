@@ -6635,6 +6635,39 @@ mod hand_off {
         }
 
         #[test]
+        fn the_install_guides_command_takes_the_actions_out_and_keeps_the_replies() {
+            let guide = include_str!("../../../../docs/install.md");
+            let command = guide
+                .lines()
+                .find(|line| line.contains("json_remove"))
+                .and_then(|line| line.split('"').nth(1))
+                .unwrap();
+            let (_dir, mut store) = open();
+            put(&mut store, 1, 1, message(place(1, 1), 7));
+            let FactoryBody::DirectorReply(plain) = reply(place(2, 1), 7) else {
+                unreachable!()
+            };
+            let acted = DirectorReply {
+                actions: vec![DirectorAct::Unknown],
+                left: 2,
+                ..plain.clone()
+            };
+            put(&mut store, 1, 2, FactoryBody::DirectorReply(acted));
+            put(
+                &mut store,
+                1,
+                3,
+                action(place(2, 1), 7, DirectorActionState::Done),
+            );
+            store.db.conn().execute_batch(command).unwrap();
+            assert_eq!(store.director_actions().unwrap(), []);
+            assert_eq!(
+                store.director_thread().unwrap(),
+                [message(place(1, 1), 7), FactoryBody::DirectorReply(plain)]
+            );
+        }
+
+        #[test]
         fn a_covered_actions_text_is_not_stored() {
             let (_dir, mut store) = open();
             put(&mut store, 1, 1, message(place(1, 1), 7));

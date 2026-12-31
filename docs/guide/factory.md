@@ -435,14 +435,14 @@ Answering does not edit the issue. To change what the issue asks for, edit the i
 
 The Director answers for you when a run stopped with questions. A read-only session reads the issue, its instructors' comments and the repo, and drafts the answer the issue's owners would give. It is off until you set **Run needs info** to **Draft** in Settings → Director.
 
-- A **draft** is that answer, shown on the run's card in **Need you**. Nothing is posted on the issue until a person sends it.
+- A **draft** is that answer, shown on the run's card in **Need you**. Nothing is posted on the issue until a person sends it, or asks the Director to act and it answers the run.
 - **Left for you** means the Director chose not to answer, or may not take this stop, such as when it already answered the issue as many times as **Answers per issue** allows. The card gives the reason, and you answer on the issue as before.
-- A person sends every answer. Sending posts it on the issue through the connection the project's own comments use, its GitHub App where the App is installed on the repo, else its login, and sets `factory:ready`, so the next run reads it.
+- A person sends each answer from its card. When you ask the Director to act, it may answer the run itself: it posts the draft, or its own text, without showing it to you first. Sending posts it on the issue through the connection the project's own comments use, its GitHub App where the App is installed on the repo, else its login, and sets `factory:ready`, so the next run reads it.
 - A retry for a run stuck on a fault that is not its own is drafted the same way when **Stuck on a fault that is not the run's** is **Draft**. With **Send**, the Director posts the retry itself, with the line "No person sent this.", and sets `factory:ready` with no person. It sends only a retry first drafted under **Send**. A retry for a check that is failing on the default branch too is held, and its card reads `DIRECTOR · RETRY HELD`, until every check it names passes on the default branch's head. Turning **Run the Director** off stops it: nothing is posted and no label is moved while it is off.
 
 You can also ask the Director to act. Write to it on the Director page (`/director`), such as "unblock all stuck issues", and its reply does the work through the same buttons the cards have:
 
-- It retries, resumes or stops a run, answers a run that needs info or an open Director's question, and sets `factory:ready` or `factory:proposed` on an issue with no live run. It never merges, changes a setting or settles a review finding.
+- It retries, resumes or stops a run, answers a run that needs info or an open Director's question, and sets `factory:ready` or `factory:proposed` on an open issue with no live run. It can answer a run that needs info only while the run's card has an open draft, which needs **Run needs info** set to **Draft**. It sets `factory:ready` only when the issue's text is as an instructor approved it. When it is not, read the issue and add the label on GitHub yourself. It never merges, changes a setting or settles a review finding.
 - Each action is a line under the reply, with a link to the issue or run and its result: `Doing`, `Done`, `Refused` with the reason, or `Not known` when Foundry could not tell whether it was done. After a refusal the Director writes once more to say what is left for you.
 - When it is unsure about a run it leaves that run alone and asks you one question about it.
 - It does the first 20 actions of a message, and the page says how many are left.

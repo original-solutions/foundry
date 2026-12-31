@@ -486,10 +486,18 @@ A rollback, automatic or by hand, runs the previous version on the same data, `<
 The Director's thread is an exception for syncing. A release from before it cannot read the rows of its kinds, and one such row stops every factory record that machine has still to send to a peer. After going back to such a release, either install a release that has the thread again, or stop the daemon, delete the rows on that machine and start it:
 
 ```sh
-sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved')"
+sqlite3 <home>/store.sqlite "DELETE FROM factory_records WHERE kind IN ('director_event', 'director_message', 'director_reply', 'director_summary', 'director_saved', 'director_action')"
 ```
 
 Deleting them loses that machine's copy of the thread. A run, a draft or a ruling is not touched, and a peer that already has the rows keeps them. The machine keeps the last count it gave an entry in its own table, `own_thread_count`, which the command leaves alone, so entries it writes on a later release go on from that count and never replace one a peer holds.
+
+A release that has the thread but is from before the Director's actions has the same problem with one kind only: it cannot read a `director_action` row, and one such row stops that machine's factory records in the same way. After going back to such a release, either install a release that has the actions again, or stop the daemon, run this on that machine and start it. It keeps the thread:
+
+```sh
+sqlite3 <home>/store.sqlite "UPDATE factory_records SET record = json_remove(record, '$.body.actions', '$.body.left') WHERE kind = 'director_reply'; DELETE FROM factory_records WHERE kind = 'director_action'"
+```
+
+Run both statements. A reply that still lists its actions, with their rows gone, is read by a later release as work not yet done, and it does each action again. The command loses that machine's copy of what each reply did and how it ended, so the thread there shows those replies as text only. An action that was under way ends with no result shown: look at its run or issue. Nothing on GitHub or on a run is undone, and a peer that already has the rows keeps them.
 
 An answer to the Director's question given on the board is another such exception. The `run_answer` records that keep it are in the factory's own records, and a release from before them cannot read one: a single such row stops every factory record that machine still has to send to a peer. Install a release that reads them again, or delete the rows with the daemon stopped, then start it:
 

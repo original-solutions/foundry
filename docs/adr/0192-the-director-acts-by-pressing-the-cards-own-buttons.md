@@ -11,9 +11,10 @@ The checks behind Retry, Resume, Send answer and Stop are in the API's route han
 ## Decision
 
 - The acting coordinator posts to its own API over loopback, at the route the card's button uses. No check is copied, and a refusal is shown in the route's words.
-- `label` had no route that set a state label, so it gets one: `POST /api/projects/{id}/issues/{issue}/state-label`. It takes `factory:ready` and `factory:proposed`, and refuses while a run of the issue is live.
+- `label` had no route that set a state label, so it gets one: `POST /api/projects/{id}/issues/{issue}/state-label`. It takes `factory:ready` and `factory:proposed`, and refuses while a run of the issue is live and when the issue is closed or not on GitHub.
+- `factory:ready` set by the project's own login counts as an approval of the issue's text, and a message to the Director does not show that anyone read that text. So the route sets `factory:ready` only when a recorded approval covers the text as it is now, and refuses when that cannot be told.
 - Each action is a record keyed by its reply and its place in the list. It is written as `asked` before the press, and replaced by its result.
-- An action found as `asked` was begun by a coordinator that stopped. It is looked at, not pressed: `done` when its effect is there, pressed when the effect is certainly not there, and `unknown` when neither can be shown. The same look follows an answer that was lost, and a 500, 502 or 504.
+- An action found as `asked` was begun by a coordinator that stopped. It is looked at, not pressed: `done` when its effect is there, pressed when the effect is certainly not there, and `unknown` when neither can be shown. The same look follows an answer that was lost, a 500, 502 or 504, and a post GitHub did not answer. There an effect that is not found is `unknown`: it may still arrive, so nothing is pressed again.
 - A `label` record keeps the issue's label from before the press, so a takeover can tell its own change from a person's.
 - The Director never settles a finding. The routes accept a settle line in a message or an answer, because a person may write one, so the check is on the Director's side: an answer of the kind `settle`, or text with a line that would settle a finding, is refused before any press.
 - A reply holds its list as parsed. The hand-off, a draft and a person's message are never parsed for one, which is what keeps them from acting.
@@ -23,7 +24,7 @@ The checks behind Retry, Resume, Send answer and Stop are in the API's route han
 - A new check on a card's button applies to the Director with no further change.
 - One action is done at a time, and the next message waits until the last reply's actions have ended.
 - `unknown` can be shown for an action that was in fact done. A person looks at the run. This is chosen over doing it twice.
-- The project's own GitHub login may approve an issue by setting `factory:ready`, so the Director's `label` can approve one a person asked it to.
+- The Director cannot approve an issue. One that no instructor has approved, or whose text changed since, needs a person to add `factory:ready` on GitHub.
 
 ## Code
 
