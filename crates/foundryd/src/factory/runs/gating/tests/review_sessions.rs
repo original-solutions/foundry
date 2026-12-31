@@ -8648,6 +8648,83 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         );
                     }
 
+                    mod the_council_gate {
+                        use super::*;
+                        use crate::factory::config::Review;
+
+                        fn paused_with_the_council(flow: &mut Flow, gateway: bool) -> GateStep {
+                            flow.rig.config.review = Review::Council;
+                            let mut held =
+                                super::super::super::super::super::gate_session_in_ci::gate_machine(
+                                );
+                            if !gateway {
+                                held.gateway = None;
+                            }
+                            let mut settings = shared();
+                            settings.paused.extend([builder(), machine()]);
+                            flow.rig.view = StoreView::builder()
+                                .online(builder())
+                                .online(machine())
+                                .sample(sample(builder(), 0))
+                                .sample(sample(machine(), 0))
+                                .held(builder(), held.clone())
+                                .speaks(builder(), foundry_proto::messages::COUNCIL_GATE_SINCE)
+                                .held(machine(), held)
+                                .speaks(machine(), foundry_proto::messages::COUNCIL_GATE_SINCE)
+                                .session(session_record(
+                                    builder(),
+                                    session(),
+                                    workspace(),
+                                    SessionState::Idle,
+                                ))
+                                .turn(SessionTurn {
+                                    session: session(),
+                                    workspace: workspace(),
+                                    project: project_id(),
+                                    turn: 2,
+                                    prompts: 2,
+                                    question: false,
+                                })
+                                .build();
+                            advance(
+                                &flow.rig.ctx(),
+                                &flow.run,
+                                &settings,
+                                &mut open_slots(),
+                                &Alone,
+                            )
+                            .unwrap()
+                        }
+
+                        #[test]
+                        fn a_ruled_gate_that_moved_to_a_council_whose_seats_are_missing_could_not_run_though_its_machines_are_paused()
+                         {
+                            let mut flow = arbitrated();
+                            wrong(&mut flow);
+                            let step = paused_with_the_council(&mut flow, false);
+                            assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+                            let steps = flow.rig.steps(&flow.run);
+                            assert!(
+                                steps
+                                    .iter()
+                                    .any(|step| step.starts_with("review-could-not-run ")
+                                        && step.contains("with the council's seats: ")),
+                                "{steps:?}"
+                            );
+                            no_ruled_gate(&flow);
+                        }
+
+                        #[test]
+                        fn a_ruled_gate_that_moved_to_a_ready_council_waits_for_a_paused_machine() {
+                            let mut flow = arbitrated();
+                            wrong(&mut flow);
+                            let step = paused_with_the_council(&mut flow, true);
+                            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+                            assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                            no_ruled_gate(&flow);
+                        }
+                    }
+
                     mod machine_pause {
                         use super::*;
 
