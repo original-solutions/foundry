@@ -226,6 +226,7 @@ fn older_noun(family: Family) -> &'static str {
         Family::Codex => "a Codex account setting",
         Family::Queue => "a merge queue setting",
         Family::Dismissed => "a dismissed card",
+        Family::FleetLimits => "a fleet limit",
     }
 }
 
@@ -257,7 +258,8 @@ fn passed_on_refusal(setting: &SettingKey, acting: MachineId, speaks: u16) -> St
         | Family::Away
         | Family::Codex
         | Family::Queue
-        | Family::Dismissed => "a",
+        | Family::Dismissed
+        | Family::FleetLimits => "a",
     };
     format!(
         "cannot pass {article} {what} setting on to {acting}, the acting coordinator, which \

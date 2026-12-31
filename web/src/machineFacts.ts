@@ -1,0 +1,83 @@
+import { antigravityOn, codexOn, grokAccounts, grokOn, groupAccounts, installsClis, installsGrok, isKey, providerLabel, type Identity, type SessionProvider } from "./accounts";
+import type { FleetState, MachineView } from "./fleet";
+import type { AccountStatus } from "./generated/wire";
+import { isPaused } from "./machineApi";
+
+export function standing(machine: MachineView): { word: string; dot: string } {
+  if (machine.status === "offline") return { word: "Offline", dot: "bg-(--set-err)" };
+  if (isPaused(machine)) return { word: machine.acting ? "Coordinator, paused" : "Paused", dot: "bg-(--set-warn)" };
+  if (machine.status === "unknown") return { word: "Unknown", dot: "bg-(--set-dim)" };
+  return { word: machine.acting ? "Coordinator" : "Online", dot: "bg-(--set-ok)" };
+}
+
+export function ordinal(n: number): string {
+  const tens = n % 100;
+  const suffix = tens >= 11 && tens <= 13 ? "th" : (["th", "st", "nd", "rd"][n % 10] ?? "th");
+  return `${n}${suffix}`;
+}
+
+export interface MachineProvider {
+  provider: SessionProvider;
+  label: string;
+  account: string;
+  signedIn: boolean;
+  word: string;
+  dot: string;
+  missing: boolean;
+  older: boolean;
+  again: { identity: string; email: string }[];
+}
+
+const DIM = "bg-(--set-dim)";
+
+const accountWords: Record<AccountStatus, { word: string; dot: string }> = {
+  ready: { word: "Signed in", dot: "bg-(--set-ok)" },
+  at_limit: { word: "At limit", dot: "bg-(--set-warn)" },
+  signed_out: { word: "Signed out", dot: DIM },
+  failed: { word: "Failed", dot: "bg-(--set-err)" },
+  unknown: { word: "Not known yet", dot: DIM },
+};
+
+const best: AccountStatus[] = ["ready", "at_limit", "unknown", "failed", "signed_out"];
+
+type Row = Omit<MachineProvider, "provider" | "label">;
+
+function ofAccounts(accounts: { identity: string; email: string; name: string; status: AccountStatus; key: boolean }[], on: "missing" | "older" | "here", installs: boolean): Row {
+  const status = best.find((s) => accounts.some((a) => a.status === s));
+  const missing = on === "missing";
+  const says = status !== undefined ? accountWords[status] : { word: missing ? "Not installed" : "No account", dot: DIM };
+  return {
+    ...says,
+    account: [...new Set(accounts.map((a) => a.name))].join(", "),
+    signedIn: status === "ready" || status === "at_limit",
+    missing,
+    older: on === "older" || (missing && !installs),
+    again: accounts.filter((a) => !a.key && (a.status === "signed_out" || a.status === "failed")).map(({ identity, email }) => ({ identity, email })),
+  };
+}
+
+const place = (on: unknown) => (on === "missing" || on === "older" ? on : "here");
+
+export function machineProviders(state: FleetState, here: string | undefined, machine: string): MachineProvider[] {
+  const own = (state.accounts ?? []).filter((a) => a.owner === machine);
+  const clis = installsClis(state, here, machine);
+  const enabled = (provider: "claude" | "codex") =>
+    groupAccounts(own, state.settings.accounts, undefined, provider).enabled.map((i: Identity) => ({
+      identity: i.identity,
+      email: i.email,
+      name: provider === "claude" ? (i.plan ?? i.email) : i.email,
+      status: i.signins[0].record.status,
+      key: isKey(i.kind),
+    }));
+  const rows: MachineProvider[] = [{ provider: "claude", label: providerLabel("claude"), ...ofAccounts(enabled("claude"), "here", clis) }];
+  rows.push({ provider: "codex", label: providerLabel("codex"), ...ofAccounts(enabled("codex"), place(codexOn(state, here, machine)), clis) });
+  const on = antigravityOn(state, here, machine);
+  const agent = typeof on === "object" ? on : undefined;
+  const signedIn = agent?.signed_in === true;
+  const missing = on === "missing";
+  const says = missing ? "Not installed" : agent?.signed_in === undefined ? "Not known yet" : signedIn ? "Signed in" : "Signed out";
+  rows.push({ provider: "antigravity", label: providerLabel("antigravity"), account: "Google account", signedIn, word: says, dot: signedIn ? "bg-(--set-ok)" : DIM, missing, older: on === "older" || (missing && !clis), again: [] });
+  const accounts = grokAccounts(state.accounts, machine).map((a) => ({ identity: a.identity, email: a.email, name: a.email, status: a.status, key: false }));
+  rows.push({ provider: "grok", label: providerLabel("grok"), ...ofAccounts(accounts, place(grokOn(state, here, machine)), installsGrok(state, here, machine)) });
+  return rows;
+}

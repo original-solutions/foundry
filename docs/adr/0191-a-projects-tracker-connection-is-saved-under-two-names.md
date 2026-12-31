@@ -1,4 +1,4 @@
-# 190. A project's tracker connection is saved under two names
+# 191. A project's tracker connection is saved under two names
 
 Status: accepted, 2026-12-31
 

@@ -173,6 +173,61 @@ fn publish_checks_digests_before_it_signs_and_entry_modes_before_it_publishes() 
     assert!(after_modes.contains("exit 1"));
 }
 
+fn publish_with_gh(gh: &str) -> (bool, String) {
+    let (_, run) = step_named(&job_steps("publish"), "Publish");
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("gh.log");
+    fs::create_dir(dir.path().join("dist")).unwrap();
+    fs::write(dir.path().join("dist/asset"), "a").unwrap();
+    fs::write(dir.path().join("SHA256SUMS.txt"), "sum\n").unwrap();
+    fs::write(dir.path().join("gh"), gh).unwrap();
+    fs::set_permissions(dir.path().join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        dir.path().display(),
+        std::env::var("PATH").unwrap()
+    );
+    let out = Command::new("bash")
+        .args(["-e", "-c", &run])
+        .current_dir(dir.path())
+        .env("PATH", path)
+        .env("GH_LOG", &log)
+        .env("TAG", "v1.3.0")
+        .env("GITHUB_REPOSITORY", "o/r")
+        .env("RUNNER_TEMP", dir.path())
+        .env("GITHUB_STEP_SUMMARY", dir.path().join("summary"))
+        .output()
+        .expect("bash runs the publish step");
+    (
+        out.status.success(),
+        fs::read_to_string(&log).unwrap_or_default(),
+    )
+}
+
+#[test]
+fn publish_starts_the_notes_at_the_last_published_release() {
+    let (ok, gh) = publish_with_gh(
+        "#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n[ \"$2\" != view ] || echo v1.2.0\n",
+    );
+    assert!(ok, "{gh}");
+    let create = gh
+        .lines()
+        .find(|line| line.starts_with("release create v1.3.0 "))
+        .expect("the step creates the release");
+    assert!(
+        create.contains("--generate-notes --notes-start-tag v1.2.0"),
+        "{create}"
+    );
+}
+
+#[test]
+fn publish_creates_nothing_when_it_cannot_read_the_last_published_release() {
+    let (ok, gh) =
+        publish_with_gh("#!/bin/sh\necho \"$@\" >> \"$GH_LOG\"\n[ \"$2\" != view ] || exit 1\n");
+    assert!(!ok);
+    assert!(!gh.contains("release create"), "{gh}");
+}
+
 const KEY_LINE: &str = "const RELEASE_KEY_HEX: &str = \"1111111111111111111111111111111111111111111111111111111111111111\";\n";
 
 fn cargo_toml(version: &str) -> String {
