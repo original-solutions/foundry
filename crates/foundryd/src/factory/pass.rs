@@ -1145,6 +1145,7 @@ pub(super) fn store_status(
 /// Writes `status` as this machine's record, and keeps it on the report.
 fn write(world: &World<'_>, report: &mut PassReport, mut status: FactoryStatus) {
     status.credential = world.credential.clone();
+    status.app_to_install.clone_from(&world.app_to_install);
     status.pool = if status.holds {
         let (pool, wall) = report.pool_read.clone().unwrap_or_else(|| {
             (

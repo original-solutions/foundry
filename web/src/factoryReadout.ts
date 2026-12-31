@@ -62,7 +62,7 @@ export interface Shown {
   facts: Readout;
 }
 
-export type Part = string | { code: string } | { machine: string };
+export type Part = string | { code: string } | { machine: string } | { link: string; href: string };
 
 export interface Todo {
   act: boolean;
@@ -129,10 +129,17 @@ function leaseTodo(entry: Entry, status: FactoryStatus | undefined, first: boole
   return act("Check that a machine that coordinates is on and can reach GitHub.");
 }
 
+export const appInstallUrl = (slug: string) => `https://github.com/apps/${encodeURIComponent(slug)}/installations/new`;
+
+export const stopsTheProject = (entry: { id: string }, problem: Problem): boolean => !!problem.line && problem.todo.act && !problem.cards.includes(cardKey("credential_login", entry.id));
+
 function credentialTodo(status: FactoryStatus | undefined): Todo | undefined {
   const credential = status?.credential;
   if (credential?.kind === "app") return undefined;
-  if (credential?.kind === "login") return act(`Install the GitHub App on the repo so the factory acts as its bot, not as ${credential.login}.`);
+  if (credential?.kind === "login") {
+    if (status?.app_to_install) return act({ link: "Install the GitHub App", href: appInstallUrl(status.app_to_install) }, ` on the repo so the factory acts as its bot, not as ${credential.login}.`);
+    return act(`To act as a bot, not as ${credential.login}, store the GitHub App of the repo's owner on the machine that coordinates with `, { code: "foundryd secret set github-app:<owner>" }, ".");
+  }
   if (!status?.holds) return undefined;
   return act("Install the GitHub App on the repo, or store a token for one of the project's logins.");
 }

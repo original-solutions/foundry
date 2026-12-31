@@ -75,6 +75,12 @@ export function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string)
                 {part.code}
               </code>
             );
+          if ("href" in part)
+            return (
+              <a key={i} href={part.href} target="_blank" rel="noreferrer" className="underline decoration-(--set-dim) underline-offset-2 hover:text-(--set-text)">
+                {part.link}
+              </a>
+            );
           if (!known(part.machine)) return name(part.machine);
           return (
             <Link key={i} to="/settings/machines/$machine" params={{ machine: part.machine }} className="underline decoration-(--set-dim) underline-offset-2 hover:text-(--set-text)">

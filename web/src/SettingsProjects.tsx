@@ -8,12 +8,12 @@ import { coverage } from "./coverage";
 import { factoryKey, useProjectFactory } from "./factory";
 import type { MachineView } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
-import { readFactory, type Shown } from "./factoryReadout";
+import { appInstallUrl, readFactory, stopsTheProject, type Shown } from "./factoryReadout";
 import { ModelPicker } from "./ModelPicker";
 import { ChevronIcon, InfoIcon } from "./accountIcons";
 import { MoreIcon } from "./icons";
 import { button, largeButton, Modal } from "./Modal";
-import { onGithub } from "./integrations";
+import { githubRepo, onGithub } from "./integrations";
 import { projectSpot, readProject } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
@@ -103,7 +103,7 @@ function statusWords(status: FactoryStatus | undefined): { line: string; busy: b
 
 function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
   if (on === undefined) return null;
-  const problem = shown?.facts.problems.find((pr) => pr.todo.act && pr.line);
+  const problem = shown?.facts.problems.find((pr) => stopsTheProject(shown.entry, pr));
   const { line, busy } = unread ? { line: unread, busy: false } : statusWords(status);
   const [dot, words, tone] = problem ? ["bg-(--set-err)", problem.line ?? "", "text-(--set-err)"] : !on ? ["bg-(--set-dim)", "factory off", "text-(--set-muted)"] : [busy ? "bg-(--set-accent-text)" : "bg-(--set-dim)", line, "text-(--set-muted)"];
   return (
@@ -502,7 +502,27 @@ function ProjectMenu({ project: p, removal, renaming }: { project: Project; remo
   );
 }
 
-function SettingRow({ project: p, saved, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
+function ActsAsLine({ repo, status }: { repo: string; status: FactoryStatus | undefined }) {
+  const credential = status?.credential;
+  if (!status?.holds || !credential) return null;
+  const on = githubRepo(repo);
+  return (
+    <p data-testid="acts-as" className="mt-1 text-xs break-words text-(--set-muted)">
+      {credential.kind === "app" ? `Factory acts as ${credential.slug}[bot]. Sessions use this login.` : `Factory acts as ${credential.login}.`}
+      {credential.kind === "login" && status.app_to_install && on && (
+        <>
+          {" "}
+          <a href={appInstallUrl(status.app_to_install)} target="_blank" rel="noreferrer" className="text-(--set-accent-text) hover:underline">
+            Install GitHub App ↗
+          </a>
+          {` Add ${on.owner}/${on.repo} on GitHub. An owner of the organisation may have to approve it.`}
+        </>
+      )}
+    </p>
+  );
+}
+
+function SettingRow({ project: p, saved, status, setting, draft, state, machines, logins }: { project: Project; saved: ProjectFactory; status: FactoryStatus | undefined; setting: Setting; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[] }) {
   const { values, defaults, valueOf, hasDefault, lockOf, followLock, isChanged, isStale, followsIn, override, toDefault } = draft;
   const keys = [settingKey[setting](p.id), ...(followed(setting) ? [keyFollows(p.id, setting)] : [])];
   const inherited = followsIn(p.id, setting, values);
@@ -514,6 +534,7 @@ function SettingRow({ project: p, saved, setting, draft, state, machines, logins
       <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
         <p className="text-[15px] font-semibold text-(--set-text)">{SETTING_LABEL[setting]}</p>
         <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
+        {setting === "login" && saved.on && <ActsAsLine repo={p.repo} status={status} />}
         {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
         {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} />}
         <ProjectNote projectId={p.id} keys={keys} draft={draft} />
@@ -553,7 +574,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
   const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
   const own = saved ? overridesOf(p.id, values).length : 0;
   const inheritable = SETTINGS.filter(hasDefault).length;
-  const problems = shown?.facts.problems.filter((problem) => problem.line && problem.todo.act) ?? [];
+  const problems = shown?.facts.problems.filter((problem) => stopsTheProject(shown.entry, problem)) ?? [];
   return (
     <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-(--set-border) bg-(--set-accent-wash) px-6 py-5 @max-xl:px-4">
@@ -614,7 +635,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
           </thead>
           <tbody className="@max-xl:block">
             {SETTINGS.map((setting) => (
-              <SettingRow key={setting} project={p} saved={saved} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
+              <SettingRow key={setting} project={p} saved={saved} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
           </tbody>
         </table>
