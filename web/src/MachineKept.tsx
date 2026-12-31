@@ -7,7 +7,7 @@ import { integrations } from "./integrations";
 import { gatewayKeys } from "./landing";
 import { clearSecret, failure, setDefaultLogin, storeSecret } from "./machineSecrets";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
-import { button, compactButton, dangerButton, lostFocus, primaryButton } from "./Modal";
+import { button, compactButton, compactDangerButton, lostFocus, primaryButton } from "./Modal";
 import { SettingInput } from "./SettingSelect";
 import { Section } from "./SettingsRow";
 import { SignInWithGithub } from "./SignInWithGithub";
@@ -462,12 +462,12 @@ function KeyRow({ machine, title, name, flag, editable, lock, proper, clearable,
                 <span id={warning} className="text-(--set-warn)">
                   {clearWarning(lower, machine.name, name)}
                 </span>
-                <button ref={cancelRef} type="button" className={button} aria-describedby={warning} onClick={() => setConfirming(false)}>
+                <button ref={cancelRef} type="button" className={compactButton} aria-describedby={warning} onClick={() => setConfirming(false)}>
                   Cancel
                 </button>
                 <button
                   type="button"
-                  className={dangerButton}
+                  className={compactDangerButton}
                   aria-label={`Confirm clear ${lower}`}
                   aria-describedby={warning}
                   disabled={send.pending}

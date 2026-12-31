@@ -68,7 +68,7 @@ Preconditions:
 - Not drivable here: `Install the waiting release` with a release waiting, `Install` under `Update` on a machine page (needs `<tag> is ready`), and `Remove from fleet` (needs a second machine). Their behaviour above is from source only.
 - The rows of `Update agent CLIs`, the CLI rows under `Update` on a machine page and the dot and chip they light are not drivable here: no machine in this stack reports a CLI update. They were driven on this stack's UI in a browser that added `cli_updates` to the `held` records and answered the `cli-update` calls itself, so no CLI was updated.
 - `Remove from fleet` is hidden on the machine serving the page, and on a machine not yet in the machine list. Never remove `fm-machine`.
-- A saved rename returns to the name `fm-machine` in Cleanup; leaving it renamed breaks later areas that look for the name.
+- The Rename step puts the name back to `fm-machine`; Cleanup does not. Leaving it renamed breaks later areas that look for the name.
 - A machine's limit left at the fleet's is `Inherited`; the card on `/machines` shows the limits in effect, its own and the fleet's together.
 - `Reset to fleet defaults` is disabled while the machine has no value of its own.
 - The name is trimmed on save, and a name typed with the same text around it counts as no change.

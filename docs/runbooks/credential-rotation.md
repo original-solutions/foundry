@@ -45,7 +45,7 @@ Record: date, epoch before, machines and their modes, sessions running.
 The static key is one value, shared by every machine on `static` or `issued-or-static`, and by any machine on `issued` that still stores it or still runs a session that started on it. Rotating it is a fleet step, never one machine's:
 
 1. Make a new client key on the gateway.
-2. On the Settings page of every machine that holds the `gateway` secret, replace it: under **Kept on this machine**, click **Replace** on the **Gateway key** row, type the new key and click **Save**. A machine on `issued` needs no new key: click **Replace** on that row, then **Clear**, and confirm. The row cannot tell you whether it holds one, because it goes on showing `set` after a clear.
+2. On the Settings page of every machine that holds the `gateway` secret, replace it: under **Kept on this machine**, click **Replace** on the **Gateway key** row, type the new key and click **Save**. A machine on `issued` needs no new key: click **Replace** on that row, then **Clear**, and confirm. The row cannot tell you whether it holds one, because it goes on showing `set, not used` after a clear.
 3. Only once every machine on `static` or `issued-or-static` holds the new key, remove the old key on the gateway.
 4. Every session on any machine, whatever its mode, that started with the old key now fails its model calls. Restart each one.
 
@@ -147,7 +147,7 @@ Record: how many machines, and the time from step 1 to the last sign-in.
 Once every machine is on `issued`, the first drill passed, and no machine shows **Sessions use the static gateway key** (a session started on the static key before its machine moved keeps that key until it ends; restart any such session first):
 
 1. On each machine, clear `gateway` and `gateway-management`: `foundryd secret clear gateway` and `foundryd secret clear gateway-management`, or, on the machine's page, click **Replace** on each key's row, then **Clear**, and confirm. On a Mac, also delete the keychain copies a keychain-era release left: `security delete-generic-password -s foundry -a gateway` and the same for `gateway-management`.
-2. Check each clear by what the command or the page says when it is done. The rows cannot confirm it: a machine on `issued` goes on showing both as `set` after a clear. Then check that "Gateway unhealthy" and the Factory view's pool line still work on each.
+2. Check each clear by what the command or the page says when it is done. The rows cannot confirm it: a machine on `issued` goes on showing both as `set, not used` after a clear. Then check that "Gateway unhealthy" and the Factory view's pool line still work on each.
 3. On the gateway, remove the old static client key and rotate the management key, so any copy of either left on a disk or in a backup is worthless.
 
 ## Not covered here
