@@ -62,16 +62,28 @@ Done when, with the default at `Off` and one project at `Send`:
 | # | Question | Decision | From |
 |---|----------|----------|------|
 | DP7 | What is sent | Only a finished answer. It has passed D5, so it cites a source that exists, and D6 did not leave it for a person. `send` widens neither. An answer that would change a criterion, add a file, waive a finding or contradict the issue still goes to a person | Tom that it is sent; Own that the limits stay |
-| DP8 | When it is sent | When the project's effective `needs_info` was `send` at the stop, as the director record keeps it, and is `send` at the post. So setting `Send` never sends a draft that already exists (D8). There is no waiting time before the post | Own, as D8 |
+| DP8 | When it is sent | When the project's effective `needs_info` was `send` at the stop, has been `send` with the Director on at every pass since, and is `send` at the post. The director record keeps this, as [The mode a stop keeps](#the-mode-a-stop-keeps) says. So setting `Send` never sends an answer to a stop that is already waiting, drafted or not (D8). There is no waiting time before the post | Own, as D8 |
 | DP9 | What is checked first | All of D9b, read from GitHub just before the post. The answer is dead when the label moved, a newer run exists, someone other than the factory commented after the stop, or the title or body changed. While the Director is off, or the project has no connection that can post, nothing is posted | Own, as D9b |
 | DP10 | Ask Council before answering is **on** | The council is asked first. When it decides, the Director writes the answer from the decision and sends it. When it does not decide, says `person`, cannot run, or runs out of time (CD10), nothing is sent and the run waits for the person. A council that cannot run is never skipped. An answer written while the setting was off, and not yet posted when it is turned on, is kept as a draft for the person | Drawn: "If Council cannot answer, the run waits for you."; Own for the rest |
 | DP11 | Ask Council before answering is **off** | The Director answers alone and sends. When the only thing in the way is a choice the issue does not rank (D6), it asks the council as DA18 says. A council that decides makes the answer, and it is sent. One that does not decide leaves the run to the person | Own, as CD3 |
-| DP12 | A second answer | **The Director sends at most one answer to missing information per issue with no person, over the issue's life.** It sends none when a director record of the issue already holds a posted answer, whoever sent that one. A posted retry is not an answer. `answers_per_issue` still applies on top (D2). At 1, the default, a second stop gets no draft. At 2 to 5, a second stop gets a draft, and a person sends it | Drawn: "The Director can answer once per issue."; Own for how it is counted |
-| DP13 | Two coordinators | A record is `sending` before its comment is posted, and a coordinator that takes over finds the comment by its marker before it posts (D9c). This is the path a retry on `send` already takes, so a takeover posts no second answer | Own, as D9c |
+| DP12 | A second answer | **The Director sends at most one answer to missing information per issue with no person, over the issue's life.** It sends none when a director record of the issue already holds a posted answer, whoever sent that one. `answers_per_issue` still applies on top, and it counts posted retries as well as answers (D2). At 1, the default, an issue with a posted answer or a posted retry gets no further draft, so nothing is sent either. At 2 to 5, a stop after a posted answer gets a draft, and a person sends it. A posted retry is not an answer: at 2 to 5 the first answer after one is still sent | Drawn: "The Director can answer once per issue."; Own for how it is counted |
+| DP13 | Two coordinators | A record is `sending` before its comment is posted, and a coordinator that takes over finds the comment by its marker before it posts (D9c). This is the path a retry on `send` already takes, so a takeover posts no second answer. What comes after the post is new. Today the claim does not accept `factory:ready` from an answer no person sent, and the next run is given no answer. Issue 2 makes both accept a record that is an answer the Director sent, and reverses the test `an_answer_no_person_sent_authorises_nothing` on purpose | Own, as D9c |
 | DP14 | The trust count (D12) | An answer no person decided is in neither number of D12: nobody judged it. The count for a project on `send` therefore stands still, and still shows what people did with the drafts before. The page adds a second line with the number sent without a person. No number locks `Send` | Own |
-| DP15 | How a person sees it | In five places: the comment on the issue, which holds the answer, its citations and `No person sent this.`; the launch message of the next run (D9d); the card in Up next, which says `Director answered`; a "sent" entry in the Director's thread that says no person sent it; and the count of DP14. The comment gains a last line: `To change this answer, comment on this issue.` | Own |
+| DP15 | How a person sees it | In five places: the comment on the issue, which holds the answer, what it cites and `No person sent this.`; the launch message of the next run (D9d); the card in Up next, which says `Director answered`; a "sent" entry in the Director's thread that says no person sent it; and the count of DP14. The comment changes in two ways. Today it names only the learnings an answer used, and a citation of a file or of the issue is not printed. It gains the line `Sources:`, which names each file and each part of the issue the answer cites, above `Learnings used:`. A person's **Send answer** prints it too. After `No person sent this.` it gains the line `To change this answer, comment on this issue.` The marker stays the last line of the comment (D9c) | Own |
 | DP16 | How a person undoes it | A posted answer cannot be unsent, and deleting the comment changes nothing, because the run has the text from the record. **To correct it,** an instructor comments on the issue. The comment goes into the live session, or is read by a run that has not started, and it wins over the Director's answer. **To take it back,** the person stops the run and presses Retry, which starts a fresh session: no later attempt is given the Director's answer again (D9d). The Director's comment is still on the issue, as context only. A comment on the stuck issue instead resumes the same session, which has read the answer, with the instructor's comment winning over it. **To stop the next one,** the person sets the project to `Draft` or `Off`. There is no Undo button | Own |
 | DP17 | Work that merges before anyone looks | Under a merge queue on `auto`, a sent answer holds nothing, and the pull request can merge before a person has read it ([ADR 0181](../adr/0181-a-merge-queue-on-automatic-asks-nobody.md)). To look first, a person sets the project's queue to `press`, or puts `queue:out` on the pull request. After a merge, the undo is a revert | Own: `Send` does not change the queue |
+
+### The mode a stop keeps
+
+A run's record does not say what the setting was when it stopped, and nothing here compares clocks. The director record therefore keeps the mode, by these rules. All are **Own**.
+
+- **Every `needs_info` stop gets a director record on the first pass that can write one**, in every project, also while the project's value is `off` or the Director is off. Today a stop in either case gets none, and one is written with the later mode when the setting changes. A record at `off` starts no session and shows nothing on the card. When the project is set to `Draft` later, or to `Send`, the stop is drafted as today, and a person sends it.
+- **A first record holds `send` only when three things are true:** this coordinator's previous pass over the project read `send` with the Director on, that pass did not show this stop, and this pass reads `send` with the Director on. In every other case it holds `draft`, or `off` when the project's value is `off`. So it holds `draft` for a stop found on the first pass after a start or a takeover, on the pass where `Send` is first seen, and on a pass after one that could not write the record.
+- **`send` can be lost and never gained.** A pass that finds the Director off, or the project's value not `send`, changes every record at `send` whose answer is not posted to `draft`: `waiting`, `drafting` or ready to send. It stays `draft` when the value or the switch goes back.
+- **A record that is already `sending`** is looked up by its marker, as D9c says. When its comment is on the issue, the answer is posted and D15 covers its label. When it is not, the record becomes a draft.
+- The value and the switch are read once more just before the post.
+
+A switch turned off and on again between two passes is not seen, and neither is a value changed and changed back. The cost of these rules is that a stop found on the first pass after a restart waits for a person.
 
 ### While the Director is off
 
@@ -79,7 +91,7 @@ Done when, with the default at `Off` and one project at `Send`:
 
 | # | Kind | While it is off | When it is on again |
 |---|------|-----------------|---------------------|
-| DP18 | `needs_info` | No session starts and nothing is posted. A draft already made stays on its card. The run waits for the person at `factory:needs-info` | A stop from that time may be drafted as its project says. It is **never sent without a person**: the page told the person it was theirs. Its record keeps `draft` as the mode at the stop |
+| DP18 | `needs_info` | No session starts and nothing is posted. A draft already made stays on its card. The run waits for the person at `factory:needs-info` | A stop from that time, and an earlier one whose answer was not posted yet, may be drafted as its project says. It is **never sent without a person**: the page told the person it was theirs. Its record holds `draft`, or `off`, by the rules above |
 | DP19 | `stuck_retry` | No retry is made or posted. The run stays at `factory:stuck` | As D8 and D15 today. This spec does not change it |
 | DP20 | `disputed_finding` | No ruling is asked, and one already running is ended (D15). The run is stuck with its findings disputed, for the person | As D15 today |
 
@@ -91,18 +103,22 @@ A draft changes nothing. Once Tom approves this spec, the issue named makes each
 
 | Document | Today | After | Issue |
 |----------|-------|-------|-------|
-| [director.md](director.md) D1 | `needs_info` is `off` or `draft` | A project's own value may also be `send`. Every mode is the project's effective value (DP5) | 1, 2 |
-| director.md D2 | Counts posted comments against `answers_per_issue` | Unchanged, and DP12 is a second limit beside it | 2 |
-| director.md D8 | `send` is "For `stuck_retry` only" | Also for `needs_info`, in a project a person set to `send`, within DP7 to DP13 | 2 |
+| [director.md](director.md) D1 | `needs_info` is `off` or `draft` | A project's own value may also be `send`. Every mode is the project's effective value (DP5). A `needs_info` stop at `off` still gets no draft, and gets a record that says so | 1, 2 |
+| director.md D2 | Counts posted comments against `answers_per_issue` | The count is unchanged, retries included. DP12 is a second limit beside it | 2 |
+| director.md D8 | `send` is "For `stuck_retry` only" | Also for `needs_info`, in a project a person set to `send`, within DP7 to DP13 and the rules of [The mode a stop keeps](#the-mode-a-stop-keeps) | 2 |
+| director.md D9c | The comment is the answer, the learnings used and who sent it. An answer readies the issue only when a person sent it | The comment also names its sources, and has DP15's last line when no person sent it. An answer the Director sent readies the issue and reaches the next run (DP13) | 2 |
 | director.md D12 | Shows drafts sent unchanged | Adds how many were sent without a person (DP14) | 2 |
-| director.md D15 | What the switch stops | Adds DP18's rule for a stop that came while it was off | 2 |
+| director.md D15 | What the switch stops | Adds DP18's rule for a stop that came while it was off, and for an answer not posted when it was turned off | 2 |
 | director.md D16 | The modes "are fleet settings" | The fleet holds the defaults and a project may hold its own. The rest of the row stands | 1 |
 | director.md Goal, Scope Out and Risks | "no answer is posted that a person did not send"; "`needs_info: send`. A later spec"; a kind under 20 drafts keeps `send` off; "every text answer is sent by a person" | Each names this spec as the exception. The 20 drafts were the trial's rule, and no number locks `Send` in a project | 2 |
 | director.md "Where the council stands" | Items 7 and 9 | A note that Tom decided otherwise on 2026-12-31, for a project that chooses it. The council's words stay | 2 |
 | [director-acts.md](director-acts.md) "The Director's other work" | The council's choice becomes a draft, "which a person still sends" | Except in a project on `send` (DP11) | 2 |
 | [one-director.md](one-director.md) M2, M7 | The ruling mode is a fleet setting, and `off` ends a running ruling | The project's effective value | 1 |
+| [arbiter.md](arbiter.md) A1 and each other place that names the fleet's **Disputed finding** mode, and [P2b-review-stage.md](P2b-review-stage.md) R2 | A ruling is asked when the fleet's mode is `rule` | The project's effective value | 1 |
 | [project-defaults.md](project-defaults.md) PD9 | What it is not | A pointer here for the Director's responses | 1 |
 | [council-decisions.md](council-decisions.md) "The screens" | The response per project and `Send` need "a spec of its own" | Names this spec | 3 |
+| [The settings guide](../guide/settings.md), "Director" | **Run needs info** has no **Send**, and a save that asks for it is refused | A project can have it and the fleet cannot; then the three pages and their labels | 2, 3 |
+| [The factory guide](../guide/factory.md), "The Director", and [the board guide](../guide/board.md) | A person sends every answer, and the label **Run needs info** | Except in a project on `Send`; then the label **Missing information** | 2, 3 |
 
 ## Wire
 
@@ -128,7 +144,7 @@ The drawing wins on looks and this section on behaviour and copy. Quoted copy is
 
 ### Director settings
 
-In `/settings/director`, the section **What it may answer** keeps its heading and its help. Its three radio groups become three rows, so that each default is edited in one place. A row is a link with the kind's name, its present help, and at the right `Default: <value> · <n> overrides` (`1 override` for one, and nothing after the value for none).
+In `/settings/director`, the section **What it may answer** keeps its heading, and its help changes as given below the table. Its three radio groups become three rows, so that each default is edited in one place. A row is a link with the kind's name, its present help, and at the right `Default: <value> · <n> overrides` (`1 override` for one, and nothing after the value for none).
 
 | Row | Opens |
 |-----|-------|
@@ -165,7 +181,7 @@ The right column for **All projects**:
 
 For the other two kinds the segments are `Off`, `Draft` and `Send`, and `Off` and `Rule`, for a project and for the default alike. The line `Send is chosen in each project.` and the once-per-issue text do not appear. A disputed finding has no trust line, as today.
 
-A choice saves at once, as the switch does, and there is no save bar. A refused save puts the old value back and shows the refusal under the segments. `Use default` clears the word and the pane then shows the inherited value.
+A choice saves through the review bar, as the Director's modes do today ([P3-settings.md](P3-settings.md), "Saving"). Each choice, and each `Use default`, adds one change to the bar, and the bar names the project and the kind. Until it is saved the pane shows the new value, and after `Use default` that is the inherited one. A refused save stays in the bar with its reason. Only the switch **Run the Director** saves at once.
 
 The page opens on **All projects**. `?project=<id>` selects a project, so a selection can be linked and survives a reload. With no projects, the left column holds only `All projects`.
 
@@ -205,6 +221,7 @@ Settings search finds the three pages by their names, by `project override` and 
 | The switch's word `On` | `Running`, as D15 has it. One switch does not get two sets of words |
 | The menu with Director under **Plugins**, and its `2 drafts` badge | Issue N of [plugins.md](plugins.md) (#2800) owns the menu. Only the caption's count of overrides is here |
 | `All projects` with `Off`, `Draft` and `Send` alike | `Send` is not offered as the default for missing information (DP4) |
+| No save bar on either page | The review bar, as on every settings page that holds shared settings |
 | The filter icon at the top right of the phone | Left out. The select already picks a project |
 | On Flow, the chip `Director On · 2 drafts · sent 9 this week` | Does not belong to this spec. Flow's top bar is [flow-board.md](flow-board.md)'s. The counts it needs are a project's here and would have to be added up over the fleet and by week. No issue owns it, and Tom can ask for one |
 | On an Up next card, `Director answered 2 questions` | Does not belong to this spec. The card already says `Director answered`. The number of questions is not recorded in the director record |
@@ -224,14 +241,17 @@ Settings search finds the three pages by their names, by `project override` and 
 - **Every reader uses it:** two projects with opposite values under one fleet default, for a draft, a retry on `send`, a person's Send, a ruling asked and a running ruling ended.
 - **Wire:** a settings copy without the field parses. A save is refused while a listed machine is below the constant, for each of the two, and names it. Such a machine is not listed while a value is stored. Clearing is taken. An older machine's copy keeps the words, and the higher `director_stamps` wins, a clearing included.
 - **The fleet's `needs_info: send`** is refused with 422, as the existing test asserts.
-- **Send:** an answer is posted and the issue readied with no person, and the comment ends as DP15 says. Nothing is posted for each reason of D6, a citation that does not exist, each dead case of D9b, the Director off, a missing connection, a stop recorded at `draft` with `send` chosen later, and one recorded at `send` with `draft` chosen later.
-- **Once:** after an answer sent by the Director or by a person, a second stop is not sent, at `answers_per_issue` 1 (no draft) and 2 (a draft). An earlier posted retry does not stop the first answer.
+- **Send:** an answer is posted and the issue readied with no person, and the comment ends as DP15 says. Nothing is posted for each reason of D6, a citation that does not exist, each dead case of D9b, the Director off and a missing connection.
+- **After the post:** the next run is claimed on the label the Director moved, and its launch message holds the answer. `an_answer_no_person_sent_authorises_nothing` is reversed. An answer in a record that is not posted still authorises nothing.
+- **The comment:** a file and a part of the issue that are cited are named on `Sources:`, for an answer a person sends too, and the marker is the last line.
+- **The mode a stop keeps:** a stop at `off`, or at `draft`, with `send` chosen later is drafted and not sent, also when no draft had been started. So is a stop on the first pass after a takeover, and one from before the build. A record at `send` that is `waiting`, `drafting` or ready to send becomes a draft when the value leaves `send`, and stays one when it returns. A stop that first shows on the second of two passes at `send` is sent.
+- **Once:** after an answer sent by the Director or by a person, a second stop is not sent, at `answers_per_issue` 1 (no draft) and 2 (a draft). After a posted retry, a first question gets no draft at 1, and is answered and sent at 2.
 - **Council:** on and decided is sent. On and undecided, `person`, timed out or unable to run is not. Off and unsure is asked. An answer written with it off is kept as a draft once it is on.
-- **Takeover:** a coordinator that takes over at `sending` posts no second comment.
+- **Takeover:** a coordinator that takes over at `sending` posts no second comment. With the Director off by then, a record with no comment on the issue becomes a draft.
 - **Count:** answers sent without a person change neither number of D12 and are in `<n> sent without you`.
-- **Off and on again:** a stop that came while the Director was off is drafted and not sent afterwards, and the overrides are unchanged.
+- **Off and on again:** a stop that came while the Director was off, and one whose answer was `waiting` or `drafting` when it was turned off, are drafted and not sent afterwards, and the overrides are unchanged.
 - **Undo:** after a stop by hand and a Retry, the launch message holds no Director paragraph.
-- **Page:** each kind at 1440 and 390, on a project that inherits, one that overrides and `All projects`, with the switch on and off, no projects, a refused save and a locked page. At 390 nothing scrolls sideways. Copy is compared with this spec, not with the drawing.
+- **Page:** each kind at 1440 and 390, on a project that inherits, one that overrides and `All projects`, with the switch on and off, no projects, a locked page, a choice and a `Use default` waiting in the review bar, and a save that is refused. At 390 nothing scrolls sideways. Copy is compared with this spec, not with the drawing.
 
 No test spends model calls.
 
@@ -239,8 +259,8 @@ No test spends model calls.
 
 Three issues, filed only after Tom approves this spec. Each edits the documents that [What it changes](#what-it-changes-in-other-decisions) gives it, and is one pull request.
 
-1. **A project's own response.** `director_responses` and `director_stamps`, `DIRECTOR_RESPONSES_SINCE` with its refusals and its merge, the effective value and every reader of a mode, and the save through the API (DP1 to DP6, DP19, DP20, Wire). `needs_info` takes `off` and `draft` only. No page. Code: `crates/foundry-proto/src/factory.rs`, `settings.rs` and `messages.rs`; `crates/foundryd/src/coordinator/merge.rs` and `edit_rules.rs`; `crates/foundryd/src/factory/pass.rs` and `runs/directing.rs`; `crates/foundryd/src/api/`. Depends on nothing.
-2. **Send for missing information.** The word `send`, `DIRECTOR_ANSWERS_SINCE`, the post with no person, once per issue, the council on and off, the count, the comment's last line and the thread entry (DP7 to DP18). Code: `crates/foundry-proto/src/settings.rs`; `crates/foundryd/src/factory/runs/directing.rs`, `runs/directing/desk.rs` and `director.rs`; `crates/foundryd/src/factory/director_records.rs`. After 1, and after #2790, so that a project with Ask Council on is never answered without it.
-3. **The pages.** The three rows, the three pages at both widths, the line while the Director is off, the menu's caption, search, and the feature map's `settings-director.md`. Code: `web/src/SettingsDirector.tsx`, `web/src/settingsNav.ts`, `web/src/settingSpots.ts`. After 2.
+1. **A project's own response.** `director_responses` and `director_stamps`, `DIRECTOR_RESPONSES_SINCE` with its refusals and its merge, the effective value and every reader of a mode, and the save through the API (DP1 to DP6, DP19, DP20, Wire). `needs_info` takes `off` and `draft` only. No page. Code: `crates/foundry-proto/src/factory.rs`, `settings.rs` and `messages.rs`; `crates/foundryd/src/coordinator/merge.rs` and `edit_rules.rs`; `crates/foundryd/src/factory/pass.rs`, `runs/directing.rs`, `runs/directing/desk.rs` and `runs/ruling.rs`; `crates/foundryd/src/attention.rs`, whose Director line names the modes; `crates/foundryd/src/api/`. Depends on nothing.
+2. **Send for missing information.** The word `send`, `DIRECTOR_ANSWERS_SINCE`, the post with no person, once per issue, the council on and off, the count, the comment's sources and last line, the thread entry, the mode a stop keeps, and the claim and the launch message that accept an answer no person sent (DP7 to DP18). Code: `crates/foundry-proto/src/settings.rs`; `crates/foundryd/src/factory/pass.rs`, which today sends a held comment only for a stuck stop; `crates/foundryd/src/factory/runs/start.rs`, for `readied_for` and `director_paragraph`; `crates/foundryd/src/factory/runs/directing.rs`, `runs/directing/desk.rs` and `director.rs`; `crates/foundryd/src/factory/director_records.rs`; `crates/foundryd/src/api/director_settings.rs`, for the count and for taking the word. After 1, and after #2790, so that a project with Ask Council on is never answered without it.
+3. **The pages.** The three rows, the three pages at both widths, the line while the Director is off, the menu's caption, search, and the feature map's `settings-director.md`. Code: `web/src/SettingsDirector.tsx`, `web/src/SettingsPage.tsx`, `web/src/directorApi.ts`, `web/src/settingsNav.ts`, `web/src/settingSpots.ts`. After 2.
 
 Until 3 is built, a project's value can be changed only through the API. Nothing is `Send` until a person sets it.
