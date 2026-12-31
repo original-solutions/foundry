@@ -179,7 +179,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
               <Chosen
                 titleRef={title}
                 account={chosen}
-                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen.key), missing: !target.lock && !has(target, chosen.login), outcome: transfer?.outcomes[target.id] }))}
+                rows={targets.map((target) => ({ ...target, holds: confirmed(target, chosen.key), linked: holds(state.held[target.id], chosen.key) || saved(transfer?.outcomes[target.id]), missing: !target.lock && !has(target, chosen.login), outcome: transfer?.outcomes[target.id] }))}
                 transfer={transfer}
                 onOpen={(pick) => start("token", chosen.login, pick)}
               />
@@ -247,7 +247,7 @@ function AccountRow({ login, note, segments, count, current, disabled, onOpen }:
   );
 }
 
-type StatusRow = Target & { holds: boolean; missing: boolean; outcome: Outcome | undefined };
+type StatusRow = Target & { holds: boolean; linked: boolean; missing: boolean; outcome: Outcome | undefined };
 
 function statusOf({ lock, holds, outcome }: StatusRow): { word: string; mark: MarkKind; reason?: string } {
   if (lock) return { word: lock, mark: "locked" };
@@ -304,7 +304,7 @@ function Chosen({ titleRef, account, rows, transfer, onOpen }: { titleRef: Ref<H
           return (
             <li key={row.id} aria-label={row.name} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-3">
               <Mark kind={mark} />
-              {mark === "stored" ? (
+              {row.linked ? (
                 <Link to="/settings/machines/$machine" params={{ machine: row.id }} className="min-w-0 flex-1 truncate font-flow-mono text-[13px] text-(--set-text) hover:underline">
                   {row.name}
                 </Link>
