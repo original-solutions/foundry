@@ -206,7 +206,7 @@ export type Project = { id: ProjectId, name: string, repo: string, };
 
 export type ProjectDefaults = { login: string, on: boolean, priority: Priority, };
 
-export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, follows?: Follows, tracker?: TrackerConnection, };
+export type ProjectFactory = { on: boolean, logins: Array<string>, login?: string, paused: boolean, priority: Priority, arbiter?: string, director?: string, machines?: Array<MachineId>, merge_queue?: MergeQueue, release_manager?: boolean, model?: string, effort?: string, builder?: string, follows?: Follows, tracker?: TrackerConnection, };
 
 export type ProjectHost = { on: boolean, paused: boolean, login: string, } & ({ "kind": "vims" } & VimsOptions);
 

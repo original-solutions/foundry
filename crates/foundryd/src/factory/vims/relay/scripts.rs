@@ -1,7 +1,10 @@
+use std::borrow::Cow;
+
 use foundry_proto::ids::{MachineId, SessionId};
 
 use crate::factory::vims::Exec;
 use crate::sessions::claude;
+use crate::skills::deliver::script_for;
 
 pub const ROOT: &str = "/root/.foundry";
 pub const JOURNAL: &str = "events.ndjson";
@@ -63,7 +66,11 @@ impl Caller {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Manual,
-    Factory { effort: String, extra: Vec<String> },
+    Factory {
+        effort: String,
+        extra: Vec<String>,
+        builder: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -640,12 +647,19 @@ pub fn launch_exec(caller: &Caller, launch: &Launch) -> Exec {
     if let Some(id) = &launch.resume {
         args.extend(["--resume".to_owned(), id.clone()]);
     }
-    if let Kind::Factory { effort, extra } = &launch.kind {
+    let mut script = Cow::Borrowed(LAUNCH_SCRIPT);
+    if let Kind::Factory {
+        effort,
+        extra,
+        builder,
+    } = &launch.kind
+    {
+        script = script_for(LAUNCH_SCRIPT, builder);
         args.extend(claude::factory_args(effort));
         args.extend(extra.iter().cloned());
     }
     stdin_exec_of(
-        LAUNCH_SCRIPT,
+        &script,
         "foundry-relay-launch",
         caller,
         args,

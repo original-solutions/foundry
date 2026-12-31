@@ -885,6 +885,7 @@ impl FactoryRun {
         .unwrap();
         let workspace = WorkspaceId::random();
         let start = FactoryStart {
+            builder: String::new(),
             project: ProjectId::random(),
             login: LOGIN.into(),
             model: model(),
@@ -2511,6 +2512,7 @@ mod factory_resume {
             provider: foundry_proto::factory::Provider::Claude,
         };
         let start = FactoryStart {
+            builder: String::new(),
             project: ProjectId::random(),
             login: LOGIN.into(),
             model: model(),
@@ -2722,6 +2724,7 @@ mod hub {
                         workspace,
                         &h.worktree,
                         FactoryStart {
+                            builder: String::new(),
                             project: ProjectId::random(),
                             login: LOGIN.into(),
                             model: model(),
@@ -6992,8 +6995,9 @@ mod vims_hub {
         fn unpack(&self) {
             let listing = foundryd::skills::hub::list(&self.hub()).expect("the hub lists");
             let shown_as = self.skills().display().to_string();
-            let tar = foundryd::lessons::vims_tar(&listing, &SharedSettings::default(), &shown_as)
-                .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says()));
+            let tar =
+                foundryd::lessons::vims_tar(&listing, "", &SharedSettings::default(), &shown_as)
+                    .unwrap_or_else(|refusal| panic!("the tar was refused: {}", refusal.says("")));
             assert_eq!(tar.skills, [SKILL], "left out: {:?}", tar.left_out);
             let out = self.run(&foundryd::factory::vims::skills::vims_exec(
                 &shown_as, "contract", tar.tar,

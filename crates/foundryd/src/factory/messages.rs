@@ -33,10 +33,11 @@ use super::text::{
 };
 use super::worker::Target;
 pub use crate::sessions::message::{BODY_LIMIT, LINE_LIMIT, Message};
+use crate::skills::hub::FACTORY_BUILD;
 use crate::tail::tail_bytes;
 use foundry_proto::factory::{HostKind, ResumeFailure, RunId};
 use foundry_proto::ids::SessionId;
-use foundry_proto::settings::{Machine, machine_name};
+use foundry_proto::settings::{Machine, machine_name, skill_name_ok};
 
 /// The most characters of command output a comment quotes: its last 20,000, since GitHub takes
 /// at most 65,536 characters in one comment.
@@ -52,13 +53,37 @@ fn on_the_line(text: &str) -> String {
     sanitize(text, false)
 }
 
+const FACTORY_BUILD_LINE: &str = "/factory-build ";
+
 /// The line that loads the skill for an issue and names the body's file.
 fn skill_line(repo: &str, issue: u64, body_path: &str) -> String {
     format!(
-        "/factory-build {}#{issue} {}",
+        "{FACTORY_BUILD_LINE}{}#{issue} {}",
         on_the_line(repo),
         on_the_line(body_path)
     )
+}
+
+pub fn built_by(message: Message, builder: &str) -> Message {
+    let Some(rest) = message
+        .line
+        .strip_prefix(FACTORY_BUILD_LINE)
+        .filter(|_| !builder.is_empty())
+    else {
+        return message;
+    };
+    Message {
+        line: format!("/{builder} {rest}"),
+        body: message.body,
+    }
+}
+
+pub fn builder_of(line: &str) -> &str {
+    line.strip_prefix('/')
+        .and_then(|rest| rest.split_once(' '))
+        .map(|(name, _)| name)
+        .filter(|name| *name != FACTORY_BUILD && skill_name_ok(name))
+        .unwrap_or_default()
 }
 
 /// The line of a gate or check failure. It loads nothing: the session already has the skill.
@@ -6169,6 +6194,57 @@ mod arbiter_ruled {
                 let told = with_base_merge(first.clone(), &note);
                 assert_ne!(told, first);
                 assert!(told.body.unwrap().ends_with(&note));
+            }
+        }
+    }
+
+    mod project_builder {
+        use super::*;
+
+        fn launches() -> Vec<Message> {
+            let earlier = ResumeFrom::Interrupted {
+                run: RunId::new("Acme/Widgets", 42, 1).unwrap(),
+                branch: "t3code/abc".into(),
+            };
+            vec![
+                launch("o/r", 7, "tom", None, "/b"),
+                launch("o/r", 7, "tom", Some("release"), "/b"),
+                resumed("o/r", 7, "tom", &earlier, None, "/b"),
+                feedback("o/r", 7, "tom", "b", "https://x/pull/1", &[], "/b"),
+            ]
+        }
+
+        #[test]
+        fn every_launch_starts_with_the_builder_and_keeps_its_arguments_and_body() {
+            for first in launches() {
+                let rest = first.line.strip_prefix("/factory-build ").unwrap();
+                let built = built_by(first.clone(), "acme-build");
+                assert_eq!(built.line, format!("/acme-build {rest}"));
+                assert_eq!(built.body, first.body);
+                assert_eq!(builder_of(&built.line), "acme-build");
+            }
+        }
+
+        #[test]
+        fn no_builder_leaves_every_launch_as_it_is() {
+            for first in launches() {
+                assert_eq!(built_by(first.clone(), ""), first);
+                assert_eq!(builder_of(&first.line), "");
+            }
+        }
+
+        #[test]
+        fn a_message_that_launches_nothing_is_left_alone() {
+            for sent in [reminder(), check_failed("4f1c2d3", &[], "/b")] {
+                assert_eq!(built_by(sent.clone(), "acme-build"), sent);
+                assert_eq!(builder_of(&sent.line), "");
+            }
+        }
+
+        #[test]
+        fn a_line_with_no_skill_name_has_no_builder() {
+            for line in ["", "/", "/../up x", "/a;b x", "plain text"] {
+                assert_eq!(builder_of(line), "", "{line}");
             }
         }
     }

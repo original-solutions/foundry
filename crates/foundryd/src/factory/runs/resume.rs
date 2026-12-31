@@ -1936,6 +1936,7 @@ fn launch_message(
         named,
         BODY_PATH,
     );
+    let launch = messages::built_by(launch, &seen.builder);
     let launch = messages::reviewed(launch, ctx.config.review_gate);
     let room = messages::gate_failure_room(&launch);
     Ok(match owing.failure(Some(room), merged)? {

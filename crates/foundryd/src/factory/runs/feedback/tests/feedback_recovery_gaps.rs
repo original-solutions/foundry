@@ -842,3 +842,44 @@ fn an_archived_round_workspace_is_given_up_then_stuck_once_tries_are_spent() {
         }
     }
 }
+
+#[test]
+fn a_round_on_a_host_waits_while_the_coordinator_lacks_its_run_s_skill() {
+    let mut world = vims_world();
+    world.rig.step(&world.run, "builder acme-build");
+    world.rig.worker.takes_hosts().on_create(Ok(fresh()));
+    let host = Host::up();
+    let step = on_vims(&world, &host).unwrap();
+    let FeedbackStep::Waiting { reason } = step else {
+        panic!("{step:?}");
+    };
+    assert!(
+        reason.contains("the machine that starts its Vims builds has no acme-build skill"),
+        "{reason}"
+    );
+    assert!(world.rig.worker.rooms().is_empty());
+    assert!(world.steps_of("feedback-machine").is_empty());
+
+    let coordinator = world.rig.ledger.me();
+    world.rig.view = StoreView::builder()
+        .held(
+            coordinator,
+            MachineHeld {
+                hub: Some(vec![foundry_proto::factory::HubSkill {
+                    name: "acme-build".into(),
+                    description: String::new(),
+                    alias: None,
+                }]),
+                ..Default::default()
+            },
+        )
+        .build();
+    assert!(matches!(
+        on_vims(&world, &host).unwrap(),
+        FeedbackStep::Decided { .. }
+    ));
+    assert_eq!(
+        world.steps_of("feedback-machine"),
+        ["feedback-machine 1 vims"]
+    );
+}

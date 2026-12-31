@@ -55,7 +55,6 @@ const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep:
     viewport: { width: 1440, height: 1024 },
     keep: {
       drop: [
-        "Build Stage/Change Button",
         "acme-security Reviewer",
         "acme-licences Reviewer",
         "Add Row",
@@ -64,7 +63,7 @@ const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep:
         "Take Tickets",
         "Ticket Note",
       ],
-      hide: ["Council Reviewer/Remove Button"],
+      hide: ["Build Stage/Change Button/chevron-down icon", "Council Reviewer/Remove Button"],
       words: [
         ["tc-roadmap · Platform roadmap", "GitHub Issues"],
         ["Connected as Tom · tickets start with ISS-", ISSUES],
@@ -74,7 +73,7 @@ const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep:
   "mobile-workflow": {
     viewport: { width: 390, height: 1397 },
     keep: {
-      drop: ["Build Row/chevron-right icon", "acme-security Row", "acme-licences Row", "Add a reviewer Button", "Review Note", "tc-roadmap Row/chevron-right icon", "Take tickets"],
+      drop: ["acme-security Row", "acme-licences Row", "Add a reviewer Button", "Review Note", "tc-roadmap Row/chevron-right icon", "Take tickets"],
       hide: [],
       words: [
         ["tc-roadmap", "GitHub Issues"],
@@ -198,6 +197,9 @@ for (const board of ["workflow", "mobile-workflow"] as const) {
         if (board === "workflow") {
           await region.getByRole("link", { name: "Open Council", exact: true }).evaluate((link) => {
             link.style.visibility = "hidden";
+          });
+          await region.getByRole("link", { name: "Change build workflow", exact: true }).evaluate((link) => {
+            link.querySelector("svg")!.style.visibility = "hidden";
           });
         }
         const name = `${board}-${theme}.png`;
