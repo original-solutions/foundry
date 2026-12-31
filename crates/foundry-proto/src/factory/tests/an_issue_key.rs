@@ -45,6 +45,7 @@ fn is_read_only_in_the_form_it_is_written_in() {
         "-",
         "iss-1",
         "Iss-1",
+        "iSS-1",
         "ISS-01",
         "ISS-+1",
         "ISS1",
