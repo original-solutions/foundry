@@ -1410,13 +1410,7 @@ mod tests {
             start_choices: false,
             council_settle: false,
         };
-        assert_eq!(Capabilities::of(6), both(false, false));
-        assert_eq!(
-            Capabilities::of(MACHINE_SETTINGS_SINCE - 1),
-            both(false, false)
-        );
-        assert_eq!(Capabilities::of(7), both(true, false));
-        assert_eq!(Capabilities::of(8), both(true, true));
+        assert_eq!(Capabilities::of(MIN_PROTOCOL), both(true, true));
         assert_eq!(
             Capabilities::of(PROTOCOL),
             Capabilities {
