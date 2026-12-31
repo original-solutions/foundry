@@ -290,14 +290,20 @@ async fn a_close_lists_the_open_issues_it_was_blocking() {
         number: ISSUE,
         readable: true,
     };
-    for (issue, closed) in [(20, false), (21, true)] {
+    let named = "## Depends on\n\n- #8\n";
+    for (issue, closed, body) in [
+        (20, false, named),
+        (21, true, named),
+        (24, false, ""),
+        (25, true, ""),
+    ] {
         fleet[0].hub.put_issue(
             REPO,
             issue,
             FakeIssue {
                 title: "t".into(),
                 labels: vec!["factory:ready".into()],
-                body: "## Depends on\n\n- #8\n".into(),
+                body: body.into(),
                 blocked_by: vec![waits.clone()],
                 closed,
                 ..FakeIssue::default()
@@ -320,7 +326,11 @@ async fn a_close_lists_the_open_issues_it_was_blocking() {
     assert_eq!(status, 200, "{answer}");
     assert_eq!(
         answer["releases"],
-        json!([format!("{REPO}#20"), format!("{REPO}#22")])
+        json!([
+            format!("{REPO}#20"),
+            format!("{REPO}#22"),
+            format!("{REPO}#24")
+        ])
     );
 }
 
