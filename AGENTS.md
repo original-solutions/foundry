@@ -22,7 +22,7 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
 | Unattended work | `crates/foundryd/src/digest.rs`, `crates/foundryd/src/schedule.rs`, `crates/foundryd/src/attention.rs`, `web/src/Away.tsx`, `web/src/SettingsAway.tsx` | `docs/specs/unattended-work.md` (its Cut section names each issue's files) | none | none |
 | Skills and lessons | `crates/foundryd/src/skills/`, `crates/foundryd/src/api/skills.rs`, `crates/foundryd/src/api/lessons.rs`, `web/src/SettingsSkills.tsx` | `docs/specs/machine-skills.md`; then `docs/specs/long-skill-prompts.md`, `docs/specs/P5-skills.md` and `docs/specs/P6-skill-lessons.md` as machine-skills amends them | none | none |
 | Plugins, reviewers and trackers | `crates/foundryd/src/factory/`, `crates/foundryd/src/checks/`, `web/src/settingsNav.ts` | `docs/specs/plugins.md` (its Cut section names each issue) | none | none |
-| Scripts, and Foundry's own features as plugins | `crates/foundryd/src/factory/`, `crates/foundryd/src/scripts/`, `crates/foundryd/tests/module_graph.rs` | `docs/specs/plugin-architecture.md` (its Cut section names each issue), on `docs/specs/plugins.md` | none | none |
+| Scripts, and Foundry's own features as plugins | `crates/foundryd/src/factory/`, `crates/foundryd/src/scripts/`, `crates/foundryd/src/script_runs/`, `crates/foundryd/tests/module_graph.rs` | `docs/specs/plugin-architecture.md` (its Cut section names each issue), on `docs/specs/plugins.md` | none | none |
 | Updates | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` | `docs/specs/manual-updates.md` | none | none |
 
 ## Invariants

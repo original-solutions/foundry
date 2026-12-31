@@ -10,7 +10,7 @@ A script is also a second kind of package beside the check of [ADR 0196](0196-a-
 
 ## Decision
 
-`run` is the only code that starts a script. It takes the folder, the manifest, the input and the secrets, and gives back the answer and the log. The caller chooses the clock and may stop it.
+`raw` is the only code that starts a script. `run` calls it for `foundryd plugin try`, and the keeper of [ADR 0206](0206-a-script-for-an-event-is-started-beside-the-factory-under-a-keeper.md) for an event. It takes the folder, the manifest, the input and the secrets, and gives back the answer and the log. The caller chooses the clock and may stop it.
 
 It builds the environment from nothing: the script's own secrets, then `PATH`, `HOME`, `LANG` and `TMPDIR`, which win over a secret of the same name. So a token in Foundry's own environment is never handed on. That keeps a script from getting a credential by accident. It does not keep one from finding it, since the script runs as the user.
 
@@ -30,13 +30,13 @@ The JSON Schemas in `docs/guide/contracts/` come from the Rust types, in test co
 
 A script that starts a helper to outlive it loses the helper, unless it puts it in another process group.
 
-When the daemon itself is killed, a script it started lives on. The issue that starts scripts for real events has to deal with that.
+`raw` cannot end a script when its own process is killed. The keeper of ADR 0206 does that for a script started for an event. One that `foundryd plugin try` started lives on when `try` is killed.
 
 A folder kept as a check keeps the digest it had before scripts came.
 
 ## Code
 
-- `crates/foundryd/src/scripts/run.rs`: `run`, `Start`, `Machine`, `Failure`, `Temp`
+- `crates/foundryd/src/scripts/run.rs`: `raw`, `run`, `Start`, `Machine`, `Failure`, `Temp`
 - `crates/foundryd/src/scripts/answer.rs`: `Answer`, `Unread`
 - `crates/foundryd/src/scripts/trial.rs`: `try_command`
 - `crates/foundryd/src/checks/kept.rs`: `Shelf`, `Packaged`, `name_is_free`

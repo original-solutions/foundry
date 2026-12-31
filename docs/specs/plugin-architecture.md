@@ -160,11 +160,11 @@ On its standard output, and it exits 0:
 **What is kept.** For each script and run, a machine writes one record, and only its own. It syncs as the factory's records do. It holds
 
 - the `id` of each event answered, and of each one dropped, with a short reason. These belong to the script and the run, and are read under every id below;
-- the id the script's entry for that project had ("Adding one"). What follows belongs to that entry. Under any other id it is not read, and a machine that writes under a new id starts it afresh;
+- the id the script's entry for that project had ("Adding one"). What follows belongs to that entry. Under any other id it is not read, and a machine that writes under a new id starts it afresh. A press that was cut off is the one exception, below;
 - the number of tries at the next event, each counted before its script starts;
 - the start that is running, if one is;
 - the badge and the facts, each with its place;
-- the last press, whether it is running, ended, failed or cut off, its message or the reason it failed, and the ids of the ones before it.
+- the last press, whether it is running, ended, failed or cut off, its message or the reason it failed, and the ids of the ones before it. A press that was cut off belongs to the script and the run and is read under every id, so a new version does not hide "It is not known if this finished".
 
 A reason is one of Foundry's own fixed texts, such as "no answer in 2 minutes", and never the script's log, which stays on its machine.
 
@@ -327,9 +327,9 @@ Facts from a tracker are not given to a session. Neither field changes what #281
 | There | Here |
 |---|---|
 | PL2: only a check is a program Foundry runs | A script is one too |
-| Events: `id` is the run and `seq` | `id` is the key of the event's ledger line ("What is kept"). `seq` stays, as the event's position when it is sent. #2801 built the old `id`, nothing is sent with it yet, and B changes it |
+| Events: `id` is the run and `seq` | `id` is the key of the event's ledger line ("What is kept"). `seq` stays, as the event's position when it is sent. #2801 built the old `id`, and #2847 changed it before anything was sent with it |
 | PL15 and "Built-in plugins": nothing in their code changes, and there are three | "Foundry's five". That they share no interface stands |
-| Listeners (#2802, #2803): their contract, their secret, `LISTENERS_SINCE`, their fake, their guide page, the exit criterion and acceptance criteria 1 and 2 | Scripts, with `SCRIPTS_SINCE`, "Testing" and acceptance criteria 2 and 3 here. An example in the guide sends events on to an address. The two issues are held by #2843, and close when that example works |
+| Listeners (#2802, #2803): their contract, their secret, `LISTENERS_SINCE`, their fake, their guide page, the exit criterion and acceptance criteria 1 and 2 | Scripts, with `SCRIPTS_SINCE`, "Testing" and acceptance criteria 2 and 3 here. An example in the guide sends events on to an address. #2802 and #2803 were closed as replaced, and #2843, which held them, with them |
 | Settings, and criterion 17: Director, Council and Vims sit under Plugins in the menu | "The menu". #2800 builds it this way, and plugins.md now has the same groups |
 | The Listeners section on the Plugins page | A Scripts section in its place: the name, version, projects and state, and a row opens the script's page |
 | A digest is changed for each project | Still so for a check. A script has one digest for the fleet |
