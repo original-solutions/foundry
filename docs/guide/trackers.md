@@ -178,7 +178,7 @@ A claim that is not taken answers `409` and changes nothing.
 { "claim": "k-9" }
 ```
 
-The claim ends. Release is the one write on a claim that names no assigned person. When the claim assigned the connected person and Foundry has not reported `building`, the tracker clears that assignment, unless a person has changed it since.
+The claim ends. Refuse it when `foundry-connection` is not the connection that holds the claim, and leave the claim as it is. Release is the one write on a claim that names no assigned person. When the claim assigned the connected person and Foundry has not reported `building`, the tracker clears that assignment, unless a person has changed it since.
 
 ### `POST /issues/{key}/state`
 
@@ -218,7 +218,7 @@ The body is the same as for a new comment, with the new text. Only a comment mad
 2. **Ready is for one text and one person.** An edit of the title or the body clears it, and so does a change of the assigned person. It cannot be set while the ticket is claimed.
 3. **A claim is one step.** The tracker takes it only when the Ready id, the revision and the assigned person are all still as sent, nothing the ticket waits for is open, the ticket is open itself, and no one has claimed it. Otherwise it answers `409` and changes nothing. Of two claims at once, one is taken.
 4. **A claim uses up its Ready.** It also gives the ticket's next attempt number, keeps the title and the body as they were claimed for as long as it stands, and under `everyone` assigns the connected person when nobody was. All of it happens or none does.
-5. **A write names its claim and the assigned person** that Foundry last read. The tracker refuses it once that claim has ended, and answers `409` when the ticket has changed hands. Only a release needs no assigned person.
+5. **A write names its claim and the assigned person** that Foundry last read. The tracker refuses it once that claim has ended, and answers `409` when the ticket has changed hands. It also refuses a state, a comment, an edit of a comment or a release when `foundry-connection` is not the connection that holds the claim, and the claim then stays. Only a release needs no assigned person.
 6. **`instructs` is true** only for a comment that a signed-in person wrote who could press Ready on that ticket when they wrote it. A comment made with a token never has it, and a token cannot edit a person's comment.
 7. **A call can be repeated.** The same idempotency key gives the same answer and does the work once. The answer to a repeated claim says what was done, not that the claim still stands: the ticket says that.
 
@@ -251,7 +251,7 @@ You need:
 - a token of the tracker
 - a person signed in to the tracker who may press Ready on both tickets
 - a second person in the scope, for the first ticket to be assigned to for a while
-- a person who may not press Ready on the first ticket, to write a comment on it. The second person will do, when they may not press it
+- a person who may not press Ready on the first ticket, and who did not write the other comment the check asks for, to write a comment on it. The second person will do, when they may not press it
 
 ```sh
 foundryd tracker check https://tracker.example.com/api/foundry \
@@ -275,7 +275,7 @@ At the end it prints a line for each promise, with what it saw:
 
 ```text
 PASS  1. Ready is a person's: this token could not press it; …
-FAIL  2. Ready is for one text and one person: it stayed after an edit
+FAIL  2. Ready is for one text and one person: it stayed after an edit of the body
 ```
 
 | Exit code | Meaning |
@@ -284,7 +284,7 @@ FAIL  2. Ready is for one text and one person: it stayed after an edit
 | `1` | A promise was broken or not checked, or the check stopped before its end. `The check stopped:` says why. It is also `1` when every promise was kept and the check could not clean up after itself: `Left behind:` says what is still there |
 | `2` | The command was not complete. Nothing was sent to the tracker |
 
-When it ends it releases its claims and removes its two connections, also after a failure or Ctrl-C. It takes up to 2 minutes for that. When it cannot, `Left behind:` says what is still there. A second Ctrl-C ends the check at once, and may leave a claim.
+When it ends it releases its claims and removes its two connections, also after a failure or Ctrl-C. It takes up to 2 minutes for that. When it cannot, `Left behind:` says what is still there. A second Ctrl-C ends the check at once, and may leave a claim. Closing the terminal does not end it early.
 
 The check shows that its own token cannot press Ready. It cannot show that for every other token, so that part is your word.
 

@@ -10,7 +10,7 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/tracker/command
 - **Refused command**: a missing `--scope`, fewer or more than two `--ticket`, an address that is not `https://`, or a token file that cannot be read gives one line that starts with `foundryd tracker check: ` and exit 2. Nothing is sent. `http://` is accepted only for this computer's own address.
 - **Asks a person**: a line that starts with `DO     ` says what to do on which ticket. The check waits up to 15 minutes until the tracker shows it.
 - **Verdict**: one `PASS  <n>. ` or `FAIL  <n>. ` line for each promise. `Not checked: `, `Left behind: ` and `The check stopped: ` lines follow when there is something to say. Exit 0 when every promise was kept and nothing was left behind, else 1.
-- **Interrupt**: Ctrl-C, SIGTERM or SIGHUP releases the claims and removes the two connections, for up to 2 minutes, and exits 1. A second one ends the command at once and says which tickets may still be claimed.
+- **Interrupt**: Ctrl-C, SIGTERM or SIGHUP releases the claims and removes the two connections, for up to 2 minutes, and exits 1. A second Ctrl-C or SIGTERM ends the command at once and says which tickets may still be claimed. A repeated SIGHUP does not end it.
 
 ## How to get to it (user POV)
 
