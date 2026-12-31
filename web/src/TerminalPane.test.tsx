@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
-import type { ReactNode } from "react";
+import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, fleet, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
@@ -13,7 +13,7 @@ import { refocusTerminal } from "./panes";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { TerminalActions } from "./TerminalMenu";
-import { factoryStatus, heldUp, ME, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, heldUp, ME, OTHER, settings, terminal, workspace } from "./test-fixtures";
 import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Reply } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
@@ -125,6 +125,26 @@ vi.mock("@xterm/addon-webgl", () => ({
       screenOps.drawnWith = "dom";
     }
   },
+}));
+
+const drawn = vi.hoisted(() => ({ keyBars: 0 }));
+
+vi.mock("./KeyBar", async (importOriginal) => {
+  const { KeyBar } = await importOriginal<typeof import("./KeyBar")>();
+  return {
+    KeyBar: (props: ComponentProps<typeof KeyBar>) => {
+      drawn.keyBars += 1;
+      return <KeyBar {...props} />;
+    },
+  };
+});
+vi.mock("./FindBar", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./FindBar")>()),
+  FindBar: ({ onClose }: { onClose: () => void }) => (
+    <button type="button" onClick={onClose}>
+      Close find
+    </button>
+  ),
 }));
 
 const bytes = (text: string) => new TextEncoder().encode(text).buffer;
@@ -1552,6 +1572,78 @@ describe("Resume on a settled session's page", () => {
       await act(async () => answer(json(503, { error: "machine-2 is not answering" })));
       await vi.waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     });
+  });
+});
+
+describe("an open terminal while the fleet changes", () => {
+  type Shown = { version: number; now: number; glyph: Glyph; onFindClose: () => void; onFile: (path: string) => void; onEnded: () => void };
+  const callbacks = () => ({ onFindClose: vi.fn(), onFile: vi.fn(), onEnded: vi.fn() });
+  const open = async () => {
+    vi.useRealTimers();
+    const patch = "@@ -1 +1 @@\n-a\n+b";
+    fakeDaemon({
+      "GET /api/workspaces/w1/changes": () =>
+        json(200, { base: "main", commits: [], files: [{ path: "src/version.ts", from: null, status: "modified", added: 1, removed: 1, uncommitted: true, patch }] }),
+    });
+    const first = callbacks();
+    let current: Shown = { version: 1, now: Date.now(), glyph: "ready", ...first };
+    const listeners = new Set<() => void>();
+    const subscribe = (listener: () => void) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    };
+    const show = (over: Partial<Shown>) =>
+      act(() => {
+        current = { ...current, ...over };
+        listeners.forEach((listener) => listener());
+      });
+    function Stage() {
+      const shown = useSyncExternalStore(subscribe, () => current);
+      const records = [workspace(ME, "w1", "auth-fix"), terminal(ME, "t1", "w1", "running"), workspace(OTHER, "w2", `other-${shown.version}`, { version: shown.version })];
+      const state = { ...emptyState, synced: true, records };
+      return withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running name="opus" glyph={shown.glyph} here changesOf="w1" finding={1} onFindClose={shown.onFindClose} onFile={shown.onFile} onEnded={shown.onEnded} />
+        </TerminalActions>,
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME, OTHER]), now: shown.now },
+      );
+    }
+    await renderApp(<Stage />, "/terminals/t1");
+    act(() => FakeSocket.last().open());
+    const next = callbacks();
+    const changeFleet = () => show({ version: 2, now: Date.now() + 60_000, ...next });
+    return { first, next, changeFleet, show };
+  };
+
+  it("is not drawn again for another machine's record, a later time or new callbacks, and is for its own glyph", async () => {
+    const { first, next, changeFleet, show } = await open();
+    const before = drawn.keyBars;
+    expect(before).toBeGreaterThan(0);
+
+    changeFleet();
+    expect(drawn.keyBars).toBe(before);
+
+    show({ glyph: "working" });
+    expect(drawn.keyBars).toBeGreaterThan(before);
+
+    screenOps.rows = ["● Update(src/version.ts)"];
+    const [link] = (await new Promise<ILink[] | undefined>((done) => screenOps.provider!.provideLinks(1, done)))!;
+    act(() => link.activate({ metaKey: true } as MouseEvent, link.text));
+    expect(next.onFile).toHaveBeenCalledExactlyOnceWith("src/version.ts");
+    expect(first.onFile).not.toHaveBeenCalled();
+  });
+
+  it("closes the find bar and says it ended through the callbacks it was given last", async () => {
+    const { first, next, changeFleet } = await open();
+    changeFleet();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close find" }));
+    expect(next.onFindClose).toHaveBeenCalledTimes(1);
+    expect(first.onFindClose).not.toHaveBeenCalled();
+
+    act(() => FakeSocket.last().end(1000, "exited"));
+    expect(next.onEnded).toHaveBeenCalledTimes(1);
+    expect(first.onEnded).not.toHaveBeenCalled();
   });
 });
 
