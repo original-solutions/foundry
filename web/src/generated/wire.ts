@@ -42,6 +42,8 @@ export type Bytes = number;
 
 export type Capabilities = { machine_settings: boolean, hosts: boolean, start_choices?: boolean, council_settle?: boolean, };
 
+export type CheckSecret = { name: string, set?: boolean, };
+
 export type ClaudeCode = { version?: string, };
 
 export type CliUpdate = { provider: Provider, installed: string, latest: string, running?: boolean, failed?: string, };
@@ -110,6 +112,8 @@ export type GivenAnswer = { id: string, kind: AnswerKind, text: string, };
 
 export type HeldAnswer = { text: string, citations?: Array<HeldCitation>, learnings?: Array<HeldLearning>, };
 
+export type HeldCheck = { name: string, version: string, digest: string, minutes: number, network?: boolean, secrets?: Array<CheckSecret>, };
+
 export type HeldCitation = { "kind": "learning", number: number, } | { "kind": "read", path: string, } | { "kind": "issue" } | { "kind": "unknown" };
 
 export type HeldDraft = { kind: HeldDraftKind, state: string, reason?: string, machine?: string, questions?: string, answer?: HeldAnswer, retry?: HeldRetry, decision?: string, comment?: string, version?: number, };
@@ -168,7 +172,7 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, checks?: Array<HeldCheck>, checks_unable?: string, };
 
 export type MachineId = string;
 

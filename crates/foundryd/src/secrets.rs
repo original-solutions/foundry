@@ -223,6 +223,47 @@ fn storable(name: &str) -> bool {
         || host_token(name).is_some()
         || tracker_project(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+        || name
+            .strip_prefix(PLUGIN_PREFIX)
+            .is_some_and(is_plugin_secret)
+}
+
+pub const PLUGIN_PREFIX: &str = "plugin:";
+
+pub fn plugin_prefix(plugin: &str) -> String {
+    format!("{PLUGIN_PREFIX}{plugin}:")
+}
+
+pub fn plugin_secret(plugin: &str, secret: &str) -> String {
+    plugin_prefix(plugin) + secret
+}
+
+fn is_plugin_secret(rest: &str) -> bool {
+    rest.split_once(':')
+        .is_some_and(|(plugin, secret)| is_plugin_name(plugin) && is_plugin_secret_name(secret))
+}
+
+const PLUGIN_NAME_MAX: usize = 40;
+const PLUGIN_SECRET_NAME_MAX: usize = 64;
+const PLUGIN_NAMES_TAKEN: [&str; 2] = ["review-gate", "council"];
+
+pub fn is_plugin_name(name: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    name.len() <= PLUGIN_NAME_MAX
+        && name.bytes().next().is_some_and(plain)
+        && name.bytes().all(|byte| plain(byte) || byte == b'-')
+        && !PLUGIN_NAMES_TAKEN.contains(&name)
+}
+
+pub fn is_plugin_secret_name(name: &str) -> bool {
+    name.len() <= PLUGIN_SECRET_NAME_MAX
+        && name
+            .bytes()
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
 }
 
 pub const TRACKER_PREFIX: &str = "tracker:";
@@ -920,6 +961,7 @@ fn is_hidden_name(name: &str) -> bool {
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
         || name.starts_with(PROVIDER_KEY_PREFIX)
+        || name.starts_with(PLUGIN_PREFIX)
 }
 
 /// The forms of `value`, held as the secret `name`, that [`hide_known`] hides: the value
@@ -1284,8 +1326,8 @@ pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
          {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
-         {GITHUB_PREFIX}<login>, where a login is \
-         {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
+         {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too, and \
+         {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
@@ -1318,8 +1360,7 @@ pub enum StoreError {
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
          {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
-         {GITHUB_PREFIX}<login>, where a login is \
-         {LOGIN_RULE}"
+         {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -4890,6 +4931,10 @@ mod login_underscore_tests;
 #[cfg(test)]
 #[path = "secrets/notify_webhook_tests.rs"]
 mod notify_webhook;
+
+#[cfg(test)]
+#[path = "secrets/plugin_secrets_tests.rs"]
+mod plugin_secrets;
 
 #[cfg(test)]
 #[path = "secrets/provider_keys_tests.rs"]

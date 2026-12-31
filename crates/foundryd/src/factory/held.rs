@@ -28,6 +28,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
 use crate::antigravity::{AgyEnv, AgyRead, OLDEST_VERSION, agy_env, agy_read, new_enough};
+use crate::checks::watch::{CheckWatch, NOT_READ, unable as unable_to_check};
 use crate::cli_update::{CliUpdates, Seen};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
@@ -624,6 +625,8 @@ pub(crate) async fn run(config: HeldConfig) {
     let mut written: Option<MachineHeld> = None;
     let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
     let mut grok = GrokWatch::new(grok, data.as_deref());
+    let checks = Arc::new(CheckWatch::default());
+    let home = data.clone();
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
         switch: data,
@@ -739,6 +742,7 @@ pub(crate) async fn run(config: HeldConfig) {
             search.clone(),
         );
         let epoch = reader.pool_epoch();
+        let (checks, home) = (checks.clone(), home.clone());
         let freshness = freshness.clone();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -782,6 +786,7 @@ pub(crate) async fn run(config: HeldConfig) {
                     unread_agents: unread,
                     cli_updates: noted.updates,
                     freshness: freshness.as_deref(),
+                    checks: home.as_deref().map(|home| (&*checks, home)),
                 })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -912,6 +917,7 @@ struct Check<'a> {
     unread_agents: Vec<Provider>,
     cli_updates: Vec<CliUpdate>,
     freshness: Option<&'a Freshness>,
+    checks: Option<(&'a CheckWatch, &'a Path)>,
 }
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
@@ -934,6 +940,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         unread_agents,
         cli_updates,
         freshness,
+        checks,
     } = check;
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
@@ -946,7 +953,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
     });
     let url = gateway.map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
-    let names = secrets.names().ok();
+    let names = secrets.names();
     let (listing, skill, writes_lessons) = {
         let mut watch = lock(watch);
         let HubWatch {
@@ -966,7 +973,26 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         Some(freshness) => unheard(&lock(store), me, freshness)?,
         None => Vec::new(),
     };
+    let checks = match checks {
+        Some((watch, home)) => watch.held(home, names.as_deref()),
+        None => Some(Vec::new()),
+    };
+    let unread = checks.is_none();
+    let checks = match checks {
+        Some(checks) => checks,
+        None => lock(store)
+            .held(me)?
+            .map_or_else(Vec::new, |last| last.checks),
+    };
+    let checks_unable = if !checks.is_empty() {
+        unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None))
+    } else {
+        unread.then(|| NOT_READ.to_owned())
+    };
+    let names = names.ok();
     let held = MachineHeld {
+        checks_unable,
+        checks,
         agents,
         unread_agents,
         logins,
@@ -1565,6 +1591,7 @@ pub(crate) mod tests {
             unread_agents: Vec::new(),
             cli_updates: Vec::new(),
             freshness: None,
+            checks: None,
         }
     }
 
@@ -1633,6 +1660,8 @@ pub(crate) mod tests {
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
                 trackers: Some(Vec::new()),
+                checks: Vec::new(),
+                checks_unable: None,
                 notify_webhook: Some(false),
             })
         );
@@ -5776,6 +5805,180 @@ pub(crate) mod tests {
                 review_link(Some("/home/svc".into())),
                 Some(Path::new("/home/svc/.claude/skills/review-gate").to_path_buf())
             );
+        }
+    }
+
+    mod checks_held {
+        use foundry_proto::factory::{CheckSecret, HeldCheck};
+
+        use super::*;
+        use crate::checks::kept::tests::add_package;
+        use crate::secrets::MemorySecrets;
+
+        const VALUE: &str = "unique-check-secret-mark";
+        const LINUX: bool = cfg!(target_os = "linux");
+
+        fn reported(
+            (store, me): (&Mutex<Store>, MachineId),
+            secrets: &dyn Secrets,
+            home: &Path,
+            sandbox: Result<(), Option<String>>,
+        ) -> MachineHeld {
+            check(Check {
+                sandbox,
+                checks: Some((&CheckWatch::default(), home)),
+                ..bare_check(store, me, secrets)
+            })
+            .unwrap()
+        }
+
+        #[test]
+        fn the_record_lists_a_check_and_whether_its_secret_is_set_and_never_the_value() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = MemorySecrets::default();
+            let copy = add_package(dir.path(), "licence", "1.2.0");
+            let package = copy.verified().unwrap();
+            let expected = |set: bool| {
+                vec![HeldCheck {
+                    name: "licence".into(),
+                    version: "1.2.0".into(),
+                    digest: copy.digest.clone(),
+                    minutes: package.minutes,
+                    network: package.network,
+                    secrets: package
+                        .secrets
+                        .iter()
+                        .map(|name| CheckSecret {
+                            name: name.clone(),
+                            set,
+                        })
+                        .collect(),
+                }]
+            };
+            assert!(!package.secrets.is_empty());
+            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
+            assert_eq!(held.checks, expected(false));
+            for name in &package.secrets {
+                secrets
+                    .set(&crate::secrets::plugin_secret("licence", name), VALUE)
+                    .unwrap();
+            }
+            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
+            assert_eq!(held.checks, expected(true));
+            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
+            let json = serde_json::to_string(&held).unwrap();
+            assert!(!json.contains(VALUE), "{json}");
+        }
+
+        fn unreadable(home: &Path) {
+            let plugins = home.join("plugins");
+            std::fs::remove_dir_all(&plugins).ok();
+            std::fs::write(plugins, "").unwrap();
+        }
+
+        #[test]
+        fn a_read_that_fails_keeps_what_was_said_of_checks_and_writes_the_rest() {
+            let (dir, store, _, me) = rig_without_a_task();
+            let secrets = EverySecondListFails {
+                inner: FileSecrets::new(dir.path().join("secrets.json")),
+                lists: AtomicUsize::new(0),
+            };
+            let copy = add_package(dir.path(), "licence", "1.2.0");
+            for name in &copy.verified().unwrap().secrets {
+                let name = crate::secrets::plugin_secret("licence", name);
+                secrets.set(&name, VALUE).unwrap();
+            }
+            let last = reported((&store, me), &secrets.inner, dir.path(), Err(None));
+            assert!(last.checks[0].secrets.iter().all(|secret| secret.set));
+            assert_eq!(last.checks_unable, unable_to_check(LINUX, false));
+            assert_eq!(last.logins, Vec::<String>::new());
+            let carried = |secrets: &dyn Secrets, logins: &[&str]| {
+                let held = reported((&store, me), secrets, dir.path(), Ok(()));
+                assert_eq!(held.checks, last.checks);
+                assert_eq!(held.checks_unable, unable_to_check(LINUX, true));
+                assert_eq!(held.logins, logins);
+                assert_eq!(held.sandbox, Some(true));
+                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
+            };
+            secrets.set("github:octocat", "ghp_held_ten").unwrap();
+            carried(&secrets, &["octocat"]);
+            unreadable(dir.path());
+            secrets.set("github:hubot", "ghp_held_eleven").unwrap();
+            carried(&secrets.inner, &["hubot", "octocat"]);
+            let held = reported((&store, me), &secrets.inner, dir.path(), Err(None));
+            assert_eq!(held.checks, last.checks);
+            assert_eq!(held.checks_unable, unable_to_check(LINUX, false));
+        }
+
+        #[test]
+        fn a_read_that_fails_after_a_record_with_no_checks_says_they_cannot_be_read() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            let before = reported((&store, me), &secrets, dir.path(), Ok(()));
+            assert_eq!((before.checks, before.checks_unable), (Vec::new(), None));
+            unreadable(dir.path());
+            for sandbox in [Ok(()), Err(None), Ok(())] {
+                let held = reported((&store, me), &secrets, dir.path(), sandbox);
+                assert_eq!(held.checks, Vec::new());
+                assert_eq!(held.checks_unable.as_deref(), Some(NOT_READ));
+                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
+            }
+        }
+
+        #[test]
+        fn a_first_read_that_fails_says_the_checks_are_not_known_until_one_succeeds() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            unreadable(dir.path());
+            for _ in 0..2 {
+                let held = reported((&store, me), &secrets, dir.path(), Ok(()));
+                assert_eq!(held.checks, Vec::new());
+                assert_eq!(
+                    held.checks_unable.as_deref(),
+                    Some("the checks this machine keeps cannot be read")
+                );
+                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
+            }
+            std::fs::remove_file(dir.path().join("plugins")).unwrap();
+            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
+            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
+        }
+
+        #[test]
+        fn a_machine_with_no_check_says_nothing_of_checks() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            let held = reported((&store, me), &secrets, dir.path(), Err(None));
+            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
+        }
+
+        #[cfg(target_os = "linux")]
+        #[test]
+        fn a_machine_whose_sandbox_cannot_start_says_so_beside_its_checks() {
+            let (dir, store, secrets, me) = rig_without_a_task();
+            add_package(dir.path(), "licence", "1.2.0");
+            let held = reported((&store, me), &secrets, dir.path(), Err(None));
+            assert_eq!(held.checks.len(), 1);
+            assert_eq!(held.checks_unable.as_deref(), Some(SANDBOX_REASON));
+            for able in [Ok(()), Err(Some("a credential can be read".to_owned()))] {
+                let held = reported((&store, me), &secrets, dir.path(), able);
+                assert_eq!(held.checks.len(), 1);
+                assert_eq!(held.checks_unable, None);
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_check_added_while_the_daemon_runs_is_reported_and_one_changed_by_hand_is_not() {
+            let rig = rig();
+            let first = version_after(&rig, None).await;
+            assert_eq!(held(&rig).unwrap().checks, Vec::new());
+            let copy = add_package(rig.dir.path(), "licence", "1.2.0");
+            pass(&rig, CHECK_EVERY).await;
+            let second = version_after(&rig, first).await;
+            let checks = held(&rig).unwrap().checks;
+            assert_eq!(checks.len(), 1);
+            assert_eq!(checks[0].digest, copy.digest);
+            std::fs::write(copy.folder.join("plugin.json"), "{}").unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            version_after(&rig, second).await;
+            assert_eq!(held(&rig).unwrap().checks, Vec::new());
         }
     }
 
