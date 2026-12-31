@@ -674,4 +674,15 @@ mod the_proxy {
         assert_eq!(all(&mut client), "");
         assert_eq!(std::fs::read_dir(world.scratch.path()).unwrap().count(), 0);
     }
+
+    #[test]
+    fn dropping_the_proxy_hangs_up_on_a_client_that_has_not_finished_asking() {
+        let world = world(&[PUBLIC]);
+        let proxy = world.proxy();
+        let mut waiting = open(&proxy, b"CONNECT example.com:443 HTTP/1.1\r\n");
+        let later = all(&mut open(&proxy, b"hello\r\n\r\n"));
+        assert!(later.starts_with("HTTP/1.1 400 "), "{later}");
+        drop(proxy);
+        assert_eq!(all(&mut waiting), "");
+    }
 }

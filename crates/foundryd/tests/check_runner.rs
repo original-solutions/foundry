@@ -228,6 +228,20 @@ fn its_environment_holds_its_named_secrets_and_the_fixed_names_only() {
 }
 
 #[test]
+fn a_name_the_sandbox_adds_to_its_environment_does_not_reach_the_check() {
+    let fixture = pass_after("/usr/bin/env > environment");
+    program(
+        fixture.bwrap.as_ref().unwrap(),
+        &FAKE_BWRAP.replacen('\n', "\nexport ADDED=by-the-sandbox\n", 1),
+    );
+    let outcome = fixture.run();
+    assert_eq!(outcome.verdict, Verdict::Pass, "{outcome:?}");
+    let seen = fixture.seen("environment");
+    assert!(seen.contains("HOME=/home/check"), "{seen}");
+    assert!(!seen.contains("ADDED"), "{seen}");
+}
+
+#[test]
 fn a_secret_is_on_no_command_line_and_in_no_environment_of_the_sandbox() {
     let mut fixture = pass_after("true");
     fixture.package.secrets = vec!["TOKEN".into()];
@@ -386,7 +400,7 @@ fn a_check_that_does_not_end_is_stopped_at_its_minutes_and_thirty_at_most() {
         fixture.package.minutes = minutes;
         fixture.package.network = true;
         let clock = Arc::new(Fast {
-            step: Duration::from_secs(2),
+            step: Duration::from_millis(600) * limit,
             reads: AtomicU64::new(0),
         });
         fixture.clock = clock.clone();
@@ -395,10 +409,7 @@ fn a_check_that_does_not_end_is_stopped_at_its_minutes_and_thirty_at_most() {
             Verdict::CouldNotRun(Reason::TimedOut)
         );
         let ran = clock.reads.load(Ordering::SeqCst);
-        assert!(
-            (limit * 30..=limit * 30 + 2).contains(&ran),
-            "{minutes}: {ran}"
-        );
+        assert!((100..=102).contains(&ran), "{minutes}: {ran}");
         assert_eq!(fixture.left(), 0);
         let pid: i32 = fixture.seen("pid").trim().parse().unwrap();
         let gone = (0..200).any(|_| {
