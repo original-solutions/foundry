@@ -182,7 +182,7 @@ describe("the Settings key's row says it is off in a field or a terminal", () =>
     expect(row?.[1]).toBe("Settings, while the keyboard is not in a field or a terminal");
   });
 
-  it("shows the same text in the ? sheet and on Settings › Keyboard", () => {
+  it("shows the same text in the ? sheet and on Settings › This browser", () => {
     render(<Harness />);
     fireEvent.keyDown(document.body, { key: "?" });
     expect(screen.getByRole("dialog", { name: "Keyboard" }).textContent).toContain("Settings, while the keyboard is not in a field or a terminal");
