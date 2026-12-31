@@ -43,7 +43,6 @@ pub type Account = (Arc<dyn Commenting>, FactoryIdentity);
 pub type GitHub = Arc<dyn Fn(&Watched, &SharedSettings) -> Option<Account> + Send + Sync>;
 type Key = (String, u64);
 type Reading = (Arc<dyn Commenting>, FactoryIdentity, Vec<String>);
-type Instructors = HashMap<String, (Duration, Result<Vec<String>, String>)>;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
@@ -74,12 +73,18 @@ pub(super) struct Eyes {
     reader: Arc<Reader>,
 }
 
+struct KeptAccount {
+    settings: Arc<SharedSettings>,
+    at: Duration,
+    reading: Result<Reading, String>,
+}
+
 struct Reader {
     hide: Hide,
     github: GitHub,
     clock: Arc<dyn Clock>,
     issues: Mutex<HashMap<Key, Kept>>,
-    instructors: Mutex<Instructors>,
+    accounts: Mutex<HashMap<String, KeptAccount>>,
     busy: Arc<()>,
 }
 
@@ -194,7 +199,7 @@ impl Eyes {
                 github,
                 clock,
                 issues: Mutex::default(),
-                instructors: Mutex::default(),
+                accounts: Mutex::default(),
                 busy: Arc::default(),
             }),
             hide,
@@ -633,7 +638,7 @@ impl Reader {
         let mut jobs: BTreeMap<usize, Job> = BTreeMap::new();
         let mut heard = Vec::new();
         for (repo, issues) in &of_repo {
-            match self.known(&settings, &wanted[issues[0]].watched) {
+            match self.known(&settings, repo) {
                 Some(known) => heard.push(Found::Account((*repo).to_owned(), known)),
                 None => {
                     jobs.insert(issues[0], Job::Account);
@@ -702,7 +707,7 @@ impl Reader {
             let found = match job {
                 Job::Account => Found::Account(
                     one.watched.repo.clone(),
-                    reader.tracker(&settings, &one.watched),
+                    reader.account(&settings, &one.watched),
                 ),
                 Job::Issue(reading) => Found::Issue(at, reader.issue(&reading, one)),
             };
@@ -715,36 +720,45 @@ impl Reader {
         shown(&self.hide, text)
     }
 
-    fn account(&self, settings: &SharedSettings, watched: &Watched) -> Result<Account, String> {
-        (self.github)(watched, settings)
-            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())
+    fn known(&self, settings: &SharedSettings, repo: &str) -> Option<Result<Reading, String>> {
+        let now = self.clock.now();
+        lock(&self.accounts)
+            .get(repo)
+            .filter(|kept| {
+                *kept.settings == *settings
+                    && now.saturating_sub(kept.at) < keep_for(kept.reading.is_ok())
+            })
+            .map(|kept| kept.reading.clone())
     }
 
-    fn known(
+    fn account(
         &self,
-        settings: &SharedSettings,
+        settings: &Arc<SharedSettings>,
         watched: &Watched,
-    ) -> Option<Result<Reading, String>> {
-        let account = match self.account(settings, watched) {
-            Ok(account) => account,
-            Err(why) => return Some(Err(why)),
-        };
-        let now = self.clock.now();
-        let (at, kept) = lock(&self.instructors).get(&watched.repo).cloned()?;
-        (now.saturating_sub(at) < keep_for(kept.is_ok())).then(|| reading(account, kept))
+    ) -> Result<Reading, String> {
+        let at = self.clock.now();
+        let reading = self.reading(settings, watched);
+        let mut all = lock(&self.accounts);
+        if all.get(&watched.repo).is_none_or(|kept| kept.at <= at) {
+            all.insert(
+                watched.repo.clone(),
+                KeptAccount {
+                    settings: settings.clone(),
+                    at,
+                    reading: reading.clone(),
+                },
+            );
+        }
+        reading
     }
 
-    fn tracker(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
-        let account = self.account(settings, watched)?;
-        let now = self.clock.now();
-        let read = config::instructors(&*account.0, &watched.repo)
-            .unwrap_or_else(|error| Err(error.to_string()));
-        let mut all = lock(&self.instructors);
-        if all.get(&watched.repo).is_none_or(|(at, _)| *at <= now) {
-            all.insert(watched.repo.clone(), (now, read.clone()));
-        }
-        drop(all);
-        reading(account, read)
+    fn reading(&self, settings: &SharedSettings, watched: &Watched) -> Result<Reading, String> {
+        let (tracker, identity) = (self.github)(watched, settings)
+            .ok_or_else(|| "this machine has no GitHub account for the project".to_owned())?;
+        let instructors = config::instructors(&*tracker, &watched.repo)
+            .unwrap_or_else(|error| Err(error.to_string()))
+            .map_err(|why| format!("the project's instructors were not read: {why}"))?;
+        Ok((tracker, identity, instructors))
     }
 
     fn kept(&self, (_, identity, instructors): &Reading, one: &Wanted) -> Option<Seen> {
@@ -827,15 +841,6 @@ impl Reader {
             comments,
         })
     }
-}
-
-fn reading(
-    (tracker, identity): Account,
-    instructors: Result<Vec<String>, String>,
-) -> Result<Reading, String> {
-    let instructors =
-        instructors.map_err(|why| format!("the project's instructors were not read: {why}"))?;
-    Ok((tracker, identity, instructors))
 }
 
 fn keep_for(read: bool) -> Duration {

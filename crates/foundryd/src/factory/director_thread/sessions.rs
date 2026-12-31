@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -141,7 +141,7 @@ struct FakeState {
     send: VecDeque<Result<(), WorkerError>>,
     read: VecDeque<Result<ThreadRead, WorkerError>>,
     end: VecDeque<Result<(), WorkerError>>,
-    older: bool,
+    older: BTreeSet<MachineId>,
     asked: Vec<(MachineId, Vec<SessionId>)>,
     said: BTreeMap<MachineId, Result<LastMessages, WorkerError>>,
 }
@@ -201,8 +201,8 @@ impl FakeThreads {
         self
     }
 
-    pub fn takes_sight_files(&self, takes: bool) -> &Self {
-        self.lock().older = !takes;
+    pub fn older(&self, machines: &[MachineId]) -> &Self {
+        self.lock().older = machines.iter().copied().collect();
         self
     }
 
@@ -217,8 +217,8 @@ impl ThreadSessions for FakeThreads {
         scripted.unwrap_or(Ok(self.machine))
     }
 
-    fn takes_sight(&self, _: MachineId) -> bool {
-        !self.lock().older
+    fn takes_sight(&self, machine: MachineId) -> bool {
+        !self.lock().older.contains(&machine)
     }
 
     fn start(&self, machine: MachineId, start: ThreadStart) -> Result<ThreadSession, WorkerError> {

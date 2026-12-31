@@ -4480,6 +4480,20 @@ mod tests {
             assert_eq!(given[0]["body"], "Kept body");
 
             let (mut rig, hub) = rig_with(shown());
+            approved(&hub, &[(7, "Kept title", "Kept body")], &rig);
+            rig.settings(|settings| {
+                let factory = settings.project_factory.get_mut(&foundry()).unwrap();
+                (factory.on, factory.logins) = (false, vec![]);
+                let host = serde_json::from_value(json!({
+                    "on": false, "login": "tom", "kind": "vims",
+                }));
+                settings.project_host.insert(foundry(), host.unwrap());
+            });
+            let given = lines(&asked(&mut rig), "issues.jsonl");
+            assert_eq!(given.len(), 1);
+            assert_eq!(given[0]["body"], "Kept body");
+
+            let (mut rig, hub) = rig_with(shown());
             let stranger = approval_history(LABELED_AT, "mallory", &[]);
             put(&hub, 7, "SECRET TITLE", "SECRET BODY", stranger);
             snapshot(&rig, &[(7, "SECRET TITLE", "SECRET BODY")]);
@@ -4626,11 +4640,10 @@ mod tests {
         fn late(
             hub: &FakeGitHub,
             clock: &Arc<FakeClock>,
+            call: Call,
             times: usize,
         ) -> std::thread::JoinHandle<Vec<std::sync::mpsc::Sender<()>>> {
-            let holds: Vec<_> = (0..times)
-                .map(|_| hub.hold(Call::ClaimedApproval))
-                .collect();
+            let holds: Vec<_> = (0..times).map(|_| hub.hold(call)).collect();
             let clock = clock.clone();
             std::thread::spawn(move || {
                 let releases = holds
@@ -4650,7 +4663,7 @@ mod tests {
             let (mut rig, hub) = rig_with(shown());
             let clock = clocked(&mut rig);
             approved(&hub, &[(7, "A title", "A body")], &rig);
-            let github = late(&hub, &clock, 1);
+            let github = late(&hub, &clock, Call::ClaimedApproval, 1);
 
             rig.answered(1, 10);
             let first = rig.starts().remove(0).1;
@@ -4668,7 +4681,7 @@ mod tests {
             let (mut rig, hub) = rig_with(shown());
             let clock = clocked(&mut rig);
             approved(&hub, &[(7, "SECRET TITLE", "SECRET BODY")], &rig);
-            let github = late(&hub, &clock, 1);
+            let github = late(&hub, &clock, Call::ClaimedApproval, 1);
             rig.answered(1, 10);
             let releases = github.join().unwrap();
             let stranger = approval_history(LABELED_AT, "mallory", &[]);
@@ -4686,6 +4699,92 @@ mod tests {
         }
 
         #[test]
+        fn a_late_read_of_the_instructors_never_replaces_a_newer_list() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "SECRET TITLE", "SECRET BODY")], &rig);
+            let github = late(&hub, &clock, Call::DefaultBranch, 1);
+            rig.answered(1, 10);
+            let releases = github.join().unwrap();
+            let other = CONFIG.replace("[tom]", "[ann]");
+            hub.put_file(REPO, ".dw/config.yml", "c0", &other);
+
+            let second = again(&mut rig, 2);
+            assert_eq!(given(&second, ISSUES)[0]["approval"], "not approved");
+            hub.put_file(REPO, ".dw/config.yml", "c0", CONFIG);
+            drop(releases);
+            until("the late read ended", || rig.conversation.eyes.rest());
+            let third = again(&mut rig, 3);
+
+            assert_eq!(given(&third, ISSUES)[0]["approval"], "not approved");
+            assert!(third.iter().all(|file| !file.text.contains("SECRET")));
+        }
+
+        fn account_held(rig: &Rig, clock: &Arc<FakeClock>) -> Held {
+            let (hub, clock) = (rig.github.clone(), clock.clone());
+            let (answered, waits) = std::sync::mpsc::channel();
+            let (locked, holds) = std::sync::mpsc::channel();
+            let helper = std::thread::spawn(move || {
+                let _kept = hub.lock().unwrap();
+                locked.send(()).unwrap();
+                (0..25).any(|_| {
+                    clock.advance(Duration::from_secs(21));
+                    waits.recv_timeout(Duration::from_millis(400)).is_ok()
+                })
+            });
+            holds.recv().unwrap();
+            Held { answered, helper }
+        }
+
+        #[test]
+        fn a_github_account_that_does_not_come_back_holds_no_message() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            let github = account_held(&rig, &clock);
+
+            let start = asked(&mut rig);
+
+            assert!(github.was_answered_in_time());
+            assert_eq!(lines(&start, ISSUES)[0]["not_read"], NO_TIME);
+        }
+
+        #[test]
+        fn issues_already_read_are_given_while_the_github_account_does_not_come_back() {
+            let (mut rig, hub) = rig_with(shown());
+            let clock = clocked(&mut rig);
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            rig.answered(1, 10);
+            let github = account_held(&rig, &clock);
+
+            let second = again(&mut rig, 2);
+
+            assert!(github.was_answered_in_time());
+            assert_eq!(given(&second, ISSUES)[0]["body"], "A body");
+        }
+
+        #[test]
+        fn a_changed_setting_is_never_answered_with_the_account_kept_before_it() {
+            let (mut rig, hub) = rig_with(shown());
+            clocked(&mut rig);
+            approved(&hub, &[(7, "SECRET TITLE", "SECRET BODY")], &rig);
+            rig.answered(1, 10);
+            *rig.github.lock().unwrap() = None;
+            rig.settings(|settings| {
+                let factory = settings.project_factory.get_mut(&foundry()).unwrap();
+                factory.logins = vec!["other".into()];
+            });
+
+            let second = again(&mut rig, 2);
+
+            assert_eq!(
+                given(&second, ISSUES)[0]["not_read"],
+                "this machine has no GitHub account for the project"
+            );
+            assert!(second.iter().all(|file| !file.text.contains("SECRET")));
+        }
+
+        #[test]
         fn issues_already_read_are_given_while_every_reader_is_held() {
             let (mut rig, hub) = rig_with(shown());
             let clock = clocked(&mut rig);
@@ -4694,7 +4793,7 @@ mod tests {
             let mut all: Vec<_> = (1..=8).map(|n| (n, "Slow", "Slow body")).collect();
             all.push((100, "Kept", "Kept body"));
             approved(&hub, &all, &rig);
-            let github = late(&hub, &clock, 8);
+            let github = late(&hub, &clock, Call::ClaimedApproval, 8);
             again(&mut rig, 2);
             let releases = github.join().unwrap();
             let (answered, waits) = std::sync::mpsc::channel::<()>();
@@ -4720,9 +4819,11 @@ mod tests {
         fn a_machine_too_old_for_the_new_files_is_sent_the_five_it_knows() {
             let (mut rig, hub) = rig_with(shown());
             approved(&hub, &[(7, "A title", "A body")], &rig);
-            rig.sessions.takes_sight_files(false);
+            rig.sessions.on_place(Ok(machine(OTHER)));
+            rig.sessions.older(&[machine(OTHER)]);
             rig.answered(1, 10);
-            let start = rig.starts().remove(0).1;
+            let (placed, start) = rig.starts().remove(0);
+            assert_eq!(placed, machine(OTHER));
             rig.ask(2);
             rig.reads([at_rest(1, "Answer 1.", Some(10))]);
             let (_, files, line) = rig.sends().remove(0);
@@ -4750,9 +4851,26 @@ mod tests {
                 }
             }
 
-            rig.sessions.takes_sight_files(true);
+            rig.sessions.older(&[]);
             let third = again(&mut rig, 3);
             assert_eq!(given(&third, ISSUES)[0]["body"], "A body");
+        }
+
+        #[test]
+        fn an_older_coordinator_never_keeps_the_new_files_from_a_machine_that_takes_them() {
+            let (mut rig, hub) = rig_with(shown());
+            approved(&hub, &[(7, "A title", "A body")], &rig);
+            rig.sessions.on_place(Ok(machine(OTHER)));
+            rig.sessions.older(&[machine(ME)]);
+            rig.answered(1, 10);
+            let (placed, start) = rig.starts().remove(0);
+            let second = again(&mut rig, 2);
+
+            assert_eq!(placed, machine(OTHER));
+            for files in [&start.files, &second] {
+                assert_eq!(files.len(), 9);
+                assert_eq!(given(files, ISSUES)[0]["body"], "A body");
+            }
         }
 
         #[test]
