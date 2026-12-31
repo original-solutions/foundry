@@ -1,0 +1,43 @@
+# Settings: Credentials
+
+A user sees each GitHub account the fleet uses, which machines hold its token, and gives one token to many machines at once, at `/settings/credentials`.
+
+Source: web/src/SettingsCredentials.tsx, web/src/githubAccounts.ts, web/src/machineAccess.ts, web/src/machineSecrets.ts
+
+## Sub-features
+
+- **Accounts**: section `GitHub`, list `GitHub accounts`, one button per login that a listed machine holds, and the default login of All projects even when no machine holds it. Names that differ only in case are one account. The default is first and reads `Project default`; the others follow by name and read `Available for project overrides`. Each has a bar with one segment per machine in coordinator order, and `<n> of <all>`. Link `Project login settings →` opens Settings → Projects.
+- **Chosen account**: its login, `<n> of <all> machines confirmed`, and list `Machine access`, one item per machine reading `Token stored`, `No token`, `Offline` or `Update needed`. An offline machine reads `Offline` whatever it last reported. A machine that holds the token links to its page. The default also has link `Project defaults →`.
+- **Notice**: `<n> machines can receive this login` with their names while some have no token, or `Default for new projects` for a default that none is missing.
+- **Form**: button `Add token`, or `Manage tokens` when no machine is missing it, opens textboxes `GitHub login` (read only) and `Personal access token` and list `Choose machines`. Machines with no token start checked and read `Add token`; those that hold one read `Already stored` and start unchecked, and `Manage tokens` checks none. An offline or outdated machine has a lock in place of a box. The button reads `Add token on <n> machine(s)` and is disabled with no token or no machine. `Cancel` clears the token.
+- **Add account**: button `Add account` opens the same form as `Add GitHub account` with an empty login, and the list shows `New account`, then `Added to the fleet` until the page is left. With no account at all the page opens on this form. A bad login shows `A GitHub login is letters, digits, - and _, at most 39 characters.` A login some machine already holds is stored in that machine's spelling.
+- **Results**: machines are stored in turn. After the last answer the form closes and the notice reads `Token saved on <n> machine(s)`, with `Offline and outdated machines were skipped.` when some were, or `<n> saved · <n> failed` naming the machines that failed. Rows read `Token saved`, `Save failed` with the reason and button `Retry`, or `Not confirmed` when no answer came. `Retry` opens the form with only that machine checked and an empty token; with several failed, `Retry failed machines` checks them all.
+- **On a phone**: one column, the accounts first, and the form is titled `Share a token`.
+
+## How to get to it (user POV)
+
+- URL `/settings/credentials`.
+- Link `Settings` in the top bar (role `banner`), then `Credentials`, first under `Integrations` in the settings list. On a narrow screen, link `Credentials` in the row above the page.
+- Button `Jump to`, then type `credentials`: option `Settings: Credentials`.
+- Settings → Machines, section `Credentials`, link `Manage accounts →`.
+
+## Driving it
+
+Preconditions:
+
+- The app from the README's `Run the app`, desktop width, on a fresh data folder: no login stored, no default login set, one machine `fm-machine`.
+
+The steps were driven in headless Chromium on the build of the branch for #2824, after doctor showed the served path was that checkout.
+
+- **Empty page.** In navigation `Settings`, click link `Credentials`. The URL is `/settings/credentials`. The page opens on `Add GitHub account`, the list has `New account` with `0 of 1`, `Choose machines` has `fm-machine` checked reading `Add token`, and `1 selected`.
+- **Bad login.** Type `bad login!` in `GitHub login` and any text in `Personal access token`. An alert reads `A GitHub login is letters, digits, - and _, at most 39 characters.` and `Add token on 1 machine` is disabled.
+- **Add an account.** Type `fm-credentials-bot` in `GitHub login` and click `Add token on 1 machine`. `POST /api/machines/<id>/secrets` sends `{"name":"github:fm-credentials-bot","value":"<token>"}` and answers `204`. The notice reads `Token saved on 1 machine`, the row `fm-machine` reads `Token saved`, and the account reads `Added to the fleet`, with `1 of 1` once the machine reports.
+- **Reload.** The row reads `Token stored`, the account `Available for project overrides`, and the head `1 of 1 machines confirmed`.
+- **Manage tokens.** Click `Manage tokens`. `fm-machine` reads `Already stored` and is not checked, and `Add token on 0 machines` is disabled. Type a token, click `Cancel`, then `Manage tokens` again: `Personal access token` is empty.
+- **Links.** Link `fm-machine` in `Machine access` opens `/settings/machines/<id>`, `Machine settings →` opens `/settings/machines` and `Project login settings →` opens `/settings/projects`.
+
+## Gotchas
+
+- The API cannot clear a GitHub login, so a stored one stays until `stop.sh` deletes the data folder. Use a new login for a second try.
+- Combobox `Default GitHub login` in Settings → Projects is disabled until the daemon has set the project defaults, about a minute after a fresh launch.
+- One machine shows no failed, offline or outdated row. `web/src/SettingsCredentials.test.tsx` covers those, the retry and the lost answer.

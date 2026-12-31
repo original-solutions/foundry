@@ -23,7 +23,7 @@ The list on the left is grouped by what you come to do:
 
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
-- **Integrations**: **Plugins** and **Vims**.
+- **Integrations**: **Credentials**, **Plugins** and **Vims**.
 - **Personal**: **Notifications**, **Appearance** and **Keyboard**.
 
 Each group has its own icon and colour, and the category you have open is marked in its group's colour.
@@ -297,13 +297,7 @@ With two or more machines, drag a machine by the handle at its left onto the pla
 
 ### Store a token on every machine
 
-Under **GitHub tokens**, **Store a token** opens **Token on every machine**. It stores one GitHub login's token on the machines you choose, so you type it once and not on each machine's page. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
-
-1. Type the **Login** and the **Token**. A login that is not letters, digits, `-` and `_`, at most 39 characters, says so, and nothing can be sent.
-2. Under the fields is one box per machine, in coordinator order. Every machine that can be changed starts ticked, except one that already holds the login, in any letter case, which reads `already holds a token`. A machine that is offline reads so and cannot be ticked. One whose Foundry is too old for the fleet to link to reads `offline` too. Tick or untick any other machine; your choice stays while you keep typing.
-3. Click **Add token on 3 machines**, which names how many are ticked.
-
-Foundry stores the token on each chosen machine separately, one after another in the order shown. Beside each machine, `Storing…` shows while its turn runs, then `Token stored.` or the reason it was not saved. One machine failing does not stop the rest. A machine that held the login in another letter case keeps the spelling it holds. When the last machine answers, the token field clears, whatever the answers, and the login stays. The dialog stays open until then, so you see every answer. Only leaving or reloading the page stops the machines not yet reached.
+The Machines page has no token form of its own. Under **Credentials**, **Manage accounts →** opens [Settings → Credentials](#credentials), where you enter a GitHub login's token once and choose the machines that store it.
 
 To give one machine a different token, or to add one machine's token alone, use **Add login** on that machine's page.
 
@@ -519,6 +513,38 @@ A Grok account never shows **At limit**. Grok reports a busy server and a used-u
 A machine with an older Foundry shows `<machine> runs an older Foundry, which cannot run Grok. Update it first.` in place of the buttons on its rows.
 
 [Start Grok](sessions.md#start-grok) says how to start and resume a session, what it can reach and what was not tested.
+
+## Credentials
+
+**Settings → Credentials** shows each GitHub login the fleet uses and which machines hold its token, and stores one token on many machines at once. Use it for a login every machine needs, such as one the coordinator posts under, since any machine can become the coordinator.
+
+Under **GitHub** is each login that a machine holds a token for, and the default login of **All projects** even when no machine holds it. The default comes first and reads `Project default`. The others read `Available for project overrides`. Two names that differ only in letter case are one account. Each has a bar with one part per machine, and a count such as `2 of 3`. **Project login settings →** opens **Settings → Projects**, where the default login is set.
+
+Click an account to see its machines. Under **Machine access**, each reads one of these:
+
+| Status | What it means |
+|--------|---------------|
+| `Token stored` | The machine can be reached and last reported that it holds the token. Its name links to its page. |
+| `No token` | The machine can take the token and does not hold it. |
+| `Offline` | The machine cannot be reached, so what it holds is not counted. |
+| `Update needed` | The machine's Foundry is too old to take a token from here. |
+
+Only machines that read `Token stored` count as confirmed.
+
+To store a token:
+
+1. Click **Add token**, or **Manage tokens** when every machine that can take one already holds it. For a login that is not in the list, click **Add account** and type the **GitHub login**. A login that is not letters, digits, `-` and `_`, at most 39 characters, says so, and nothing can be sent. With no account in the fleet, the page opens on this form.
+2. Type the **Personal access token**.
+3. Under **Choose machines**, tick the machines that should store it. Machines with no token start ticked. One that holds the login reads `Already stored` and starts unticked: ticking it replaces its token. A machine that is offline or needs an update has a lock and cannot be chosen.
+4. Click **Add token on 3 machines**, which names how many are ticked.
+
+Each machine stores its own copy, one after another in the order shown. One machine failing does not stop the rest. A machine that holds the login in another letter case keeps the spelling it holds. When the last machine has answered, the token is cleared from the page, whatever the answers, and each machine reads one of these:
+
+- `Token saved`: it stored the token.
+- `Save failed`, with the reason. Click **Retry** on its row, or **Retry failed machines** when several failed, and enter the token again. Only the machines that failed are ticked.
+- `Not confirmed`: no answer came back. It is counted as neither saved nor failed, and the row goes back to its reported status when the machine reports again.
+
+Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.
 
 ## Plugins
 
