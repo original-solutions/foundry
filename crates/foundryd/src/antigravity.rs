@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -9,6 +8,7 @@ use std::time::Duration;
 use tokio::process::Command;
 
 use crate::cli_version::{at_least, is_version};
+use crate::file_stamp::FileStamp;
 use crate::process::{PROBE_LIMIT, exit_code_within, stdout_within};
 
 pub const OLDEST_VERSION: &str = "1.6.4";
@@ -168,14 +168,7 @@ async fn account_signed_in_within(
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct AccountSignIns(BTreeMap<OsString, SignInFile>);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct SignInFile {
-    inode: u64,
-    changed: (i64, i64),
-    bytes: u64,
-}
+pub struct AccountSignIns(BTreeMap<OsString, FileStamp>);
 
 impl AccountSignIns {
     pub fn new_since(&self, before: &Self) -> bool {
@@ -204,12 +197,7 @@ pub fn account_sign_ins(home: &Path) -> io::Result<AccountSignIns> {
         }
         match std::fs::metadata(entry.path()) {
             Ok(file) if file.is_file() && file.len() > 0 => {
-                let file = SignInFile {
-                    inode: file.ino(),
-                    changed: (file.mtime(), file.mtime_nsec()),
-                    bytes: file.len(),
-                };
-                kept.insert(name, file);
+                kept.insert(name, FileStamp::of(&file));
             }
             Err(error) if error.kind() != io::ErrorKind::NotFound => unread = Some(error),
             _ => {}
@@ -1012,12 +1000,14 @@ mod added_accounts {
         let renamed = look();
         assert!(renamed.new_since(&first), "another file of the same time");
 
-        for millis in [1_000_005, 1_001_000] {
+        for millis in [1_000_000, 1_000_005, 1_001_000] {
             dated(&file, 1_000_000);
-            assert!(!look().new_since(&renamed), "the same file and time");
+            let before = look();
+            assert!(!look().new_since(&before), "an untouched file");
+            std::thread::sleep(Duration::from_millis(20));
             std::fs::write(&file, "six login").unwrap();
             dated(&file, millis);
-            assert!(look().new_since(&renamed), "written in place at {millis}");
+            assert!(look().new_since(&before), "written in place at {millis}");
         }
     }
 
