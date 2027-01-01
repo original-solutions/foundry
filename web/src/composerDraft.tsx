@@ -20,6 +20,7 @@ export interface Draft {
   grokEffort?: string;
   grokAccount?: string;
   projectId?: string;
+  setup?: { project: string; task: string };
   machine?: string;
   pr?: number;
 }

@@ -1,9 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
-import { post } from "./api";
 import type { Shown } from "./factoryReadout";
 import type { FleetState, MachineView } from "./fleet";
 import { holds, targetsOf } from "./githubAccounts";
+import { repoConfig, type RepoConfig } from "./githubRepos";
 import { githubRepo } from "./integrations";
 import { compactButton, lostFocus } from "./Modal";
 import { useTerminalActions } from "./TerminalMenu";
@@ -19,7 +19,7 @@ interface Ask {
   login: string;
 }
 
-type Answer = { kind: "absent"; task: string } | { kind: "present" } | { kind: "empty" };
+type Answer = Exclude<RepoConfig, { state: "unknown" }>;
 
 const UNCHECKED = "The config could not be checked.";
 
@@ -30,10 +30,8 @@ function asksFor(logins: string[], { state, machines, here }: Fleet): Ask[] {
 
 async function answerOf({ machine, login }: Ask, repo: { owner: string; repo: string }, signal: AbortSignal): Promise<Answer | undefined> {
   try {
-    const { status, json } = await post(`/api/machines/${machine}/github/repo-config`, { login, owner: repo.owner, name: repo.repo }, { signal });
-    if (status !== 200) return undefined;
-    if (json.state === "absent" && typeof json.setup_task === "string") return { kind: "absent", task: json.setup_task };
-    return json.state === "present" || json.state === "empty" ? { kind: json.state } : undefined;
+    const config = await repoConfig(machine, { login, owner: repo.owner, name: repo.repo }, signal);
+    return config.state === "unknown" ? undefined : config;
   } catch {
     return undefined;
   }
@@ -53,8 +51,8 @@ async function check(logins: string[], fleet: Fleet, project: string, signal: Ab
 }
 
 function said({ answer, repo }: { answer: Answer; repo: string }): string | undefined {
-  if (answer.kind === "present") return "The repo has a config now. The factory reads it within a few minutes.";
-  return answer.kind === "empty" ? `${repo} has no commits yet.` : undefined;
+  if (answer.state === "present") return "The repo has a config now. The factory reads it within a few minutes.";
+  return answer.state === "empty" ? `${repo} has no commits yet.` : undefined;
 }
 
 export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
@@ -65,7 +63,7 @@ export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
   const look = useMutation({
     mutationFn: (signal: AbortSignal) => check(factory.logins, fleet, entry.id, signal),
     onSuccess: ({ answer }) => {
-      if (answer.kind === "absent") actions?.onNewTask?.({ project: entry.id, task: answer.task, name: "" });
+      if (answer.state === "absent") actions?.onNewTask?.({ project: entry.id, task: answer.setup_task, name: "" });
     },
   });
   const pressed = useRef<HTMLButtonElement>(null);

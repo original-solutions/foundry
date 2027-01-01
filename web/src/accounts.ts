@@ -271,13 +271,15 @@ interface LoggedOutItem {
   no_account?: boolean;
 }
 
-export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine: string | undefined): boolean =>
-  (attention ?? []).some((item) => item.kind === "claude_logged_out" && item.no_account === true && item.machine === machine);
+export const claudeLoggedOut = <T extends LoggedOutItem>(attention: T[] | undefined, machine: string | undefined): T | undefined =>
+  attention?.find((item) => item.kind === "claude_logged_out" && item.machine === machine);
+
+export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine: string | undefined): boolean => claudeLoggedOut(attention, machine)?.no_account === true;
 
 export const accountsRead = (fleet: { synced: boolean; accounts?: AccountRecord[] } | undefined): AccountRecord[] | undefined =>
   fleet?.synced ? (fleet.accounts ?? []) : undefined;
 
-function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
+export function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
   if (accounts === undefined) return false;
   const { disabled = [], removed = [] } = settings?.providers?.claude ?? {};
   const held = accounts.filter((record) => record.owner === machine && record.provider === "claude" && !record.removed);
