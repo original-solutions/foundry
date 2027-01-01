@@ -1155,3 +1155,28 @@ mod account {
         assert_eq!(stdout(&output), "1.6.0\n");
     }
 }
+
+mod added_accounts {
+    use super::*;
+
+    #[test]
+    fn a_sign_in_leaves_a_file_that_is_not_empty_in_the_folder_of_its_own_home() {
+        let agy = Agy::new("sign-in-file");
+        let folder = agy.path("h/.gemini/antigravity-cli");
+        let signed_in = || {
+            let entries = std::fs::read_dir(&folder).into_iter().flatten().flatten();
+            entries
+                .filter(|file| file.metadata().unwrap().len() > 0)
+                .any(|file| {
+                    let name = file.file_name();
+                    name.to_string_lossy()
+                        .starts_with("antigravity-oauth-token")
+                })
+        };
+        assert!(!signed_in());
+        let script = agy.script("[sign_in, wait_prompt]");
+        let output = agy.output(&["--script", &script, "--no-server"], "/exit\n");
+        assert_ok(&output);
+        assert!(signed_in());
+    }
+}

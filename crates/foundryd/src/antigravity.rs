@@ -681,3 +681,202 @@ mod limits {
         }
     }
 }
+
+#[cfg(test)]
+mod added_accounts {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::stand_in::StandIn;
+    use super::*;
+    use crate::test_log::Logged;
+
+    const EMAIL: &str = "someone@example.com";
+    const SEEN: &str = "printf '%s|%s|%s|%s\\n' \"${HOME-unset}\" \"${SSH_CONNECTION-unset}\" \"${DBUS_SESSION_BUS_ADDRESS-unset}\" \"${XDG_RUNTIME_DIR-unset}\" >> seen";
+
+    struct Home(tempfile::TempDir);
+
+    impl Home {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap())
+        }
+
+        fn holding(files: &[(&str, &str)]) -> Self {
+            let home = Self::new();
+            std::fs::create_dir_all(home.folder()).unwrap();
+            for (name, text) in files {
+                std::fs::write(home.folder().join(name), text).unwrap();
+            }
+            home
+        }
+
+        fn folder(&self) -> std::path::PathBuf {
+            self.0.path().join(".gemini/antigravity-cli")
+        }
+
+        fn text(&self) -> &str {
+            self.0.path().to_str().unwrap()
+        }
+
+        async fn read(&self, script: &str) -> Option<bool> {
+            account_signed_in(&StandIn::new(script).command(), self.text()).await
+        }
+    }
+
+    fn over(mut command: std::process::Command) -> String {
+        command
+            .env("HOME", "/the/person")
+            .env("SSH_CONNECTION", "the daemon's own")
+            .env("DBUS_SESSION_BUS_ADDRESS", "a bus")
+            .env("XDG_RUNTIME_DIR", "a folder");
+        let output = command.output().unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap()
+    }
+
+    #[test]
+    fn linux_keeps_the_sign_in_in_a_file_and_macos_in_the_accounts_own_keychain() {
+        let linux = account_env_on("/accounts/one", true);
+        assert_eq!(
+            linux.argv(),
+            [
+                "env",
+                "-u",
+                "DBUS_SESSION_BUS_ADDRESS",
+                "-u",
+                "XDG_RUNTIME_DIR",
+                "HOME=/accounts/one",
+                "SSH_CONNECTION=1",
+            ]
+        );
+        let macos = account_env_on("/accounts/one", false);
+        assert_eq!(
+            macos.argv(),
+            ["env", "-u", "SSH_CONNECTION", "HOME=/accounts/one"]
+        );
+        let here = if cfg!(target_os = "linux") {
+            linux
+        } else {
+            macos
+        };
+        assert_eq!(account_env("/accounts/one"), here);
+    }
+
+    #[test]
+    fn a_terminal_gets_the_environment_and_keeps_the_rest_of_its_own() {
+        for (linux, wanted) in [
+            (true, "/accounts/a b|1|unset|unset\n"),
+            (false, "/accounts/a b|unset|a bus|a folder\n"),
+        ] {
+            let argv = account_env_on("/accounts/a b", linux).argv();
+            let mut command = std::process::Command::new(&argv[0]);
+            command
+                .args(&argv[1..])
+                .args(["sh", "-c", SEEN.trim_end_matches(" >> seen")]);
+            assert_eq!(over(command), wanted);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_status_check_gets_the_environment_and_the_machines_own_login_does_not() {
+        let home = Home::new();
+        for (linux, ssh) in [(true, "1"), (false, "unset")] {
+            let agy = StandIn::new(&format!("{SEEN}; exit 0"));
+            let env = account_env_on(home.text(), linux);
+            account_signed_in_within(&agy.command(), home.text(), &env, STATUS_WITHIN).await;
+            assert_eq!(agy.lines("calls"), [format!("login --status|{ssh}")]);
+            let seen = agy.lines("seen").remove(0);
+            assert!(
+                seen.starts_with(&format!("{}|{ssh}|", home.text())),
+                "{seen}"
+            );
+            assert!(!linux || seen.ends_with("|unset|unset"), "{seen}");
+
+            let agy = StandIn::new(&format!("{SEEN}; exit 1"));
+            agy_env_within(&agy.command(), linux, STATUS_WITHIN).await;
+            let own = |name: &str| std::env::var(name).unwrap_or_else(|_| "unset".to_owned());
+            let as_before = |ssh: &str| {
+                let rest = ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"].map(own);
+                format!("{}|{ssh}|{}", own("HOME"), rest.join("|"))
+            };
+            let tries: &[&str] = if linux { &["unset", "1"] } else { &["unset"] };
+            let wanted: Vec<String> = tries.iter().map(|ssh| as_before(ssh)).collect();
+            assert_eq!(agy.lines("seen"), wanted);
+        }
+    }
+
+    #[tokio::test]
+    async fn ready_needs_exit_code_zero_and_a_sign_in_file_that_is_not_empty() {
+        for name in [
+            "antigravity-oauth-token",
+            "antigravity-oauth-token-unified",
+            "antigravity-oauth-token-of-a-later-agy",
+        ] {
+            let home = Home::holding(&[(name, "a sign-in")]);
+            assert_eq!(home.read("exit 0").await, Some(true), "{name}");
+            assert_eq!(home.read("exit 1").await, Some(false), "{name}");
+        }
+        for files in [
+            &[][..],
+            &[("antigravity-oauth-token-unified-session", "")],
+            &[("settings.json", "{}"), ("my-antigravity-oauth-token", "x")],
+        ] {
+            let home = Home::holding(files);
+            assert_eq!(home.read("exit 0").await, Some(false), "{files:?}");
+        }
+        assert_eq!(Home::new().read("exit 0").await, Some(false));
+        let home = Home::new();
+        std::fs::create_dir_all(home.folder().join("antigravity-oauth-token/full")).unwrap();
+        assert_eq!(home.read("exit 0").await, Some(false));
+    }
+
+    #[tokio::test]
+    async fn an_empty_session_file_does_not_hide_the_sign_in_beside_it() {
+        let home = Home::holding(&[
+            ("antigravity-oauth-token-unified-session", ""),
+            ("antigravity-oauth-token-unified", "a sign-in"),
+        ]);
+        assert_eq!(home.read("exit 0").await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn the_sign_in_file_is_never_opened() {
+        let home = Home::holding(&[("antigravity-oauth-token-unified", "a sign-in")]);
+        let file = home.folder().join("antigravity-oauth-token-unified");
+        std::fs::set_permissions(&file, PermissionsExt::from_mode(0o000)).unwrap();
+        assert!(
+            std::fs::read(&file).is_err(),
+            "the test must not run as root"
+        );
+        assert_eq!(home.read("exit 0").await, Some(true));
+    }
+
+    #[tokio::test]
+    async fn any_other_answer_or_none_is_not_known_and_says_nothing_of_the_person() {
+        let logged = Logged::everywhere();
+        let home = Home::holding(&[("antigravity-oauth-token-unified", "a sign-in")]);
+        let says = format!("echo 'Signed in as {EMAIL}'; echo {EMAIL} >&2");
+        for end in ["exit 2", "exit 130", "kill -9 $$"] {
+            assert_eq!(home.read(&format!("{says}; {end}")).await, None, "{end}");
+        }
+        for missing in [vec![], vec![home.text().to_owned() + "/no-agy"]] {
+            assert_eq!(account_signed_in(&missing, home.text()).await, None);
+        }
+        let hangs = StandIn::new("exec sleep 61.357");
+        let env = account_env(home.text());
+        let within = Duration::from_millis(200);
+        let read = account_signed_in_within(&hangs.command(), home.text(), &env, within).await;
+        assert_eq!(read, None);
+        let file = Home::new();
+        std::fs::create_dir_all(file.0.path().join(".gemini")).unwrap();
+        std::fs::write(file.folder(), "not a folder").unwrap();
+        assert_eq!(file.read("exit 0").await, None);
+        let text = logged.text();
+        assert!(
+            text.contains(
+                "Antigravity's sign-in could not be checked: its folder could not be read"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains(EMAIL), "{text}");
+    }
+}
