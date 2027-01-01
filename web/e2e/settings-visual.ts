@@ -29,10 +29,10 @@ export interface Comparison {
   timeout?: number;
 }
 
-export function settingsTest({ frames, api, snapshot, now }: { frames: string[]; api: Api; snapshot: Snapshot; now: number }) {
+export function settingsTest({ frames, api, snapshot, events = [], now }: { frames: string[]; api: Api; snapshot: Snapshot; events?: unknown[]; now: number }) {
   const test = base.extend<{ guard: Guard }>({
     guard: async ({ page }, provide) => {
-      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot] });
+      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot, ...events] });
       await provide(guard);
       guard.check();
     },
