@@ -234,6 +234,25 @@ describe("SettingsSkills drawn rows", () => {
     await waitFor(() => expect(shownNames()).toEqual(["review", "deploy", "lint", "alpha"]));
   });
 
+  it("counts one new lesson in the singular and two in the plural", async () => {
+    lessonServer([held(1, "lint", "- a"), held(2, "review", "- b"), held(3, "review", "- c")]);
+    await open({ m1: withHub([hubSkill("lint"), hubSkill("review")]) });
+    await waitFor(() => expect(within(rowOf("lint")).getByTestId("skill-new").textContent).toBe("1 new lesson"));
+    expect(within(rowOf("review")).getByTestId("skill-new").textContent).toBe("2 new lessons");
+  });
+
+  it("brings every skill back on Escape, and leaves Escape alone while nothing is typed", async () => {
+    lessonServer([]);
+    await open({ m1: withHub([hubSkill("alpha"), hubSkill("beta")]) });
+    const find = screen.getByRole("searchbox", { name: "Find a skill" }) as HTMLInputElement;
+    fireEvent.change(find, { target: { value: "alpha" } });
+    expect(shownNames()).toEqual(["alpha"]);
+    expect(fireEvent.keyDown(find, { key: "Escape" })).toBe(false);
+    expect(find.value).toBe("");
+    expect(shownNames()).toEqual(["alpha", "beta"]);
+    expect(fireEvent.keyDown(find, { key: "Escape" })).toBe(true);
+  });
+
   it("says a skill has no new lessons only once the lessons are read", async () => {
     let answer: (response: Response) => void = () => {};
     vi.stubGlobal(
