@@ -2707,6 +2707,9 @@ impl Inner {
                 return Err(error);
             }
             *body = changed;
+            if moved && next == SessionState::Idle {
+                self.terminals.settled(body.terminal).await;
+            }
             if moved && let Some(to) = trail_state(next) {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))

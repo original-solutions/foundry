@@ -224,3 +224,147 @@ fn a_command_the_agent_handled_itself_leaves_only_what_was_typed_after_it() {
     draft.handled();
     assert_eq!(draft.held, Held::Typed);
 }
+
+fn held_after_each(draft: &mut Draft, prompts: usize) -> Vec<Held> {
+    (0..prompts)
+        .map(|_| {
+            draft.prompted();
+            draft.held
+        })
+        .collect()
+}
+
+#[test]
+fn a_command_entered_after_a_line_outlasts_that_lines_prompt() {
+    for command in [
+        &b"/model\r"[..],
+        b" /model\r",
+        b"\x1b[200~/model\x1b[201~\r",
+    ] {
+        let mut draft = Draft::default();
+        draft.typed(b"one\r");
+        draft.typed(command);
+        assert_eq!(held_after_each(&mut draft, 1), [Held::Sent], "{command:?}");
+        draft.settled();
+        assert_eq!(draft.held, Held::Sent);
+        draft.typed(b"two\r");
+        assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
+    }
+}
+
+#[test]
+fn a_line_that_may_be_a_command_outlasts_the_prompt_before_it() {
+    for line in [&b"\x1b[A"[..], b"/mo\t", b"fix\x17/model", b"model\x01/"] {
+        let mut draft = Draft::default();
+        draft.typed(b"one\r");
+        draft.typed(line);
+        draft.typed(b"\r");
+        assert_eq!(
+            held_after_each(&mut draft, 2),
+            [Held::Sent, Held::Clear],
+            "{line:?}"
+        );
+    }
+}
+
+#[test]
+fn a_command_behind_two_lines_waits_for_both_their_prompts_and_one_more() {
+    let mut draft = Draft::default();
+    draft.typed(b"see a/b\r");
+    draft.typed(b"two\r");
+    draft.typed(b"/model\r");
+    assert_eq!(
+        held_after_each(&mut draft, 3),
+        [Held::Sent, Held::Sent, Held::Clear]
+    );
+
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.prompted();
+    draft.typed(b"/model\r");
+    assert_eq!(
+        held_after_each(&mut draft, 2),
+        [Held::Sent, Held::Clear],
+        "entered after the first prompt"
+    );
+}
+
+#[test]
+fn text_typed_after_a_queued_command_stays_behind_it() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"/model\r");
+    draft.typed(b"half");
+    assert_eq!(
+        held_after_each(&mut draft, 2),
+        [Held::SentThenTyped, Held::Typed]
+    );
+}
+
+#[test]
+fn the_prompt_entered_after_a_command_ends_its_hold() {
+    for choice in [&b""[..], b"\r", b"\x1b[B\r", b"\x1b[B\x1b[B\r\r"] {
+        let mut draft = Draft::default();
+        draft.typed(b"/model\r");
+        draft.typed(choice);
+        draft.typed(b"one\r");
+        assert_eq!(held_after_each(&mut draft, 1), [Held::Clear], "{choice:?}");
+    }
+}
+
+#[test]
+fn a_new_conversation_ends_the_hold_of_the_command_that_began_it_and_no_other() {
+    for choice in [&b""[..], b"\x1b[B\r", b"old work\r"] {
+        let mut draft = Draft::default();
+        draft.typed(b"/resume\r");
+        draft.typed(choice);
+        draft.handled();
+        assert!(draft.is_clear(), "{choice:?}");
+    }
+
+    let mut draft = Draft::default();
+    draft.typed(b"/clear\r");
+    draft.typed(b"/model\r");
+    draft.handled();
+    assert_eq!(draft.held, Held::Sent);
+}
+
+#[test]
+fn lines_taken_as_one_prompt_hold_back_nothing_once_the_turn_ends() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.typed(b"three\r");
+    draft.prompted();
+    draft.settled();
+    draft.typed(b"/model\r");
+    assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
+
+    draft.typed(b"one\r");
+    draft.settled();
+    assert_eq!(draft.held, Held::Sent, "its prompt is still to come");
+}
+
+#[test]
+fn a_command_a_new_daemon_sees_first_is_not_settled_by_an_earlier_lines_prompt() {
+    let mut draft = Draft::unknown();
+    draft.typed(b"/model\r");
+    assert_eq!(held_after_each(&mut draft, 2), [Held::Sent, Held::Sent]);
+    draft.typed(b"one\r");
+    assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
+
+    let mut draft = Draft::unknown();
+    draft.typed(b"/clear\r");
+    draft.handled();
+    assert!(draft.is_clear());
+}
+
+#[test]
+fn words_typed_into_a_dialog_are_no_part_of_the_next_line() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.asking();
+    draft.typed(b"do it another way\r");
+    draft.typed(b"/model\r");
+    assert_eq!(held_after_each(&mut draft, 1), [Held::Sent]);
+}

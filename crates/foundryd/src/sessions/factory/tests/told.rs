@@ -493,3 +493,39 @@ async fn a_key_typed_after_a_permission_prompt_was_not_recorded_holds_back_a_mes
         Heard::Waiting("A person has typed into the session and not sent it yet.".into())
     );
 }
+
+#[tokio::test]
+async fn lines_an_agent_took_as_one_prompt_do_not_lengthen_a_later_slash_commands_wait() {
+    let (f, id) = own(&answering(
+        &format!(
+            "{STARTED}- wait_line: one
+- wait_line: two
+- hook: {{event: UserPromptSubmit}}
+- stop: {{last_assistant_message: both}}
+- print: \"both taken\"
+- wait_line: /model
+- wait_line: three
+- hook: {{event: UserPromptSubmit}}
+- stop: {{last_assistant_message: third}}
+"
+        ),
+        "all settled",
+    ))
+    .await;
+    idle(&f, id).await;
+    let ask = ask(id);
+
+    typed(&f, id, "one\r").await;
+    typed(&f, id, "two\r").await;
+    f.shown(id, |seen| seen.contains("both taken")).await;
+    idle(&f, id).await;
+    typed(&f, id, "/model\r").await;
+    f.shown(id, |seen| seen.contains("LINE=\"/model\"")).await;
+    assert!(matches!(tell(&f, &ask).await, Heard::Waiting(_)));
+    typed(&f, id, "three\r").await;
+
+    assert_eq!(
+        heard(&f, &ask, is_answered).await,
+        Heard::Answered("all settled".into())
+    );
+}

@@ -16,9 +16,19 @@ pub(crate) enum Held {
     SentThenTyped,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Line {
+    BeforeThis,
+    Prompt,
+    Command,
+    Unknown,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Draft {
     held: Held,
+    line: Option<Line>,
+    waiting: Vec<Line>,
     pasting: bool,
     escaped: bool,
     asked: Option<Held>,
@@ -62,14 +72,36 @@ impl Draft {
     pub(super) fn prompted(&mut self) {
         self.pasting = false;
         self.asked = None;
-        self.held = match self.held {
-            Held::Clear | Held::Sent => Held::Clear,
-            Held::Unseen => Held::Unseen,
-            Held::Typed | Held::SentThenTyped => Held::Typed,
-        };
+        let taken = self
+            .waiting
+            .iter()
+            .position(|line| matches!(line, Line::Prompt | Line::Unknown));
+        match taken {
+            Some(at) => drop(self.waiting.drain(..=at)),
+            None if self.waiting.first() == Some(&Line::Command) => {
+                self.waiting.remove(0);
+            }
+            None => {}
+        }
+        self.release();
     }
 
     pub(super) fn handled(&mut self) {
+        let at = |kind| self.waiting.iter().position(|line| *line == kind);
+        if let Some(at) = at(Line::Command).or_else(|| at(Line::Unknown)) {
+            let chosen = self.waiting[at + 1..]
+                .iter()
+                .take_while(|line| **line == Line::Unknown)
+                .count();
+            self.waiting.drain(..=at + chosen);
+        }
+        self.release();
+    }
+
+    fn release(&mut self) {
+        if self.waiting.iter().any(|line| *line != Line::Prompt) {
+            return;
+        }
         self.held = match self.held {
             Held::Sent => Held::Clear,
             Held::SentThenTyped => Held::Typed,
@@ -77,7 +109,26 @@ impl Draft {
         };
     }
 
+    pub(super) fn settled(&mut self) {
+        if matches!(self.held, Held::Clear | Held::Typed) {
+            self.waiting.clear();
+        }
+    }
+
     pub(super) fn sent(&mut self) {
+        self.enter(Line::Prompt);
+    }
+
+    fn follow_what_came_before(&mut self) {
+        if self.held == Held::Unseen {
+            self.waiting.push(Line::BeforeThis);
+        }
+    }
+
+    fn enter(&mut self, line: Line) {
+        self.follow_what_came_before();
+        self.waiting.push(line);
+        self.line = None;
         self.held = Held::Sent;
     }
 
@@ -87,14 +138,12 @@ impl Draft {
             if self.pasting {
                 match find(rest, PASTED) {
                     Some(at) => {
-                        if at > 0 {
-                            self.text();
-                        }
+                        self.pasted(&rest[..at]);
                         self.pasting = false;
                         rest = &rest[at + PASTED.len()..];
                     }
                     None => {
-                        self.text();
+                        self.pasted(rest);
                         return;
                     }
                 }
@@ -106,16 +155,25 @@ impl Draft {
                 continue;
             }
             let (key, length) = read(rest, bytes.len() == 1);
-            self.press(key);
+            self.press(key, rest[0]);
             rest = &rest[length..];
         }
     }
 
-    fn press(&mut self, key: Key) {
+    fn pasted(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.text(*byte);
+        }
+    }
+
+    fn press(&mut self, key: Key, byte: u8) {
         let escaped = std::mem::take(&mut self.escaped);
         if let Some(before) = self.asked {
             match key {
                 Key::Enter if !escaped => {
+                    if matches!(before, Held::Clear | Held::Sent) {
+                        self.line = None;
+                    }
                     self.held = before;
                     self.asked = None;
                     return;
@@ -134,21 +192,28 @@ impl Draft {
         }
         match key {
             Key::Move | Key::Esc => {}
-            Key::Text | Key::Pick | Key::Answer => self.text(),
+            Key::Text | Key::Pick | Key::Answer => self.text(byte),
             Key::Backslash => {
-                self.text();
+                self.text(byte);
                 self.escaped = true;
             }
-            Key::Enter if escaped => self.text(),
+            Key::Enter if escaped => self.text(byte),
             Key::Enter => {
-                if self.held != Held::Clear {
-                    self.held = Held::Sent;
+                if !matches!(self.held, Held::Clear | Held::Sent) {
+                    self.enter(self.line.unwrap_or(Line::Unknown));
                 }
             }
         }
     }
 
-    fn text(&mut self) {
+    fn text(&mut self, byte: u8) {
+        self.line = match (self.line, byte) {
+            (line, b' ' | b'\n' | b'\r') => line,
+            (None, b'/') | (Some(Line::Command), _) => Some(Line::Command),
+            (Some(Line::Unknown), _) | (_, b'/' | 0..=0x1f) => Some(Line::Unknown),
+            _ => Some(Line::Prompt),
+        };
+        self.follow_what_came_before();
         self.held = match self.held {
             Held::Clear | Held::Unseen | Held::Typed => Held::Typed,
             Held::Sent | Held::SentThenTyped => Held::SentThenTyped,

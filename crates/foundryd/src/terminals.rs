@@ -710,6 +710,10 @@ impl Terminals {
         self.with_draft(id, Draft::answered, None).await.ok();
     }
 
+    pub async fn settled(&self, id: TerminalId) {
+        self.with_draft(id, Draft::settled, None).await.ok();
+    }
+
     async fn with_draft(
         &self,
         id: TerminalId,
