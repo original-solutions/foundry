@@ -541,6 +541,32 @@ pub(crate) mod tests {
         }
     }
 
+    mod compiles_waiting {
+        use super::*;
+
+        const BEFORE: &str = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
+
+        #[test]
+        fn a_sample_from_before_the_compile_queue_reads_with_none_waiting_and_writes_neither_field()
+        {
+            let sample: MachineSample = serde_json::from_str(BEFORE).unwrap();
+            assert_eq!((sample.compiles_waiting, sample.longest_wait_secs), (0, 0));
+            assert_eq!(serde_json::to_string(&sample).unwrap(), BEFORE);
+        }
+
+        #[test]
+        fn a_sample_with_compiles_waiting_carries_their_number_and_the_longest_wait() {
+            let mut sample: MachineSample = serde_json::from_str(BEFORE).unwrap();
+            sample.compiles_waiting = 2;
+            sample.longest_wait_secs = 75;
+            let sent = serde_json::to_value(&sample).unwrap();
+            assert_eq!(sent["compiles_waiting"], serde_json::json!(2), "{sent}");
+            assert_eq!(sent["longest_wait_secs"], serde_json::json!(75), "{sent}");
+            let read: MachineSample = serde_json::from_value(sent).unwrap();
+            assert_eq!(read, sample);
+        }
+    }
+
     mod settled_sessions {
         use super::*;
 

@@ -673,6 +673,8 @@ mod the_lease;
 
 mod claiming_new_issues;
 
+mod compiles_waiting_for_memory;
+
 mod a_repo_whose_config_is_read {
     use super::*;
 

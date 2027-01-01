@@ -3116,6 +3116,129 @@ mod scheduled {
         assert!(events(&api).is_empty());
     }
 
+    mod compiles_waiting {
+        use super::*;
+
+        fn waiting(owner: MachineId, compiles: u32, secs: u64) -> Record<MachineSample> {
+            let mut sample = sample(owner, 0.1);
+            sample.version = 2;
+            sample.body.compiles_waiting = compiles;
+            sample.body.longest_wait_secs = secs;
+            sample
+        }
+
+        fn queue_on(api: &Fleet, sample: Record<MachineSample>) {
+            let owner = sample.owner;
+            let record = AnyRecord::MachineSample(sample);
+            assert_eq!(
+                lock(&api.store).apply(&record, owner).unwrap(),
+                crate::store::Applied::Stored
+            );
+        }
+
+        fn placed(sample: &Record<MachineSample>, work: Work) -> Result<MachineId, Vec<String>> {
+            place(
+                std::slice::from_ref(sample),
+                &BTreeMap::new(),
+                &BTreeSet::from([sample.owner]),
+                &BTreeSet::new(),
+                None,
+                work,
+            )
+            .map_err(|reasons| reasons.iter().map(|reason| reason.text("vps")).collect())
+        }
+
+        #[test]
+        fn a_minute_of_waiting_skips_a_machine_with_no_limits_for_fresh_work_only() {
+            let vps = MachineId::random();
+            assert_eq!(placed(&waiting(vps, 2, 59), Work::Fresh), Ok(vps));
+            assert_eq!(
+                placed(&waiting(vps, 2, 60), Work::Fresh),
+                Err(vec!["vps: 2 compiles wait for memory".to_owned()])
+            );
+            assert_eq!(
+                placed(&waiting(vps, 1, 61), Work::Fresh),
+                Err(vec!["vps: 1 compile waits for memory".to_owned()])
+            );
+            assert_eq!(placed(&waiting(vps, 2, 600), Work::Other), Ok(vps));
+        }
+
+        #[test]
+        fn a_machine_over_a_limit_keeps_that_reason() {
+            let vps = MachineId::random();
+            let mut sample = waiting(vps, 2, 60);
+            sample.body.load_per_core = 1.5;
+            let refused = place(
+                &[sample],
+                &settings(&[(vps, "vps")]).limits,
+                &BTreeSet::from([vps]),
+                &BTreeSet::new(),
+                None,
+                Work::Fresh,
+            )
+            .unwrap_err();
+            assert_eq!(refused[0].text("vps"), "vps: load 1.5 over limit 1.0");
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_request_waits_for_the_compiles_and_then_is_placed() {
+            let data = tempfile::tempdir().unwrap();
+            let [hub, vps] = [MachineId::random(), MachineId::random()];
+            let api = Arc::new(fleet(
+                data.path(),
+                &[(vps, "vps", 0.1, Some(SCHEDULED_STARTS_SINCE))],
+                Answer::Starts,
+            ));
+            queue_on(&api, waiting(vps, 2, 60));
+            let queue = Arc::new(Queue::new(hub));
+            queue.wait(want("nightly", Some(origin())), Vec::new());
+            round(&queue, &api).await;
+            assert!(lock(&api.created).is_empty());
+            assert_eq!(queue.list()[0].reasons, ["vps: 2 compiles wait for memory"]);
+            let mut free = waiting(vps, 2, 59);
+            free.version = 3;
+            queue_on(&api, free);
+            round(&queue, &api).await;
+            assert_eq!(*lock(&api.asked), [vps]);
+            assert!(queue.list().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_request_a_person_made_is_placed_whatever_waits() {
+            let data = tempfile::tempdir().unwrap();
+            let [hub, vps] = [MachineId::random(), MachineId::random()];
+            let api = Arc::new(fleet(
+                data.path(),
+                &[(vps, "vps", 0.1, Some(SCHEDULED_STARTS_SINCE))],
+                Answer::Starts,
+            ));
+            queue_on(&api, waiting(vps, 2, 600));
+            let queue = Arc::new(Queue::new(hub));
+            queue.wait(want("fix", None), Vec::new());
+            round(&queue, &api).await;
+            assert_eq!(*lock(&api.asked), [vps]);
+        }
+
+        #[test]
+        fn a_machine_picked_by_name_is_used_whatever_waits() {
+            let data = tempfile::tempdir().unwrap();
+            let vps = MachineId::random();
+            let api = fleet(
+                data.path(),
+                &[(vps, "vps", 0.1, Some(SCHEDULED_STARTS_SINCE))],
+                Answer::Starts,
+            );
+            queue_on(&api, waiting(vps, 2, 600));
+            let why = why_not(
+                &lock(&api.store),
+                &settings(&[(vps, "vps")]),
+                &BTreeSet::from([vps]),
+                vps,
+            );
+            assert_eq!(why.unwrap(), None);
+        }
+    }
+
     #[tokio::test]
     async fn a_placed_scheduled_request_goes_to_a_machine_that_takes_scheduled_starts_and_writes_placed()
      {

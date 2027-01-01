@@ -2596,6 +2596,83 @@ mod tests {
         }
     }
 
+    mod compiles_waiting {
+        use super::*;
+        use foundry_proto::messages::PROTOCOL;
+
+        fn view(vps: MachineId, secs: u64) -> StoreView {
+            let mut sample = sample(vps, 0, 0.1);
+            sample.body.compiles_waiting = 2;
+            sample.body.longest_wait_secs = secs;
+            StoreView::builder()
+                .sample(sample)
+                .held(
+                    vps,
+                    MachineHeld {
+                        review: true,
+                        ..holds(&[LOGIN], true)
+                    },
+                )
+                .speaks(vps, PROTOCOL)
+                .online(vps)
+                .build()
+        }
+
+        fn claim(view: &StoreView, work: Work) -> Result<Target, Refused> {
+            let vps = view.samples()[0].owner;
+            let mut settings = settings(&[(vps, "vps")]);
+            settings.limits.clear();
+            place_claim(
+                view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                work,
+            )
+        }
+
+        #[test]
+        fn a_minute_of_waiting_is_busy_for_a_fresh_claim_only() {
+            let vps = MachineId::random();
+            assert_eq!(claim(&view(vps, 59), Work::Fresh), Ok(Target::Machine(vps)));
+            let refused = claim(&view(vps, 60), Work::Fresh).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(refused.reasons, ["vps: 2 compiles wait for memory"]);
+            assert_eq!(
+                claim(&view(vps, 600), Work::Other),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn a_gate_a_review_a_council_an_arbiter_and_a_director_are_still_placed() {
+            let vps = MachineId::random();
+            let view = view(vps, 600);
+            for need in [
+                Need::Gate,
+                Need::GateSession,
+                Need::Council,
+                Need::Arbiter,
+                Need::Director,
+            ] {
+                assert_eq!(
+                    place_check(
+                        &view,
+                        &settings(&[(vps, "vps")]),
+                        LOGIN,
+                        need,
+                        &|_| 0,
+                        &ForGates::default()
+                    ),
+                    Ok(vps),
+                    "{need:?}"
+                );
+            }
+        }
+    }
+
     mod busy_refusals {
         use super::*;
         use foundry_proto::messages::SANDBOX_SINCE;
