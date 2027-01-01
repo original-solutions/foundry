@@ -2518,7 +2518,7 @@ mod session_wrote_owner {
     )];
 
     const SEPARATE_CHECKS: &[(&str, usize, &str)] = &[(
-        "api/council_review.rs",
+        "api/seat_turns.rs",
         1,
         "the council compares each turn with its own snapshot, not with the start commit",
     )];
@@ -3016,7 +3016,7 @@ mod session_file_owners {
                 .collect()
         };
         let one_match_in_the_council = BTreeMap::from([
-            ("api/council_review.rs".to_owned(), 1),
+            ("api/seat_turns.rs".to_owned(), 1),
             ("api/session_job.rs".to_owned(), 1),
         ]);
         assert_eq!(
@@ -3028,7 +3028,7 @@ mod session_file_owners {
             in_api(&["Look", "::", "Running"])
                 .into_keys()
                 .collect::<BTreeSet<_>>(),
-            set(&["api/council_review.rs", "api/session_job.rs"]),
+            set(&["api/seat_turns.rs", "api/session_job.rs"]),
             "wait for a session with session_job::watch; the council waits for three seats at once"
         );
     }

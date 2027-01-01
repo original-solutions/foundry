@@ -105,7 +105,7 @@ fn newest_question(results: &Results, settings: &SharedSettings) -> Option<Counc
     };
     let project = about
         .and_then(|(repo, _)| project_of(settings, repo))
-        .and_then(|id| settings.projects.iter().find(|project| project.id == id));
+        .and_then(|id| settings.project(id));
     let council = newest.council.clone().unwrap_or_default();
     Some(CouncilQuestion {
         question: question.clone(),

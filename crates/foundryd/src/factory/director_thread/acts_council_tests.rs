@@ -265,7 +265,7 @@ fn two_decisions_of_one_reply_are_each_acted_on_in_their_order() {
 
 #[test]
 fn a_question_that_split_beside_a_decided_one_still_asks_the_person() {
-    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    let me = Machine::new(ME, &github(&["factory:stuck"]));
     me.asked_to(&json!([council(QUESTION), council("And the other?")]));
     let place = me.nth_council_ends(0, DirectorActionState::Done, Some(1));
     me.nth_council_ends(1, refusal("The council did not agree."), None);

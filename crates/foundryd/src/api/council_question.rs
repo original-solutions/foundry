@@ -495,5 +495,6 @@ pub(super) async fn stop(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 #[path = "council_question_tests.rs"]
 mod tests;
