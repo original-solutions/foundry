@@ -452,7 +452,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     <div ref={root}>
       <Page title="Council Review Gate" intro={narrow ? undefined : intro} action={narrow || !on ? undefined : <div className="flex gap-4">{headerButtons}</div>}>
         {narrow ? (
-          <div className="-mt-1.5">
+          <div className="-mt-2">
             {narrowAvailability}
             {notices}
             {!on && <HowReviewsWork narrow />}
