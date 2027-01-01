@@ -48,6 +48,24 @@ test("two projects' schedules of one task share a group, and the one paused with
   await expect(mark).toHaveAccessibleName("23:59 demo, due");
   await expect(today).toContainText("next: demo today 23:59");
 
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ width: 700, height: 320 });
+  await row.getByRole("button", { expanded: false }).click();
+  await page.getByRole("button", { name: "The week" }).click();
+  const week = page.getByRole("region", { name: "The week" });
+  await expect(week).toBeVisible();
+  const behind = await power.evaluate((input) => {
+    input.scrollIntoView({ block: "start" });
+    const box = input.getBoundingClientRect();
+    const over = document.querySelector("[aria-label^='When each schedule runs']")!.closest("section")!;
+    const cover = over.getBoundingClientRect();
+    const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+    return { covered: y > cover.top && y < cover.bottom && x > cover.left && x < cover.right, onTop: over.contains(document.elementFromPoint(x, y)) };
+  });
+  expect(behind).toEqual({ covered: true, onTop: true });
+  await page.getByRole("button", { name: "The week" }).click();
+  await page.setViewportSize(size);
+
   for (let left = 2; left > 0; left--) {
     await group.getByRole("button", { name: /^More actions for / }).first().click();
     await page.getByRole("menuitem", { name: "Remove" }).click();

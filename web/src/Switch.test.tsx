@@ -57,6 +57,18 @@ describe("Switch", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("draws words beside a compact track, all of it the switch, dimmed together when off limits", () => {
+    const { rerender } = render(<Switch label="Nightly" checked size="compact" tone="power" onChange={() => {}}>On</Switch>);
+    const sw = screen.getByRole("switch", { name: "Nightly" });
+    expect(sw.parentElement!.textContent).toBe("On");
+    expect(track(sw).className).toContain("w-9");
+    expect(track(sw).className).toContain("bg-(--set-ok)");
+    rerender(<Switch label="Nightly" checked={false} disabled size="compact" tone="power" onChange={() => {}}>Off</Switch>);
+    expect(track(sw).className).not.toContain("--set-err");
+    expect(track(sw).className).toContain("opacity-40");
+    expect(screen.getByText("Off").className).toContain("opacity-40");
+  });
+
   it("takes an id, so a label elsewhere names it", () => {
     render(
       <>

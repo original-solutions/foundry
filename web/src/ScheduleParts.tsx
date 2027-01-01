@@ -1,11 +1,12 @@
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
-import type { KeyboardEvent, ReactNode } from "react";
+import type { ReactNode } from "react";
 import { focusRing, outlined } from "./AccountDialog";
 import { letters } from "./face";
 import { chipStyle, projectTone } from "./projectTone";
 import { CalendarClockIcon, EllipsisIcon } from "./scheduleIcons";
 import { menu, menuItem } from "./SettingsAccounts";
+import { Switch } from "./Switch";
 import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
 export function ProjectChip({ id, projects }: { id: string; projects: { id: string; name: string }[] }) {
@@ -18,31 +19,13 @@ export function ProjectChip({ id, projects }: { id: string; projects: { id: stri
 }
 
 export function PowerSwitch({ label, on, disabled, onChange, children }: { label: string; on: boolean; disabled: boolean; onChange: () => void; children?: ReactNode }) {
-  const onKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== "Enter") return;
-    event.preventDefault();
-    if (!disabled) onChange();
-  };
   return (
-    <span className={`relative inline-flex h-5 shrink-0 items-center leading-[normal] ${disabled ? "opacity-50" : ""}`}>
-      <input
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        checked={on}
-        disabled={disabled}
-        onChange={onChange}
-        onKeyDown={onKeyDown}
-        className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent-text) disabled:cursor-not-allowed"
-      />
-      <span aria-hidden className={`flex h-5 min-w-[27px] items-start pt-0.5 pr-2 text-[12px] font-semibold whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
+    <Switch label={label} checked={on} disabled={disabled} tone="power" size="compact" onChange={onChange}>
+      <span className={`flex h-5 min-w-[27px] items-start pt-0.5 pr-2 text-[12px] leading-[normal] font-semibold whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {children}
         {on ? "On" : "Off"}
       </span>
-      <span aria-hidden className={`relative h-5 w-9 rounded-[10px] outline-1 outline-offset-[-0.5px] outline-solid ${on ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-raised) outline-(--set-border)"}`}>
-        <span className={`absolute top-[3px] size-3.5 rounded-full transition-[left] motion-reduce:transition-none ${on ? "left-[19px] bg-(--set-ok)" : "left-[3px] bg-(--set-dim)"}`} />
-      </span>
-    </span>
+    </Switch>
   );
 }
 
