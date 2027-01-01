@@ -19,6 +19,7 @@ const OFF_UNDER_PR: &[&str] = &[
     "BranchTip main",
     "FileAt .dw/config.yml 89abcdef0123456789abcdef0123456789abcdef",
     "Snapshot",
+    "EnsureLabels",
     "DefaultBranch",
     "BranchTip main",
     "PullRequest 12",
@@ -32,6 +33,7 @@ const OFF_UNDER_MERGE: &[&str] = &[
     "BranchTip main",
     "FileAt .dw/config.yml 89abcdef0123456789abcdef0123456789abcdef",
     "Snapshot",
+    "EnsureLabels",
     "DefaultBranch",
     "BranchTip main",
     "DefaultBranch",
@@ -294,11 +296,11 @@ fn a_pass_puts_the_queues_place_and_line_in_the_status_it_writes() {
     let card = card.unwrap();
     assert_eq!(card.state, RunQueueState::Waiting, "{card:?}");
     assert_eq!((card.head.as_str(), card.place), (SHA, Some(1)));
-    assert_eq!(fleet.fake.writes(), []);
+    assert_eq!(fleet.fake.writes(), [(Op::EnsureLabels, String::new())]);
 
     let (_, _, line, fleet) = shown(MergeQueue::Auto, true);
     assert_eq!(line.as_deref(), Some("Paused"));
-    assert_eq!(fleet.fake.writes(), []);
+    assert_eq!(fleet.fake.writes(), [(Op::EnsureLabels, String::new())]);
 }
 
 fn ready() -> Fleet {

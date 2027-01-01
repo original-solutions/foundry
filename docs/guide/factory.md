@@ -18,7 +18,7 @@ A run's card reads **dead** when the run holds a run slot and its newest session
 
 ## An issue's labels
 
-An issue's place on the line is its `factory:` label on GitHub, and it holds one at a time. The factory moves most of them. A person moves an issue into `factory:ready`: a new issue, or one at `proposed`, `needs-info` or `stuck`. When the run's pull request is merged or closed, or a person closes the issue, the run ends and the factory leaves the label as it is, so a pull request merged after it passed the gate leaves `factory:pr-open`.
+An issue's place on the line is its `factory:` label on GitHub, and it holds one at a time. You do not make the labels: once a project's factory is on and its `.dw/config.yml` loads, the factory creates the ones the repo lacks, `factory:ready` among them, before it claims anything. The factory moves most of them. A person moves an issue into `factory:ready`: a new issue, or one at `proposed`, `needs-info` or `stuck`. When the run's pull request is merged or closed, or a person closes the issue, the run ends and the factory leaves the label as it is, so a pull request merged after it passed the gate leaves `factory:pr-open`.
 
 ![The factory labels: proposed, ready, triage, building and pr-open along the main line, with needs-info and stuck below it, and a person moving issues back to ready](images/factory-labels.png)
 
