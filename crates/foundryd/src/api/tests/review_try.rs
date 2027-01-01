@@ -179,3 +179,31 @@ fn the_state_of_a_review_reads_back_as_it_was_written() {
         TryState::Done { .. }
     ));
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_review_begins_even_when_its_request_is_dropped() {
+    let done = Arc::new(AtomicBool::new(false));
+    let begun = done.clone();
+    let request = even_if_dropped(async move {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        begun.store(true, Ordering::SeqCst);
+        Ok(())
+    });
+    let waited = tokio::time::timeout(Duration::from_secs(1), request).await;
+    assert!(waited.is_err(), "the request was answered early");
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(done.load(Ordering::SeqCst), "the work was dropped with it");
+}
+
+#[tokio::test]
+async fn a_request_waited_for_gets_what_the_work_gives() {
+    assert!(matches!(even_if_dropped(async { Ok(7) }).await, Ok(7)));
+    let refused = even_if_dropped(async { Err::<(), _>(ApiError::NotFound("gone".to_owned())) });
+    assert!(matches!(refused.await, Err(ApiError::NotFound(why)) if why == "gone"));
+    let broke = even_if_dropped(async { panic!("a fault") }).await;
+    let broke: Result<(), ApiError> = broke;
+    assert!(matches!(
+        broke,
+        Err(ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, why)) if why == BROKE_OFF
+    ));
+}

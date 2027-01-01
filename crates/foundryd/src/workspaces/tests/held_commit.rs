@@ -92,3 +92,33 @@ async fn a_word_that_is_no_commit_id_reaches_no_git_command() {
 
     assert!(matches!(error, WorkspaceError::NotACommitId(_)), "{error}");
 }
+
+#[tokio::test]
+async fn a_checkout_that_cannot_be_read_is_named_with_the_reason() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let (_dir, _, base) = checkout_of(&setup, &remote);
+    let missing = "1234567890abcdef1234567890abcdef12345678";
+    let empty = tempfile::tempdir().unwrap();
+
+    for from in [empty.path().to_owned(), empty.path().join("gone")] {
+        let error = setup
+            .workspaces
+            .create_held(remote.project, "try", missing, vec![base.clone()], &from)
+            .await
+            .unwrap_err();
+
+        assert!(
+            !matches!(error, WorkspaceError::UnknownCommitId(_)),
+            "{error}"
+        );
+        let said = error.to_string();
+        for part in [
+            from.to_str().unwrap(),
+            missing,
+            "the fetch from the checkout",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+}

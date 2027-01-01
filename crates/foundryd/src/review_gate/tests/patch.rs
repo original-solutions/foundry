@@ -6,9 +6,9 @@ use super::super::patch::{Change, Heads};
 use super::super::quote::Takes;
 use super::earlier;
 
-struct Repo {
-    dir: tempfile::TempDir,
-    copies: tempfile::TempDir,
+pub(super) struct Repo {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) copies: tempfile::TempDir,
 }
 
 pub(super) fn git_in(dir: &Path, args: &[&str]) -> String {
@@ -37,7 +37,7 @@ fn numbered(from: u32, to: u32) -> String {
 }
 
 impl Repo {
-    fn new() -> Repo {
+    pub(super) fn new() -> Repo {
         let repo = Repo {
             dir: tempfile::tempdir().expect("a folder"),
             copies: tempfile::tempdir().expect("a folder"),
@@ -63,18 +63,18 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn commit(&self, files: &[(&str, &str)]) -> String {
+    pub(super) fn commit(&self, files: &[(&str, &str)]) -> String {
         for (path, text) in files {
             self.write(path, text);
         }
         self.save()
     }
 
-    fn head(&self) -> String {
+    pub(super) fn head(&self) -> String {
         self.git(&["rev-parse", "HEAD"])
     }
 
-    fn branch(&self, name: &str) {
+    pub(super) fn branch(&self, name: &str) {
         self.git(&["checkout", "--quiet", "-b", name]);
     }
 

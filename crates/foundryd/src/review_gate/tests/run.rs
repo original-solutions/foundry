@@ -616,3 +616,191 @@ async fn no_secret_reaches_the_result_or_the_reason() {
     assert!(!did.read.expect_err("incomplete").contains(&secret));
     assert!(!did.host.sent()[0].contains(&secret));
 }
+
+mod whole {
+    use super::super::super::material::Words;
+    use super::super::super::patch::Heads;
+    use super::super::super::run::{Asked, review};
+    use super::super::patch::Repo;
+    use super::*;
+
+    const TEXT: &str = "Sort the bins by weight.\n\nNothing can go wrong here.";
+    const ISSUE: &str = "The bins come out unsorted.";
+    const COMMENT: &str = "An empty bin may be left out.";
+    const OURS: &str = "## Persona: Ours\n\n**Is a bin lost?**\n";
+
+    fn lines(changed: &[u32]) -> String {
+        (1..=40)
+            .map(|line| {
+                let word = if changed.contains(&line) {
+                    "changed"
+                } else {
+                    "line"
+                };
+                format!("{word} {line}\n")
+            })
+            .collect()
+    }
+
+    fn at_once(text: String) -> Turn {
+        Turn::Says(Duration::ZERO, text)
+    }
+
+    fn only_on(ids: &[&str]) -> Prompts {
+        let mut prompts = Prompts::built_in();
+        for persona in &mut prompts.personas {
+            persona.on = ids.contains(&persona.id.as_str());
+        }
+        prompts
+    }
+
+    fn body_of(host: &Fake, who: &str) -> String {
+        let at = host.started().iter().position(|one| one == who);
+        host.body(at.unwrap_or_else(|| panic!("{who} never started")))
+    }
+
+    fn part<'a>(body: &'a str, name: &str) -> &'a str {
+        let from = body.split_once(&format!("\n<{name}-"));
+        let (_, rest) = from.unwrap_or_else(|| panic!("no {name}: {body}"));
+        let end = rest.find(&format!("</{name}-")).expect("a closing tag");
+        &rest[..end]
+    }
+
+    struct Pull {
+        repo: Repo,
+        base: String,
+        since: String,
+        head: String,
+    }
+
+    fn pull() -> Pull {
+        let repo = Repo::new();
+        let base = repo.commit(&[(".review.md", OURS)]);
+        repo.branch("work");
+        let theirs = "## Persona: Theirs\n\n**Is all well?**\n";
+        let since = repo.commit(&[("a.txt", &lines(&[5])), (".review.md", theirs)]);
+        let head = repo.commit(&[("a.txt", &lines(&[5, 30]))]);
+        Pull {
+            repo,
+            base,
+            since,
+            head,
+        }
+    }
+
+    async fn reviewed(pull: &Pull, host: Fake, prompts: Prompts) -> Result<Reviewed, String> {
+        let settled = |id: &str, at: &str| earlier(id, State::Settled, Severity::Action, &[at]);
+        let asked = Asked {
+            workspace: WorkspaceId::random(),
+            checkout: pull.repo.dir.path(),
+            copies: pull.repo.copies.path(),
+            heads: Heads {
+                base: &pull.base,
+                head: &pull.head,
+                since: Some(&pull.since),
+            },
+            words: Words {
+                pull_request: TEXT.to_owned(),
+                issue: ISSUE.to_owned(),
+                comments: vec![COMMENT.to_owned()],
+            },
+            earlier: vec![settled("f1", "a.txt:12"), settled("f2", "a.txt:30")],
+            prompts,
+            times: Times {
+                persona: MINUTE,
+                checker: MINUTE,
+                look_every: Duration::from_millis(10),
+                pause: Duration::from_millis(10),
+            },
+        };
+        review(host, asked, &Arc::default()).await
+    }
+
+    #[tokio::test]
+    async fn a_review_hands_each_seat_its_part_of_the_repository_and_the_words() {
+        let two = json!({"findings": [raised("one", "action"), raised("two", "action")]});
+        let drops = json!({
+            "keep": [],
+            "drop": [
+                {"id": "n1", "why": "asked for", "quote": COMMENT, "at": "issue"},
+                {"id": "n2", "why": "it says so", "quote": "Nothing can go wrong here.",
+                 "at": "issue"},
+            ],
+            "open": [],
+        });
+        let host = Fake::default()
+            .with("Security", vec![at_once(answer(&two))])
+            .with("Blind reader", vec![at_once(nothing())])
+            .with("Ours", vec![at_once(nothing())])
+            .with(CHECKER, vec![at_once(answer(&drops))]);
+        let pull = pull();
+        let prompts = only_on(&["security", "blind-reader"]);
+        let read = reviewed(&pull, host.clone(), prompts)
+            .await
+            .expect("a whole review");
+
+        let mut started = host.started();
+        started.sort();
+        assert_eq!(started, ["Blind reader", "Ours", "Security", CHECKER]);
+
+        let security = body_of(&host, "Security");
+        assert!(part(&security, "pull-request").contains(TEXT));
+        assert!(part(&security, "issue").contains(ISSUE));
+        assert!(part(&security, "issue-comment").contains(COMMENT));
+        assert!(part(&security, "review-md").contains("Is a bin lost?"));
+        let whole = part(&security, "patch");
+        assert!(whole.contains("+changed 5") && whole.contains("+changed 30"));
+        let new = part(&security, "new");
+        assert!(new.contains("+changed 30") && !new.contains("+changed 5"));
+        assert!(part(&security, "settled-findings").contains("a.txt:12"));
+        let again = part(&security, "settled-on-changed-lines");
+        assert!(again.contains("a.txt:30") && !again.contains("a.txt:12"));
+
+        let blind = body_of(&host, "Blind reader");
+        assert!(part(&blind, "patch").contains("+changed 30"));
+        for hidden in [TEXT, ISSUE, COMMENT, "<review-md-", "a.txt:12", "a.txt:30"] {
+            assert!(!blind.contains(hidden), "{hidden}");
+        }
+
+        assert_eq!(titles(&read), ["two"]);
+        assert_eq!(read.score, 4);
+        assert!(host.all_ended());
+    }
+
+    #[tokio::test]
+    async fn a_review_whose_rules_ask_for_no_answer_starts_no_seat() {
+        let host = Fake::default();
+        let mut prompts = only_on(&["security"]);
+        prompts.shared = "Be kind.".to_owned();
+        let why = reviewed(&pull(), host.clone(), prompts)
+            .await
+            .expect_err("no form of an answer");
+        assert!(why.contains("the shared rules no longer ask"), "{why}");
+        assert!(host.started().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_earlier_finding_given_twice_starts_no_seat() {
+        let host = Fake::default();
+        let pull = pull();
+        let twice = || earlier("f1", State::Open, Severity::Action, &["a.txt:12"]);
+        let asked = Asked {
+            workspace: WorkspaceId::random(),
+            checkout: pull.repo.dir.path(),
+            copies: pull.repo.copies.path(),
+            heads: Heads {
+                base: &pull.base,
+                head: &pull.head,
+                since: None,
+            },
+            words: Words::default(),
+            earlier: vec![twice(), twice()],
+            prompts: only_on(&["security"]),
+            times: Times::default(),
+        };
+        review(host.clone(), asked, &Arc::default())
+            .await
+            .expect_err("one id for two findings");
+        assert!(host.started().is_empty());
+    }
+}

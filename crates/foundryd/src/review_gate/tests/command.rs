@@ -93,8 +93,23 @@ fn names_of_commits_become_their_ids_and_the_files_are_read() {
     let args = in_repo(
         dir.path(),
         &[
-            "--base", "HEAD~1", "--head", "HEAD", "--since", "HEAD~1", "--text", &text, "--issue",
-            &issue, "--comments", &one, &two, "--findings", &findings, "--persona", "security",
+            "--base",
+            "HEAD~1",
+            "--head",
+            "HEAD",
+            "--since",
+            "HEAD~1",
+            "--text",
+            &text,
+            "--issue",
+            &issue,
+            "--comments",
+            &one,
+            &two,
+            "--findings",
+            &findings,
+            "--persona",
+            "security",
             "reliability",
         ],
     );
@@ -133,7 +148,14 @@ fn a_folder_that_is_no_repository_and_a_file_that_is_missing_are_named() {
     let (dir, ..) = repo();
     let args = in_repo(
         dir.path(),
-        &["--base", "HEAD", "--head", "HEAD", "--issue", "/nowhere/i.md"],
+        &[
+            "--base",
+            "HEAD",
+            "--head",
+            "HEAD",
+            "--issue",
+            "/nowhere/i.md",
+        ],
     );
     let why = asked(&args, id()).unwrap_err();
     assert!(why.contains("/nowhere/i.md"), "{why}");

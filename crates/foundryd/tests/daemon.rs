@@ -3859,7 +3859,13 @@ if [ "$who" = "Blind reader" ]; then
   printf '%s' "$other" > "ROOT/other"
 fi
 answer=$(cat "ROOT/$who.json")
-printf '%s\n' "- stop: {last_assistant_message: '<answer-$mark>$answer</answer-$mark>'}" '- sleep_ms: 600000' >> "$steps"
+says="- stop: {last_assistant_message: '<answer-$mark>$answer</answer-$mark>'}"
+if [ -e "ROOT/silent" ]; then
+  says=
+elif [ -e "ROOT/again" ]; then
+  says=$(printf '%s\n' "$says" '- wait_prompt' "$says")
+fi
+printf '%s\n' "$says" '- sleep_ms: 600000' >> "$steps"
 AGENT --script "$steps" "$@" | tee "$seen.out"
 "##;
 
@@ -3930,6 +3936,10 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         }
 
         fn tried(&mut self, more: &[&str]) -> Output {
+            self.trying(more).output().unwrap()
+        }
+
+        fn trying(&mut self, more: &[&str]) -> Command {
             self.fixture.start();
             let repo = self.src.to_str().unwrap().to_owned();
             let mut args = vec![
@@ -3945,10 +3955,7 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
                 "HEAD",
             ];
             args.extend(more);
-            self.fixture
-                .command(self.fixture.port, &args)
-                .output()
-                .unwrap()
+            self.fixture.command(self.fixture.port, &args)
         }
     }
 
@@ -4009,6 +4016,67 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
     #[test]
     fn a_blocker_two_personas_found_is_one_finding_and_scores_two() {
         one_joined_finding("blocker", "Score: 2/5");
+    }
+
+    fn incomplete(out: &Output, repo: &Repo) -> String {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(11),
+            "{text}\n{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            repo.fixture.log()
+        );
+        assert!(text.starts_with("The review is incomplete: "), "{text}");
+        text
+    }
+
+    #[test]
+    fn a_persona_that_twice_gives_no_readable_answer_makes_the_review_incomplete() {
+        let mut repo = Repo::new("action");
+        repo.answers("Security", &json!({"findings": 3}));
+        fs::write(repo.answers.join("again"), "").unwrap();
+        let out = repo.tried(&["--persona", "security"]);
+
+        let text = incomplete(&out, &repo);
+        assert!(
+            text.contains("Security: its answer could not be read"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_review_whose_workspace_is_archived_is_stopped_and_incomplete() {
+        let mut repo = Repo::new("action");
+        fs::write(repo.answers.join("silent"), "").unwrap();
+        let trying = repo
+            .trying(&["--persona", "security"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        wait_for("the persona's message", || {
+            repo.answers.join("Security.out").exists().then_some(())
+        });
+        let workspace = wait_for("the review's workspace", || {
+            repo.fixture
+                .state()?
+                .into_iter()
+                .find_map(|record| match record {
+                    AnyRecord::Workspace(one) => Some(one.body.id),
+                    _ => None,
+                })
+        });
+        let (status, body) = repo.fixture.call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/archive"),
+            Some(json!({"force": true})),
+        );
+        assert!((200..300).contains(&status), "{status}: {body}");
+
+        let out = trying.wait_with_output().unwrap();
+        let text = incomplete(&out, &repo);
+        assert!(text.contains("the review was stopped"), "{text}");
     }
 
     #[test]

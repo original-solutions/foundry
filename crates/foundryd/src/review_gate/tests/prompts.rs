@@ -109,6 +109,18 @@ fn only_the_chosen_personas_are_on_and_an_unknown_one_is_refused() {
 }
 
 #[test]
+fn a_repo_turns_on_and_adds_no_persona_when_the_personas_were_chosen() {
+    let only = Prompts::built_in().only(&["security".to_owned()]).unwrap();
+    let running = only
+        .for_repo(Some(
+            "## Test integrity\n\nMutate.\n\n## Persona: Ours\n\n**What is ours?**\n",
+        ))
+        .unwrap();
+    let ids: Vec<_> = running.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(ids, ["security"]);
+}
+
+#[test]
 fn rules_that_no_longer_ask_for_the_form_of_an_answer_are_refused() {
     assert_eq!(Prompts::built_in().ask_for_answers(), Ok(()));
     let mut no_tags = Prompts::built_in();

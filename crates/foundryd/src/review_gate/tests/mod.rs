@@ -2,6 +2,7 @@ use super::answer::New;
 use super::finding::{Earlier, Finding, Severity, Site, State};
 
 mod answers;
+mod command;
 mod marks;
 mod material;
 mod patch;
