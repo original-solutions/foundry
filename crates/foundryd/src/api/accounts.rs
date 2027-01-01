@@ -9,7 +9,7 @@ use axum::http::StatusCode;
 use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_ACCOUNTS_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{AccountId, MachineId, TerminalId};
 use foundry_proto::settings::{EFFORTS, Edit, SessionDefaults, is_effort};
 use serde::{Deserialize, Serialize};
@@ -17,10 +17,11 @@ use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
 use crate::accounts::{
-    GrokRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
+    AccountRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
 };
 use crate::coordinator::{
-    ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
+    ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES, ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator,
+    GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
 };
 use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::sign_in_terminal::Cancelled;
@@ -70,6 +71,13 @@ fn known(provider: Provider) -> Result<Provider, ApiError> {
     }
 }
 
+fn ordered(provider: Provider) -> Result<Provider, ApiError> {
+    if provider == Provider::Antigravity {
+        return Err(bad(ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES.to_owned()));
+    }
+    known(provider)
+}
+
 pub(super) fn can_run(provider: Provider) -> Result<(), ApiError> {
     match provider {
         Provider::Claude | Provider::Codex => Ok(()),
@@ -112,7 +120,7 @@ async fn order(
     State(accounts): State<Arc<Accounts>>,
     Body(wanted): Body<Order>,
 ) -> Result<Response, ApiError> {
-    let provider = known(wanted.provider)?;
+    let provider = ordered(wanted.provider)?;
     for (at, identity) in wanted.order.iter().enumerate() {
         if wanted.order[..at].contains(identity) {
             return Err(bad(format!("{} is in the order twice", identity.as_str())));
@@ -133,7 +141,7 @@ async fn disable(
 ) -> Result<Response, ApiError> {
     accounts
         .send(Edit::DisableAccount {
-            provider: known(wanted.provider)?,
+            provider: ordered(wanted.provider)?,
             identity: wanted.identity,
             disabled: true,
         })
@@ -147,7 +155,7 @@ async fn enable(
 ) -> Result<Response, ApiError> {
     accounts
         .send(Edit::DisableAccount {
-            provider: known(wanted.provider)?,
+            provider: ordered(wanted.provider)?,
             identity: wanted.identity,
             disabled: false,
         })
@@ -214,7 +222,7 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
         )
         .route(
             "/api/machines/{id}/accounts/{account}/remove",
-            post(remove_grok),
+            post(remove_account),
         )
         .with_state(Arc::new(sign_ins))
 }
@@ -231,11 +239,16 @@ struct Start {
 
 const MOST_LABEL: usize = 64;
 
+const MACHINE_LOGIN: &str = "Machine login";
+
+const ANTIGRAVITY_ACCOUNTS_SHUT: &str = "Antigravity accounts are not open in this Foundry yet.";
+
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
     Claude,
     Codex { label: String, device_auth: bool },
     Antigravity,
+    AntigravityAccount { label: String },
     Grok { label: String, device_auth: bool },
 }
 
@@ -250,6 +263,10 @@ fn typed_label(label: Option<&str>) -> Result<String, ApiError> {
 }
 
 fn sign_in_asked(body: &[u8]) -> Result<Asked, ApiError> {
+    sign_in_asked_when(body, ANTIGRAVITY_ACCOUNTS_OPEN)
+}
+
+fn sign_in_asked_when(body: &[u8], antigravity_open: bool) -> Result<Asked, ApiError> {
     let start = serde_json::from_slice::<Start>(body).ok();
     match start {
         Some(start) if start.provider == Provider::Codex.as_str() => {
@@ -260,12 +277,24 @@ fn sign_in_asked(body: &[u8]) -> Result<Asked, ApiError> {
             })
         }
         Some(start) if start.provider == Provider::Antigravity.as_str() => {
-            if start.label.is_some() || start.device_auth {
+            if start.device_auth {
                 return Err(bad(
                     r#"the body must be exactly {"provider": "antigravity"}"#.to_owned(),
                 ));
             }
-            Ok(Asked::Antigravity)
+            if start.label.is_none() {
+                return Ok(Asked::Antigravity);
+            }
+            if !antigravity_open {
+                return Err(bad(ANTIGRAVITY_ACCOUNTS_SHUT.to_owned()));
+            }
+            let label = typed_label(start.label.as_deref())?;
+            if label == MACHINE_LOGIN {
+                return Err(bad(format!(
+                    "{MACHINE_LOGIN} is the name of this machine's own sign-in. Type another name."
+                )));
+            }
+            Ok(Asked::AntigravityAccount { label })
         }
         Some(start) if start.provider == Provider::Grok.as_str() => Ok(Asked::Grok {
             label: typed_label(start.label.as_deref())?,
@@ -313,14 +342,18 @@ pub(crate) struct SignInStarted {
 }
 
 async fn started(sign_ins: &SignIns, body: &[u8]) -> Response {
-    let asked = match sign_in_asked(body) {
-        Ok(asked) => asked,
-        Err(refused) => return refused.into_response(),
-    };
+    match sign_in_asked(body) {
+        Ok(asked) => begun(sign_ins, asked).await,
+        Err(refused) => refused.into_response(),
+    }
+}
+
+async fn begun(sign_ins: &SignIns, asked: Asked) -> Response {
     let started = match asked {
         Asked::Claude => sign_ins.start().await,
         Asked::Codex { label, device_auth } => sign_ins.start_codex(&label, device_auth).await,
         Asked::Antigravity => sign_ins.start_antigravity().await,
+        Asked::AntigravityAccount { label } => sign_ins.start_antigravity_account(&label).await,
         Asked::Grok { label, device_auth } => sign_ins.start_grok(&label, device_auth).await,
     };
     match started {
@@ -388,7 +421,7 @@ async fn cancel(
     }
 }
 
-async fn remove_grok(
+async fn remove_account(
     State(sign_ins): State<Arc<SignIns>>,
     Path((id, account)): Path<(String, String)>,
 ) -> Response {
@@ -399,18 +432,18 @@ async fn remove_grok(
         Ok(account) => account,
         Err(not_found) => return not_found.into_response(),
     };
-    match sign_ins.remove_grok(account).await {
-        Ok(GrokRemoval::Removed) => StatusCode::OK.into_response(),
-        Ok(GrokRemoval::Unknown) => error(
+    match sign_ins.remove_account(account).await {
+        Ok(AccountRemoval::Removed) => StatusCode::OK.into_response(),
+        Ok(AccountRemoval::Unknown) => error(
             StatusCode::NOT_FOUND,
             format!("this machine holds no account {account}"),
         ),
-        Ok(GrokRemoval::NotGrok) => error(
+        Ok(AccountRemoval::OtherProvider) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Only a Grok account is removed on its own machine.".to_owned(),
         ),
         Err(cause) => {
-            tracing::warn!(error = %cause, "a Grok account could not be removed");
+            tracing::warn!(error = %cause, "the account could not be removed on its own machine");
             error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the account was not removed; see the daemon log".to_owned(),
@@ -1226,6 +1259,7 @@ mod tests {
         use crate::coordinator::CoordinatorError;
 
         const ITS_OWN: &str = "Antigravity uses the Google account signed in on each machine.";
+        const ONE_MACHINES: &str = "An added Antigravity account belongs to one machine.";
         const IT: Provider = Provider::Antigravity;
 
         async fn served() -> Served {
@@ -1241,22 +1275,24 @@ mod tests {
             let served = served().await;
             let before = served.settings();
             let one = json!({ "provider": IT, "identity": who(1) });
-            for (path, body) in [
+            for (path, body, sentence) in [
                 (
                     "/api/accounts/order",
                     json!({ "provider": IT, "order": [who(1)] }),
+                    ONE_MACHINES,
                 ),
-                ("/api/accounts/disable", one.clone()),
-                ("/api/accounts/enable", one.clone()),
-                ("/api/accounts/remove", one),
+                ("/api/accounts/disable", one.clone(), ONE_MACHINES),
+                ("/api/accounts/enable", one.clone(), ONE_MACHINES),
+                ("/api/accounts/remove", one, ITS_OWN),
                 (
                     "/api/accounts/defaults",
                     json!({ "provider": IT, "model": "gemini", "effort": "high" }),
+                    ITS_OWN,
                 ),
             ] {
                 let (status, answer) = served.post(path, &body).await;
                 assert_eq!(status, 400, "{path}: {answer}");
-                assert_eq!(error_of(&answer), ITS_OWN, "{path}");
+                assert_eq!(error_of(&answer), sentence, "{path}");
                 assert_eq!(served.settings(), before, "{path}");
             }
         }
@@ -1265,7 +1301,7 @@ mod tests {
         async fn the_coordinator_refuses_the_same_edits_and_the_settings_stay() {
             let served = served().await;
             let before = served.settings();
-            for edit in [
+            let one_machines = [
                 Edit::SetAccountOrder {
                     provider: IT,
                     order: vec![who(1)],
@@ -1288,6 +1324,8 @@ mod tests {
                     identity: who(1),
                     disabled: false,
                 },
+            ];
+            let its_own = [
                 Edit::SetRemovedAccounts {
                     provider: IT,
                     removed: set_of(&[1]),
@@ -1305,11 +1343,13 @@ mod tests {
                         effort: "high".into(),
                     },
                 },
-            ] {
+            ];
+            let edits = one_machines.map(|edit| (edit, ONE_MACHINES)).into_iter();
+            for (edit, wanted) in edits.chain(its_own.map(|edit| (edit, ITS_OWN))) {
                 let named = format!("{edit:?}");
                 match served.coordinator.edit(edit).await {
                     Err(CoordinatorError::RefusedInFull { sentence, .. }) => {
-                        assert_eq!(sentence, ITS_OWN, "{named}");
+                        assert_eq!(sentence, wanted, "{named}");
                     }
                     other => panic!("{named}: {other:?}"),
                 }
@@ -2413,17 +2453,135 @@ mod antigravity {
 
     #[test]
     fn a_sign_in_takes_the_provider_alone() {
-        assert_eq!(sign_in_asked(BARE).ok(), Some(Asked::Antigravity));
-        for body in [
-            br#"{"provider":"antigravity","label":"work"}"#.as_slice(),
-            br#"{"provider":"antigravity","device_auth":true}"#,
-        ] {
+        for open in [false, true] {
+            let asked = |body: &[u8]| sign_in_asked_when(body, open);
+            assert_eq!(asked(BARE).ok(), Some(Asked::Antigravity));
+            for body in [
+                br#"{"provider":"antigravity","device_auth":true}"#.as_slice(),
+                br#"{"provider":"antigravity","label":"Work","device_auth":true}"#,
+            ] {
+                assert_eq!(
+                    said(asked(body)),
+                    (
+                        StatusCode::BAD_REQUEST,
+                        r#"the body must be exactly {"provider": "antigravity"}"#.to_owned()
+                    )
+                );
+            }
+        }
+    }
+
+    mod added_accounts {
+        use foundry_proto::factory::{AccountRecord, AccountStatus, IdentityKey};
+
+        use super::*;
+        use crate::accounts::antigravity_sign_in::added_accounts::Rig;
+
+        async fn json_of(answer: Response) -> serde_json::Value {
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX);
+            serde_json::from_slice(&body.await.unwrap()).unwrap()
+        }
+
+        fn labelled(label: &str) -> Vec<u8> {
+            serde_json::to_vec(&serde_json::json!({
+                "provider": "antigravity",
+                "label": label,
+            }))
+            .unwrap()
+        }
+
+        fn asked(label: &str) -> Result<Asked, ApiError> {
+            sign_in_asked_when(&labelled(label), true)
+        }
+
+        #[test]
+        fn a_labelled_sign_in_is_refused_while_the_build_is_closed() {
+            for label in ["Work", "", "Machine login"] {
+                assert_eq!(
+                    said(sign_in_asked(&labelled(label))),
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Antigravity accounts are not open in this Foundry yet.".to_owned()
+                    ),
+                    "{label}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_label_is_trimmed_and_has_from_one_to_64_characters() {
+            let longest = "é".repeat(64);
+            for (typed, label) in [("  Work ", "Work"), (longest.as_str(), longest.as_str())] {
+                assert_eq!(
+                    asked(typed).ok(),
+                    Some(Asked::AntigravityAccount {
+                        label: label.to_owned()
+                    })
+                );
+            }
+            for refused in ["", "   ", &"é".repeat(65)] {
+                assert_eq!(
+                    said(asked(refused)),
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Type a name for this account, up to 64 characters.".to_owned()
+                    ),
+                    "{refused}"
+                );
+            }
+        }
+
+        #[test]
+        fn the_name_of_the_machines_own_login_is_refused() {
+            for taken in ["Machine login", " Machine login  "] {
+                assert_eq!(
+                    said(asked(taken)),
+                    (
+                        StatusCode::BAD_REQUEST,
+                        "Machine login is the name of this machine's own sign-in. Type another name."
+                            .to_owned()
+                    )
+                );
+            }
+        }
+
+        #[tokio::test]
+        async fn an_open_build_signs_one_in_says_so_as_for_grok_and_removes_it() {
+            let rig = Rig::new();
+            let me = rig.me.to_string();
+            let sign_ins = Arc::new(rig.sign_ins.clone());
+
+            let answer = begun(&sign_ins, asked("Work").ok().unwrap()).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            let answer = json_of(answer).await;
+            let parse = |name: &str| answer[name].as_str().unwrap().parse().unwrap();
+            let (sign_in, terminal) = (AccountId(parse("sign_in")), TerminalId(parse("terminal")));
+            rig.signs_in().await;
+            rig.desk.types_exit(terminal).await;
+            rig.outcome(sign_in).await;
+
+            let path = Path((me.clone(), sign_in.to_string()));
+            let answer = outcome(State(sign_ins.clone()), path).await;
             assert_eq!(
-                said(sign_in_asked(body)),
-                (
-                    StatusCode::BAD_REQUEST,
-                    r#"the body must be exactly {"provider": "antigravity"}"#.to_owned()
-                )
+                json_of(answer).await,
+                serde_json::json!({ "state": "signed_in", "email": "Work", "plan": {} })
+            );
+            let record = rig.only();
+            assert_eq!(record.status, AccountStatus::Ready);
+            assert_eq!(
+                record.identity,
+                IdentityKey::new("antigravity", &sign_in.to_string())
+            );
+
+            let path = Path((me, record.id.to_string()));
+            let answer = remove_account(State(sign_ins), path).await;
+            assert_eq!(answer.status(), StatusCode::OK);
+            assert_eq!(
+                rig.only(),
+                AccountRecord {
+                    removed: true,
+                    ..record
+                }
             );
         }
     }

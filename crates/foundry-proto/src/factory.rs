@@ -514,6 +514,9 @@ impl FactoryBody {
     pub fn since(&self) -> u16 {
         match self {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
+            Self::Account(account) if account.provider == Provider::Antigravity => {
+                crate::messages::ANTIGRAVITY_ACCOUNTS_SINCE
+            }
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
@@ -1358,6 +1361,9 @@ pub struct AgentHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub signed_in: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub accounts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1390,6 +1396,7 @@ impl AgentCan {
 }
 
 pub const ANTIGRAVITY_SEATS_OPEN: bool = false;
+pub const ANTIGRAVITY_ACCOUNTS_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]

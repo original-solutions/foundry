@@ -14,7 +14,7 @@ export type AddedLens = { id: LensId, name: string, question: string, };
 
 export type AgentCan = { can?: boolean, why?: string, account_only?: boolean, };
 
-export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, signed_in?: boolean, };
+export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, signed_in?: boolean, accounts?: boolean, };
 
 export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
