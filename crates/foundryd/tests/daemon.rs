@@ -4733,9 +4733,10 @@ fi
                 .filter(|body| body.review.as_ref().is_some_and(|r| r.round == round))
                 .collect();
             let workspace = sessions.first()?.workspace;
-            let there = records.iter().any(
-                |record| matches!(record, AnyRecord::Workspace(one) if one.body.id == workspace),
-            );
+            let there = records.iter().any(|record| match record {
+                AnyRecord::Workspace(one) => !one.deleted && one.body.id == workspace,
+                _ => false,
+            });
             Some((sessions, there))
         }
 
