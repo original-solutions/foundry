@@ -251,7 +251,7 @@ mod tests {
             }
 
             fn sample(&self) -> MachineSample {
-                let store = Mutex::new(Store::open(&self.home.path().join("foundry.db")).unwrap());
+                let store = Mutex::new(Store::open(self.home.path().join("foundry.db")).unwrap());
                 crate::machine::write_sample(
                     &store,
                     MachineId::random(),
