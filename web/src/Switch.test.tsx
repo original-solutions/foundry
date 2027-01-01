@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { Switch, SwitchTrack } from "./Switch";
+import { PowerSwitch, Switch, SwitchTrack } from "./Switch";
 
 const track = (el: HTMLElement) => el.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
 
@@ -65,6 +65,55 @@ describe("Switch", () => {
       </>,
     );
     expect((screen.getByLabelText("Pause claims") as HTMLInputElement).checked).toBe(false);
+  });
+});
+
+describe("PowerSwitch", () => {
+  it("says On or Off beside its track, and toggles on a click", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<PowerSwitch label="Cards" size="small" checked={false} onChange={onChange} />);
+    const sw = screen.getByRole("switch", { name: "Cards" });
+    expect(sw.parentElement!.textContent).toBe("Off");
+    fireEvent.click(sw);
+    expect(onChange).toHaveBeenCalledWith(true);
+    rerender(<PowerSwitch label="Cards" size="small" checked onChange={onChange} />);
+    expect(sw.parentElement!.textContent).toBe("On");
+  });
+
+  it("toggles from the keyboard with Enter, on and back off, and leaves other keys alone", () => {
+    const onChange = vi.fn();
+    const { rerender } = render(<PowerSwitch label="Cards" size="small" checked={false} onChange={onChange} />);
+    const sw = screen.getByRole("switch", { name: "Cards" });
+    expect(fireEvent.keyDown(sw, { key: "Enter" })).toBe(false);
+    expect(onChange).toHaveBeenLastCalledWith(true);
+    rerender(<PowerSwitch label="Cards" size="small" checked onChange={onChange} />);
+    fireEvent.keyDown(sw, { key: "Enter" });
+    expect(onChange).toHaveBeenLastCalledWith(false);
+    expect(fireEvent.keyDown(sw, { key: "a" })).toBe(true);
+    expect(onChange).toHaveBeenCalledTimes(2);
+  });
+
+  it("is disabled: its word and track dimmed, not toggled by a click or Enter", () => {
+    const onChange = vi.fn();
+    render(<PowerSwitch label="Desktop" size="small" checked={false} disabled onChange={onChange} />);
+    const sw = screen.getByRole("switch", { name: "Desktop" }) as HTMLInputElement;
+    expect(sw.disabled).toBe(true);
+    expect(track(sw).className).toContain("opacity-40");
+    expect(screen.getByText("Off").className).toContain("opacity-40");
+    fireEvent.click(sw);
+    fireEvent.keyDown(sw, { key: "Enter" });
+    expect(onChange).not.toHaveBeenCalled();
+  });
+
+  it("is a plain checkbox when asked, which a click toggles and Enter does not", () => {
+    const onChange = vi.fn();
+    render(<PowerSwitch label="Run stuck" size="large" role="checkbox" checked={false} onChange={onChange} />);
+    expect(screen.queryByRole("switch")).toBeNull();
+    const box = screen.getByRole("checkbox", { name: "Run stuck" });
+    expect(fireEvent.keyDown(box, { key: "Enter" })).toBe(true);
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.click(box);
+    expect(onChange).toHaveBeenCalledWith(true);
   });
 });
 
