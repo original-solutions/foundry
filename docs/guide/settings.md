@@ -334,6 +334,8 @@ Each row is one machine, in coordinator order. Click it to open the machine's pa
 - **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk. When compiles on the machine [wait for memory](machines.md#limits), the row also shows how many.
 - **AI providers**: how many of the agent providers have a working sign-in there, such as `3 / 4`. Point at the bars for each one's state. **AI accounts** opens [their page](#ai-accounts).
 
+**Fleet overview**, under the list, opens the [machines view](machines.md).
+
 ### Change the coordinator order
 
 The machines are listed in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and its row reads `Coordinator`.
@@ -381,13 +383,13 @@ The section shows only while an update waits.
 
 ### A machine's page
 
-A machine's page lists the other machines at its left, on a wide screen, so you can go from one to the next. Beside them it has, in this order:
+**All machines**, at the top of a machine's page, goes back to the list. Under it the page has, in this order:
 
 - **Its name and status**, the **Take new work** switch, which [pauses the machine](#pause-a-machine), and **Reset to fleet defaults**.
 - **Placement limits**: each limit's fleet default, and the machine's own value where it has one.
 - **AI accounts**: how each agent provider is signed in on this machine. **Sign in** or **Manage accounts** starts a sign-in here, and **Manage priority** opens [AI accounts](#ai-accounts).
 - **Update**, only while a release or an agent CLI update waits on the machine.
-- **On this machine**: the factory runs and sessions there now. A run that needs you reads `stuck` or `needs info`.
+- **On this machine**: the factory runs and sessions there now. A run that needs you reads `failed` or `needs info`. **Open in Machines view →** opens the [machines view](machines.md).
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
 - **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
@@ -411,7 +413,7 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one.
+A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one. On a phone, tap a limit to open its controls.
 
 A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
