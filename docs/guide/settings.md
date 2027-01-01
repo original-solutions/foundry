@@ -173,7 +173,7 @@ The page reads `One vendor: these seats can share blind spots.` when two or more
 
 The list opens with **Default GitHub login** above it and an **All projects** row that holds the other four. A change there reaches every project that uses the default, and the bar says how many, such as `All projects priority (3 projects follow) Normal → Low`. A project whose own GitHub login, Factory or Priority equals the new default uses the default from then on. A project's own Model or Effort stays its own until you press **Use default**.
 
-Each project below has one row. A ring under a setting means it uses the default, and a chip such as `Low` is the project's own value. If a project that uses a default cannot take a new one, such as **Enabled** for a repo that is not on GitHub, Foundry refuses the change for every project and names that one. Override the setting on that project too. The override and the new default can go in one save.
+Each project below has one row, with what its factory is doing under its name, such as `1 building, first attempt` or `stopped · .dw/config.yml is missing`. A ring under a setting means it uses the default, and a chip such as `Low` is the project's own value. On a phone the projects with a value of their own come first, under **Project overrides**, and the rest are under **Using defaults**. If a project that uses a default cannot take a new one, such as **Enabled** for a repo that is not on GitHub, Foundry refuses the change for every project and names that one. Override the setting on that project too. The override and the new default can go in one save.
 
 Foundry sets the defaults for GitHub login, Factory and Priority about a minute after the fleet is updated. GitHub login and Factory start from what your projects already have. Priority starts at **Normal**, so a project on another priority starts with its own value. Until they are set, they read **Not set yet** and cannot be changed, and each project keeps its own values, which you can still edit. Foundry sets them once there is a project, while every machine in the fleet is online, since one that is offline may already hold them. If a machine is gone for good, remove it in **Settings → Machines**. A new project uses every default, except that while the default is **Enabled**, one that cannot have its factory on starts with its own **Disabled**.
 
@@ -184,6 +184,8 @@ Click a project to open it. The address names the project, so you can link to it
 - **Override** gives the project its own value, starting from the default. It keeps that value when the default changes, even while the two are equal.
 - **Use default** goes back to the default, and follows it from then on.
 - **Reset all to defaults** does the same for all five.
+
+The links under the table open **GitHub logins**, **Factory settings** and the project's **Workflow** page.
 
 The table's last row is **Build workflow**, the skill a build session of the project runs. It has no value for all projects, so it reads `Set per project` in that column. The list offers `factory-build`, which is what a project runs until you choose another, and the skills the project's machines hold in their skills hub. [Build workflows](build-workflows.md) says what a skill has to do to be one. The **Build** row of the project's Workflow page names the skill, and its **Change** link opens this row.
 
