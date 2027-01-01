@@ -22,6 +22,8 @@ const time = () => screen.getByLabelText("Send at", { selector: "input" }) as HT
 const zone = () => screen.getByLabelText("Zone", { selector: "input" }) as HTMLInputElement;
 const kind = (title: string) => screen.getByRole("checkbox", { name: title }) as HTMLInputElement;
 const checked = () => (screen.getAllByRole("checkbox") as HTMLInputElement[]).filter((box) => box.checked).map((box) => box.labels![0].textContent);
+const track = (box: HTMLElement) => box.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
+const onPhone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
 const row = (el: HTMLElement) => el.closest("[data-row]") as HTMLElement;
 const change = (label: string) => within(bar()!).getByRole("listitem", { name: label }).textContent;
 const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
@@ -43,6 +45,7 @@ describe("away", () => {
       expect(screen.getByText("These choices apply to every machine and browser.")).toBeDefined();
       expect(screen.getByRole("link", { name: "This browser →" }).getAttribute("href")).toBe("/settings/browser");
       expect(time().type).toBe("time");
+      expect(time().className).not.toContain("color-scheme");
       expect(time().value).toBe("07:30");
       expect(zone().value).toBe(browserZone());
       expect(checked()).toEqual(TITLES);
@@ -336,6 +339,31 @@ describe("away", () => {
       fireEvent.click(others());
       expect(lines()).toHaveLength(5);
     });
+
+    it("counts the rest on the button itself on a phone, and opens them from it", async () => {
+      onPhone();
+      await show(undefined, { machines: five, holds: (id) => held[id] });
+      expect(others().textContent).toBe("Machines1 not set · 1 unknown · 1 set");
+      expect(lines()).toHaveLength(2);
+      fireEvent.click(others());
+      expect(others().getAttribute("aria-expanded")).toBe("true");
+      const links = lines().map((line) => within(line).getByRole("link"));
+      expect(links.map((link) => [link.getAttribute("aria-label"), link.textContent, link.getAttribute("href")])).toEqual([
+        ["Manage alder", "Set", "/settings/machines/id-a"],
+        ["Set webhook on cedar", "Set webhook", "/settings/machines/id-c"],
+        ["Set webhook on elm", "Set webhook", "/settings/machines/id-e"],
+        ["Manage dogwood", "Unknown", "/settings/machines/id-d"],
+        ["Manage birch", "Set", "/settings/machines/id-b"],
+      ]);
+    });
+
+    it("says each machine's state outside its link on a phone, where the link's name leaves it out", async () => {
+      onPhone();
+      await show(undefined, { machines: five, holds: (id) => held[id] });
+      fireEvent.click(others());
+      const states = lines().map((line) => within(line).getAllByText(/^(Set|Not set|Unknown)$/).filter((el) => el.closest("a") === null).map((el) => el.textContent));
+      expect(states).toEqual([["Set"], ["Not set"], ["Not set"], ["Unknown"], ["Set"]]);
+    });
   });
 
   it("puts the digest, what is sent and where it goes in one card each", async () => {
@@ -345,13 +373,14 @@ describe("away", () => {
   });
 
   it("uses the phone's shorter words on a phone, with every box still named in full for a screen reader", async () => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
+    onPhone();
     await show(undefined, { machines: [machine("id-a", { name: "alder", rank: 1 })], holds: () => true });
     expect(screen.getByText("These choices apply to all machines and browsers.")).toBeDefined();
     expect(screen.getByText("Session alerts apply to scheduled sessions only.")).toBeDefined();
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Morning digest", "Send to the webhook", "Destinations"]);
     expect(screen.getByText("Over the time limit")).toBeDefined();
     expect(screen.getAllByRole("checkbox")).toHaveLength(TITLES.length);
+    for (const title of TITLES) expect(kind(title).checked).toBe(true);
     expect(screen.getByRole("link", { name: "Manage alder" })).toBeDefined();
   });
 
@@ -369,6 +398,7 @@ describe("away", () => {
       const calls = await behind(AWAY_SINCE - 1);
       expect(screen.getAllByText(reason)).toHaveLength(1);
       for (const control of [time(), zone(), ...TITLES.map(kind)]) expect(control.matches(":disabled")).toBe(true);
+      for (const box of TITLES.map(kind)) expect(track(box).className).toContain("opacity-40");
       fireEvent.change(time(), { target: { value: "08:15" } });
       expect(bar()).toBeNull();
       expect(posted(calls)).toEqual([]);
@@ -389,6 +419,7 @@ describe("away", () => {
       await behind(AWAY_SINCE);
       expect(screen.queryByText(reason)).toBeNull();
       for (const control of [time(), zone(), ...TITLES.map(kind)]) expect(control.matches(":disabled")).toBe(false);
+      for (const box of TITLES.map(kind)) expect(track(box).className).not.toContain("opacity-40");
     });
 
     describe("a coordinator change before Save", () => {
