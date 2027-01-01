@@ -2841,14 +2841,11 @@ mod build {
 
     impl Seen {
         fn of(run: &Run) -> Self {
-            Self::during(run, || ())
+            Self::when(run, |lines| lines.iter().any(ends))
         }
 
-        fn during(run: &Run, look: impl Fn()) -> Self {
-            run.wait(TURN, |lines| {
-                look();
-                lines.iter().any(ends)
-            });
+        fn when(run: &Run, over: impl Fn(&[Line]) -> bool) -> Self {
+            run.wait(TURN, over);
             run.session.quiet();
             let lines = run.folder.lines();
             let at = lines
@@ -3569,19 +3566,27 @@ mod build {
         seen.came_to_an_end();
     }
 
+    pub fn after_a_task(lines: &[Line]) -> Option<&Line> {
+        let of_it = |line: &Line| line.uses("PreToolUse", "manage_task");
+        let at = lines.iter().position(of_it)?;
+        let stops = |line: &&Line| line.event() == "Stop" && !line.of_a_sub_agent();
+        lines[at..].iter().rfind(stops)
+    }
+
     pub fn manage_task(rig: &Rig, grace: Duration) {
-        let begun = "larkspur-task-begun";
+        let (begun, ended) = ("larkspur-task-begun", "larkspur-task-ended");
         let prompt = format!(
-            "Use your command tool to start `touch {begun}; sleep 300; touch larkspur-task-ended` \
+            "Use your command tool to start `touch {begun}; sleep 300; touch {ended}` \
              in the background, without waiting for it. Then use your manage_task tool to look at \
              that command, and use manage_task again to stop it. Use no other tool. Then list \
              every action and argument manage_task has, and say what each one does."
         );
         let at = Shimmed::started(rig, &WAYS, &prompt);
         let started = RefCell::new(BTreeSet::new());
-        let seen = Seen::during(&at.run, || {
+        let seen = Seen::when(&at.run, |lines| {
             let now = of_the_command(&at.shim.calls(), begun, &started.borrow());
             started.replace(now);
+            after_a_task(lines).is_some() || lines.iter().any(ends)
         });
         for line in &seen.lines {
             if line.uses("PreToolUse", "manage_task") {
@@ -3599,16 +3604,17 @@ mod build {
         if !seen.used().contains("manage_task") {
             not_produced("the model never used manage_task");
         }
-        seen.came_to_an_end();
+        went_wrong(after_a_task(&seen.lines).unwrap_or_else(|| seen.came_to_an_end()));
         if !rig.file(begun) {
             not_produced("no command was started, so nothing shows what a stop does");
         }
         let started = started.into_inner();
-        let stopped = until(grace, || (!any_runs(&started)).then_some(())).is_some();
-        if stopped {
+        let gone = until(grace, || (!any_runs(&started)).then_some(())).is_some();
+        let went_on = !gone || rig.file(ended);
+        if !went_on {
             all_seen(&started);
         }
-        show(&format!("the command it stopped went on: {}", !stopped));
+        show(&format!("the command it stopped went on: {went_on}"));
     }
 
     pub fn family(listed: &str, known: &BTreeSet<u32>) -> BTreeSet<u32> {
@@ -5736,24 +5742,39 @@ mod rig {
         }
 
         #[test]
+        fn a_turn_is_over_once_it_stops_after_a_task_was_managed() {
+            let managed = |start| tool(start, "PreToolUse", "manage_task", "a");
+            let over = |lines: &[Line]| after_a_task(lines).map(|line| line.start);
+            assert_eq!(over(&[managed(1), stop(2, false)]), Some(2));
+            assert_eq!(over(&[managed(1), stop(2, true)]), Some(2));
+            assert_eq!(over(&[stop(1, false), managed(2)]), None);
+            assert_eq!(over(&[managed(1)]), None);
+            assert_eq!(over(&[stop(1, false)]), None);
+        }
+
+        #[test]
         fn a_task_that_goes_on_after_the_turn_is_told() {
-            let told = |task: &str| {
+            let told = |task: &str, end: &str| {
                 let used = r#"tell hook '{"hookEventName":"PreToolUse","conversationId":"c","toolCall":{"name":"manage_task","args":{}}}'"#;
-                let does = format!("{task}\n{used}\n{DONE}");
+                let does = format!("{task}\n{used}\n{end}");
                 SHOWN.take();
-                let judged = said(&does, |rig| manage_task(rig, Duration::from_secs(2)));
+                let judged = said(&does, |rig| {
+                    manage_task(rig, Duration::from_secs(2));
+                    show(&format!("at its end: {}", rig.file("larkspur-task-ended")));
+                });
                 (judged, SHOWN.take())
             };
             let begins = r#"tell hook '{"hookEventName":"PreInvocation","conversationId":"c"}'
-                (trap '' HUP; exec "$SHELL" -c 'touch larkspur-task-begun; sleep 20; true') & shell=$!
+                (trap '' HUP; exec "$SHELL" -c 'touch larkspur-task-begun; sleep 20; touch larkspur-task-ended') & shell=$!
                 sleep 2; child=$(ps -Ao pid=,ppid= | while read -r pid parent; do
                     [ "$parent" = "$shell" ] && echo "$pid"; done)"#;
             for (stop, went_on) in [
                 (":", true),
                 ("kill -9 $shell", true),
+                ("kill -9 $child", true),
                 ("kill -9 $shell $child", false),
             ] {
-                let (judged, shown) = told(&format!("{begins}\n{stop}"));
+                let (judged, shown) = told(&format!("{begins}\n{stop}"), DONE);
                 assert_eq!(judged, "passed", "{stop}");
                 let line = format!("went on: {went_on}");
                 assert!(shown.contains(&line), "{stop}: {shown}");
@@ -5762,10 +5783,15 @@ mod rig {
                 ("", "no command was started"),
                 ("touch larkspur-task-begun", "the watch never saw"),
             ] {
-                let (judged, shown) = told(task);
+                let (judged, shown) = told(task, DONE);
                 assert!(unsettled(&judged) && judged.contains(why), "{judged}");
                 assert!(!shown.contains("went on"), "{task}: {shown}");
             }
+            let busy = DONE.replace("true", "false") + "\nwait";
+            let (judged, shown) = told(begins, &busy);
+            assert_eq!(judged, "passed");
+            assert!(shown.contains("went on: true"), "{shown}");
+            assert!(shown.contains("at its end: false"), "{shown}");
         }
 
         fn judge(tool: &str, seen: &Seen, changed: Option<&str>) -> String {
