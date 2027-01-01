@@ -62,7 +62,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
     placeholderData: (previous) => previous,
     refetchInterval: pollEvery(SCHEDULES_EVERY, scheduled),
   });
-  const { data: reviewGate } = useReviewGate(state.settings.seq);
+  const { view: reviewGate } = useReviewGate(state.settings.seq);
   const now = useNow(SCHEDULES_EVERY);
 
   const groups = navEntries({

@@ -2,18 +2,19 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { focusRing, outlined } from "./AccountDialog";
+import { plainButton } from "./AddAccount";
 import { refusedField, type Project, type SharedSettings } from "./api";
 import { factoryWatched } from "./factoryReadout";
 import { BUILT_IN_NOT_YET } from "./generated/limits";
 import type { ReviewGateView } from "./generated/rest";
 import { onGithub } from "./integrations";
 import { projectSpot } from "./landing";
-import { factoryConfigQuery } from "./ProjectFactoryConfig";
+import { readFactoryConfig } from "./ProjectFactoryConfig";
 import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { gateChanges, gatePatch, gateValues, onKey, promptKey, questionOf, reviewGateKey, sameText, saveReviewGate, useReviewGate, type GateValues } from "./reviewGateApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
-import { Page, type PageProps } from "./SettingsRow";
+import { changeMark, Page, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 import { BuiltInReviewIcon, ChevronRightIcon, ResetIcon, WarningIcon } from "./workflowIcons";
 
@@ -26,6 +27,8 @@ const TEXTS = [
   { key: "checker", name: "Checker", says: "Joins duplicate findings and drops the ones it can show are wrong." },
 ] as const;
 
+const CONFIG_KEPT_MS = 5 * 60_000;
+
 const card = `overflow-hidden rounded-[10px] bg-(--set-card) ${outlined}`;
 
 export function SettingsReviewGate({ state, machines, here }: PageProps) {
@@ -35,18 +38,18 @@ export function SettingsReviewGate({ state, machines, here }: PageProps) {
     <div className="md:-mt-px">
       <Page title="Review Gate" intro={INTRO}>
         <div className="flex flex-col gap-7 md:mt-7">
-          {read.isError && (
+          {read.error && (
             <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px] leading-[18px] text-(--set-err)">
               <p>Could not read the Review Gate settings: {read.error.message}</p>
-              <button type="button" onClick={() => void read.refetch()} className={`h-8 rounded-md px-3 text-xs font-semibold text-(--set-text) max-md:h-11 ${outlined} ${focusRing}`}>
+              <button type="button" onClick={() => void read.refetch()} className={`${plainButton} max-md:h-11 ${focusRing}`}>
                 Try again
               </button>
             </div>
           )}
-          {read.data ? (
-            <Gate view={read.data} settings={state.settings} access={access} />
+          {read.view ? (
+            <Gate view={read.view} settings={state.settings} access={access} />
           ) : (
-            !read.isError && (
+            !read.error && (
               <p role="status" className="text-[13px] leading-[18px] text-(--set-muted)">
                 Loading the personas…
               </p>
@@ -72,9 +75,10 @@ function Gate({ view, settings, access }: { view: ReviewGateView; settings: Shar
   useLeaveGuard(changes.length > 0);
 
   const locked = !access.editable;
+  const switches = new Set(view.personas.map(({ id }) => onKey(id)));
   const edit = (key: string, value: boolean | string) => {
     draft.set({ [key]: value });
-    draft.setRefusals((found) => found.filter((one) => one.key !== key));
+    draft.setRefusals((found) => found.filter((one) => one.key !== key && !(switches.has(key) && switches.has(one.key ?? ""))));
   };
   const toggle = (key: string) =>
     setOpen((was) => {
@@ -110,12 +114,13 @@ function Gate({ view, settings, access }: { view: ReviewGateView; settings: Shar
   });
   const on = view.personas.filter(({ id }) => values[onKey(id)]).length;
   const builtIn = values.built_in === true;
+  const builtInMark = changeMark({ ...about("built_in"), edge: "inset" });
   const notYet = !view.built_in;
 
   return (
     <>
       {!access.editable && <LockedReason reason={access.reason} className="" />}
-      <div {...marks(about("built_in"))} className={`flex items-center gap-4 rounded-[10px] bg-(--set-raised) px-5 py-[18px] max-md:bg-(--set-card) max-md:px-4 ${outlined} ${markLook(about("built_in"))}`}>
+      <div {...builtInMark.attributes} className={`flex items-center gap-4 rounded-[10px] bg-(--set-raised) px-5 py-[18px] max-md:bg-(--set-card) max-md:px-4 ${outlined} ${builtInMark.className}`}>
         <BuiltInReviewIcon className="text-(--set-accent-text) max-md:hidden" />
         <div className="flex min-w-0 flex-1 flex-col gap-[5px] leading-[normal]">
           <span className="text-[15px] font-semibold text-(--set-text)">Built-in review</span>
@@ -173,10 +178,6 @@ interface RowState {
   refusals: string[];
 }
 
-const marks = ({ changed, stale }: RowState) => ({ "data-row": "", "data-changed": changed || undefined, "data-moved": stale || undefined });
-
-const markLook = ({ changed, stale }: RowState) => (stale ? "shadow-[inset_2px_0_0_var(--color-amber-400)]" : changed ? "shadow-[inset_2px_0_0_var(--color-sky-400)]" : "");
-
 function RowNotes({ refusals, stale }: RowState) {
   return (
     <>
@@ -225,8 +226,9 @@ function PromptRow({
   const standing = sameText(value, standard);
   const noted = row.refusals.length > 0 || row.stale;
   const inset = control ? "md:pl-[50px]" : "";
+  const mark = changeMark({ ...row, edge: "inset" });
   return (
-    <Row {...marks(row)} className={markLook(row)}>
+    <Row {...mark.attributes} className={mark.className}>
       <div className="flex min-h-[50px] items-center gap-3.5 pr-5 leading-[normal] max-md:pr-4">
         <button type="button" aria-expanded={open} aria-controls={open ? `${id}-editor` : undefined} onClick={prompt.onToggle} className={`flex min-h-[50px] min-w-0 flex-1 items-center gap-3.5 pl-5 text-left max-md:py-3 max-md:pl-4 ${focusRing} focus-visible:-outline-offset-2`}>
           <ChevronRightIcon className={`text-(--set-muted) ${control ? "max-md:hidden" : "max-md:order-last"} ${open ? "rotate-90" : ""}`} />
@@ -286,7 +288,17 @@ function PromptRow({
 function ReplacedByCouncil({ settings }: { settings: SharedSettings }) {
   const title = useId();
   const projects = settings.projects.filter((one) => onGithub(one.repo) && factoryWatched(settings, one.id));
-  const reads = useQueries({ queries: projects.map((one) => factoryConfigQuery(one.id)) });
+  const reads = useQueries({
+    queries: projects.map(({ id }) => ({
+      queryKey: ["review-in-effect", id, settings.project_factory?.[id]?.council_gate],
+      queryFn: () => readFactoryConfig(id),
+      retry: false,
+      staleTime: CONFIG_KEPT_MS,
+      gcTime: CONFIG_KEPT_MS,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+    })),
+  });
   const replaced: Project[] = [];
   const unknown: Project[] = [];
   projects.forEach((project, i) => {
