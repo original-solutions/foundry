@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, CliUpdate, FactoryBody,
-    GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
+    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode,
+    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -370,6 +371,7 @@ impl CodexWatch {
                 seat: read.seat.clone(),
                 build: read.build.clone(),
                 signed_in: None,
+                accounts: false,
             })
             .collect()
     }
@@ -474,6 +476,7 @@ impl AntigravityWatch {
             seat: antigravity_seat(known.map(|read| read.version.as_str()), self.signed_in),
             build: AgentCan::default(),
             signed_in: self.signed_in,
+            accounts: ANTIGRAVITY_ACCOUNTS_OPEN,
         })
     }
 }
@@ -556,6 +559,7 @@ impl GrokWatch {
             seat: AgentCan::default(),
             build: AgentCan::default(),
             signed_in: None,
+            accounts: false,
         })
     }
 }
@@ -3817,6 +3821,7 @@ pub(crate) mod tests {
                 },
                 build: AgentCan::default(),
                 signed_in,
+                accounts: false,
             }
         }
 
@@ -4192,6 +4197,7 @@ pub(crate) mod tests {
                 },
                 build: AgentCan::default(),
                 signed_in: None,
+                accounts: false,
             }
         }
 
@@ -4518,6 +4524,7 @@ pub(crate) mod tests {
                     }
                 },
                 signed_in: None,
+                accounts: false,
             }
         }
 

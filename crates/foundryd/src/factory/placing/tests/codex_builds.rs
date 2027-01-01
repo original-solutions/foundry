@@ -11,6 +11,7 @@ fn codex(build: AgentCan) -> AgentHeld {
         seat: AgentCan::default(),
         build,
         signed_in: None,
+        accounts: false,
     }
 }
 

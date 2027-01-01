@@ -3608,6 +3608,7 @@ mod tests {
                         seat,
                         build: AgentCan::default(),
                         signed_in: None,
+                        accounts: false,
                     })
                     .into_iter()
                     .collect(),
@@ -3967,6 +3968,7 @@ mod tests {
                 seat,
                 build: AgentCan::default(),
                 signed_in: None,
+                accounts: false,
             }
         }
 

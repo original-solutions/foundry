@@ -2405,6 +2405,7 @@ pub(crate) mod testing {
                 seat: AgentCan::default(),
                 build,
                 signed_in: None,
+                accounts: false,
             }],
             ..Default::default()
         }

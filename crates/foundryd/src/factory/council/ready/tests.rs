@@ -116,6 +116,7 @@ fn can(provider: Provider) -> AgentHeld {
         },
         build: AgentCan::default(),
         signed_in: None,
+        accounts: false,
     }
 }
 

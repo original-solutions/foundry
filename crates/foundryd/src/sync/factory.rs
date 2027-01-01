@@ -37,9 +37,10 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE,
-    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE,
-    NEWER_KINDS_SINCE, NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    ACCOUNTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE,
+    DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
+    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE, NewerKinds, PROTOCOL,
+    PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -160,7 +161,10 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
-const NEWER_OF_A_KIND: [(&str, u16); 1] = [("director_action", DIRECTOR_COMMENTS_SINCE)];
+const NEWER_OF_A_KIND: [(&str, u16); 2] = [
+    ("director_action", DIRECTOR_COMMENTS_SINCE),
+    ("account", ANTIGRAVITY_ACCOUNTS_SINCE),
+];
 
 fn kinds_since() -> impl Iterator<Item = (&'static str, u16)> {
     HELD_BACK.into_iter().chain(NEWER_OF_A_KIND)
@@ -1433,31 +1437,6 @@ mod tests {
             }
         }
 
-        #[tokio::test]
-        async fn a_link_below_the_constant_is_sent_every_account_but_an_antigravity_one() {
-            let of = |provider, version| {
-                let mut record = account(version);
-                if let FactoryBody::Account(account) = &mut record.body {
-                    account.provider = provider;
-                }
-                record
-            };
-            let (_data, peers) = mine(vec![
-                of(Provider::Claude, 1),
-                of(Provider::Antigravity, 2),
-                of(Provider::Codex, 3),
-                of(Provider::Grok, 4),
-            ]);
-            assert_eq!(
-                sent_to(&peers, ANTIGRAVITY_ACCOUNTS_SINCE - 1).await,
-                (vec![1, 3, 4], 4)
-            );
-            assert_eq!(
-                sent_to(&peers, ANTIGRAVITY_ACCOUNTS_SINCE).await,
-                (vec![1, 2, 3, 4], 4)
-            );
-        }
-
         fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
             let data = tempfile::tempdir().unwrap();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -1749,6 +1728,31 @@ mod tests {
                 .iter()
                 .map(|record| record.version)
                 .collect()
+        }
+
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_every_account_but_an_antigravity_one() {
+            let of = |provider, version| {
+                let mut record = account(version);
+                if let FactoryBody::Account(account) = &mut record.body {
+                    account.provider = provider;
+                }
+                record
+            };
+            let (_data, peers) = mine(vec![
+                of(Provider::Claude, 1),
+                of(Provider::Antigravity, 2),
+                of(Provider::Codex, 3),
+                of(Provider::Grok, 4),
+            ]);
+            assert_eq!(
+                sent_to(&peers, ANTIGRAVITY_ACCOUNTS_SINCE - 1).await,
+                (vec![1, 3, 4], 4)
+            );
+            assert_eq!(
+                sent_to(&peers, ANTIGRAVITY_ACCOUNTS_SINCE).await,
+                (vec![1, 2, 3, 4], 4)
+            );
         }
 
         fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
@@ -2401,10 +2405,14 @@ mod tests {
                 kinds(QUEUE_RECORD_SINCE - 1, RUN_ANSWER_SINCE - 1),
                 ["queue"]
             );
-            assert_eq!(kinds(RUN_ANSWER_SINCE, DIRECTOR_COMMENTS_SINCE),
-                ["director_action"]);
-            assert_eq!(kinds(DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE),
-                ["director_action"]);
+            assert_eq!(
+                kinds(RUN_ANSWER_SINCE, DIRECTOR_COMMENTS_SINCE),
+                ["director_action"]
+            );
+            assert_eq!(
+                kinds(DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE),
+                ["director_action"]
+            );
             assert!(kinds(DIRECTOR_COMMENTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1).is_empty());
             assert_eq!(kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL), ["account"]);
             assert!(kinds(ANTIGRAVITY_ACCOUNTS_SINCE, PROTOCOL).is_empty());
