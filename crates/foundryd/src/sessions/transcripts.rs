@@ -1,14 +1,9 @@
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read};
-use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Component, Path};
 
-use nix::errno::Errno;
-use nix::fcntl::{AtFlags, OFlag, open, openat};
-use nix::sys::stat::{FileStat, Mode, SFlag, fstat, fstatat};
-use nix::unistd::{UnlinkatFlags, unlinkat};
+use crate::plain_file::{Folder, identity, is_missing_or_a_link};
 
 const READ_AT_MOST: u64 = 8 * 1024 * 1024;
 
@@ -41,11 +36,14 @@ impl fmt::Display for Left {
     }
 }
 
-impl From<Errno> for Left {
-    fn from(errno: Errno) -> Self {
-        match errno {
-            Errno::ELOOP | Errno::ENOTDIR => Self::Linked,
-            errno => Self::Failed(io::Error::from(errno).kind()),
+impl From<io::Error> for Left {
+    fn from(error: io::Error) -> Self {
+        if is_missing_or_a_link(&error) {
+            return Self::Linked;
+        }
+        match error.kind() {
+            io::ErrorKind::InvalidInput => Self::NotAPlainFile,
+            kind => Self::Failed(kind),
         }
     }
 }
@@ -55,75 +53,53 @@ pub(super) fn remove(
     transcript: &Path,
     conversation: &str,
 ) -> Result<Removed, Left> {
-    let root = match std::fs::canonicalize(projects) {
-        Ok(root) => root,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Removed::NotThere),
-        Err(error) => return Err(Left::Failed(error.kind())),
+    let Some(root) = there(std::fs::canonicalize(projects))? else {
+        return Ok(Removed::NotThere);
     };
     let (project, name) = inside(&[projects, &root], transcript).ok_or(Left::Outside)?;
-    if name.to_str() != Some(format!("{conversation}.jsonl").as_str()) {
+    if name.strip_suffix(".jsonl") != Some(conversation) {
         return Err(Left::AnotherSession);
     }
-    let folder_flags = OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC;
-    let root = open(&root, folder_flags, Mode::empty())?;
-    let Some(folder) = there(openat(&root, project, folder_flags, Mode::empty()))? else {
+    let Some(folder) = there(Folder::open(&root, &[project]))? else {
         return Ok(Removed::NotThere);
     };
-    let file_flags = OFlag::O_RDONLY | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
-    let Some(file) = there(openat(&folder, name, file_flags, Mode::empty()))? else {
+    let Some(file) = there(folder.existing_to_read(name))? else {
         return Ok(Removed::NotThere);
     };
-    let read = fstat(&file)?;
-    if !plain(&read) {
-        return Err(Left::NotAPlainFile);
-    }
-    if first_session(file)
-        .map_err(|error| Left::Failed(error.kind()))?
-        .as_deref()
-        != Some(conversation)
-    {
+    let read = identity(&file.metadata()?);
+    if first_session(file)?.as_deref() != Some(conversation) {
         return Err(Left::AnotherSession);
     }
-    unlink_same(&folder, name, &read)
-}
-
-fn unlink_same(folder: &impl AsFd, name: &OsStr, read: &FileStat) -> Result<Removed, Left> {
-    let now = fstatat(folder, name, AtFlags::AT_SYMLINK_NOFOLLOW)?;
-    if (now.st_dev, now.st_ino) != (read.st_dev, read.st_ino) {
-        return Err(Left::Changed);
+    match there(folder.remove_same(name, read))? {
+        Some(true) => Ok(Removed::Gone),
+        Some(false) => Err(Left::Changed),
+        None => Ok(Removed::NotThere),
     }
-    unlinkat(folder, name, UnlinkatFlags::NoRemoveDir)?;
-    Ok(Removed::Gone)
 }
 
-fn there(opened: nix::Result<OwnedFd>) -> Result<Option<OwnedFd>, Left> {
+fn there<T>(opened: io::Result<T>) -> Result<Option<T>, Left> {
     match opened {
-        Ok(fd) => Ok(Some(fd)),
-        Err(Errno::ENOENT) => Ok(None),
-        Err(errno) => Err(errno.into()),
+        Ok(opened) => Ok(Some(opened)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
     }
 }
 
-fn plain(stat: &FileStat) -> bool {
-    let kind = SFlag::from_bits_truncate(stat.st_mode) & SFlag::S_IFMT;
-    kind == SFlag::S_IFREG && stat.st_nlink == 1
-}
-
-fn inside<'a>(roots: &[&Path], transcript: &'a Path) -> Option<(&'a OsStr, &'a OsStr)> {
+fn inside<'a>(roots: &[&Path], transcript: &'a Path) -> Option<(&'a str, &'a str)> {
     let below = roots
         .iter()
         .find_map(|root| transcript.strip_prefix(root).ok())?;
     let mut parts = below.components();
     match (parts.next(), parts.next(), parts.next()) {
         (Some(Component::Normal(project)), Some(Component::Normal(name)), None) => {
-            Some((project, name))
+            Some((project.to_str()?, name.to_str()?))
         }
         _ => None,
     }
 }
 
-fn first_session(file: OwnedFd) -> io::Result<Option<String>> {
-    let mut lines = BufReader::new(File::from(file).take(READ_AT_MOST));
+fn first_session(file: File) -> io::Result<Option<String>> {
+    let mut lines = BufReader::new(file.take(READ_AT_MOST));
     let mut line = Vec::new();
     loop {
         line.clear();

@@ -174,26 +174,7 @@ fn a_hard_link_a_folder_and_a_pipe_are_left() {
     assert!(own.is_dir());
 
     std::fs::remove_dir(&own).unwrap();
-    nix::unistd::mkfifo(&own, Mode::S_IRWXU).unwrap();
+    nix::unistd::mkfifo(&own, nix::sys::stat::Mode::S_IRWXU).unwrap();
     assert_eq!(folder.remove(&own), Err(Left::NotAPlainFile));
     assert!(own.symlink_metadata().is_ok());
-}
-
-#[test]
-fn a_file_swapped_after_it_was_checked_is_left() {
-    let folder = Folder::new();
-    let own = folder.named(SESSION);
-    write(&own, SESSION);
-    let read = nix::sys::stat::stat(&own).unwrap();
-    let swapped = folder.named(ANOTHER);
-    write(&swapped, ANOTHER);
-    std::fs::rename(&swapped, &own).unwrap();
-    let project = File::open(own.parent().unwrap()).unwrap();
-
-    assert_eq!(
-        unlink_same(&project, own.file_name().unwrap(), &read),
-        Err(Left::Changed)
-    );
-
-    assert_eq!(std::fs::read_to_string(&own).unwrap(), says(ANOTHER));
 }
