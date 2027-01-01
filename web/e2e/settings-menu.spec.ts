@@ -202,7 +202,7 @@ test("each category opens from the menu at 1440 with its entry marked", async ({
     await expect(page).toHaveURL(url(path!));
     await expect(link).toHaveAttribute("aria-current", "page");
     await expect(menu(page).locator('[aria-current="page"]')).toHaveCount(1);
-    await expect(page.getByTestId("settings-content").getByRole("heading", { level: 2, name })).toBeVisible();
+    await expect(page.getByTestId("settings-content").getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
   }
 });
 
@@ -220,7 +220,7 @@ test.describe("from the back link on a phone", () => {
       await link.tap();
       await expect(page).toHaveURL(url(path!));
       await expect(dialog).toBeHidden();
-      await expect(page.getByTestId("settings-content").getByRole("heading", { level: 2, name })).toBeVisible();
+      await expect(page.getByTestId("settings-content").getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
       await back.tap();
       await expect(entry(dialog, name)).toHaveAttribute("aria-current", "page");
       await expect(dialog.locator('[aria-current="page"]')).toHaveCount(1);
