@@ -102,6 +102,17 @@ describe("SettingsAccounts status lines", () => {
     expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
   });
 
+  it("opens the failed account's last terminal on that machine with Try again, not a newer one on another machine", async () => {
+    const ran = (owner: string, id: string, terminal: string, version: number) => {
+      const made = session(owner, id, "ws1", terminal);
+      if (made.kind !== "session") throw new Error("not a session");
+      return { ...made, version, body: { ...made.body, account: { identity: "org/a@x.dev", email: "a@x.dev", directory: "/h/a" } } };
+    };
+    await page([account("w4", "a@x.dev", "failed"), account("w5", "a@x.dev")], { records: [ran("w4", "s1", "t1", 1), ran("w4", "s2", "t2", 2), ran("w5", "s3", "t3", 9)] });
+    expect(problemLines()).toEqual(["a@x.devFailed on name-w4.Try again"]);
+    expect(screen.getByRole("link", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t2");
+  });
+
   it("leaves Try again off the at-limit line when the session it hit its limit in is not known", async () => {
     await page([account("w4", "a@x.dev", "at_limit", { at_limit: { session: "s9", name: "fix" } })]);
     expect(problemLines()).toEqual([`a@x.dev${LIMIT}`]);
@@ -553,7 +564,7 @@ describe("SettingsAccounts one edit at a time", () => {
     expect(controls().filter((c) => c.hasAttribute("disabled"))).toEqual([]);
     fireEvent.click(within(accessRow("b@x.dev")).getByRole("button", { name: "Remove" }));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    fireEvent.click(switchOf("old@x.dev"));
+    expect(fireEvent.click(switchOf("old@x.dev"))).toBe(false);
     expect(daemon.calls).toHaveLength(1);
     first.answer(done());
     await waitFor(() => expect(controls().filter((c) => c.hasAttribute("aria-disabled"))).toEqual([]));

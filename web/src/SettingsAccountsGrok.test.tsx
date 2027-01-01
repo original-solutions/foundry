@@ -141,6 +141,16 @@ describe("Settings, AI accounts, Grok", () => {
     expect((await section()).getAllByRole("alert")).toHaveLength(1);
   });
 
+  it("sends one Remove for an account, though it is confirmed again before the first is answered", async () => {
+    const { reads } = fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => new Promise<Response>(() => {}) });
+    await page();
+    await removeRow("workname-w5");
+    await waitFor(() => expect(posts(reads)).toHaveLength(1));
+    await removeRow("workname-w5");
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(posts(reads)).toHaveLength(1);
+  });
+
   it("puts the keyboard on Add account once a removed account leaves the list", async () => {
     const { reads } = fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(200, {}) });
     await page();
