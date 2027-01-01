@@ -1,6 +1,7 @@
 import { useLayoutEffect, useState, type RefObject } from "react";
 
 export const MD = "(min-width: 768px)";
+export const SETTINGS_MENU = "(min-width: 720px)";
 
 export function matches(query: string, fallback: boolean): boolean {
   return typeof matchMedia === "function" ? matchMedia(query).matches : fallback;

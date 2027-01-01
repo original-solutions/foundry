@@ -7,7 +7,7 @@ import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
 import { listed, plural } from "./labels";
 import { failure, storeSecret } from "./machineSecrets";
-import { MD, useMediaQuery } from "./media";
+import { MD, SETTINGS_MENU, useMediaQuery } from "./media";
 import { lostFocus } from "./Modal";
 import { loginKey } from "./projectApi";
 import { SettingInput } from "./SettingSelect";
@@ -30,9 +30,6 @@ const rule = "before:absolute before:inset-x-0 before:top-0 before:h-px before:b
 const line = `relative flex min-h-[62px] items-start md:min-h-[59px] ${rule}`;
 const machineRows = "max-md:mt-[13px] max-md:rounded-[10px] max-md:bg-(--set-card) max-md:px-[13px] max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:mr-[26px] md:ml-[25px] md:mt-[15px] md:border-t md:border-(--set-border)";
 const CARD = "md:rounded-[11px] md:bg-(--set-card) md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid";
-const field = "[&_input]:pb-0.5 [&_input]:h-[45px] [&_input]:rounded-[7px] [&_input]:bg-(--set-bg) [&_input]:text-[14px] [&_input]:font-medium [&_input]:text-(--set-text) [&_input]:font-flow-mono";
-const HEAD =
-  "[&>section>header+div]:mt-[11px] [&>section>header]:items-start [&>section>header>div:first-child]:gap-[9px] [&_h2]:text-[25px] [&_h2]:font-normal [&>section>header_p]:text-[14px] [&>section>header_p]:leading-[normal] [&>section>header_p]:font-medium max-md:[&>section>header_p]:sr-only md:[&>section>header+div]:mt-[39px]";
 const DEFAULT = "Project default";
 const OVERRIDES = "Available for project overrides";
 const REPLACES = "Selecting a machine with an existing token will replace its copy.";
@@ -100,6 +97,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   const open: Draft | null = draft ?? (auto ? { id: seq, kind: "new", login: "", pick: "missing", chosen: {}, focus: false } : null);
 
   const phone = !useMediaQuery(MD, true);
+  const backRow = !useMediaQuery(SETTINGS_MENU, true);
   const draftKey = open ? loginKey(open.login) : undefined;
   const chosen = open ? accounts.find((account) => account.key === draftKey) : (accounts.find((account) => account.key === selected) ?? accounts[0]);
   const key = open ? draftKey! : (chosen?.key ?? "");
@@ -150,11 +148,12 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     },
   });
 
-  const alone = phone && open !== null && accounts.length > 0;
+  const alone = backRow && open !== null && accounts.length > 0;
 
   return (
-    <div className={`relative ${HEAD} ${alone ? "[&>section>header]:hidden [&>section>header+div]:mt-0!" : ""}`}>
     <Page
+      look="large"
+      headless={alone}
       title="Credentials"
       intro="Choose a service and account, then select the machines that can use its token."
       action={
@@ -173,6 +172,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
                 unread={open ? undefined : unread}
                 disabled={sending}
                 phone={phone}
+                projects={!phone || open !== null || !chosen}
                 adding={open?.kind === "new" && !chosen ? { login: named.login, segments: segments(named, true) } : undefined}
               />
               <div className="order-last flex flex-col rounded-[10px] bg-(--set-raised) min-h-[210px] p-5 max-md:mt-5">
@@ -230,7 +230,6 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
         </div>
       )}
     </Page>
-    </div>
   );
 };
 
@@ -252,7 +251,7 @@ interface Entry {
   onOpen: () => void;
 }
 
-function Accounts({ entries, unread, adding, disabled, phone }: { entries: Entry[]; unread?: string; adding?: { login: string; segments: Segment[] }; disabled: boolean; phone: boolean }) {
+function Accounts({ entries, unread, adding, disabled, phone, projects }: { entries: Entry[]; unread?: string; adding?: { login: string; segments: Segment[] }; disabled: boolean; phone: boolean; projects: boolean }) {
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex min-w-0 flex-col md:rounded-[11px] md:bg-(--set-card) md:pt-[9px] md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid xl:min-h-[445px]">
@@ -266,8 +265,8 @@ function Accounts({ entries, unread, adding, disabled, phone }: { entries: Entry
         {adding && <AccountRow login={adding.login} note="New account" segments={adding.segments} count={0} current disabled={disabled} phone={phone} onOpen={() => {}} />}
       </ul>
       {unread !== undefined && <Unread reason={unread} className="py-3 md:px-4" />}
-      {!phone && (
-        <div className="mt-auto px-4 pt-[3px] pb-[17px]">
+      {projects && (
+        <div className="max-md:mt-3 md:mt-auto md:px-4 md:pt-[3px] md:pb-[17px]">
           <Link to="/settings/$category" params={{ category: "projects" }} className={linkButton}>
             Project login settings →
           </Link>
@@ -347,8 +346,8 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
   );
   return (
     <section aria-labelledby={id} className={`min-w-0 max-md:mt-[23px] md:max-xl:mt-5 ${CARD}`}>
-      <header className="flex items-start gap-4 md:pt-5 md:pr-[25px] md:pl-6">
-        <div className="min-w-0 flex-1">
+      <header className="flex flex-wrap items-start gap-x-4 gap-y-3 md:pt-5 md:pr-[25px] md:pl-6">
+        <div className="min-w-0 flex-1 basis-52">
           <h3 id={id} ref={titleRef} tabIndex={-1} className="font-flow-mono text-[21px] leading-7 font-semibold break-words text-(--set-text) outline-none max-md:sr-only">
             {account.login}
           </h3>
@@ -624,23 +623,24 @@ function TokenForm({
           </p>
         </div>
         <div className="grid gap-x-4 max-md:mt-[26px] max-md:rounded-[11px] max-md:bg-(--set-card) max-md:p-[15px] max-md:pb-6 max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:mt-[25px] md:grid-cols-[minmax(0,262fr)_minmax(0,416fr)] md:pr-[25px] md:pl-6">
-          <div className={`min-w-0 ${field}`}>
+          <div className="min-w-0">
             <label htmlFor={`${id}-login`} className={`block h-[22px] ${small}`}>
               GitHub login
             </label>
-            <SettingInput id={`${id}-login`} readOnly={draft.kind === "token" || sending} autoFocus={draft.focus && draft.kind === "new"} value={draft.login} onChange={(e) => onLogin(e.target.value)} />
+            <SettingInput large="plain" id={`${id}-login`} readOnly={draft.kind === "token" || sending} autoFocus={draft.focus && draft.kind === "new"} value={draft.login} onChange={(e) => onLogin(e.target.value)} />
             {bad && (
               <p role="alert" className="mt-1.5 text-[13px] text-(--set-err)">
                 A GitHub login is {LOGIN_RULE}.
               </p>
             )}
           </div>
-          <div className={`min-w-0 max-md:mt-[21px] ${field}`}>
+          <div className="min-w-0 max-md:mt-[21px]">
             <label htmlFor={`${id}-token`} className={`block h-[22px] ${small}`}>
               Personal access token
             </label>
-            <div className="relative [&_input]:pr-10">
+            <div className="relative">
               <SettingInput
+                large="icon"
                 id={`${id}-token`}
                 type="password"
                 autoComplete="new-password"

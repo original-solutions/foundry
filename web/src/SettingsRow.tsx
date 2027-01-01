@@ -15,24 +15,30 @@ export interface PageProps {
 
 export const pageAction = "flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-[12px] font-semibold whitespace-nowrap text-(--set-on-accent) hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100";
 
-export function Page({ title, intro, action, children }: { title: string; intro?: ReactNode; action?: ReactNode; children: ReactNode }) {
+const PAGE = {
+  plain: { page: "", header: "items-end", words: "gap-1.5", title: "text-[22px] font-semibold", intro: "text-[13px] leading-[18px]", body: "mt-6" },
+  large: { page: "relative", header: "items-start", words: "gap-[9px]", title: "text-[25px] font-normal", intro: "text-[14px] leading-[normal] font-medium max-md:sr-only", body: "mt-[11px] md:mt-[39px]" },
+};
+
+export function Page({ title, intro, action, look = "plain", headless = false, children }: { title: string; intro?: ReactNode; action?: ReactNode; look?: keyof typeof PAGE; headless?: boolean; children: ReactNode }) {
+  const own = PAGE[look];
   const id = useId();
   return (
-    <section aria-labelledby={`${id}-title`} aria-describedby={intro ? `${id}-intro` : undefined}>
-      <header className="flex flex-wrap items-end gap-x-4 gap-y-3">
-        <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1.5">
-          <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold break-words text-(--set-text)">
+    <section aria-labelledby={`${id}-title`} aria-describedby={intro ? `${id}-intro` : undefined} className={own.page || undefined}>
+      <header className={`${headless ? "hidden" : "flex"} flex-wrap gap-x-4 gap-y-3 ${own.header}`}>
+        <div className={`flex min-w-0 flex-1 basis-64 flex-col ${own.words}`}>
+          <h2 id={`${id}-title`} className={`leading-[normal] break-words text-(--set-text) ${own.title}`}>
             {title}
           </h2>
           {intro && (
-            <p id={`${id}-intro`} className="text-[13px] leading-[18px] text-(--set-muted)">
+            <p id={`${id}-intro`} className={`text-(--set-muted) ${own.intro}`}>
               {intro}
             </p>
           )}
         </div>
         {action && <div className="flex max-w-full shrink-0 flex-wrap items-center gap-3">{action}</div>}
       </header>
-      <div className="mt-6">{children}</div>
+      <div className={headless ? undefined : own.body}>{children}</div>
     </section>
   );
 }

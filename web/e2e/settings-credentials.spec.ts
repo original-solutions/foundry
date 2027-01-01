@@ -81,5 +81,16 @@ test.describe("on a phone", () => {
     await back.getByRole("button", { name: "Credentials" }).click();
     await expect(access(page)).toBeVisible();
     await expect(back.getByRole("button", { name: "All settings" })).toBeVisible();
+
+    for (const width of [718, 720, 740, 767]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.getByRole("button", { name: "Add account" }).click();
+      await expect(page.getByRole("heading", { name: "Share a token" })).toBeVisible();
+      const menuShown = width >= 720;
+      await expect(accounts(page)).toBeVisible({ visible: menuShown });
+      await expect(back.getByRole("button", { name: "Credentials" })).toBeVisible({ visible: !menuShown });
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await expect(access(page)).toBeVisible();
+    }
   });
 });

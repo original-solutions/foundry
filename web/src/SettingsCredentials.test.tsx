@@ -13,12 +13,14 @@ const OLD = "machine-4";
 const TOKEN = "ghp_known_token";
 
 let phone = false;
+let menu = false;
 
 beforeEach(() => {
   phone = false;
+  menu = false;
   localStorage.clear();
   sessionStorage.clear();
-  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 768px)" && !phone, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(min-width: 720px)" ? menu || !phone : query === "(min-width: 768px)" && !phone, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -360,6 +362,49 @@ describe("the page on a phone", () => {
     await show({ held: {}, fallback: "" });
     expect(screen.getByRole("heading", { name: "Share a token" })).toBeTruthy();
     expect(back()).toBeNull();
+  });
+
+  it("keeps the accounts beside the form where the settings menu hides the back row", async () => {
+    menu = true;
+    await show();
+    press("Add token");
+    expect(screen.getByRole("heading", { name: "Share a token" })).toBeTruthy();
+    expect(accounts()).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "Add account" })).toBeTruthy();
+    expect(back()).toBeNull();
+    press("Add account");
+    expect(login().value).toBe("");
+  });
+
+  it("hides the page's head only while the form has the back row above it", async () => {
+    const hidden = () => screen.getByRole("region", { name: "Credentials" }).querySelector("header")!.classList.contains("hidden");
+    await show();
+    expect(hidden()).toBe(false);
+    press("Add token");
+    expect(hidden()).toBe(true);
+    press("Cancel");
+    expect(hidden()).toBe(false);
+  });
+
+  const projectLinks = () => screen.getAllByRole("link", { name: /^Project login/ }).map((link) => link.getAttribute("href"));
+
+  it("links to the project logins once, beside an account or its form", async () => {
+    menu = true;
+    await show();
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+    press("Add token");
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+  });
+
+  it("links to the project logins before the first account", async () => {
+    await show({ held: {}, fallback: "" });
+    expect(projectLinks()).toEqual(["/settings/projects"]);
+  });
+
+  it("links to the project logins when nothing is stored and the default login cannot be read", async () => {
+    await show({ held: {}, factory: () => json(500, { error: "the disk is full" }) });
+    expect(screen.getByRole("alert").textContent).toContain("the disk is full");
+    expect(projectLinks()).toEqual(["/settings/projects"]);
   });
 
   it("counts one machine that needs a token as one", async () => {

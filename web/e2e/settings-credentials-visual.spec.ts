@@ -218,3 +218,14 @@ for (const theme of themes) {
     });
   });
 }
+
+for (const width of [768, 860, 1024, 1280]) {
+  test(`at ${width} wide the chosen account's login and count each stay on one line`, async ({ page, guard }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openSettings(page, guard, "light", "/settings/credentials");
+    const login = page.getByRole("heading", { name: DEFAULT });
+    await expect(page.getByRole("link", { name: "Project defaults →" })).toBeVisible();
+    expect((await login.boundingBox())!.height).toBe(28);
+    expect((await page.getByText("5 of 7 machines confirmed").boundingBox())!.height).toBeLessThan(28);
+  });
+}
