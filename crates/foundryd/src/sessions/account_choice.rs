@@ -656,6 +656,12 @@ struct LastAnswer {
     unnamed: Option<bool>,
 }
 
+#[derive(Clone, Copy)]
+enum Through {
+    OwnLogin,
+    Gateway,
+}
+
 pub struct Login {
     claude: Vec<String>,
     codex: OnceLock<Vec<String>>,
@@ -708,18 +714,22 @@ impl Login {
         answer
     }
 
-    async fn own_login(&self) -> bool {
+    async fn goes_through(&self) -> Option<Through> {
         if self.install.is_some() {
-            return false;
+            return Some(Through::Gateway);
         }
         let Some(secrets) = self.secrets.get().cloned() else {
-            return true;
+            return Some(Through::OwnLogin);
         };
-        matches!(
-            tokio::task::spawn_blocking(move || crate::gateway::url_now(None, Some(&*secrets)))
-                .await,
-            Ok(Ok(None))
+        tokio::task::spawn_blocking(
+            move || match crate::gateway::url_now(None, Some(&*secrets)) {
+                Ok(None) => Some(Through::OwnLogin),
+                Ok(Some(_)) => Some(Through::Gateway),
+                Err(_) => secrets.last_gateway_url().map(|_| Through::Gateway),
+            },
         )
+        .await
+        .unwrap_or_default()
     }
 
     pub fn hold(&self, me: MachineId, store: Arc<Mutex<Store>>, default_dir: Option<PathBuf>) {
@@ -1178,15 +1188,19 @@ impl Login {
     }
 
     pub(crate) async fn round(&self) {
-        if self.own_login().await {
-            let answer = self.ask().await;
-            if let Some(held) = self.held.get() {
-                held.default_answer(answer).await;
+        match self.goes_through().await {
+            Some(Through::OwnLogin) => {
+                let answer = self.ask().await;
+                if let Some(held) = self.held.get() {
+                    held.default_answer(answer).await;
+                }
             }
-        } else {
-            let mut last = lock(&self.last);
-            last.out = None;
-            last.unnamed = Some(false);
+            Some(Through::Gateway) => {
+                let mut last = lock(&self.last);
+                last.out = None;
+                last.unnamed = Some(false);
+            }
+            None => lock(&self.last).out = None,
         }
         let Some(held) = self.held.get() else {
             return;
