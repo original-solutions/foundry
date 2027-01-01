@@ -73,6 +73,7 @@ const drawn = {
       schedules: Object.fromEntries(schedules.map((one) => [one.id, one])),
       lessons: Object.fromEntries(lessons.map((one) => [one.id, one])),
       host: { vims: { kind: "vims", login: "acme", vcpu_limit: 8 } },
+      council: { members: [{}, { model: "opus" }, { model: "sonnet" }] },
     },
     online: machines.map((one) => one.id),
     protocol: Math.max(ANTIGRAVITY_SINCE, snapshot.protocol as number),
@@ -109,9 +110,9 @@ for (const theme of themes) {
       },
       reference: {
         remove: ["REVIEW GATES group", "Review Gate navigation", "Council gate link", "Workflow integrations navigation"],
-        blank: ["Director Nav Item/Nav Sub", "Council Nav Item/Council summary"],
+        blank: ["Director Nav Item/Nav Sub"],
       },
-      app: (menu) => ({ remove: [menu.getByText("2 to do", { exact: true })], blank: [caption(menu, "Director"), caption(menu, "Council")] }),
+      app: (menu) => ({ remove: [menu.getByText("2 to do", { exact: true })], blank: [caption(menu, "Director")] }),
     });
   });
 }
