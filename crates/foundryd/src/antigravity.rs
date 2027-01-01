@@ -1011,6 +1011,23 @@ mod added_accounts {
         }
     }
 
+    #[test]
+    fn a_token_file_whose_mode_is_set_again_counts_as_a_new_login() {
+        let token = "antigravity-oauth-token-unified";
+        let home = Home::holding(&[(token, "one login")]);
+        let file = home.folder().join(token);
+        let look = || account_sign_ins(home.0.path()).unwrap();
+        let before = look();
+        assert!(!look().new_since(&before), "an untouched file");
+
+        std::thread::sleep(Duration::from_millis(20));
+        let same = std::fs::metadata(&file).unwrap().permissions();
+        std::fs::set_permissions(&file, same).unwrap();
+
+        assert!(look().new_since(&before));
+        assert!(!look().lost_since(&before));
+    }
+
     #[tokio::test]
     async fn any_other_answer_or_none_is_not_known_and_says_nothing_of_the_person() {
         let logged = Logged::everywhere();

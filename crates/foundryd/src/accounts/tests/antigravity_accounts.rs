@@ -510,6 +510,34 @@ async fn an_unchanged_login_frees_no_account_a_turn_stopped() {
 }
 
 #[tokio::test]
+async fn a_token_file_whose_mode_is_set_again_frees_a_stopped_account_and_is_too_late_to_cancel() {
+    for status in [AccountStatus::Failed, AccountStatus::AtLimit] {
+        for cancelled in [false, true] {
+            let rig = Rig::new();
+            let record = rig.has(Provider::Antigravity, status);
+            let home = Path::new(&record.directory);
+            signed_in_at(home, SECRET);
+            rig.agy.holds_its_answer();
+            let (id, terminal) = rig.begins().await;
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let token = home.join(".gemini/antigravity-cli").join(TOKEN);
+            let same = std::fs::metadata(&token).unwrap().permissions();
+            std::fs::set_permissions(&token, same).unwrap();
+            rig.desk.types_exit(terminal).await;
+            until("the status is asked", || rig.agy.asked() == 1).await;
+
+            if cancelled {
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+            }
+            rig.agy.answers();
+
+            assert_eq!(rig.outcome(id).await, added(), "{status:?} {cancelled}");
+            assert_eq!(rig.only().status, AccountStatus::Ready);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_login_agy_says_works_signs_a_signed_out_account_in_without_a_new_one() {
     let rig = Rig::new();
     let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
