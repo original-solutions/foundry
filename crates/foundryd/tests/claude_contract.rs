@@ -2746,6 +2746,7 @@ mod hub {
                             project: ProjectId::random(),
                             model: model(),
                             effort: EFFORT.into(),
+                            run: None,
                         },
                         Message::new(FIRST_LINE.into(), body.clone()),
                     )

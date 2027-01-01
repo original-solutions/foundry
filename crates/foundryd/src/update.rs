@@ -14,6 +14,8 @@
 //! `foundryd install` and the daemon are separate processes that both change `update.json`
 //! and `current`, so every change to either is made while holding `<home>/update.lock`.
 
+mod hold_copy;
+
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::future::pending;
@@ -33,6 +35,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::SystemClock;
 use crate::process;
+
+pub(crate) use hold_copy::put as put_hold_copy;
 
 /// The repository the releases are read from.
 const REPO: &str = "original-solutions/foundry";
@@ -519,6 +523,11 @@ fn starting_with(home: &Path, exe: &Path, running: &str, arm: impl FnOnce()) -> 
         Ok(Begin::Run { watch }) => {
             if watch {
                 arm();
+            }
+            if let Err(error) = put_hold_copy(home, exe) {
+                tracing::error!(
+                    "the copy of this version that Rust compiles wait behind was not put in place: {error}"
+                );
             }
             true
         }
@@ -4400,5 +4409,74 @@ mod prune_versions_tests {
             );
             assert_eq!(current_version(home.path()).as_deref(), Some("0.6.0"));
         }
+    }
+}
+
+#[cfg(test)]
+mod hold_copy_tests {
+    use super::*;
+
+    const ONE: &str = "0.1.0";
+    const TWO: &str = "0.2.0";
+
+    fn placed(home: &Path, version: &str) -> PathBuf {
+        let folder = home.join("versions").join(version);
+        fs::create_dir_all(&folder).unwrap();
+        for name in BINARIES {
+            fs::write(folder.join(name), format!("{name} {version}")).unwrap();
+        }
+        folder.join("foundryd")
+    }
+
+    fn held(home: &Path) -> String {
+        fs::read_to_string(crate::home::hold_copy(home)).unwrap()
+    }
+
+    #[test]
+    fn an_update_puts_its_own_copy_and_a_rollback_puts_the_earlier_one_back() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        let (one, two) = (placed(home, ONE), placed(home, TWO));
+        point_current(home, ONE).unwrap();
+        assert!(starting_with(home, &one, ONE, || {}));
+        assert_eq!(held(home), "foundryd 0.1.0");
+
+        let ready = State {
+            ready: Some(format!("v{TWO}")),
+            ..State::default()
+        };
+        save(home, &ready).unwrap();
+        install_ready(home, &format!("v{TWO}"), ONE, &one).unwrap();
+        for _ in 0..MAX_STARTS {
+            assert!(starting_with(home, &two, TWO, || {}));
+            assert_eq!(held(home), "foundryd 0.2.0");
+        }
+
+        assert!(!starting_with(home, &two, TWO, || {}));
+        assert_eq!(current_version(home).as_deref(), Some(ONE));
+        assert!(starting_with(home, &one, ONE, || {}));
+        assert_eq!(held(home), "foundryd 0.1.0");
+    }
+
+    #[test]
+    fn a_daemon_that_does_not_run_from_current_puts_no_copy() {
+        let home = tempfile::tempdir().unwrap();
+        let one = placed(home.path(), ONE);
+        placed(home.path(), TWO);
+        point_current(home.path(), TWO).unwrap();
+
+        assert!(starting_with(home.path(), &one, ONE, || {}));
+
+        assert!(!home.path().join(crate::home::BIN).exists());
+    }
+
+    #[test]
+    fn a_copy_that_cannot_be_put_does_not_stop_the_daemon() {
+        let home = tempfile::tempdir().unwrap();
+        let one = placed(home.path(), ONE);
+        point_current(home.path(), ONE).unwrap();
+        fs::write(home.path().join(crate::home::BIN), "in the way").unwrap();
+
+        assert!(starting_with(home.path(), &one, ONE, || {}));
     }
 }

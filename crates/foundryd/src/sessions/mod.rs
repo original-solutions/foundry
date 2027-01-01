@@ -45,6 +45,8 @@ use tokio::time::Instant;
 
 use foundry_proto::factory::KeysMode;
 
+use crate::capacity::Place;
+use crate::capacity::terminal::{self, Turn};
 use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
 use crate::sandbox::SandboxCheck;
@@ -55,7 +57,7 @@ use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 use antigravity_shell::AccountShell;
-use factory::FactoryLaunch;
+use factory::{FactoryArgs, FactoryLaunch};
 use state::{Event, Hook, next_state};
 
 pub mod account_choice;
@@ -930,9 +932,7 @@ impl Inner {
             self.ensure_sweeper();
         }
 
-        let started = self
-            .launch(workspace, worktree, model, &agent, factory)
-            .await;
+        let started = self.launch(workspace, worktree, model, &agent, parts).await;
         let (terminal, floor) = match started {
             Ok(started) => started,
             Err(error) => {
@@ -2457,8 +2457,9 @@ impl Inner {
         worktree: &Path,
         model: &str,
         agent: &Agent,
-        factory: Option<&FactoryLaunch>,
+        parts: Parts<'_>,
     ) -> Result<(TerminalId, u64), SessionError> {
+        let factory = parts.factory;
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
         let me = self.me;
@@ -2509,8 +2510,46 @@ impl Inner {
                 )
             }
         };
+        let env = self
+            .in_the_queue(workspace, folder, agent.provider(), parts, env)
+            .await;
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
+    }
+
+    async fn in_the_queue(
+        &self,
+        workspace: WorkspaceId,
+        folder: &Path,
+        provider: Provider,
+        parts: Parts<'_>,
+        env: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        let factory = parts.factory;
+        let place = if parts.gate {
+            Place::Gate
+        } else if factory.is_some() || parts.choice.origin.is_some() {
+            Place::Other
+        } else {
+            Place::Person
+        };
+        let run =
+            factory.and_then(|factory| factory.run.clone().or_else(|| factory.checks.clone()));
+        let project = factory.and_then(|factory| factory.mark.project());
+        let turn = self
+            .on_store(move |store| Ok(Turn::read(store, place, workspace, run.as_ref())))
+            .await;
+        terminal::Terminal {
+            home: self.data.clone(),
+            folder: folder.to_path_buf(),
+            turn: Turn::or_now(place, turn).of_project(project),
+            env,
+            may_wrap: provider != Provider::Codex
+                && factory.is_none_or(|factory| factory.args == FactoryArgs::Local),
+            inherited: terminal::inherited(|name| self.inherited(name)),
+        }
+        .environment()
+        .await
     }
 
     fn hub_home(&self) -> Option<std::ffi::OsString> {
@@ -4000,6 +4039,7 @@ mod names_an_update_drops {
             git: Vec::new(),
         };
         let build = FactoryLaunch {
+            checks: None,
             builder: String::new(),
             provider: Provider::Claude,
             id: SessionId::random(),

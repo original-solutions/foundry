@@ -13,9 +13,9 @@
 //!
 //! Its setup ([`Setup`]) runs in a terminal of the workspace: the `factory.provision` list in
 //! the worktree's own `.dw/config.yml`, a list of commands the caller gives, each stopped when
-//! it runs past its limit, or none. A setup that fails leaves the workspace as it is: the
-//! terminal shows what failed and exits with the failing command's code, or 124 for a command
-//! that was stopped for running too long.
+//! it runs past its limit, less its wait for memory, or past twice that limit, or none. A setup
+//! that fails leaves the workspace as it is: the terminal shows what failed and exits with the
+//! failing command's code, or 124 for a command that was stopped for running too long.
 //!
 //! A workspace made for the factory carries a [`FactoryTag`]. It is marked in a file beside its
 //! folder, `<workspace id>.factory`, so a create with the same tag and name answers with the
@@ -101,7 +101,7 @@
 //! the value of an option, so a name as typed never reads as an option and never leaves the
 //! project's folder of worktrees.
 
-use foundry_proto::factory::IssueKey;
+use foundry_proto::factory::{IssueKey, RunId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
@@ -117,6 +117,8 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use self::access::{Access, Credential};
+use crate::capacity::Place;
+use crate::capacity::terminal::{self, Terminal, Turn};
 use crate::clock::Clock;
 use crate::git_auth::NoToken;
 use crate::lock::lock;
@@ -299,8 +301,8 @@ const SETUP: &str = r#"for command do
 done
 printf 'setup passed\n'"#;
 
-/// Runs each command given after the limit in seconds in turn, each stopped when it runs past
-/// the limit, says which one failed and exits with its code, or 124 for one that was stopped.
+/// Runs each command given after the limit in seconds in turn, each stopped past the limit, less
+/// its wait for memory, or past twice it, says which failed and exits with its code, or 124.
 /// Plain POSIX `sh`, `ps` and `awk`, since the fleet runs on macOS, which has no `timeout`, and on
 /// Linux. A command runs in the background with a watcher beside it; the watcher waits out the
 /// limit and then stops the command's whole tree: it freezes every process of the tree, lists it
@@ -343,6 +345,57 @@ stop_tree() {
 oom_kills() {
   awk '$1 == "oom_kill" { print $2 }' /proc/vmstat
 }
+sum() {
+  total=0
+  while read -r n; do total=$((total + n)); done <"$1"
+  echo "$total"
+}
+only_waits() {
+  said=$(find "$dir/hold" -type f ! -name '.*' -newermt '5 seconds ago' -exec cat {} +)
+  case $said in
+    *running*) return 1 ;;
+    *waiting*) return 0 ;;
+  esac
+  return 1
+}
+count_waits() {
+  up=0
+  seen=
+  while :; do
+    before=$up
+    if read -r up rest </proc/uptime; then up=${up%%.*}; else up=$((before + 1)); fi
+    if only_waits; then
+      now=$(oom_kills)
+      if [ -n "$seen" ]; then
+        echo $((up - before)) >>"$dir/waited"
+        [ "$now" -gt "$seen" ] && echo $((now - seen)) >>"$dir/spared"
+      fi
+      seen=${now:-unread}
+    else
+      seen=
+    fi
+    sleep 1
+  done
+}
+watch() {
+  count_waits &
+  counter=$!
+  sleep "$limit"
+  given=0
+  while [ "$given" -lt "$limit" ]; do
+    more=$(($(sum "$dir/waited") - given))
+    if [ "$more" -le 0 ]; then
+      only_waits || break
+      more=1
+    fi
+    [ "$more" -gt $((limit - given)) ] && more=$((limit - given))
+    sleep "$more"
+    given=$((given + more))
+  done
+  stop_tree "$counter"
+  : > "$dir/killed"
+  stop_tree "$pid"
+}
 exec 3>&2 2>/dev/null
 dir=
 trap 'rm -rf "$dir"' EXIT
@@ -350,10 +403,13 @@ trap 'exit 1' HUP INT TERM
 for command do
   printf '$ %s\n' "$command"
   dir=$(mktemp -d 2>&3) || exit 1
+  mkdir "$dir/hold"
+  : > "$dir/waited"
+  : > "$dir/spared"
   kills=$(oom_kills)
-  /bin/sh -c "$command" 2>&3 3>&- &
+  FOUNDRY_HOLD_DIR="$dir/hold" /bin/sh -c "$command" 2>&3 3>&- &
   pid=$!
-  ( sleep "$limit"; : > "$dir/killed"; stop_tree "$pid" ) &
+  watch &
   watcher=$!
   wait "$pid"
   code=$?
@@ -362,9 +418,10 @@ for command do
     printf 'setup failed: %s ran past %s s and was stopped\n' "$command" "$limit"
     exit 124
   fi
+  spared=$(sum "$dir/spared")
   rm -rf "$dir"
   if [ "$code" -ne 0 ]; then
-    if [ "$(oom_kills)" -gt "$kills" ]; then
+    if [ $(($(oom_kills) - spared)) -gt "$kills" ]; then
       printf 'setup: the machine killed a process for lack of memory while %s ran\n' "$command"
     fi
     printf 'setup failed: %s exited %s\n' "$command" "$code"
@@ -573,9 +630,9 @@ pub enum Checkout {
 pub enum Setup {
     /// The `factory.provision` list of the worktree's own `.dw/config.yml`, if it has one.
     Own,
-    /// These commands, one by one, each stopped when it runs `limit_secs` seconds, and no more
-    /// after the first that fails. The terminal exits with the failing command's code, or 124
-    /// for one that was stopped. An empty list is no setup, and no terminal.
+    /// These commands in turn, each stopped after `limit_secs`, less its wait for memory, or twice
+    /// that, and none after the first that fails. The terminal exits with the failing command's
+    /// code, or 124 for one that was stopped. An empty list is no setup, and no terminal.
     Commands {
         commands: Vec<String>,
         limit_secs: u64,
@@ -866,6 +923,8 @@ struct Inner {
     review_link: Option<PathBuf>,
     review_program: PathBuf,
     clock: Arc<dyn Clock>,
+    #[cfg(test)]
+    inherited: OnceLock<Vec<(String, String)>>,
     fetched: Mutex<HashMap<ProjectId, Fetched>>,
     downloads: Mutex<HashMap<ProjectId, download::Downloading>>,
     failing: Mutex<HashSet<ProjectId>>,
@@ -936,6 +995,8 @@ impl Workspaces {
                 review_link: None,
                 review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
                 clock: crate::clock::system(),
+                #[cfg(test)]
+                inherited: OnceLock::new(),
                 fetched: Mutex::default(),
                 downloads: Mutex::default(),
                 failing: Mutex::default(),
@@ -1161,6 +1222,36 @@ impl Workspaces {
                     factory.as_ref(),
                     login,
                     LocalCommits::Logged,
+                    false,
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn create_scheduled(
+        &self,
+        project: ProjectId,
+        base: &str,
+        name: &str,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let inner = self.inner.clone();
+        let name = name.to_owned();
+        let checkout = Checkout::NewBranch {
+            base: base.to_owned(),
+            branch: None,
+        };
+        tokio::spawn(async move {
+            inner
+                .create(
+                    project,
+                    &name,
+                    checkout,
+                    Setup::Own,
+                    None,
+                    None,
+                    LocalCommits::Logged,
+                    true,
                 )
                 .await
         })
@@ -1191,6 +1282,7 @@ impl Workspaces {
                     None,
                     None,
                     LocalCommits::Held,
+                    false,
                 )
                 .await
         })
@@ -1215,6 +1307,7 @@ impl Workspaces {
                     None,
                     None,
                     LocalCommits::Refused,
+                    false,
                 )
                 .await
         })
@@ -1302,6 +1395,21 @@ impl Workspaces {
             Ok(write(inner.files(id)).await)
         })
         .await
+    }
+
+    #[cfg(test)]
+    fn set_inherited(&self, vars: &[(&str, &str)]) {
+        let vars = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let _ = self.inner.inherited.set(vars);
+    }
+
+    pub(crate) async fn shell_env(&self, id: WorkspaceId, folder: &Path) -> Vec<(String, String)> {
+        self.inner
+            .in_the_queue(id, folder, (Place::Person, None), Vec::new())
+            .await
     }
 
     /// Runs `start` with the worktree of live workspace `id`, to start a shell or session in it,
@@ -1907,6 +2015,39 @@ impl Inner {
             })?;
             Ok(())
         })
+        .await
+    }
+
+    fn inherited(&self, name: &str) -> Option<String> {
+        #[cfg(test)]
+        if let Some(vars) = self.inherited.get() {
+            return vars
+                .iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, value)| value.clone());
+        }
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    }
+
+    async fn in_the_queue(
+        &self,
+        id: WorkspaceId,
+        folder: &Path,
+        (place, run): (Place, Option<RunId>),
+        env: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        let turn = self
+            .with_store(move |store| Ok(Turn::read(store, place, id, run.as_ref())))
+            .await;
+        Terminal {
+            home: self.data.clone(),
+            folder: folder.to_path_buf(),
+            turn: Turn::or_now(place, turn),
+            env,
+            may_wrap: true,
+            inherited: terminal::inherited(|name| self.inherited(name)),
+        }
+        .environment()
         .await
     }
 

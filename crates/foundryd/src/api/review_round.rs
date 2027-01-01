@@ -555,6 +555,7 @@ async fn run(job: Job) {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
+        run: None,
     };
     let session = match host
         .start(workspace, gate, first, job.stopped.clone())
