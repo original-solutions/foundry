@@ -225,6 +225,7 @@ fn an_older_machine_handing_our_copy_back_without_its_logins_changes_nothing() {
 #[test]
 fn a_rename_from_an_older_coordinator_is_taken_at_the_number_it_came_with() {
     let held = holding_at(with_login(1, "shop", Some("alice")), 4, A);
-    let copy = holding_at(with_login(1, "store", None), 5, B);
+    let mut copy = holding_at(with_login(1, "store", None), 5, B);
+    copy.seen = [(id(A), 4), (id(B), 5)].into();
     assert_eq!(with_copy(&held, BEFORE_LOGIN, copy).seq, 5);
 }
