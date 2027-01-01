@@ -226,6 +226,12 @@ describe("SettingsFactory", () => {
     expect(within(banner()).getByText("2 of 3 runs going · 1 of 2 gates checking · looks for issues every 30 s")).toBeDefined();
   });
 
+  it("still says how often it looks for issues while claiming off waits in the bar", async () => {
+    await showBusy(busy([run(1), run(2, { holds_gate: true })]));
+    fireEvent.click(claim());
+    expect(within(banner()).getByText("2 of 3 runs going · 1 of 2 gates checking · looks for issues every 30 s")).toBeDefined();
+  });
+
   it("steps each number with its Lower and Raise buttons, and the step waits in the bar", async () => {
     await show();
     fireEvent.click(screen.getByRole("button", { name: "Raise Runs at once" }));
