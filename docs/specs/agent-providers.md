@@ -20,7 +20,7 @@ Amended on 2026-12-30 (#2600). A council seat whose turn failed with `server_err
 
 Amended again on 2026-12-30 (#2608). A Codex seat's answer cut off partway, and a server error sent as an event in its answer, are read as `server_error`, so the seat is asked to carry on. Both are found by the fixed part at the start of their text. This changes "A failed turn", issue M in the cut, and one risk. A build reads its texts with the same code.
 
-Amended on 2027-01-01 (#2934). Tom decided on 2027-01-01: "any account that we connect should be able to run builds". A ChatGPT plan now pays for a Codex build and for a Codex council seat, in the order of the account list. This changes AP16, AP21, AP24, "A failed turn", Vendor terms, the tests and the answer to AP-Q1. [ADR 0212](../adr/0212-a-chatgpt-plan-pays-for-factory-work.md) has the choices made while it was built.
+Amended on 2027-01-01 (#2934). Tom decided on 2027-01-01: "any account that we connect should be able to run builds". A ChatGPT plan now pays for a Codex build and for a Codex council seat, in the order of the account list. This changes AP16, AP21, AP24, "A failed turn", Vendor terms, the tests and the answer to AP-Q1. [ADR 0213](../adr/0213-a-chatgpt-plan-pays-for-factory-work.md) has the choices made while it was built.
 
 ## Why
 
