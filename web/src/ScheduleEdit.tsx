@@ -24,6 +24,12 @@ const fieldsOf = (s: Schedule) => ({
 
 type Touched = Partial<ReturnType<typeof fieldsOf>>;
 
+function stillTouched(touched: Touched, saved: ReturnType<typeof fieldsOf>): Touched {
+  const differs = ([name, value]: [string, unknown]) => value !== saved[name as keyof Touched];
+  const dayHidden = (touched.repeat ?? saved.repeat) === saved.repeat && saved.repeat !== "week";
+  return Object.fromEntries(Object.entries(touched).filter((field) => differs(field) && !(field[0] === "day" && dayHidden)));
+}
+
 export function ScheduleEdit({
   schedule: s,
   pending,
@@ -42,7 +48,7 @@ export function ScheduleEdit({
   onCancel: () => void;
 }) {
   const [touched, setTouched] = useState<Touched>({});
-  const touch = (fields: Touched) => setTouched((was) => ({ ...was, ...fields }));
+  const touch = (fields: Touched) => setTouched((was) => stillTouched({ ...was, ...fields }, fieldsOf(s)));
   const { prompt, repeat, day, time, model } = { ...fieldsOf(s), ...touched };
   const [startedAt] = useState(s.effort ?? defaultEffort);
   const [effort, setEffort] = useState(startedAt);

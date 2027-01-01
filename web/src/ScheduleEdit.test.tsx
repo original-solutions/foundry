@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Schedule } from "./api";
 import { ScheduleEdit } from "./ScheduleEdit";
@@ -120,5 +120,70 @@ describe("a schedule that changes elsewhere while its form is open", () => {
     expect(field(label).value).toBe(value);
     fireEvent.click(save());
     expect(onSave.mock.calls).toEqual([[sent]]);
+  });
+
+  const pick = (value: string) => {
+    fireEvent.click(screen.getByRole("button", { name: /^Model / }));
+    const popover = within(screen.getByTestId("model-picker-popover"));
+    fireEvent.click(within(popover.getByRole("group", { name: "Models" })).getByRole("button", { name: value }));
+  };
+
+  it("saves a picked model over the change and keeps the rest of it", () => {
+    const { onSave, save, again } = edit();
+    pick("haiku");
+    again(theirs);
+    expect(screen.getByRole("button", { name: "Model haiku" })).toBeTruthy();
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ ...theirs, model: "haiku" }]]);
+  });
+
+  it.each([
+    ["Task", "My task", "Bump the deps"],
+    ["Day", "tue", "mon"],
+    ["Time", "10:15", "09:00"],
+  ])("takes the change in a %s that was typed in and put back", (label, value, original) => {
+    const { field, change, save, again } = edit({ when: { every: "week", day: "mon", hour: 9, minute: 0 } });
+    change(label, value);
+    change(label, original);
+    again(theirs);
+    expect([field("Task").value, field("Repeat").value, field("Day").value, field("Time").value]).toEqual(["Bump every dep", "week", "fri", "11:30"]);
+    expect(save().disabled).toBe(true);
+  });
+
+  it("takes the change in a repeat that was picked and put back", () => {
+    const { field, change, save, again } = edit();
+    change("Repeat", "weekday");
+    change("Repeat", "day");
+    again(theirs);
+    expect(field("Repeat").value).toBe("week");
+    expect(save().disabled).toBe(true);
+  });
+
+  it("takes the change in a model that was picked and put back", () => {
+    const { save, again } = edit();
+    pick("haiku");
+    pick("opus");
+    again(theirs);
+    expect(screen.getByRole("button", { name: "Model sonnet" })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
+
+  it("forgets a day picked for Every week once the repeat is put back", () => {
+    const { field, change, save, again } = edit();
+    change("Repeat", "week");
+    change("Day", "tue");
+    change("Repeat", "day");
+    again(theirs);
+    expect(field("Day").value).toBe("fri");
+    expect(save().disabled).toBe(true);
+  });
+
+  it("keeps the day picked when the repeat goes to another and back to Every week", () => {
+    const { field, change } = edit();
+    change("Repeat", "week");
+    change("Day", "tue");
+    change("Repeat", "weekday");
+    change("Repeat", "week");
+    expect(field("Day").value).toBe("tue");
   });
 });
