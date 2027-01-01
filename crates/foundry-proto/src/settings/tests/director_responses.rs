@@ -206,6 +206,30 @@ fn a_save_takes_the_words_it_names_and_keeps_the_rest() {
 }
 
 #[test]
+fn a_cleared_word_sets_none_and_each_new_word_sets_one() {
+    let stored = every_word();
+    let none = DirectorResponses::default();
+    let only = |keep: fn(&mut DirectorResponses, DirectorResponses)| {
+        let mut one = none;
+        keep(&mut one, stored);
+        one
+    };
+    let words = [
+        only(|one, from| one.needs_info = from.needs_info),
+        only(|one, from| one.stuck_retry = from.stuck_retry),
+        only(|one, from| one.disputed_finding = from.disputed_finding),
+    ];
+
+    assert!(!holding(stored).sets_response(none));
+    assert!(!holding(stored).sets_response(stored));
+    for one in words {
+        assert!(!holding(one).sets_response(none), "{one:?}");
+        assert!(!holding(stored).sets_response(one), "{one:?}");
+        assert!(holding(none).sets_response(one), "{one:?}");
+    }
+}
+
+#[test]
 fn the_stamps_cross_the_wire_and_settings_without_them_read_as_none() {
     let mut settings = settings();
     let (project, by) = (settings.projects[0].id, settings.machines[0].id);
