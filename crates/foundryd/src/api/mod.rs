@@ -538,6 +538,15 @@ async fn provider_of(api: &Api, id: SessionId) -> Result<Option<Provider>, Store
     .await
 }
 
+async fn on_an_antigravity_account(api: &Api, id: SessionId) -> Result<bool, StoreError> {
+    on_store(&api.store, move |store| {
+        Ok(store.session(id)?.is_some_and(|record| {
+            record.body.provider == Provider::Antigravity && record.body.account.is_some()
+        }))
+    })
+    .await
+}
+
 /// Runs `work` with the store on the blocking pool, so a busy store never stalls an async
 /// worker.
 async fn on_store<T: Send + 'static>(
