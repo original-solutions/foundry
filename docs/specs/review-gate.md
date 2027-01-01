@@ -156,7 +156,17 @@ Refusals, at the route and on the page:
 - a text with nothing in it: "This needs a prompt."
 - a prompt over 16 KB: "A prompt can be 16 KB at most."
 
-The board has no frame for this. The frame `review-gate` in [council-decisions/](council-decisions/) shows a review in progress, which belongs to a pull request and not to Settings. Before the page is built, its frames are drawn in `foundry-board.pen`, desktop and phone, light and dark, with a row open and an edited one, and exported to `docs/specs/review-gate/`.
+The frames are in `foundry-board.pen`, Section 30, and exported to [review-gate/](review-gate/), named `<name>-light` and `<name>-dark`. Tom approved them on 2027-01-01. They are prepared and tested as [settings-design.md](settings-design.md) says.
+
+| Frame | What it shows |
+|---|---|
+| `settings-prompt`, `mobile-settings-prompt` | the page with one persona's prompt open and edited |
+| `settings-shared`, `mobile-settings-shared` | the page with the shared rules open, and their warning |
+| `flow-running` | the review line on a card, and open in the peek while the review runs, with **Open review** |
+| `flow-finished` | the same after the review, with **Resume** and **Review now** |
+| `flow-fix` | a pull request that is not a run's, with the line closed, its findings, **Fix findings** and **Review now** |
+
+The names and numbers in them are sample data. The Flow frames show only what this spec adds: where they differ from [flow-board/](flow-board/) in anything else, flow-board wins. The frame `review-gate` in [council-decisions/](council-decisions/) is not built.
 
 ## Wire
 

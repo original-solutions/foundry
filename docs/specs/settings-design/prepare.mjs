@@ -30,7 +30,8 @@ function tabBarTop(html) {
 
 function pageLayer(html) {
   const phone = tabBarTop(html);
-  const [left, top, width, bottom] = phone ? [0, 89, 390, phone] : [260, 57, 1180, rootHeight(html)];
+  const menu = html.includes('data-pencil-name="Settings Nav"') ? 260 : 0;
+  const [left, top, width, bottom] = phone ? [0, 89, 390, phone] : [menu, 57, 1440 - menu, rootHeight(html)];
   return `      <div data-pencil-name="Page" style="height: ${bottom - top}px; left: ${left}px; pointer-events: none; position: absolute; top: ${top}px; width: ${width}px; z-index: 999"></div>\n`;
 }
 
