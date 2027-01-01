@@ -267,3 +267,102 @@ fn a_recorded_conflict_beside_another_failure_leaves_what_that_failure_spends() 
     lines_then(&mut rig, &run, 1, &[MERGED_BADLY], &moved);
     assert_eq!(spent(&rig, &run, 2), 1);
 }
+
+mod beside_a_council {
+    use super::super::council::{Flow, begin, checks, finds, passed};
+    use super::super::gate_sessions::gate_session_in_ci::view_at;
+    use super::*;
+    use crate::factory::config::Review;
+    use crate::factory::github::CodeHost;
+    use crate::factory::github::fake::{FakeMerge, Op};
+    use crate::factory::github::read::CheckState;
+
+    fn started_after_the_pass() -> Flow {
+        let mut flow = begin(Review::Council);
+        flow.started();
+        assert!(flow.has("gate-passed "), "{:#?}", flow.steps());
+        flow
+    }
+
+    fn started_while_ci_pending() -> Flow {
+        let mut flow = begin(Review::Council);
+        checks(&flow.rig.fake, HEAD, CheckState::Pending);
+        flow.gate_passes();
+        for _ in 0..6 {
+            if flow.has("council-started ") {
+                break;
+            }
+            flow.gate_is(SessionState::Finished);
+            flow.go();
+        }
+        assert!(flow.has("council-started "), "{:#?}", flow.steps());
+        flow
+    }
+
+    fn comes_to_conflict(flow: &Flow) {
+        let later = "c".repeat(40);
+        let fake = &flow.rig.fake;
+        fake.put_merge(REPO, &later, HEAD, FakeMerge::Conflict);
+        fake.put_file(REPO, ".dw/config.yml", &later, DEFAULT_CONFIG);
+        fake.set_tip(REPO, "main", &later);
+    }
+
+    fn moves_off_the_recorded_conflict(flow: &mut Flow) -> GateStep {
+        assert!(Log::read(&flow.rig.events(&flow.run)).conflict_recorded(1));
+        assert!(!flow.has("gate-failing "), "{:#?}", flow.steps());
+        let fake = &flow.rig.fake;
+        fake.forget_merges(REPO);
+        let mut pull = fake.pull_request(REPO, 12).unwrap().unwrap();
+        pull.mergeable = Mergeable::Mergeable;
+        fake.set_pull(REPO, pull);
+        flow.pushes(MOVED);
+        let step = flow.go();
+        assert!(flow.has("gate-head-moved 1 "), "{:#?}", flow.steps());
+        step
+    }
+
+    #[test]
+    fn a_new_head_after_council_findings_wait_beside_a_conflict_spends_a_gate_retry() {
+        for start in [started_after_the_pass, started_while_ci_pending] {
+            for retries in [0, 1] {
+                let mut flow = start();
+                flow.rig.config.limits.gate_retries = retries;
+                flow.rig.fake.fail(Op::CouncilPost, 1);
+                flow.rig.worker.on_council_state(Ok(finds(&["c1"])));
+                assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+                assert!(flow.has("council-saved "), "{:#?}", flow.steps());
+
+                comes_to_conflict(&flow);
+                flow.rig.fake.fail(Op::CouncilPost, 1);
+                assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
+
+                let step = moves_off_the_recorded_conflict(&mut flow);
+                assert_eq!(
+                    matches!(step, GateStep::Stuck { .. }),
+                    retries == 0,
+                    "{step:?}"
+                );
+                assert_eq!(spent(&flow.rig, &flow.run, 2), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_head_after_a_conflict_that_followed_a_clean_council_spends_no_gate_retry() {
+        let mut flow = started_while_ci_pending();
+        flow.rig.config.limits.gate_retries = 0;
+        flow.rig.worker.on_council_state(Ok(passed()));
+        assert_eq!(flow.go(), GateStep::ChecksPending, "{:#?}", flow.steps());
+        assert_eq!(flow.count("council-posted "), 1);
+
+        comes_to_conflict(&flow);
+        let turn = flow.turn;
+        let unreachable = SessionState::Unreachable;
+        view_at(&mut flow.rig, &flow.run, unreachable, None, None, turn);
+        assert_eq!(flow.go(), GateStep::NotReady, "{:#?}", flow.steps());
+
+        let step = moves_off_the_recorded_conflict(&mut flow);
+        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(spent(&flow.rig, &flow.run, 2), 0);
+    }
+}

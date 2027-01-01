@@ -3216,58 +3216,6 @@ mod cleanup {
     }
 
     #[test]
-    fn a_new_head_after_council_findings_wait_beside_a_conflict_spends_a_gate_retry() {
-        for start in [started_after_the_pass, pending_checks::started] {
-            for retries in [0, 1] {
-                let mut flow = start();
-                flow.rig.config.limits.gate_retries = retries;
-                found_but_not_posted(&flow, finds(&["c1"]));
-                flow.rig.fake.fail(Op::CouncilPost, 1);
-                assert_eq!(flow.go(), GateStep::Running, "{:#?}", flow.steps());
-                assert!(Log::read(&flow.rig.events(&flow.run)).conflict_recorded(1));
-                assert!(!flow.has("gate-failing "), "{:#?}", flow.steps());
-
-                no_longer_conflicts(&flow, Mergeable::Mergeable);
-                flow.pushes(MOVED);
-                let step = flow.go();
-                assert!(flow.has("gate-head-moved 1 "), "{:#?}", flow.steps());
-                assert_eq!(
-                    matches!(step, GateStep::Stuck { .. }),
-                    retries == 0,
-                    "{step:?}"
-                );
-                let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
-                assert_eq!(tally.gate_retries, 1);
-            }
-        }
-    }
-
-    #[test]
-    fn a_new_head_after_a_conflict_that_followed_a_clean_council_spends_no_gate_retry() {
-        let mut flow = pending_checks::started();
-        flow.rig.config.limits.gate_retries = 0;
-        flow.rig.worker.on_council_state(Ok(passed()));
-        assert_eq!(flow.go(), GateStep::ChecksPending, "{:#?}", flow.steps());
-        assert_eq!(flow.count("council-posted "), 1);
-
-        comes_to_conflict(&flow);
-        let turn = flow.turn;
-        let unreachable = SessionState::Unreachable;
-        view_at(&mut flow.rig, &flow.run, unreachable, None, None, turn);
-        assert_eq!(flow.go(), GateStep::NotReady, "{:#?}", flow.steps());
-        assert!(Log::read(&flow.rig.events(&flow.run)).conflict_recorded(1));
-        assert!(!flow.has("gate-failing "), "{:#?}", flow.steps());
-
-        no_longer_conflicts(&flow, Mergeable::Mergeable);
-        flow.pushes(MOVED);
-        let step = flow.go();
-        assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
-        assert!(flow.has("gate-head-moved 1 "), "{:#?}", flow.steps());
-        let tally = Log::read(&flow.rig.events(&flow.run)).tally(2);
-        assert_eq!(tally.gate_retries, 0);
-    }
-
-    #[test]
     fn council_findings_that_wait_to_be_sent_keep_the_conflict_after_github_forgets_it() {
         let cases: [(fn() -> Flow, SessionState); 3] = [
             (started_after_the_pass, SessionState::Working),
