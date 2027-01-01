@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type FactoryStatus, type MachineHeld, type Project, type ProjectFactory, type ProjectHost, type VimsHost } from "./api";
 import type { FactoryOverview } from "./generated/rest";
-import type { ActingAs, FactorySettings, HostKind } from "./generated/wire";
+import type { ActingAs, CouncilGate, FactorySettings, HostKind } from "./generated/wire";
 import { cardKey } from "./cards";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
@@ -44,7 +44,7 @@ type Given = {
   projects?: Project[];
   seq?: number;
   dismissed?: string[];
-  council?: string;
+  council?: CouncilGate;
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
@@ -2645,7 +2645,7 @@ describe("SettingsProjects setting access", () => {
 
   describe("a project's council review", () => {
     const row = () => settingRow("foundry", "Council review");
-    const ownGate = (council_gate: string) => ({ ...both, p2: { ...both.p2, council_gate } });
+    const ownGate = (council_gate: CouncilGate) => ({ ...both, p2: { ...both.p2, council_gate } });
     const inFile = (review: object) => ({ "GET /api/projects/p2/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [], ...review }) });
     const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
     const counts = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
@@ -2735,8 +2735,8 @@ describe("SettingsProjects setting access", () => {
     ])("shows a file's %s as %s, with no button", async (review, label) => {
       fakeDaemon(inFile({ review, review_set: true }));
       await show({ factory: ownGate("off"), council: "advises" }, "foundry");
-      expect(await within(row()).findByText("Set in .dw/config.yml")).toBeDefined();
-      expect(within(row()).getByText(label)).toBeDefined();
+      const source = await within(row()).findByText("Set in .dw/config.yml");
+      expect(source.previousElementSibling!.textContent).toBe(label);
       expect(within(row()).queryByRole("button")).toBeNull();
       expect(within(row()).queryByRole("combobox")).toBeNull();
     });

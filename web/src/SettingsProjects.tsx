@@ -8,6 +8,7 @@ import { coverage } from "./coverage";
 import { factoryKey, useProjectFactory } from "./factory";
 import type { MachineView } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
+import type { ReviewMode } from "./generated/rest";
 import { appInstallUrl, readFactory, needsActionOnProject, type Shown } from "./factoryReadout";
 import { ModelPicker } from "./ModelPicker";
 import { ChevronIcon, InfoIcon } from "./accountIcons";
@@ -17,7 +18,7 @@ import { githubRepo, onGithub } from "./integrations";
 import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
 import { ProjectFace } from "./ProjectFace";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
-import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
+import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, COUNCIL_GATES, COUNCIL_HELP, COUNCIL_LABEL, councilGateLabel, fleetKeyOf, followed, followValue, joinIds, keyBuilder, keyCouncil, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, keyVims, machinesWithoutBuilder, NOT_SET, PRIORITIES, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, settingKey, SETTINGS, settingText, splitIds } from "./projectFields";
 import { keyFollows, keyOn, type Values } from "./projectSavePlan";
 import { ResetIcon, StackIcon } from "./overrideIcons";
 import { ReviewBar } from "./ReviewBar";
@@ -28,7 +29,7 @@ import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow
 import { BranchIcon } from "./SplitTasks";
 import { rightNow } from "./slots";
 import { useProjectsDraft, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
-import { FactoryConfigBlock } from "./ProjectFactoryConfig";
+import { FactoryConfigBlock, useFactoryConfig } from "./ProjectFactoryConfig";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
 import { ChangedNote, ProjectNote } from "./ProjectNote";
@@ -550,6 +551,64 @@ function SettingRow({ project: p, saved, factoryOn, status, setting, draft, stat
   );
 }
 
+const FILE_REVIEW: Record<ReviewMode, string> = { council: "Decides", shadow: "Advises", "review-gate": "Off", off: "No review" };
+
+function CouncilRow({ project: p, draft }: { project: Project; draft: ProjectsDraft }) {
+  const { values, set, councilLock, councilDefault, ownsCouncil, markOf } = draft;
+  const config = useFactoryConfig(p.id, onGithub(p.repo)).data;
+  const key = keyCouncil(p.id);
+  const own = String(values[key]);
+  const fromFile = config?.review_set ? config.review : undefined;
+  const overridden = !fromFile && ownsCouncil(p.id, values);
+  const inherited = !fromFile && !overridden;
+  const byDefault = councilGateLabel(councilDefault);
+  const mark = markOf(key);
+  const options = COUNCIL_GATES.some((o) => o.value === own) ? COUNCIL_GATES : [...COUNCIL_GATES, { value: own, label: councilGateLabel(own) }];
+  const start = COUNCIL_GATES.some((o) => o.value === councilDefault) ? councilDefault : "advises";
+  return (
+    <tr {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
+      <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
+        <p className="text-[15px] font-semibold text-(--set-text)">{COUNCIL_LABEL}</p>
+        <p className="mt-1 text-[13px] text-(--set-muted)">{COUNCIL_HELP}</p>
+        {!fromFile && config?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
+        {!fromFile && <LockedReason reason={councilLock} />}
+        <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
+      </td>
+      <td className="px-2 py-4 align-middle @max-xl:p-0">
+        <span className="flex items-center gap-3">
+          <span className="hidden text-[13px] whitespace-nowrap text-(--set-muted) @max-xl:inline">Default</span>
+          <span title={byDefault} className={`min-w-0 truncate text-[15px] ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>{byDefault}</span>
+          <span aria-hidden className="flex flex-1 items-center gap-1 text-(--set-dim) @max-xl:hidden">
+            {inherited ? <Mark shown="" /> : overridden && branchIcon}
+            <span className={`h-px flex-1 ${overridden ? "bg-(--set-accent-text)" : "bg-(--set-border)"}`} />›
+          </span>
+        </span>
+      </td>
+      <td className={`px-2 py-4 align-middle @max-xl:order-last @max-xl:col-span-2 @max-xl:p-0 ${inherited ? "@max-xl:hidden" : ""}`}>
+        {fromFile ? (
+          <>
+            <p className="text-[15px] text-(--set-text)">{FILE_REVIEW[fromFile]}</p>
+            <p className="mt-1 text-[13px] text-(--set-muted)">Set in .dw/config.yml</p>
+          </>
+        ) : overridden ? (
+          <SettingSelect aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={!!councilLock} onChange={(e) => set(p.id, key, e.target.value)} options={options} />
+        ) : (
+          <span className="text-[15px] text-(--set-muted)">Inherited</span>
+        )}
+      </td>
+      <td className="py-4 pr-6 pl-2 text-right align-middle @max-xl:p-0">
+        {inherited && (
+          <button type="button" disabled={!!councilLock} aria-label={`Override ${COUNCIL_LABEL}`} onClick={() => set(p.id, key, start)} className={rowButton}>
+            Override
+            {branchIcon}
+          </button>
+        )}
+        {overridden && <UseDefault label={COUNCIL_LABEL} disabled={!!councilLock} onUse={() => set(p.id, key, "")} className={rowButton} icon={<ResetIcon />} />}
+      </td>
+    </tr>
+  );
+}
+
 function BuilderRow({ project: p, draft, state, machines }: { project: Project; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[] }) {
   const { now, values, set, builderLock, markOf } = draft;
   const row = useRef<HTMLTableRowElement>(null);
@@ -590,13 +649,14 @@ function BuilderRow({ project: p, draft, state, machines }: { project: Project; 
 function ProjectPage({ project: p, heading, shown, draft, state, machines, logins, removal, renaming }: { project: Project; heading: Ref<HTMLHeadingElement>; shown: Shown | undefined; draft: ProjectsDraft; state: PageProps["state"]; machines: MachineView[]; logins: string[]; removal: Removal; renaming: Renaming }) {
   const id = useId();
   const status = state.factory?.[p.id];
-  const { factoryAccess, factoryReason, refused, nameOf, hostOf, savedOf, now, values, set, hasDefault, followLock, isChanged, isStale, overridesOf, resetLock, resetAll } = draft;
+  const { factoryAccess, factoryReason, refused, nameOf, hostOf, savedOf, now, values, set, hasDefault, followLock, isChanged, isStale, overridesOf, ownsCouncil, resetLock, resetAll } = draft;
   const saved = savedOf(p.id);
   const savedHost = hostOf(p.id);
   const note = refused[p.id];
   const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
-  const own = saved ? overridesOf(p.id, values).length : 0;
-  const inheritable = SETTINGS.filter(hasDefault).length;
+  const settingsOwned = saved ? overridesOf(p.id, values).length : 0;
+  const own = settingsOwned + (saved && ownsCouncil(p.id, values) ? 1 : 0);
+  const inherited = SETTINGS.filter(hasDefault).length - settingsOwned;
   const problems = shown?.facts.problems.filter((problem) => needsActionOnProject(shown.entry, problem)) ?? [];
   return (
     <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
@@ -606,7 +666,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             <ProjectFace project={p.name} className="size-5 text-[9px]" />
             <span className="min-w-0 break-words">{p.name}</span>
           </h3>
-          {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inheritable - own} inherited ${inheritable - own === 1 ? "setting" : "settings"}`}</p>}
+          {saved && <p className="mt-1.5 text-[13px] text-(--set-muted)">{`${own} ${own === 1 ? "override" : "overrides"} · ${inherited} inherited ${inherited === 1 ? "setting" : "settings"}`}</p>}
         </div>
         <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${largeButton} hover:bg-(--set-raised)`}>
           Workflow
@@ -663,6 +723,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             {SETTINGS.map((setting) => (
               <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
+            <CouncilRow project={p} draft={draft} />
             <BuilderRow project={p} draft={draft} state={state} machines={machines} />
           </tbody>
         </table>

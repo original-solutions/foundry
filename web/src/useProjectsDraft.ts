@@ -8,7 +8,7 @@ import { FACTORY_DEFAULTS } from "./generated/limits";
 import type { FactorySettings, MergeQueue } from "./generated/wire";
 import { onGithub } from "./integrations";
 import { factoryRefusalField, factorySwitch, hostRefusalField, overflowSwitch, parseLogins, pausedHostBlocks, saveProjectFactory, saveProjectHost, showLogins } from "./projectApi";
-import { allowedLine, type Defaults, factoryKeys, fieldsOf, flat, flatHost, FLEET_EFFORT, FLEET_MODEL, fleetKeyOf, fleetKeys, followed, followKeys, hostKeys, hostRefusalKey, type HostView, hostView, keyBuilder, keyDirector, keyEffort, keyGate, keyMachines, keyMergeQueue, keyModel, keyReleaseManager, keyTemplate, keyVims, type ProjectRefusal, type Setting, settingKey, SETTINGS, settingText, splitIds, UNSEEDED, withoutMachine } from "./projectFields";
+import { allowedLine, type Defaults, factoryKeys, fieldsOf, flat, flatHost, FLEET_EFFORT, FLEET_MODEL, fleetKeyOf, fleetKeys, followed, followKeys, hostKeys, hostRefusalKey, type HostView, hostView, keyBuilder, keyCouncil, keyDirector, keyEffort, keyGate, keyMachines, keyMergeQueue, keyModel, keyReleaseManager, keyTemplate, keyVims, type ProjectRefusal, type Setting, settingKey, SETTINGS, settingText, splitIds, UNSEEDED, withoutMachine } from "./projectFields";
 import { FLEET_LOGIN, FLEET_ON, FLEET_PRIORITY, FOLLOWED, followsSent, keyFollows, keyLogins, keyOn, keyPriority, keysOf, planSave, type Followed, type Values } from "./projectSavePlan";
 import { diff, type Refusal } from "./reviewDiff";
 import { useLeaveGuard, useReviewDraft } from "./ReviewBar";
@@ -30,6 +30,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
   const hostAccess = settingAccess("host", acting, state.protocols, state.protocol);
   const modelAccess = settingAccess("project_model", acting, state.protocols, state.protocol);
   const builderAccess = settingAccess("project_builder", acting, state.protocols, state.protocol);
+  const councilAccess = settingAccess("council_gate", acting, state.protocols, state.protocol);
   const defaultsAccess = settingAccess("project_defaults", acting, state.protocols, state.protocol);
   const factoryReason = factoryAccess.editable ? undefined : factoryAccess.reason;
   const hostReason = hostAccess.editable ? undefined : hostAccess.reason;
@@ -105,6 +106,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
     if (!hostAccess.editable && hostKeys(projectId).includes(key)) return;
     if (!modelAccess.editable && (key === keyModel(projectId) || key === keyEffort(projectId))) return;
     if (!builderAccess.editable && key === keyBuilder(projectId)) return;
+    if (!councilAccess.editable && key === keyCouncil(projectId)) return;
     edit(projectId, { [key]: value });
   };
 
@@ -167,6 +169,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
       if (hostChanged && !hostAccess.editable) return { refusal: { key: lockedKey(hostKeys(p.id)), message: hostAccess.reason } };
       if (touched([keyModel(p.id), keyEffort(p.id)]) && !modelAccess.editable) return { refusal: { key: lockedKey([keyModel(p.id), keyEffort(p.id)]), message: modelAccess.reason } };
       if (touched([keyBuilder(p.id)]) && !builderAccess.editable) return { refusal: { key: keyBuilder(p.id), message: builderAccess.reason } };
+      if (touched([keyCouncil(p.id)]) && !councilAccess.editable) return { refusal: { key: keyCouncil(p.id), message: councilAccess.reason } };
       if (touched(followKeys(p.id)) && !defaultsAccess.editable) return { refusal: { key: keyOn(p.id), message: defaultsAccess.reason } };
       const sendFactory = async (): Promise<boolean> => {
         try {
@@ -182,16 +185,17 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
               ...(changes.some((c) => c.key === keyModel(p.id)) ? { model: String(values[keyModel(p.id)]) } : {}),
               ...(changes.some((c) => c.key === keyEffort(p.id)) ? { effort: String(values[keyEffort(p.id)]) } : {}),
               ...(touched([keyBuilder(p.id)]) ? { builder: String(values[keyBuilder(p.id)]) } : {}),
+              ...(touched([keyCouncil(p.id)]) ? { council_gate: String(values[keyCouncil(p.id)]) } : {}),
               ...(seeded && defaultsAccess.editable ? { follows: followsSent(p.id, now, values, changedKeys, waiting) } : {}),
             },
             touched([keyPriority(p.id), keyFollows(p.id, "priority")]) ? (String(sentValue("priority")) as Priority) : undefined,
-            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]), model: String(now[keyModel(p.id)]), effort: String(now[keyEffort(p.id)]), builder: String(now[keyBuilder(p.id)]) },
+            { priority: String(now[keyPriority(p.id)]) as Priority, director: String(now[keyDirector(p.id)]), merge_queue: String(now[keyMergeQueue(p.id)]) as MergeQueue, machines: splitIds(now[keyMachines(p.id)]), model: String(now[keyModel(p.id)]), effort: String(now[keyEffort(p.id)]), builder: String(now[keyBuilder(p.id)]), council_gate: String(now[keyCouncil(p.id)]) },
           );
           return true;
         } catch (e) {
           const field = factoryRefusalField(e instanceof ApiError ? e.field : undefined);
           const edited = factoryKeys(p.id).filter((key) => key in sent);
-          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector, merge_queue: keyMergeQueue, release_manager: keyReleaseManager, machines: keyMachines, model: keyModel, effort: keyEffort, builder: keyBuilder, follows: keyOn }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
+          const key = field ? { logins: keyLogins, on: keyOn, paused: keyOn, priority: keyPriority, director: keyDirector, merge_queue: keyMergeQueue, release_manager: keyReleaseManager, machines: keyMachines, model: keyModel, effort: keyEffort, builder: keyBuilder, council_gate: keyCouncil, follows: keyOn }[field](p.id) : edited.includes(keyLogins(p.id)) ? keyLogins(p.id) : (edited[0] ?? keyOn(p.id));
           outcome.refusal = { key, message: e instanceof Error ? e.message : "The factory setting was not saved." };
           return false;
         }
@@ -270,6 +274,8 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
   const valueOf = (pid: string, setting: Setting, from: Values = values) => String(from[settingKey[setting](pid)]);
   const reasonOf = (access: Access) => (access.editable ? undefined : access.reason);
   const builderLock = reasonOf(factoryAccess) ?? reasonOf(builderAccess);
+  const councilLock = reasonOf(factoryAccess) ?? reasonOf(councilAccess);
+  const councilDefault = String(state.settings?.council?.gate ?? "off");
   const hasDefault = (setting: Setting) => !followed(setting) || seeded;
   const defaultLock = (setting: Setting) => (followed(setting) ? (reasonOf(defaultsAccess) ?? (seeded ? undefined : UNSEEDED)) : undefined);
   const lockOf = (setting: Setting, forAll: boolean): string | undefined =>
@@ -281,7 +287,8 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
   const followsIn = (pid: string, setting: Setting, from: Values) => (followed(setting) ? from[keyFollows(pid, setting)] === true : valueOf(pid, setting, from) === "");
   const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && followsIn(p.id, setting, values)).length;
   const overridesOf = (pid: string, from: Values) => SETTINGS.filter((s) => hasDefault(s) && !followsIn(pid, s, from));
-  const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id, now).length > 0).length;
+  const ownsCouncil = (pid: string, from: Values) => from[keyCouncil(pid)] !== "";
+  const overridden = projects.filter((p) => savedOf(p.id) && (overridesOf(p.id, now).length > 0 || ownsCouncil(p.id, now))).length;
   const markOf = (key: string) => changeMark({ changed: isChanged(key), stale: isStale(key) });
 
   const setDefault = (setting: Setting, next: string) => {
@@ -308,7 +315,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
     edit(p.id, followed(setting) ? { [keyFollows(p.id, setting)]: false } : { [settingKey[setting](p.id)]: defaults[setting] });
   };
 
-  const resetLock = (p: Project) => overridesOf(p.id, values).some((s) => followLock(s));
+  const resetLock = (p: Project) => overridesOf(p.id, values).some((s) => followLock(s)) || (ownsCouncil(p.id, values) && !!councilLock);
 
   const toDefault = (p: Project, setting: Setting) => {
     if (followLock(setting)) return;
@@ -317,8 +324,8 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
 
   const resetAll = (p: Project) => {
     if (resetLock(p)) return;
-    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s))));
+    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s)), ownsCouncil(p.id, values) ? { [keyCouncil(p.id)]: "" } : {}));
   };
 
-  return { factoryAccess, hostAccess, factoryReason, hostReason, refused, fleetRefusal, nameOf, hostOf, savedOf, seeded, now, values, changes, stale, set, discard, save, look, defaults, valueOf, hasDefault, lockOf, followLock, builderLock, isChanged, isStale, changedLine, followsIn, followers, overridesOf, overridden, markOf, setDefault, shownOf, override, resetLock, toDefault, resetAll };
+  return { factoryAccess, hostAccess, factoryReason, hostReason, refused, fleetRefusal, nameOf, hostOf, savedOf, seeded, now, values, changes, stale, set, discard, save, look, defaults, valueOf, hasDefault, lockOf, followLock, builderLock, councilLock, councilDefault, ownsCouncil, isChanged, isStale, changedLine, followsIn, followers, overridesOf, overridden, markOf, setDefault, shownOf, override, resetLock, toDefault, resetAll };
 }
