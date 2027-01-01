@@ -9,7 +9,7 @@ import { memberName, ordinal } from "./memberFields";
 import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, small, type Fleet } from "./memberParts";
 import { allLenses, councilLenses, lensNamed, type Lens } from "./settingSpots";
 import { SettingSelect } from "./SettingSelect";
-import { Switch } from "./Switch";
+import { PowerSwitch } from "./Switch";
 import { ChevronRightIcon } from "./workflowIcons";
 
 const lensIcons = { correctness: ListChecksIcon, shipping_risk: UndoIcon, intent: TargetIcon };
@@ -29,14 +29,7 @@ export const fillButton = `flex items-center justify-center rounded-[7px] bg-(--
 export const narrowButton = "h-[46px] w-full gap-1.5 rounded-[9px] text-[14px]";
 
 export function GateSwitch({ on, disabled, describedBy, onChange }: { on: boolean; disabled: boolean; describedBy?: string; onChange: (on: boolean) => void }) {
-  return (
-    <span className="flex shrink-0 items-center">
-      <span aria-hidden="true" className={`w-[34px] pb-0.5 text-[14px] leading-[17px] font-semibold ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
-        {on ? "On" : "Off"}
-      </span>
-      <Switch label="Council Review Gate" describedBy={describedBy} checked={on} disabled={disabled} tone="gate" size="compact" onChange={onChange} />
-    </span>
-  );
+  return <PowerSwitch label="Council Review Gate" size="large" describedBy={describedBy} checked={on} disabled={disabled} onChange={onChange} />;
 }
 
 export function GateNotice({ tone, icon, title, children, className = "" }: { tone: "warn" | "accent"; icon?: ReactNode; title: string; children?: ReactNode; className?: string }) {

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator } from "@playwright/test";
-import { compareSettings, MAX_DIFF_PIXELS, openReference, settingsTest, themes, type Comparison } from "./settings-visual";
+import { compareSettings, leaveOut, MAX_DIFF_PIXELS, openReference, settingsTest, themes, type Comparison } from "./settings-visual";
 import { THRESHOLD, type Api, type Snapshot } from "./visual";
 
 const FRAME = "factory";
@@ -25,6 +25,29 @@ test("the harness holds the threshold and the limit of the other pixel tests", (
   const workflow = readFileSync(path.join(import.meta.dirname, "workflow-visual.spec.ts"), "utf8");
   expect(THRESHOLD).toBe(0.1);
   expect(workflow).toContain(`const MAX_DIFF_PIXELS = ${MAX_DIFF_PIXELS};`);
+});
+
+test.describe("the layers to leave out", () => {
+  const named = (name: string, inside: string) => `<div data-pencil-name="${name}">${inside}</div>`;
+
+  test("a button and the words in it share a name, and the button is the one that goes", async ({ page }) => {
+    await page.setContent(named("Page", named("Open", named("Open", "Open")) + named("Close", "Close")));
+    expect(await leaveOut(page, { remove: ["Open"] })).toEqual([]);
+    await expect(page.locator("body")).toHaveText("Close");
+    await expect(page.locator('[data-pencil-name="Open"]')).toHaveCount(0);
+  });
+
+  test("a row that shares its name with its neighbours goes by a layer inside it", async ({ page }) => {
+    await page.setContent(named("Grid", named("Row", named("First", "First")) + named("Row", named("Second", "Second"))));
+    expect(await leaveOut(page, { remove: ["Second/.."] })).toEqual([]);
+    await expect(page.locator("body")).toHaveText("First");
+    await expect(page.locator('[data-pencil-name="Row"]')).toHaveCount(1);
+  });
+
+  test("two layers of one name side by side are still refused", async ({ page }) => {
+    await page.setContent(named("Row", "First") + named("Row", "Second"));
+    expect(await leaveOut(page, { remove: ["Row"] })).toEqual(["Row: 2"]);
+  });
 });
 
 for (const theme of themes) {

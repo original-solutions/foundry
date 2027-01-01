@@ -137,6 +137,7 @@ describe("the Council Review Gate page", () => {
       expect(screen.getByText("No machine can run the council's seats.")).toBeDefined();
       expect(screen.getByText("No machine runs Grok.")).toBeDefined();
       expect(gate().disabled).toBe(true);
+      expect(document.getElementById(gate().getAttribute("aria-describedby")!)!.textContent).toContain("No machine runs Grok.");
       expect(rows()).toHaveLength(3);
     });
 
