@@ -882,6 +882,7 @@ mod tests {
                     id,
                     name: name.into(),
                     repo: format!("acme/{name}"),
+                    login: None,
                 });
                 store.apply_settings(held).unwrap();
             }

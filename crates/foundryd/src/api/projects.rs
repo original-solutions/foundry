@@ -1,11 +1,11 @@
 //! Adds, renames and removes projects through the acting coordinator, as every shared-settings
 //! change goes, so each shows on every machine, and reads and proposes a project's factory config.
 //!
-//! - `POST /api/projects` `{name, repo, id?, check?}`: adds a project with its name and repo trimmed,
+//! - `POST /api/projects` `{name, repo, id?, login?, check?}`: adds a project with its name and repo trimmed,
 //!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
-//!   and cannot make a second project; one that finds it held, same name and repo, answers `201`
+//!   and cannot make a second project; one that finds it held, same name, repo and login, answers `201`
 //!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
-//!   holding whitespace or a NUL, or with `check` unreadable here as the added project would read it, is `422`. A name another project has in any case, or an id held
+//!   holding whitespace or a NUL, or with `check` unreadable here as the added project would read it, is `422`, as is a `login` that is no GitHub login or whose repo is not on github.com. A name another project has in any case, or an id held
 //!   under another name or repo, is `409`.
 //! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
 //!   repo, `204`, also for its own name in any case. A name add refuses is `422` as add answers it;
@@ -23,7 +23,7 @@
 //! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
 //! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
 //! neither rule; the rest answer through [`ApiError`]. No project answer names a repo
-//! ([`redact`](crate::secrets::redact)); a factory config answer can, in the opened pull request's
+//! ([`redact`](crate::secrets::redact)), except a failed download's reason; a factory config answer can, in the opened pull request's
 //! url and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
@@ -50,12 +50,13 @@ use crate::coordinator::{Coordinator, holding, numbered};
 use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
 use crate::factory::github::{CodeHost, TrackerError};
-use crate::factory::github_repo;
-use crate::secrets::redact;
+use crate::factory::{github_path, github_repo};
+use crate::git_auth::REPO_URL_SHAPE;
+use crate::secrets::{LOGIN_RULE, is_login, redact};
 use crate::store::Store;
 use crate::sync::Peers;
 use crate::sync::call::CallError;
-use crate::workspaces::RepoRead;
+use crate::workspaces::{RepoRead, WorkspaceError, Workspaces};
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -99,11 +100,33 @@ pub fn router(
         }))
 }
 
+pub fn download_router(workspaces: Arc<Workspaces>) -> Router {
+    Router::new()
+        .route("/api/projects/{id}/download", post(download))
+        .with_state(workspaces)
+}
+
+async fn download(
+    State(workspaces): State<Arc<Workspaces>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    workspaces
+        .download(project)
+        .await
+        .map(|()| StatusCode::OK)
+        .map_err(|error| match *error {
+            WorkspaceError::UnknownProject(_) => ApiError::NotFound(error.to_string()),
+            _ => ApiError::Rejected(StatusCode::BAD_GATEWAY, error.to_string()),
+        })
+}
+
 #[derive(Deserialize)]
 struct Add {
     name: String,
     repo: String,
     id: Option<ProjectId>,
+    login: Option<String>,
     #[serde(default)]
     check: bool,
 }
@@ -121,11 +144,19 @@ async fn add(
             "a repo URL holds no spaces, tabs, line breaks or NULs".to_owned(),
         ));
     }
+    let login = add.login.as_deref().map(str::trim);
+    if let Some(login) = login {
+        login_fits(login, repo)?;
+    }
     let settings = on_store(&projects.store, |store| store.settings()).await?;
     let id = add.id.unwrap_or_else(ProjectId::random);
     // The caller's own add, sent again after it landed: the same answer, and nothing sent.
     if let Some(held) = settings.project(id) {
-        if held.name == name && held.repo == repo {
+        let same_login = match (held.login.as_deref(), login) {
+            (Some(held), Some(login)) => held.eq_ignore_ascii_case(login),
+            (held, login) => held == login,
+        };
+        if held.name == name && held.repo == repo && same_login {
             return Ok(created(id));
         }
         return Err(conflict(format!(
@@ -142,6 +173,7 @@ async fn add(
         id,
         name: name.to_owned(),
         repo: repo.to_owned(),
+        login: login.map(str::to_owned),
     };
     let adds = Edit::SetProject { project };
     if add.check {
@@ -215,10 +247,23 @@ async fn rename(
             id,
             name: name.to_owned(),
             repo: held.repo.clone(),
+            login: held.login.clone(),
         };
         edit(&projects, Edit::SetProject { project }).await?;
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn login_fits(login: &str, repo: &str) -> Result<(), ApiError> {
+    if !is_login(login) {
+        return Err(unprocessable(format!("a GitHub login is {LOGIN_RULE}")));
+    }
+    if github_path(repo).and_then(|_| github_repo(repo)).is_none() {
+        return Err(unprocessable(format!(
+            "a project with a GitHub login needs a repo URL like {REPO_URL_SHAPE}"
+        )));
+    }
+    Ok(())
 }
 
 fn project_name(name: &str) -> Result<&str, ApiError> {
@@ -695,9 +740,11 @@ mod tests {
         }
     }
 
+    const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
     /// The project routes of one machine, served on a loopback port.
     struct Served {
-        _data: tempfile::TempDir,
+        data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
         peers: Peers,
         addr: std::net::SocketAddr,
@@ -720,6 +767,17 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
+            let secrets = crate::secrets::MemorySecrets::default();
+            crate::secrets::Secrets::set(&secrets, "github:alice", TOKEN).unwrap();
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                data.path(),
+                "foundry-holder".into(),
+            ));
+            let workspaces =
+                crate::workspaces::Workspaces::new(me, store.clone(), data.path(), terminals)
+                    .with_secrets(Arc::new(secrets));
             let app = router(
                 coordinator,
                 store.clone(),
@@ -736,12 +794,13 @@ mod tests {
                         }
                     })
                 }),
-            );
+            )
+            .merge(download_router(Arc::new(workspaces)));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
             Self {
-                _data: data,
+                data,
                 store,
                 peers,
                 addr,
@@ -888,6 +947,7 @@ mod tests {
             id: ProjectId::random(),
             name: name.into(),
             repo: repo.into(),
+            login: None,
         }
     }
 
@@ -923,6 +983,7 @@ mod tests {
                 id,
                 name: "foundry".into(),
                 repo: "https://github.com/o/foundry.git".into(),
+                login: None,
             }]
         );
     }
@@ -1060,6 +1121,7 @@ mod tests {
                 id,
                 name: "api".into(),
                 repo: "/srv/api.git".into(),
+                login: None,
             }]
         );
     }
@@ -1417,6 +1479,7 @@ mod tests {
                     id,
                     name: "supplier-portal".into(),
                     repo: "/srv/portal.git".into(),
+                    login: None,
                 }]
             );
         }
@@ -1568,6 +1631,7 @@ mod tests {
                     id,
                     name: "supplier-portal".into(),
                     repo: "/srv/portal.git".into(),
+                    login: None,
                 }]
             );
             assert_eq!(after.project_factory.get(&id), Some(&factory));
@@ -1612,6 +1676,212 @@ mod tests {
             let (status, body) = rename(&served, id, "forge").await;
             assert_eq!(status, 503, "{body}");
             assert_eq!(served.settings().projects, [held]);
+        }
+    }
+
+    mod download {
+        use super::*;
+
+        fn git(args: &[&str]) {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        async fn held(repo: &str, login: Option<&str>) -> (Served, ProjectId) {
+            let id = ProjectId::random();
+            let served = Served::new(|_, settings| {
+                settings.projects.push(Project {
+                    id,
+                    name: "shop".into(),
+                    repo: repo.into(),
+                    login: login.map(str::to_owned),
+                });
+            })
+            .await;
+            (served, id)
+        }
+
+        #[tokio::test]
+        async fn a_download_answers_200_when_the_clone_is_there() {
+            let remote = tempfile::tempdir().unwrap();
+            let path = remote.path().to_str().unwrap();
+            git(&["init", "--quiet", "--initial-branch=main", path]);
+            git(&[
+                "-C",
+                path,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "one",
+            ]);
+            let (served, id) = held(path, None).await;
+            for _ in 0..2 {
+                let (status, body) = served
+                    .post(&format!("/api/projects/{id}/download"), None)
+                    .await;
+                assert_eq!((status, body.as_str()), (200, ""));
+            }
+            let clone = crate::workspaces::clone_path(served.data.path(), id);
+            assert!(clone.join("refs/remotes/origin/main").exists());
+        }
+
+        #[tokio::test]
+        async fn a_failed_download_is_502_with_the_reason_and_no_secret() {
+            let (served, id) = held("https://tom:hunter2@127.0.0.1:1/shop", Some("alice")).await;
+            let (status, body) = served
+                .post(&format!("/api/projects/{id}/download"), None)
+                .await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!error_of(&body).is_empty());
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body.as_object().unwrap().len(), 1, "{body}");
+            let body = body.to_string();
+            assert!(!body.contains("hunter2") && !body.contains(TOKEN), "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_project_nobody_added_is_404() {
+            let (served, _) = held("https://github.com/acme/shop", None).await;
+            for id in [ProjectId::random().to_string(), "nonsense".to_owned()] {
+                let (status, body) = served
+                    .post(&format!("/api/projects/{id}/download"), None)
+                    .await;
+                assert_eq!(status, 404, "{body}");
+                assert!(error_of(&body).contains(&id), "{body}");
+            }
+        }
+    }
+
+    mod project_login {
+        use super::*;
+
+        async fn add_as(served: &Served, repo: &str, login: &str) -> (u16, String) {
+            served
+                .post(
+                    "/api/projects",
+                    Some(json!({ "name": "shop", "repo": repo, "login": login })),
+                )
+                .await
+        }
+
+        #[tokio::test]
+        async fn an_add_keeps_the_login_it_names_trimmed_and_an_add_without_one_has_none() {
+            for (sent, held) in [
+                (json!("alice"), Some("alice")),
+                (json!(" alice "), Some("alice")),
+                (json!(null), None),
+            ] {
+                let served = Served::new(|_, _| {}).await;
+                let (status, body) = served
+                    .post(
+                        "/api/projects",
+                        Some(json!({
+                            "name": "shop",
+                            "repo": "https://github.com/acme/shop",
+                            "login": sent,
+                        })),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{body}");
+                assert_eq!(served.settings().projects[0].login.as_deref(), held);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_login_with_a_repo_not_on_github_over_https_is_422_naming_the_repo() {
+            for repo in [
+                "https://example.com/acme/shop",
+                "git@github.com:acme/shop.git",
+                "ssh://git@github.com/acme/shop",
+                "https://github.com/acme",
+                "https://github.com/acme/shop/tree",
+                "https://tom:hunter2@github.com/acme/shop",
+                "http://github.com/acme/shop",
+                "/srv/shop.git",
+            ] {
+                let served = Served::new(|_, _| {}).await;
+                let (status, body) = add_as(&served, repo, "alice").await;
+                assert_eq!(status, 422, "{repo}: {body}");
+                assert_eq!(
+                    error_of(&body),
+                    "a project with a GitHub login needs a repo URL like \
+                     https://github.com/<owner>/<repo>"
+                );
+                assert!(served.settings().projects.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_login_that_is_not_a_github_login_is_422_naming_the_login() {
+            for login in ["", "  ", "two words", "a/b", &"a".repeat(40)] {
+                let served = Served::new(|_, _| {}).await;
+                let (status, body) = add_as(&served, "https://github.com/acme/shop", login).await;
+                assert_eq!(status, 422, "{login}: {body}");
+                assert_eq!(
+                    error_of(&body),
+                    "a GitHub login is letters, digits, - and _, at most 39 characters"
+                );
+                assert!(served.settings().projects.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_add_sent_again_is_201_only_under_the_login_it_was_held_with() {
+            let served = Served::new(|_, _| {}).await;
+            let id = ProjectId::random();
+            let add = |login: Option<&str>| {
+                json!({
+                    "id": id,
+                    "name": "shop",
+                    "repo": "https://github.com/acme/shop",
+                    "login": login,
+                })
+            };
+            for (login, expected) in [
+                (Some("alice"), 201),
+                (Some("alice"), 201),
+                (Some("Alice"), 201),
+                (Some("bob"), 409),
+                (None, 409),
+            ] {
+                let (status, body) = served.post("/api/projects", Some(add(login))).await;
+                assert_eq!(status, expected, "{login:?}: {body}");
+            }
+            assert_eq!(
+                served.settings().projects[0].login.as_deref(),
+                Some("alice")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rename_keeps_the_login() {
+            let served = Served::new(|_, _| {}).await;
+            let (_, body) = add_as(&served, "https://github.com/acme/shop", "alice").await;
+            let id = id_of(&body);
+            let (status, body) = served
+                .post(
+                    &format!("/api/projects/{id}/rename"),
+                    Some(json!({ "name": "store" })),
+                )
+                .await;
+            assert_eq!(status, 204, "{body}");
+            let held = &served.settings().projects[0];
+            assert_eq!(
+                (held.name.as_str(), held.login.as_deref()),
+                ("store", Some("alice"))
+            );
         }
     }
 
@@ -1753,6 +2023,7 @@ mod tests {
                     id,
                     name: "softfac".into(),
                     repo: setup.repo.into(),
+                    login: None,
                 });
                 if let Some(logins) = &setup.logins {
                     held.project_factory.insert(

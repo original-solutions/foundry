@@ -877,6 +877,7 @@ mod tests {
                     id: ProjectId::random(),
                     name: (*name).to_owned(),
                     repo: (*repo).to_owned(),
+                    login: None,
                 })
                 .collect();
             store.apply_settings(settings).unwrap();

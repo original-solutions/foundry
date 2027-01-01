@@ -50,6 +50,7 @@ async fn a_project_at_off(h: &Harness) -> Arc<FakeTracker> {
                 id: project,
                 name: "gadgets".into(),
                 repo: url.clone(),
+                login: None,
             });
         }
         settings.project_factory.insert(

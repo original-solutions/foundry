@@ -1410,3 +1410,68 @@ mod a_file_git_ignores {
         assert_eq!(m.text("config/local/x.cache"), "mine\n");
     }
 }
+
+mod project_login {
+    use super::super::project_login::{LOGIN, REFUSED, named, refuse_tokens};
+    use super::*;
+
+    #[tokio::test]
+    async fn the_base_is_fetched_with_the_projects_login_and_the_merge_is_not_committed_as_it() {
+        let m = Merging::on(Setup::with_git_log(Some(secrets_with_token())), &[]).await;
+        {
+            let mut store = m.s.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings
+                .projects
+                .iter_mut()
+                .find(|p| p.id == m.remote.project)
+                .unwrap()
+                .login = Some("rawphp".into());
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        m.base(&[(SKILL, "two\n")]);
+        let mark = m.s.git_calls().len();
+
+        assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+
+        let fetched: Vec<_> =
+            m.s.git_calls()
+                .into_iter()
+                .skip(mark)
+                .filter(|(_, _, args, ..)| args.contains("+refs/heads/main:"))
+                .collect();
+        assert_eq!(fetched.len(), 1, "{fetched:#?}");
+        assert!(fetched[0].0, "{fetched:#?}");
+        assert!(
+            !m.said(&["log", "-1", "--format=%an %cn"])
+                .contains("rawphp")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_login_github_refuses_is_named_in_the_error_and_asked_once() {
+        let m = Merging::on(Setup::with_git_log(Some(secrets_with_token())), &[]).await;
+        named(&m.s, m.remote.project, LOGIN);
+        m.base(&[(SKILL, "two\n")]);
+        let mark = m.s.git_calls().len();
+        refuse_tokens(
+            &m.s,
+            "fatal: Authentication failed for 'https://github.com/a/b/'",
+        );
+
+        let Err(BaseMergeRefused::Failed(error)) = m.asked().await else {
+            panic!("GitHub refused the login and the merge went on");
+        };
+
+        assert!(error.ends_with(REFUSED), "{error}");
+        assert!(!error.contains(TOKEN), "{error}");
+        let fetched: Vec<_> =
+            m.s.git_calls()
+                .into_iter()
+                .skip(mark)
+                .filter(|(_, _, args, ..)| args.contains("+refs/heads/main:"))
+                .collect();
+        assert_eq!(fetched.len(), 1, "{fetched:#?}");
+    }
+}

@@ -360,6 +360,7 @@ impl Daemon {
             id: project,
             name: "demo".into(),
             repo: root.join("remote.git").to_string_lossy().into_owned(),
+            login: None,
         });
         project
     }
@@ -3986,6 +3987,7 @@ fn a_projects_repo_inside_an_overwritten_item_is_shown_redacted() {
         id: ProjectId(uuid::Uuid::from_u128(7)),
         name: name.into(),
         repo: format!("https://x-access-token:{secret}@example.invalid/o/{name}.git"),
+        login: None,
     };
     let settings = SharedSettings {
         projects: vec![project("kept", "kept-secret")],
@@ -4222,6 +4224,7 @@ async fn no_response_contains_a_secret() {
         id: ProjectId::random(),
         name: "private".into(),
         repo: format!("https://x-access-token:{repo_secret}@example.invalid/o/r.git"),
+        login: None,
     });
     // Its first frame, the state, is read here; it holds the first secret project only.
     let (mut socket, _) = daemon.events().await;
@@ -4232,6 +4235,7 @@ async fn no_response_contains_a_secret() {
         id: ProjectId::random(),
         name: "late".into(),
         repo: format!("https://deploy:{late_secret}@example.invalid/o/late.git"),
+        login: None,
     });
 
     let reply = daemon
