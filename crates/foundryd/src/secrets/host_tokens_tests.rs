@@ -164,6 +164,8 @@ fn a_name_not_meant_for_a_git_host_is_refused_as_it_was() {
         "git@github.com:acme/app.git",
         "github:a.b",
         "GitHub:a/b",
+        "github-app:bad/name",
+        "GitHub-App:a.b",
     ] {
         let (_dir, secrets) = file();
         let stored = store_value(&secrets, name, MARKER).unwrap_err();
