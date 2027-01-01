@@ -227,6 +227,32 @@ describe("SettingsSkills find", () => {
   });
 });
 
+describe("SettingsSkills drawn rows", () => {
+  it("puts the skill with the most new lessons first, and orders equal ones by name", async () => {
+    lessonServer([held(1, "lint", "- a"), held(2, "review", "- b"), held(3, "review", "- c"), held(4, "deploy", "- d")]);
+    await open({ m1: withHub([hubSkill("alpha"), hubSkill("deploy"), hubSkill("lint"), hubSkill("review")]) });
+    await waitFor(() => expect(shownNames()).toEqual(["review", "deploy", "lint", "alpha"]));
+  });
+
+  it("says a skill has no new lessons only once the lessons are read", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    await open({ m1: withHub([hubSkill("alpha")]) });
+    expect(rowOf("alpha").textContent).not.toContain("No new lessons");
+    await act(async () => answer(json(200, { lessons: [] })));
+    await waitFor(() => expect(rowOf("alpha").textContent).toContain("No new lessons"));
+  });
+
+  it("introduces the page in the drawn words", async () => {
+    lessonServer([]);
+    await open({ m1: withHub([hubSkill("alpha")]) });
+    expect(screen.getByText("Kept for the whole fleet and named by their slash command. Every new session starts with all of them.")).toBeDefined();
+  });
+});
+
 describe("SettingsSkills lessons band", () => {
   const NONE = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
   const band = () => screen.getByRole("region", { name: "Lessons" });
