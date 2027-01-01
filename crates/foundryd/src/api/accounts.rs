@@ -24,6 +24,7 @@ use crate::coordinator::{
     GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
 };
 use crate::secrets::{Secrets, check_value, is_web_url};
+use crate::sessions::ANTIGRAVITY_ACCOUNTS_SHUT;
 use crate::sign_in_terminal::Cancelled;
 use crate::store::Store;
 
@@ -240,8 +241,6 @@ struct Start {
 const MOST_LABEL: usize = 64;
 
 const MACHINE_LOGIN: &str = "Machine login";
-
-const ANTIGRAVITY_ACCOUNTS_SHUT: &str = "Antigravity accounts are not open in this Foundry yet.";
 
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
