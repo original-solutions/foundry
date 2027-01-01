@@ -1,7 +1,8 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KeySheet, keyGroups, useHelpKey } from "./KeySheet";
+import { KeySheet, keyGroups } from "./KeySheet";
+import { useHelpKey } from "./shortcut";
 import { SettingsKeyboard } from "./SettingsKeyboard";
 import { pageProps } from "./test-utils";
 

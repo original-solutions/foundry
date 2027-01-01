@@ -19,7 +19,7 @@ import { button, compactButton, compactDangerButton, dangerButton, Modal, primar
 import { ResetIcon, StackIcon } from "./overrideIcons";
 import { plural } from "./labels";
 import { diff, type Field, type Refusal } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useReviewDraft } from "./ReviewBar";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { LockedReason, UseDefault } from "./SettingsFactory";
 import { SettingInput } from "./SettingSelect";
@@ -230,9 +230,7 @@ function Limits({ machine, position, fleetLimits, sample, pause }: { machine: Ma
   const changes = clearing
     ? [...fieldChanges.filter((c) => c.key === "name"), { key: "limits", label: "Limits", before: machine.ownLimits ? limitsText(machine.ownLimits) : "", after: "fleet defaults" }]
     : fieldChanges;
-  const staleFields = fieldChanges.map((c) => c.key).filter((key) => moved.has(key));
-  const stale = clearing ? [...staleFields.filter((k) => k === "name"), ...(limitKeys.some((k) => moved.has(k)) ? ["limits"] : [])] : staleFields;
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => (key === "limits" ? limitKeys.some((k) => moved.has(k)) : moved.has(key)));
 
   const listed = machine.listed;
   const set = (patch: Partial<Texts>) => {

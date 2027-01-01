@@ -14,7 +14,7 @@ import { FollowMark, limitBlock, limitColumn, MachineRow, providerColumn } from 
 import { limitFields, limitTexts, savedTexts, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
 import { StackIcon } from "./overrideIcons";
-import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useReviewDraft } from "./ReviewBar";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
@@ -56,8 +56,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
   const [refusals, setRefusals] = useState<Refusal[]>([]);
   const access = settingAccess("fleet_limits", actingCoordinator(machines, here), state.protocols, state.protocol);
   const changes = diff(now, draft.values, defs);
-  const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => draft.moved.has(key));
   const root = useRef<HTMLDivElement>(null);
   useLanding(root, "machines");
 

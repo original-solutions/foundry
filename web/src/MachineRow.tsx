@@ -1,12 +1,13 @@
 import { Link } from "@tanstack/react-router";
-import type { DragEvent, KeyboardEvent } from "react";
-import { ChevronIcon, GripIcon } from "./accountIcons";
+import type { DragEvent } from "react";
+import { ChevronIcon } from "./accountIcons";
 import type { MachineSample, Limits } from "./api";
 import type { MachineView } from "./fleet";
 import { compilesWait, plural } from "./labels";
 import { isPaused } from "./machineApi";
 import { standing, type MachineProvider } from "./machineFacts";
 import { limitFields, limitShown, limitSteps, type LimitField } from "./machineLimits";
+import { ReorderGrip } from "./ReorderGrip";
 import type { Reorder } from "./useMachineOrder";
 import { BranchIcon } from "./SplitTasks";
 
@@ -119,28 +120,14 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
     >
       <span className="flex w-10 shrink-0 items-center gap-2">
         {movable ? (
-          <button
-            type="button"
-            draggable={!reorder.pending}
-            aria-disabled={reorder.pending || undefined}
-            aria-label={`Reorder ${machine.name}, ${position} of ${of}. Use the arrow keys or drag.`}
-            onDragStart={(e: DragEvent<HTMLButtonElement>) => {
-              reorder.start(machine.id);
-              e.dataTransfer?.setData("text/plain", machine.name);
-              const row = e.currentTarget.closest("li");
-              if (row) e.dataTransfer?.setDragImage(row, 0, 0);
-            }}
-            onDragEnd={reorder.end}
-            onKeyDown={(e: KeyboardEvent) => {
-              const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
-              if (by === 0) return;
-              e.preventDefault();
-              reorder.step(machine.id, by);
-            }}
+          <ReorderGrip
+            id={machine.id}
+            name={machine.name}
+            label={`Reorder ${machine.name}, ${position} of ${of}. Use the arrow keys or drag.`}
+            reorder={reorder}
+            pending={reorder.pending}
             className="relative z-10 flex cursor-grab rounded-sm text-(--set-dim) hover:text-(--set-text) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50"
-          >
-            <GripIcon />
-          </button>
+          />
         ) : (
           <span className="w-3.5" />
         )}
