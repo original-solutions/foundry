@@ -7,8 +7,8 @@ export interface Notify {
 }
 
 export const notifyChoices: Record<keyof Notify, { label: string; help: string }> = {
-  cards: { label: "Cards in the page", help: "While you are at Foundry: what Claude said or asks, to open or answer." },
-  desktop: { label: "Desktop alerts", help: "While Foundry is in the background, instead of a card. Cleared when you come back." },
+  cards: { label: "Cards in the page", help: "While you're in Foundry: what Claude said or asks, to open or answer." },
+  desktop: { label: "Desktop alerts", help: "While Foundry is in the background. Cleared when you come back." },
   away: { label: "Catch-up when you come back", help: "After two minutes away: what each session did meanwhile." },
 };
 

@@ -70,12 +70,15 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const found = document.querySelectorAll<HTMLElement>(
-          path
-            .split("/")
-            .map((name) => `[data-pencil-name="${name}"]`)
-            .join(" "),
-        );
+        const names = path.split("/");
+        const up = names.at(-1) === "..";
+        const matches = [
+          ...document.querySelectorAll<HTMLElement>(
+            (up ? names.slice(0, -1) : names).map((name) => `[data-pencil-name="${name}"]`).join(" "),
+          ),
+        ];
+        const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
+        const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : outermost;
         if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
         return found.length === 1 ? found[0]! : undefined;
       };
