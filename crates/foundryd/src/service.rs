@@ -387,6 +387,7 @@ ExecStart=\"{program}\" run\n\
 Restart=always\n\
 RestartSec=10\n\
 KillMode=process\n\
+OOMPolicy=continue\n\
 \n\
 [Install]\n\
 WantedBy=multi-user.target\n"
