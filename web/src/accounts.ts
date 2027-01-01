@@ -277,7 +277,7 @@ export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine:
 export const accountsRead = (fleet: { synced: boolean; accounts?: AccountRecord[] } | undefined): AccountRecord[] | undefined =>
   fleet?.synced ? (fleet.accounts ?? []) : undefined;
 
-function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
+export function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
   if (accounts === undefined) return false;
   const { disabled = [], removed = [] } = settings?.providers?.claude ?? {};
   const held = accounts.filter((record) => record.owner === machine && record.provider === "claude" && !record.removed);

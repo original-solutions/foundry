@@ -17,7 +17,7 @@ const SETUP = "Set this repo up for Foundry's factory.";
 const shop = { owner: "acme", name: "shop", default_branch: "main", private: true, pushed_at: "2026-09-03T00:00:00Z" };
 const TITLES = ["Sign in to Claude", "Sign in to GitHub", "Pick a repo", "Start your first task"];
 
-const signedOut = () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: ME, no_account: true }] });
+const signedOut = () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: ME, no_account: true, what: "Claude is signed out", todo: "Sign in" }] });
 const loggedIn = () => json(200, { items: [] });
 const held = (logins: string[], gateway: MachineHeld["gateway"] = null): MachineHeld => ({ logins, skill: true, default: logins[0] ?? null, gateway, vims: null });
 
@@ -51,9 +51,9 @@ async function show({ logins = [], gateway = null, projects = [], routes = {}, l
   return { fake, sent, arrive: () => act(() => arrive()) };
 }
 
-const steps = () => within(screen.getByRole("list", { name: "Getting started" })).getAllByRole("listitem").filter((item) => within(item).queryByRole("heading"));
-const open = () => steps().filter((step) => step.getAttribute("aria-current") === "step").map((step) => within(step).getByRole("heading").textContent);
-const ticked = () => steps().map((step) => within(step).getByRole("heading").textContent).filter((title) => title?.endsWith(" (done)")).map((title) => title!.replace(" (done)", ""));
+const steps = () => within(screen.getByRole("list", { name: "Getting started" })).getAllByRole("listitem").filter((item) => within(item).queryAllByRole("heading").length > 0);
+const open = () => steps().filter((step) => step.getAttribute("aria-current") === "step").map((step) => within(step).getAllByRole("heading")[0].textContent);
+const ticked = () => steps().map((step) => within(step).getAllByRole("heading")[0].textContent).filter((title) => title?.endsWith(" (done)")).map((title) => title!.replace(" (done)", ""));
 const task = () => screen.findByLabelText<HTMLTextAreaElement>("What should Claude work on?");
 const pick = async (name: string) => fireEvent.click(await screen.findByRole("option", { name: new RegExp(name) }));
 
@@ -67,7 +67,7 @@ describe("the four first-run steps", () => {
   it("opens on the Claude sign-in when this machine has neither", async () => {
     await show({ routes: { "/api/attention": signedOut } });
     await waitFor(() => expect(open()).toEqual([TITLES[0]]));
-    expect(steps().map((step) => within(step).getByRole("heading").textContent)).toEqual(TITLES);
+    expect(steps().map((step) => within(step).getAllByRole("heading")[0].textContent)).toEqual(TITLES);
     expect(screen.getByRole("button", { name: "Sign in to Claude" })).toBe(document.activeElement);
     expect(ticked()).toEqual([]);
   });
@@ -88,7 +88,7 @@ describe("the four first-run steps", () => {
   });
 
   it("does not count another machine's signed-out Claude against this one", async () => {
-    await show({ routes: { "/api/attention": () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: OTHER, no_account: true }] }) } });
+    await show({ routes: { "/api/attention": () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: OTHER, no_account: true, what: "Claude is signed out", todo: "Sign in" }] }) } });
     await waitFor(() => expect(open()).toEqual([TITLES[1]]));
   });
 
@@ -97,7 +97,7 @@ describe("the four first-run steps", () => {
       routes: {
         "/api/attention": signedOut,
         "POST /api/machines/:id/accounts/sign-in": () => json(200, { sign_in: "c1", terminal: "t1" }),
-        "GET /api/machines/:id/accounts/sign-in/:id": () => json(200, { state: "signed_in", account: { identity: "me@example.com", email: "me@example.com" } }),
+        "POST /api/machines/:id/accounts/sign-in/:id": () => json(200, { state: "signed_in", account: { identity: "me@example.com", email: "me@example.com" } }),
         "POST /api/machines/:id/github/sign-in": () => json(200, { sign_in: "g1", terminal: "t2" }),
         "GET /api/machines/:id/github/sign-in/:id": () => json(200, { state: "signed_in", login: "octo", no_push: [], unchecked: [] }),
       },

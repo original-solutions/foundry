@@ -392,6 +392,7 @@ fn node_config(
     let holder = exe.with_file_name("foundry-holder");
     let gateway_url = var("FOUNDRY_GATEWAY_URL").and_then(|url| url.into_string().ok());
     let gateway_keys = keys_from(&var)?;
+    let github = github_api(var("FOUNDRY_GITHUB_API"), GITHUB_API_OVERRIDE);
     let claude_json = sessions::claude::claude_json(var(claude_auth::CONFIG_DIR_VAR), var("HOME"))
         .ok_or(DaemonError::NoClaudeState)?;
     Ok(NodeConfig {
@@ -407,10 +408,19 @@ fn node_config(
         sandbox: SandboxCheck::of_this_machine(),
         seams: Seams {
             tailscale: Some(tailscale_cli()),
-            github: Some(Arc::new(UreqHttp::github())),
+            github: Some(Arc::new(UreqHttp::at(&github))),
             ..Seams::default()
         },
     })
+}
+
+const GITHUB_API_OVERRIDE: bool = cfg!(debug_assertions);
+
+fn github_api(set: Option<OsString>, taken: bool) -> String {
+    set.filter(|_| taken)
+        .and_then(|base| base.into_string().ok())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| crate::github_http::API.to_owned())
 }
 
 async fn serve(

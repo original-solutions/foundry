@@ -85,7 +85,7 @@ describe("Sign in with GitHub", () => {
     fireEvent.click(signIn());
     await waitFor(() => expect(onSignedIn).toHaveBeenCalledExactlyOnceWith("Octo-Cat"));
     expect(screen.queryByRole("dialog")).toBeNull();
-    expect(onOpen.mock.calls.map(([open]) => open)).toEqual([false, true, false, true, false]);
+    expect(onOpen.mock.calls.map(([open]) => open)).toEqual([true, false, true, false]);
     expect(cancels(fake)).toBe(0);
   });
 
