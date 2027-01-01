@@ -80,6 +80,7 @@ for (const theme of themes) {
       if (wanted.height > 0) expect(Math.abs(box.height - wanted.height)).toBeLessThanOrEqual(2);
     }
     expect(await fits(page)).toBe(true);
+    await page.setViewportSize({ ...PHONE, height: 1480 });
     await page.screenshot({ path: test.info().outputPath(`mobile-vims-${theme}.png`), fullPage: true });
   });
 }
