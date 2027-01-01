@@ -595,29 +595,41 @@ type ConfigRead = ReturnType<typeof useFactoryConfig>;
 const doesNotLoad = ({ data }: ConfigRead) => !!data && !data.review_set && data.text !== "" && data.errors.length > 0;
 
 function councilSource(file: ConfigRead): CouncilSource {
-  if (file.isLoading || file.isError || doesNotLoad(file)) return "unread";
-  return file.data?.review_set ? "file" : "page";
+  if (file.data?.review_set) return "file";
+  const unread = file.isEnabled && file.isPending;
+  return unread || file.isError || doesNotLoad(file) ? "unread" : "page";
 }
 
 function UnreadConfig({ file }: { file: ConfigRead }) {
-  if (file.isLoading) return <p className="text-[13px] text-(--set-muted)">Checking .dw/config.yml…</p>;
+  const reading = file.isFetching || file.isPending;
+  const answered = !file.isPending || file.errorUpdateCount > 0;
   return (
     <div className="text-[13px] text-(--set-muted)">
-      <p>{file.isError ? "Foundry could not read .dw/config.yml, which may set this." : ".dw/config.yml does not load, so Foundry cannot tell whether it sets this."}</p>
-      {file.isError && <p className="mt-1">{file.error.message}</p>}
-      <button type="button" disabled={file.isFetching} onClick={() => void file.refetch()} className={`mt-1 rounded-sm font-semibold text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
-        Try again
-      </button>
+      <div role="status">
+        {reading ? (
+          <p>Checking .dw/config.yml…</p>
+        ) : (
+          <div className="break-words text-(--set-err)">
+            <p>{file.isError ? "Foundry could not read .dw/config.yml, which may set this." : ".dw/config.yml does not load, so Foundry cannot tell whether it sets this."}</p>
+            {file.isError && <p className="mt-1">{file.error.message}</p>}
+          </div>
+        )}
+      </div>
+      {answered && (
+        <button type="button" aria-disabled={reading || undefined} onClick={() => !reading && void file.refetch()} className={`mt-1 rounded-sm font-semibold text-(--set-accent-text) aria-disabled:opacity-50 ${focusRing}`}>
+          Try again
+        </button>
+      )}
     </div>
   );
 }
 
-function CouncilRow({ project: p, draft, file }: { project: Project; draft: ProjectsDraft; file: ConfigRead }) {
+function CouncilRow({ project: p, draft, file, source }: { project: Project; draft: ProjectsDraft; file: ConfigRead; source: CouncilSource }) {
   const { values, set, councilLock, councilDefault, ownsCouncil, markOf } = draft;
-  const unknown = councilSource(file) === "unread";
+  const unknown = source === "unread";
   const key = keyCouncil(p.id);
   const own = String(values[key]);
-  const fromFile = file.data?.review_set ? file.data.review : undefined;
+  const fromFile = source === "file" ? file.data?.review : undefined;
   const overridden = !fromFile && ownsCouncil(p.id, values);
   const locked = !!councilLock || unknown;
   const options = COUNCIL_GATES.some((o) => o.value === own) ? COUNCIL_GATES : [...COUNCIL_GATES, { value: own, label: councilGateLabel(own) }];
@@ -772,7 +784,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             {SETTINGS.map((setting) => (
               <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
-            <CouncilRow project={p} draft={draft} file={file} />
+            <CouncilRow project={p} draft={draft} file={file} source={source} />
             <BuilderRow project={p} draft={draft} state={state} machines={machines} />
           </tbody>
         </table>

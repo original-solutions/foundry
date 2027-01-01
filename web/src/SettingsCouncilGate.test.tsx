@@ -299,6 +299,17 @@ describe("the Council Review Gate page", () => {
       expect((posts()[0] as CouncilSettings).seats?.[0]).not.toHaveProperty("codex");
     });
 
+    it("clears a Claude seat's stored model and effort when the factory's are chosen", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max" }] } });
+      await choose(control("Intent effort"), "");
+      expect(control("Intent effort").value).toBe("");
+      await click(control("Intent model"));
+      await click(within(screen.getByTestId("model-picker-popover")).getByRole("button", { name: /^Factory/ }));
+      expect(control("Intent model").textContent).toBe("Factory (opus)");
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", account: "" }] }]);
+    });
+
     it("sends nothing while a seat is half chosen", async () => {
       const { posts } = await show();
       await choose(control("Intent agent and account"), "codex|x-work");
@@ -694,6 +705,16 @@ describe("the Council Review Gate page", () => {
       await save();
       expect((posts()[0] as CouncilSettings).seats).toEqual([expect.objectContaining({ lens: "intent", model: "opus", effort: "max" })]);
       expect((posts()[0] as CouncilSettings).seats?.[0]).not.toHaveProperty("codex");
+    });
+
+    it("clears a Claude seat's stored effort in a dialog too, and keeps its model", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max" }] }, narrow: true });
+      await press("Edit Intent");
+      const dialog = within(screen.getByRole("dialog"));
+      await choose(dialog.getByLabelText("Effort"), "");
+      await press("Done", dialog);
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus", account: "" }] }]);
     });
 
     it("still refuses a seat's edit after a visit to Add lens when the list changed elsewhere on the way", async () => {

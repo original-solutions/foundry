@@ -1,3 +1,4 @@
+import { onlineManager } from "@tanstack/react-query";
 import { Link, useRouterState } from "@tanstack/react-router";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
@@ -2658,6 +2659,7 @@ describe("SettingsProjects setting access", () => {
     const checking = "Checking .dw/config.yml…";
     const override = () => within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" });
     const reset = () => within(block("foundry")).getByRole<HTMLButtonElement>("button", { name: "Reset all to defaults" });
+    const settle = () => act(() => new Promise((settled) => setTimeout(settled, 0)));
     const fileRead = () => waitFor(() => expect(within(row()).queryByText(checking)).toBeNull());
 
     it("sits under Effort and follows the value for all projects", async () => {
@@ -2853,14 +2855,78 @@ describe("SettingsProjects setting access", () => {
     });
 
     it("can be changed at once in a project that is not on GitHub, and asks for no file", async () => {
-      const { calls } = fakeDaemon({});
+      const daemon = fakeDaemon({ "GET /api/projects/p1/factory-config": () => json(409, { error: "demo is not on GitHub" }) });
       await show({ factory: both, council: "advises" }, "demo");
+      await settle();
       const own = settingRow("demo", "Council review");
       expect(within(own).getByText("Inherited")).toBeDefined();
       expect(within(own).queryByText(checking)).toBeNull();
       press("demo", "Council review", "Override");
       expect(control("demo", "Council review")!.value).toBe("advises");
-      expect(calls.filter((c) => c.url.includes("factory-config"))).toEqual([]);
+      expect(daemon.reads.filter((c) => c.url.includes("factory-config"))).toEqual([]);
+    });
+
+    it("announces each read and its failure, and keeps the focus on Try again while it reads again", async () => {
+      const answers: ((reply: Response) => void)[] = [];
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => new Promise<Response>((answer) => answers.push(answer)) });
+      const reply = (status: number, body: object) => act(async () => answers.at(-1)!(json(status, body)));
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull();
+      const region = within(row()).getByRole("status");
+      const said = () => region.textContent;
+      await waitFor(() => expect(answers).toHaveLength(1));
+      await reply(502, { error: "GitHub did not answer" });
+      await within(row()).findByText(unread);
+      expect(said()).toBe(`${unread}GitHub did not answer`);
+      const again = within(row()).getByRole("button", { name: "Try again" });
+      again.focus();
+      fireEvent.click(again);
+      await within(row()).findByText(checking);
+      await waitFor(() => expect(answers).toHaveLength(2));
+      expect(said()).toBe(checking);
+      expect(document.activeElement).toBe(again);
+      expect(again.getAttribute("aria-disabled")).toBe("true");
+      fireEvent.click(again);
+      await reply(502, { error: "GitHub is still away" });
+      await within(row()).findByText(unread);
+      expect(said()).toBe(`${unread}GitHub is still away`);
+      expect(within(row()).getByRole("status")).toBe(region);
+      expect(answers).toHaveLength(2);
+      expect(document.activeElement).toBe(again);
+      expect(again.getAttribute("aria-disabled")).toBeNull();
+    });
+
+    it("still says the file sets the value when a later read of it fails", async () => {
+      let answers = true;
+      const daemon = fakeDaemon({
+        "GET /api/projects/p2/factory-config": () => (answers ? json(200, { text: "", head: "", branch: "main", errors: [], review: "shadow", review_set: true }) : json(502, { error: "GitHub did not answer" })),
+      });
+      const { client } = await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      await within(row()).findByText("Set in .dw/config.yml");
+      const before = counts();
+      answers = false;
+      const asked = daemon.reads.length;
+      await act(() => client.refetchQueries({ queryKey: ["factory-config", "p2"] }));
+      await settle();
+      expect(daemon.reads.length).toBeGreaterThan(asked);
+      expect(within(row()).getByText("Set in .dw/config.yml")).toBeDefined();
+      expect(within(row()).queryByText(unread)).toBeNull();
+      expect(counts()).toBe(before);
+    });
+
+    it("stays locked while the browser is offline and the file has not been read", async () => {
+      fakeDaemon(inFile({}));
+      onlineManager.setOnline(false);
+      try {
+        await show({ factory: both, council: "advises" }, "foundry");
+        expect(within(row()).getByText(checking)).toBeDefined();
+        expect(within(row()).queryByText("Inherited")).toBeNull();
+        expect(override().disabled).toBe(true);
+      } finally {
+        act(() => onlineManager.setOnline(true));
+      }
+      expect(await within(row()).findByText("Inherited")).toBeDefined();
+      expect(override().disabled).toBe(false);
     });
 
     it("says nothing about the file when the file leaves the value to the page", async () => {
