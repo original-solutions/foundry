@@ -329,7 +329,7 @@ describe("Launchpad", () => {
     expect((screen.getByLabelText("Project name") as HTMLInputElement).placeholder).toBe("storefront");
     fireEvent.click(add);
 
-    await waitFor(() => expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "storefront", repo: "git@github.com:acme/storefront.git", id: expect.stringMatching(/^[0-9a-f-]{36}$/) } }]));
+    await waitFor(() => expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "storefront", repo: "git@github.com:acme/storefront.git", id: expect.stringMatching(/^[0-9a-f-]{36}$/), check: true } }]));
   });
 
   it("takes a typed project name over the one from the repo", async () => {

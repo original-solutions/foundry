@@ -23,6 +23,7 @@ function view(cards: FlowCard[], machines: MachineView[], extra: Partial<Paramet
       machines={machines}
       reachOf={(one) => (machines.find((m) => m.id === one.run?.item.machine)?.status === "offline" ? { machine: "rack", offline: true } : undefined)}
       held={{}}
+      used
       projects={[{ id: "p1", name: "demo", repo: "r" }]}
       max={6}
       qualifier=""

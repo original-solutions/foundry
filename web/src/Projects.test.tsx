@@ -124,7 +124,7 @@ describe("Projects", () => {
     fireEvent.click(addButton());
 
     await waitFor(() => expect(added).toHaveBeenCalledWith("p9"));
-    expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid) } }]);
+    expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid), check: true } }]);
     expect(nameField().value).toBe("");
     expect(repoField().value).toBe("");
   });
@@ -151,6 +151,16 @@ describe("Projects", () => {
     expect(ids[1]).toBe(ids[0]);
     expect(ids[2]).not.toBe(ids[1]);
     expect(ids[3]).not.toBe(ids[2]);
+  });
+
+  it("offers Add anyway when the daemon cannot read the repo", async () => {
+    const calls = mockFetch(json(422, { error: "Foundry could not read that repo from this machine.", field: "repo" }), json(201, { id: "p9" }));
+    await show();
+    type("api", "o/private");
+    fireEvent.click(addButton());
+    fireEvent.click(await within(dialog()).findByRole("button", { name: "Add anyway" }));
+    await waitFor(() => expect(nameField().value).toBe(""));
+    expect(calls.map((call) => (call.body as { check?: boolean }).check)).toEqual([true, undefined]);
   });
 
   it("keeps Add disabled while the request is pending", async () => {

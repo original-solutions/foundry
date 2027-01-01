@@ -228,6 +228,8 @@ const BRANCH_AT_MOST: usize = 100;
 /// project's lock for good.
 const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 
+const READ_WITHIN: Duration = Duration::from_secs(15);
+
 /// The folder in the data folder an archive moves a worktree into, to delete it after it
 /// answers.
 const REMOVING: &str = "removing";
@@ -926,6 +928,12 @@ impl Workspaces {
                 terminal_closer: OnceLock::new(),
             }),
         }
+    }
+
+    pub async fn can_read(&self, repo: &str) -> bool {
+        tokio::time::timeout(READ_WITHIN, self.inner.can_read(repo))
+            .await
+            .unwrap_or(false)
     }
 
     pub fn close_terminals_with(&self, closer: TerminalCloser) {

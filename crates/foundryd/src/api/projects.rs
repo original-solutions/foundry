@@ -1,11 +1,11 @@
 //! Adds, renames and removes projects through the acting coordinator, as every shared-settings
 //! change goes, so each shows on every machine, and reads and proposes a project's factory config.
 //!
-//! - `POST /api/projects` `{name, repo, id?}`: adds a project with its name and repo trimmed,
+//! - `POST /api/projects` `{name, repo, id?, check?}`: adds a project with its name and repo trimmed,
 //!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
 //!   and cannot make a second project; one that finds it held, same name and repo, answers `201`
 //!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
-//!   holding whitespace or a NUL, is `422`. A name another project has in any case, or an id held
+//!   holding whitespace or a NUL, or with `check` unreadable by git here, is `422`. A name another project has in any case, or an id held
 //!   under another name or repo, is `409`.
 //! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
 //!   repo, `204`, also for its own name in any case. A name add refuses is `422` as add answers it;
@@ -37,9 +37,10 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::{Edit, Project};
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use super::actions::conflict;
+use super::actions::{conflict, unprocessable_field};
 use super::{
     ApiError, Body, acting_elsewhere, answered, created, not_carried, on_store, parse_id,
     unprocessable,
@@ -63,16 +64,29 @@ pub const NAME_AT_MOST: usize = 100;
 struct Projects {
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
+    reader: RepoReader,
 }
+
+pub type RepoReader = Arc<dyn Fn(String) -> BoxFuture<'static, bool> + Send + Sync>;
+
+const UNREAD: &str = "Foundry could not read that repo from this machine. Check the address for a typo. If the repo is private, git on this machine needs a login that can read it, such as the one `gh auth login` makes.";
 
 /// `POST /api/projects`, `POST /api/projects/{id}/remove` and `.../rename`. The caller guards
 /// them as it guards the rest of the API.
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+pub fn router(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    reader: RepoReader,
+) -> Router {
     Router::new()
         .route("/api/projects", post(add))
         .route("/api/projects/{id}/remove", post(remove))
         .route("/api/projects/{id}/rename", post(rename))
-        .with_state(Arc::new(Projects { coordinator, store }))
+        .with_state(Arc::new(Projects {
+            coordinator,
+            store,
+            reader,
+        }))
 }
 
 #[derive(Deserialize)]
@@ -80,6 +94,8 @@ struct Add {
     name: String,
     repo: String,
     id: Option<ProjectId>,
+    #[serde(default)]
+    check: bool,
 }
 
 async fn add(
@@ -111,6 +127,9 @@ async fn add(
             "a project named {:?} already exists",
             held.name
         )));
+    }
+    if add.check && !(projects.reader)(repo.to_owned()).await {
+        return Err(unprocessable_field(UNREAD.to_owned(), "repo"));
     }
     let project = Project {
         id,
@@ -672,7 +691,11 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(coordinator, store.clone());
+            let app = router(
+                coordinator,
+                store.clone(),
+                Arc::new(|repo: String| Box::pin(async move { !repo.contains("typo") })),
+            );
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -861,6 +884,39 @@ mod tests {
                 repo: "https://github.com/o/foundry.git".into(),
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_of_a_repo_git_cannot_read_is_422_on_the_repo_field_and_adds_nothing() {
+        let served = Served::new(|_, _| {}).await;
+        let repo = "https://github.com/o/typo";
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({ "name": "typo", "repo": repo, "check": true })),
+            )
+            .await;
+        assert_eq!(status, 422, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["field"], "repo");
+        assert_eq!(answer["error"], UNREAD);
+        assert!(served.settings().projects.is_empty());
+
+        assert_eq!(served.add("typo", repo).await.0, 201);
+        assert_eq!(served.settings().projects[0].repo, repo);
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_of_a_repo_git_can_read_is_added() {
+        let served = Served::new(|_, _| {}).await;
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({ "name": "shop", "repo": "https://github.com/o/shop", "check": true })),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(served.settings().projects.len(), 1);
     }
 
     #[tokio::test]

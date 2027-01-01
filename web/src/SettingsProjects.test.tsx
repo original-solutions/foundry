@@ -945,7 +945,7 @@ describe("SettingsProjects", () => {
       fireEvent.click(addButton());
 
       await waitFor(addClosed);
-      expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid) } }]);
+      expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid), check: true } }]);
       expect(screen.getByRole("status", { name: "Picked" }).textContent).toBe("p9");
       openAdd();
       expect(nameField().value).toBe("");

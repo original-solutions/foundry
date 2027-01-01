@@ -329,6 +329,39 @@ impl Inner {
         .map(|_| ())
     }
 
+    pub(super) async fn can_read(&self, repo: &str) -> bool {
+        if self
+            .git(&self.data, "ls-remote", ["--", repo, "HEAD"])
+            .await
+            .is_ok()
+        {
+            return true;
+        }
+        let Ok(Some(login)) = self
+            .with_store(|store| {
+                let settings = store.settings_shared()?;
+                let defaults = settings
+                    .factory
+                    .as_ref()
+                    .and_then(|factory| factory.project_defaults.as_ref());
+                Ok(defaults
+                    .filter(|d| d.on && !d.login.is_empty())
+                    .map(|d| d.login.clone()))
+            })
+            .await
+        else {
+            return false;
+        };
+        let Ok(auth) = self.auth(vec![login]).await else {
+            return false;
+        };
+        self.in_fetch_repo(&ProjectId::random().to_string(), async |fetches: &Path| {
+            self.remote_head(fetches, repo, Some(&auth)).await
+        })
+        .await
+        .is_ok()
+    }
+
     pub(super) async fn remote_head(
         &self,
         dir: &Path,

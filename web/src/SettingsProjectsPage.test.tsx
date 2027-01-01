@@ -232,7 +232,7 @@ describe("a default", () => {
 
   it("says how to add a login when no other is held", async () => {
     await show({ fleet: seeded, logins: [] });
-    expect(screen.getByText("foundryd secret set github:<login>")).toBeDefined();
+    expect(screen.getByText("foundryd secret set github:<login>").parentElement?.textContent).toMatch(/^To offer another login here, open .+ in Settings → Machines, click Add login, then Sign in with GitHub\. Or run /);
     cleanup();
     await show({ fleet: seeded, logins: ["bot", "ops"] });
     expect(screen.queryByText("foundryd secret set github:<login>")).toBeNull();

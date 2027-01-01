@@ -251,7 +251,7 @@ function Blocks(props: ProjectsDraftProps) {
               <span className="w-64 min-w-0 max-sm:flex-1"><DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} /></span>
             </span>
           </div>
-          <div className="text-right max-sm:text-left">{seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} />}</div>
+          <div className="text-right max-sm:text-left">{seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} machines={machines} />}</div>
           {[...new Set(SETTINGS.map((setting) => lockOf(setting, true)))].map((reason) => <LockedReason key={reason ?? ""} reason={reason} className="mt-2 text-right max-sm:text-left" />)}
           {fleetRefusal && (
             <p role="alert" className="mt-2 text-xs text-(--set-err)">
@@ -376,11 +376,12 @@ function ProjectRow({ project: p, chosen, compact, onPick, shown, status, unread
   );
 }
 
-function LoginHint({ logins, current }: { logins: string[]; current: string }) {
+function LoginHint({ logins, current, machines }: { logins: string[]; current: string; machines: MachineView[] }) {
   if (logins.some((login) => login !== current)) return null;
+  const acting = machines.find((m) => m.acting === true);
   return (
     <p className="mt-1.5 text-xs text-(--set-dim)">
-      To offer another login here, run <code className="rounded bg-(--set-raised) px-1 py-px font-mono text-(--set-text) select-all">foundryd secret set github:&lt;login&gt;</code> on the coordinator.
+      To offer another login here, open {acting ? <Machines ids={[acting.id]} machines={machines} /> : "the coordinator"} in Settings → Machines, click Add login, then Sign in with GitHub. Or run <code className="rounded bg-(--set-raised) px-1 py-px font-mono text-(--set-text) select-all">foundryd secret set github:&lt;login&gt;</code> on the coordinator.
     </p>
   );
 }
@@ -521,7 +522,7 @@ function SettingRow({ project: p, saved, factoryOn, status, setting, draft, stat
         <p className="mt-1 text-[13px] text-(--set-muted)">{SETTING_HELP[setting]}</p>
         {setting === "login" && factoryOn && <ActsAsLine repo={p.repo} status={status} />}
         {setting === "login" && saved.on && saved.logins.map((login) => <CoverageLine key={login} login={login} state={state} machines={machines} />)}
-        {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} />}
+        {setting === "login" && !inherited && <LoginHint logins={logins} current={valueOf(p.id, setting)} machines={machines} />}
         <ProjectNote projectId={p.id} keys={keys} draft={draft} />
       </td>
       <td className="px-2 py-4 align-middle @max-xl:p-0">

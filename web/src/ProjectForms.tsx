@@ -2,7 +2,8 @@ import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import type { Project } from "./api";
 import { button, dangerButton, field, inlineField, primaryButton } from "./Modal";
-import { addProject, newId, type Removal, type Renaming } from "./projectApi";
+import { Words } from "./AddAccount";
+import { addProject, newId, repoUnread, type Removal, type Renaming } from "./projectApi";
 
 export function RemoveButtons({ project, removal }: { project: Project; removal: Removal }) {
   const { confirming, setConfirming, remove } = removal;
@@ -96,6 +97,7 @@ export function AddProjectForm({
       onAdded(id);
     },
   });
+  const unread = repoUnread(add.error);
   const ready = name.trim() !== "" && repo.trim() !== "" && !add.isPending;
 
   const typed = (set: (value: string) => void) => (value: string) => {
@@ -108,7 +110,7 @@ export function AddProjectForm({
     event.preventDefault();
     if (!ready) return;
     pendingId.current ??= newId();
-    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current });
+    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current, anyway: unread });
   };
 
   return (
@@ -132,13 +134,13 @@ export function AddProjectForm({
       </label>
       {add.isError && (
         <p role="alert" className="text-xs text-(--set-err)">
-          {add.error.message}
+          <Words>{add.error.message}</Words>
         </p>
       )}
       <div className="flex justify-end gap-2">
         {children}
         <button type="submit" disabled={!ready} className={primaryButton}>
-          Add
+          {unread ? "Add anyway" : "Add"}
         </button>
       </div>
     </form>
