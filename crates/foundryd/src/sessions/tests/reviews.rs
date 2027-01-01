@@ -469,3 +469,101 @@ async fn forgetting_a_reviews_session_deletes_its_transcript_and_forgetting_a_pe
     assert!(person.transcript.exists());
     assert!(!persona.transcript.exists());
 }
+
+mod a_store_that_fails {
+    use super::*;
+    use crate::store::Op;
+
+    fn outcome(f: &Fixture, made: &Made) -> Option<ReviewOutcome> {
+        f.record(made.id).unwrap().body.review.unwrap().outcome
+    }
+
+    fn two_running(pulls: &Pulls<'_>) -> (WorkspaceId, [Made; 2]) {
+        let at = workspace(pulls.f, pulls.project, pulls.f.me);
+        let made = ["security", "checker"]
+            .map(|who| pulls.put(pulls.session(at, Some(pulls.of(1, who, None)))));
+        (at, made)
+    }
+
+    fn fail_one_write(f: &Fixture) {
+        f.store.lock().unwrap().fail(Op::Apply("session"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_finished_reviews_outcome_is_written_again_and_no_pass_calls_it_incomplete() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let (at, made) = two_running(&pulls);
+        let guard = f.sessions.review_running(at);
+        fail_one_write(&f);
+
+        guard.ended(ReviewOutcome::Finished).await;
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::Apply("session")), 0);
+        assert_eq!(
+            made.each_ref().map(|one| outcome(&f, one)),
+            [None, FINISHED]
+        );
+        f.sessions.expire_settled().await;
+        until("the outcome to be written on both sessions", || {
+            made.iter().all(|one| outcome(&f, one).is_some())
+        })
+        .await;
+        assert_eq!(made.each_ref().map(|one| outcome(&f, one)), [FINISHED; 2]);
+    }
+
+    #[tokio::test]
+    async fn one_session_of_a_broken_off_review_that_fails_leaves_the_other_ended_and_goes_next_pass()
+     {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let (_, made) = two_running(&pulls);
+        fail_one_write(&f);
+
+        f.sessions.expire_reviews().await;
+        assert_eq!(
+            made.each_ref().map(|one| outcome(&f, one)),
+            [None, INCOMPLETE]
+        );
+
+        f.sessions.expire_reviews().await;
+        assert_eq!(made.each_ref().map(|one| outcome(&f, one)), [INCOMPLETE; 2]);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_workspace_keeps_its_reviews_sessions_and_the_others_still_go() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let unreadable = pulls.review(1, FINISHED);
+        let replaced = pulls.review(2, FINISHED);
+        let last = pulls.review(3, FINISHED);
+        let spoilt = f.record(unreadable[0].id).unwrap().body.workspace;
+        super::super::unsettled_expiry::spoil_the_workspace(&f, spoilt);
+
+        f.sessions.expire_reviews().await;
+
+        assert!(unreadable.iter().chain(&last).all(|made| kept(&f, made)));
+        assert!(replaced.iter().all(|made| !kept(&f, made)));
+        let next = f.sessions.next_round(pulls.project, PULL_REQUEST).await;
+        assert_eq!(next.unwrap(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_workspace_that_cannot_be_read_yet_leaves_the_seven_days_running() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let replaced = pulls.review(1, FINISHED);
+        let last = pulls.review(2, FINISHED);
+        let at = workspace(&f, pulls.project, f.me);
+        let aged = pulls.put(Session {
+            since: Some(ms(SystemTime::now() - 8 * DAY)),
+            ..pulls.session(at, Some(pulls.of(3, "security", FINISHED)))
+        });
+        f.store.lock().unwrap().fail(Op::Workspace, 1);
+
+        f.sessions.expire_reviews().await;
+
+        assert!(!kept(&f, &aged));
+        assert!(replaced.iter().chain(&last).all(|made| kept(&f, made)));
+    }
+}

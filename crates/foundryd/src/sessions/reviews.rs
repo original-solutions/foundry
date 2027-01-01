@@ -8,7 +8,7 @@ use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, ReviewSession, Ses
 use super::expiry::past_window;
 use super::transcripts::{self, Removed};
 use super::unsettle::{Turn, terminal_there};
-use super::{Inner, SessionError, Sessions, blocking, lock, told};
+use super::{Backoff, Inner, SessionError, Sessions, blocking, is_busy, lock, told};
 use crate::store::{Store, StoreError};
 
 const DELETED_A_PASS: usize = 50;
@@ -33,6 +33,7 @@ struct Latest {
     finished: Option<Place>,
 }
 
+#[derive(Default)]
 struct Seen {
     of: HashMap<WorkspaceId, (ProjectId, u64)>,
     latest: HashMap<(ProjectId, u64), Latest>,
@@ -57,13 +58,16 @@ impl Seen {
                 seen.2 |= finished;
             }
         }
-        let mut seen = Self {
-            of: HashMap::new(),
-            latest: HashMap::new(),
-        };
+        let mut seen = Self::default();
         for (workspace, (number, round, finished)) in places {
-            let Some(record) = store.workspace(workspace)? else {
-                continue;
+            let record = match store.workspace(workspace) {
+                Ok(Some(record)) => record,
+                Ok(None) => continue,
+                Err(error) if is_busy(&error) => return Err(error),
+                Err(error) => {
+                    tracing::warn!(%workspace, %error, "a review's workspace cannot be read, so its sessions are deleted only by their age");
+                    continue;
+                }
             };
             let pull_request = (record.body.project, number);
             let place = Place { round, workspace };
@@ -113,7 +117,10 @@ fn all_due(store: &Store, me: MachineId, now: u64) -> Result<Vec<SessionId>, Sto
     if mine.is_empty() {
         return Ok(Vec::new());
     }
-    let seen = Seen::read(store)?;
+    let seen = Seen::read(store).unwrap_or_else(|error| {
+        tracing::warn!(%error, "which reviews were replaced could not be read, so this pass deletes review sessions only by their age");
+        Seen::default()
+    });
     Ok(mine
         .iter()
         .filter(|body| due(&seen, body, now))
@@ -145,14 +152,34 @@ pub struct Running {
 
 impl Running {
     pub async fn ended(self, outcome: ReviewOutcome) {
+        let Err(error) = self.judge(outcome).await else {
+            return;
+        };
+        tracing::warn!(workspace = %self.workspace, %error, "how a review ended was not written on its sessions; trying again");
+        tokio::spawn(async move {
+            let mut backoff = Backoff::new();
+            loop {
+                tokio::time::sleep(backoff.next_wait()).await;
+                if self.judge(outcome).await.is_ok() {
+                    return;
+                }
+            }
+        });
+    }
+
+    async fn judge(&self, outcome: ReviewOutcome) -> Result<(), SessionError> {
         let workspace = self.workspace;
-        if let Err(error) = self
+        let found = self
             .inner
-            .judge(outcome, move |body| body.workspace == workspace)
-            .await
-        {
-            tracing::warn!(%workspace, %error, "how a review ended was not written on its sessions");
+            .unjudged(move |body| body.workspace == workspace)
+            .await?;
+        let mut failed = None;
+        for (id, _) in found {
+            if let Err(error) = self.inner.judge_one(id, outcome).await {
+                failed.get_or_insert(error);
+            }
         }
+        failed.map_or(Ok(()), Err)
     }
 }
 
@@ -232,17 +259,22 @@ impl Sessions {
     }
 
     async fn end_forsaken(&self) -> Result<(), SessionError> {
+        let unjudged = self.inner.unjudged(|_| true).await?;
         let running = lock(&self.inner.reviews.running).clone();
-        let forsaken = self
-            .inner
-            .judge(ReviewOutcome::Incomplete, move |body| {
-                !running.contains(&body.workspace)
-            })
-            .await?;
-        for id in forsaken {
-            self.end_factory_session(id).await?;
+        for (id, workspace) in unjudged {
+            if running.contains(&workspace) {
+                continue;
+            }
+            if let Err(error) = self.end_one_forsaken(id).await {
+                tracing::warn!(session = %id, %error, "a session of a review that broke off was not ended; the next pass tries again");
+            }
         }
         Ok(())
+    }
+
+    async fn end_one_forsaken(&self, id: SessionId) -> Result<(), SessionError> {
+        self.end_factory_session(id).await?;
+        self.inner.judge_one(id, ReviewOutcome::Incomplete).await
     }
 
     async fn delete_review_session(&self, id: SessionId) -> Result<bool, SessionError> {
@@ -321,26 +353,20 @@ impl Sessions {
 }
 
 impl Inner {
-    async fn judge(
+    async fn unjudged(
         &self,
-        outcome: ReviewOutcome,
         of: impl Fn(&Session) -> bool + Send + 'static,
-    ) -> Result<Vec<SessionId>, SessionError> {
+    ) -> Result<Vec<(SessionId, WorkspaceId)>, SessionError> {
         let me = self.me;
-        let found: Vec<SessionId> = self
-            .on_store(move |store| {
-                Ok(store
-                    .sessions_of(me)?
-                    .into_iter()
-                    .filter(|record| unjudged(&record.body) && of(&record.body))
-                    .map(|record| record.body.id)
-                    .collect())
-            })
-            .await?;
-        for id in &found {
-            self.judge_one(*id, outcome).await?;
-        }
-        Ok(found)
+        self.on_store(move |store| {
+            Ok(store
+                .sessions_of(me)?
+                .into_iter()
+                .filter(|record| unjudged(&record.body) && of(&record.body))
+                .map(|record| (record.body.id, record.body.workspace))
+                .collect())
+        })
+        .await
     }
 
     async fn judge_one(&self, id: SessionId, outcome: ReviewOutcome) -> Result<(), SessionError> {

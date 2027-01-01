@@ -206,6 +206,12 @@ impl Tries {
                 Err(failed) => Err(failed.said(STOPPED)),
             };
             let finished = reviewed.is_ok() && !stopped.load(Ordering::Relaxed);
+            if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&copies).await) {
+                tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's copies were not removed");
+            }
+            if !stopped.load(Ordering::Relaxed) {
+                put_away(&workspaces, workspace).await;
+            }
             running
                 .ended(if finished {
                     ReviewOutcome::Finished
@@ -214,12 +220,6 @@ impl Tries {
                 })
                 .await;
             tokio::spawn(async move { sessions.expire_reviews().await });
-            if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&copies).await) {
-                tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's copies were not removed");
-            }
-            if !stopped.load(Ordering::Relaxed) {
-                put_away(&workspaces, workspace).await;
-            }
             reviewed
         });
         Ok(workspace)

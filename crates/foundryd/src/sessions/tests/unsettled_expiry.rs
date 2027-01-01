@@ -45,7 +45,7 @@ fn workspace(f: &Fixture, id: WorkspaceId, deleted: bool) {
     });
 }
 
-fn spoil_the_workspace(f: &Fixture, id: WorkspaceId) {
+pub(super) fn spoil_the_workspace(f: &Fixture, id: WorkspaceId) {
     let db = rusqlite::Connection::open(f.data.path().join("foundry.db")).unwrap();
     let spoilt = db
         .execute(
