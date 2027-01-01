@@ -6115,6 +6115,49 @@ mod sending {
             assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
         }
 
+        #[test]
+        fn a_send_under_a_lost_lease_is_refused_and_leaves_the_draft() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            let lost = At {
+                guard: Arc::new(crate::factory::worker::Lost),
+                ..At::default()
+            };
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, lost);
+
+            assert_eq!(
+                sent,
+                Err(Refused::Conflict(format!(
+                    "this machine does not hold the lease of {REPO}, so nothing was changed; try again"
+                )))
+            );
+            untouched(&rig, &run, &hand);
+        }
+
+        #[test]
+        fn a_send_after_the_factory_was_turned_off_is_refused_and_leaves_the_draft() {
+            let mut rig = Rig::new();
+            let (run, hand) = counted(&mut rig);
+            {
+                let mut store = rig.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                settings.seq += 1;
+                settings.project_factory.get_mut(&project_id()).unwrap().on = false;
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+            assert_eq!(
+                sent,
+                Err(Refused::Conflict(format!(
+                    "no project whose factory is on works {REPO}, so nothing was changed"
+                )))
+            );
+            untouched(&rig, &run, &hand);
+        }
+
         mod a_projects_own_responses {
             use super::*;
             use foundry_proto::settings::{DirectorResponses, ProjectNeedsInfo};

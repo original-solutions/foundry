@@ -4425,14 +4425,14 @@ mod rules_still_copied_after_201 {
     #[test]
     fn why_a_persons_act_on_a_run_was_not_made_is_worded_in_one_place() {
         for words in [
-            "no project whose factory is on works {repo}, so nothing",
+            "no project whose factory is on works",
             "does not hold the lease of {repo}, so nothing",
             "this machine holds no GitHub login of",
         ] {
             assert_eq!(
                 files_with_string(words),
                 set(&["factory/acting.rs"]),
-                "{words}: ask acting::acting_on or acting::no_login"
+                "{words}: ask acting::acting_on, acting::no_project, acting::not_worked or acting::no_login"
             );
         }
     }

@@ -16,7 +16,7 @@ Decision [161](0161-a-rule-two-modules-share-has-one-owner.md) and those that fo
 ## Decision
 
 - `Leases::held_on` gives the project and the lease this machine holds of a repo, or nothing. A caller that names a project compares it with the one returned.
-- `watched_on` finds the project whose factory works a repo. A retry in `attention.rs` keeps its own search, because it also finds a project that `watched` leaves out.
+- `watched_on` finds the project whose factory works a repo. A retry in `attention.rs` keeps its own search, because it also finds a project that `watched` leaves out, and words its refusal with `no_project`.
 - `acting_on` in `factory/acting.rs` gives the project and the held lease an act on a run needs, or the words that refuse it. `no_login` words the third refusal. The caller asks for the login itself, because an answer checks first that the run still waits for one.
 - `cleared_unless_held` readies a job's folder. A council review looks for links before it clears, so it calls `clear_result` itself.
 - `useUnsaved` in `web/src/ReviewBar.tsx` lists the stale changes and guards the page. The form says which keys moved.
@@ -26,7 +26,7 @@ Decision [161](0161-a-rule-two-modules-share-has-one-owner.md) and those that fo
 ## Code
 
 - `crates/foundryd/src/factory/mod.rs`: `held_on`, `watched_on`, `Holding`
-- `crates/foundryd/src/factory/acting.rs`: `acting_on`, `no_login`
+- `crates/foundryd/src/factory/acting.rs`: `acting_on`, `no_project`, `not_worked`, `no_login`
 - `crates/foundryd/src/api/session_job.rs`: `cleared_unless_held`, `clear_result`
 - `web/src/ReviewBar.tsx`: `useUnsaved`
 - `web/src/ReorderGrip.tsx`: `ReorderGrip`

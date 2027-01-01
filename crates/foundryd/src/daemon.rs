@@ -1270,9 +1270,9 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
             Some(watched) => self
                 .trackers
                 .director_posting(&watched.repo, &watched.logins),
-            None => crate::factory::github::DirectorPosting::never(format!(
-                "no project whose factory is on works {repo}"
-            )),
+            None => crate::factory::github::DirectorPosting::never(
+                crate::factory::acting::not_worked(repo),
+            ),
         }
     }
 }

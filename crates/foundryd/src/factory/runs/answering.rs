@@ -928,6 +928,35 @@ mod the_project_connection {
     }
 
     #[test]
+    fn an_answer_is_refused_and_posts_nothing_without_the_lease_or_with_the_factory_off() {
+        let mut board = waiting("");
+        let held = std::mem::take(&mut board.desk.leases);
+        assert_eq!(
+            board.desk.answer(&board.run, &answers()).unwrap_err(),
+            Refused::Conflict(format!(
+                "this machine does not hold the lease of {REPO}, so nothing was changed; try again"
+            ))
+        );
+        board.desk.leases = held;
+        {
+            let mut store = board.desk.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            for factory in settings.project_factory.values_mut() {
+                factory.on = false;
+            }
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        assert_eq!(
+            board.desk.answer(&board.run, &answers()).unwrap_err(),
+            Refused::Conflict(format!(
+                "no project whose factory is on works {REPO}, so nothing was changed"
+            ))
+        );
+        assert!(board.hub.director_calls().is_empty());
+    }
+
+    #[test]
     fn a_board_answer_is_posted_by_it_when_no_director_is_named() {
         let board = waiting("");
         assert_eq!(board.desk.show(&board.run).unwrap().cannot_post, None);
