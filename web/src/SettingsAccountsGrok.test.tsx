@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import { GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
 import { accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isOff, isPicked, json, pageProps, renderApp, type Routes, withFleet } from "./test-utils";
@@ -28,7 +29,7 @@ const held = [grokAccount("w5", "work", { status: "signed_out" }), grokAccount("
 
 let sync: (accounts: AccountRecord[]) => void;
 
-function Page({ accounts: first, w5, bare, offline }: { accounts: AccountRecord[]; w5: number; bare: number; offline: string[] }) {
+function Page({ Shown, accounts: first, w5, bare, offline }: { Shown: typeof SettingsAccounts; accounts: AccountRecord[]; w5: number; bare: number; offline: string[] }) {
   const [accounts, setAccounts] = useState(first);
   useEffect(() => {
     sync = setAccounts;
@@ -44,9 +45,17 @@ function Page({ accounts: first, w5, bare, offline }: { accounts: AccountRecord[
     protocols: { w5, bare },
   };
   const machines = ["w4", "w5", "bare"].map((id) => ({ ...machine(id), ...(offline.includes(id) ? { status: "offline" as const } : {}) }));
-  return withFleet(<SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />);
+  return withFleet(<Shown {...pageProps({ state, machines, here: "w4" })} />);
 }
-const page = ({ accounts = held, w5 = GROK_SINCE, bare = GROK_SINCE, offline = [] }: { accounts?: AccountRecord[]; w5?: number; bare?: number; offline?: string[] } = {}) => renderApp(<Page accounts={accounts} w5={w5} bare={bare} offline={offline} />, "/settings/accounts");
+interface Fleet {
+  accounts?: AccountRecord[];
+  w5?: number;
+  bare?: number;
+  offline?: string[];
+}
+const open = (Shown: typeof SettingsAccounts, path: string, { accounts = held, w5 = GROK_SINCE, bare = GROK_SINCE, offline = [] }: Fleet) => renderApp(<Page Shown={Shown} accounts={accounts} w5={w5} bare={bare} offline={offline} />, path);
+const page = (fleet: Fleet = {}) => open(SettingsAccountAccess, "/settings/accounts/access", fleet);
+const priority = (fleet: Fleet = {}) => open(SettingsAccounts, "/settings/accounts", fleet);
 const section = async () => within(await screen.findByRole("region", { name: "Grok" }));
 const rows = async () => (await section()).getAllByRole("listitem");
 const rowOf = async (words: string) => within((await rows()).find((row) => row.textContent?.startsWith(words))!);
@@ -72,15 +81,15 @@ describe("Settings, AI accounts, Grok", () => {
     await page();
     expect((await section()).getByRole("heading", { level: 3 }).textContent).toBe("Grok");
     expect((await rows()).map((row) => row.textContent)).toEqual([
-      "Homename-w4FailedSign in againRemove",
-      "workname-w4ReadySign in againRemove",
-      "workname-w5Signed outSign in againRemove",
+      "Homename-w4   ·   FailedRemoveSign in again",
+      "workname-w4   ·   Signed inRemoveSign in again",
+      "workname-w5   ·   Signed outRemoveSign in",
     ]);
   });
 
-  it("has no control but Sign in again and Remove", async () => {
+  it("has no control but Sign in, Sign in again and Remove", async () => {
     await page();
-    expect(new Set((await section()).getAllByRole("button").map((b) => b.textContent))).toEqual(new Set(["Sign in again", "Remove"]));
+    expect(new Set((await section()).getAllByRole("button").map((b) => b.textContent))).toEqual(new Set(["Sign in", "Sign in again", "Remove"]));
     for (const row of await rows()) expect(row.getAttribute("draggable")).toBeNull();
   });
 
@@ -132,14 +141,14 @@ describe("Settings, AI accounts, Grok", () => {
     expect((await section()).getAllByRole("alert")).toHaveLength(1);
   });
 
-  it("puts the keyboard on Add account once a removed account leaves the list", async () => {
+  it("puts the keyboard on Account priority once a removed account leaves the list", async () => {
     const { reads } = fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(200, {}) });
     await page();
     await removeRow("workname-w5");
     await waitFor(() => expect(posts(reads)).toHaveLength(1));
     act(() => sync(held.filter((account) => account.id !== "w5/work")));
     expect(await rows()).toHaveLength(2);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add account" })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: /Account priority/ })));
   });
 
   it("does not move the keyboard for an account whose Remove was refused", async () => {
@@ -164,10 +173,10 @@ describe("Settings, AI accounts, Grok", () => {
     expect(document.activeElement).toBe(other);
   });
 
-  it("signs in again on the row's machine with the row's label", async () => {
+  it("signs in on the row's machine with the row's label", async () => {
     const { reads } = signingIn();
     await page();
-    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in" }));
     const again = await modal();
     expect(again.getByText("Sign in as work")).toBeDefined();
     expect(isPicked(accountOption("name-w5"))).toBe(true);
@@ -178,14 +187,14 @@ describe("Settings, AI accounts, Grok", () => {
 
   it("offers no machine but the row's to sign in again", async () => {
     await page();
-    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in" }));
     expect((await modal()) && accountOptions("Machine").map((option) => option.textContent)).toEqual([expect.stringContaining("name-w5")]);
   });
 
   it("does not sign in on another machine while the row's is offline", async () => {
     const { reads } = signingIn();
     await page({ offline: ["w5", "bare"] });
-    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in" }));
     const again = await modal();
     expect(accountOptions("Machine")).toHaveLength(1);
     expect(isOff(accountOption("name-w5"))).toBe(true);
@@ -201,7 +210,7 @@ describe("Settings, AI accounts, Grok", () => {
 
 describe("Add account for Grok", () => {
   it("takes a label and a machine, with the help and no key form", async () => {
-    await page();
+    await priority();
     const add = await adding();
     expect(add.getByText(HELP)).toBeDefined();
     expect(add.getAllByRole("textbox")).toHaveLength(1);
@@ -211,7 +220,7 @@ describe("Add account for Grok", () => {
   });
 
   it("keeps the sign-in form after an API key was being added for another provider", async () => {
-    await page();
+    await priority();
     fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
     const add = await modal();
     fireEvent.click(accountOption("API key"));
@@ -224,7 +233,7 @@ describe("Add account for Grok", () => {
     ["Sign in with a device code", { provider: "grok", label: "lab", device_auth: true }],
   ])("%s sends the label to the machine picked", async (button, body) => {
     const { reads } = signingIn();
-    await page();
+    await priority();
     const add = await adding();
     fireEvent.click(accountOption("name-w5"));
     fireEvent.click(add.getByRole("button", { name: button }));
@@ -236,7 +245,7 @@ describe("Add account for Grok", () => {
   });
 
   it("does not offer a machine without Grok or with an older Foundry", async () => {
-    await page({ w5: GROK_SINCE - 1 });
+    await priority({ w5: GROK_SINCE - 1 });
     const add = await adding();
     const bare = accountOption("name-bare");
     expect(isOff(bare)).toBe(true);
@@ -247,7 +256,7 @@ describe("Add account for Grok", () => {
   });
 
   it("does not offer to install Grok on a machine that installs other CLIs", async () => {
-    await page({ bare: INSTALL_CLI_SINCE });
+    await priority({ bare: INSTALL_CLI_SINCE });
     await adding();
     const bare = accountOption("name-bare");
     expect(isOff(bare)).toBe(true);
@@ -264,7 +273,7 @@ describe("Grok on a machine that installs it", () => {
     ["Sign in with a device code", { provider: "grok", label: "lab", device_auth: true }],
   ])("says so in Add account, and %s starts there", async (button, body) => {
     const { reads } = signingInThere();
-    await page({ bare: INSTALL_GROK_SINCE });
+    await priority({ bare: INSTALL_GROK_SINCE });
     const add = await adding();
     const bare = accountOption("name-bare");
     expect([bare.textContent, isOff(bare)]).toEqual(["name-bareonline, installs Grok", false]);
@@ -277,16 +286,16 @@ describe("Grok on a machine that installs it", () => {
   });
 
   it("cannot be picked one protocol below, and reads Grok not installed", async () => {
-    await page({ bare: INSTALL_GROK_SINCE - 1 });
+    await priority({ bare: INSTALL_GROK_SINCE - 1 });
     await adding();
     const bare = accountOption("name-bare");
     expect([bare.textContent, isOff(bare)]).toEqual(["name-bareGrok not installed", true]);
   });
 
-  it("is where Sign in again starts for an account there", async () => {
+  it("is where Sign in starts for an account there", async () => {
     const { reads } = signingInThere();
     await page({ accounts: [grokAccount("bare", "work", { status: "signed_out" })], bare: INSTALL_GROK_SINCE });
-    fireEvent.click((await rowOf("workname-bare")).getByRole("button", { name: "Sign in again" }));
+    fireEvent.click((await rowOf("workname-bare")).getByRole("button", { name: "Sign in" }));
     const again = await modal();
     const bare = accountOption("name-bare");
     expect([bare.textContent, bare.getAttribute("aria-checked")]).toEqual(["name-bareonline, installs Grok", "true"]);
@@ -311,7 +320,7 @@ describe("Closing a Grok sign-in", () => {
 
   it("cancels it once while it is pending", async () => {
     const { reads } = signingIn();
-    await page();
+    await priority();
     await start();
     fireEvent.click((await terminal()).getByRole("button", { name: "Close" }));
     await waitFor(() => expect(cancels(reads)).toEqual(one));
@@ -324,7 +333,7 @@ describe("Closing a Grok sign-in", () => {
     ["sign-in-failed-modal", { state: "failed", reason: "not logged in" }],
   ])("cancels nothing once it shows %s", async (result, outcome) => {
     const { reads } = signingIn({ [`${SIGN_IN}/s1`]: () => json(200, outcome) });
-    await page();
+    await priority();
     await start();
     fireEvent.click(within(await screen.findByTestId(result)).getByRole("button", { name: "Done" }));
     await settle();
@@ -334,7 +343,7 @@ describe("Closing a Grok sign-in", () => {
 
   it("cancels nothing when the page goes after the terminal ended, while the machine checks the sign-in", async () => {
     const { reads } = signingIn();
-    const view = await page();
+    const view = await priority();
     await start();
     const shown = await terminal();
     fireEvent.click(shown.getByRole("button", { name: "terminal t1 on w5" }));
@@ -352,7 +361,7 @@ describe("Closing a Grok sign-in", () => {
       [`${SIGN_IN}/s2`]: () => json(200, { state: "pending" }),
       [`${SIGN_IN}/s2/cancel`]: () => json(200, {}),
     });
-    await page();
+    await priority();
     await start();
     fireEvent.click((await terminal()).getByRole("button", { name: "terminal t1 on w5" }));
     fireEvent.click(within(await screen.findByTestId("sign-in-failed-modal")).getByRole("button", { name: "Done" }));
@@ -363,7 +372,7 @@ describe("Closing a Grok sign-in", () => {
 
   it("cancels it once when the page goes while its terminal runs", async () => {
     const { reads } = signingIn();
-    const view = await page();
+    const view = await priority();
     await start();
     await terminal();
     view.unmount();
@@ -373,7 +382,7 @@ describe("Closing a Grok sign-in", () => {
   it("cancels a start answered after the dialog closed, and opens on the form again", async () => {
     let answer: (response: Response) => void = () => {};
     const { reads } = signingIn({ [SIGN_IN]: () => new Promise<Response>((done) => (answer = done)) });
-    await page();
+    await priority();
     const add = await start();
     await waitFor(() => expect(posts(reads)).toHaveLength(1));
     fireEvent.click(add.getByRole("button", { name: "Cancel" }));

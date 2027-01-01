@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import { ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AgentHeld } from "./generated/wire";
-import { SettingsAccounts } from "./SettingsAccounts";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
 
@@ -19,7 +19,6 @@ async function endThisTest() {
 }
 afterEach(endThisTest);
 
-const HELP = "Each machine uses the one Google account that Antigravity is signed in to there. To change it, run /logout in an Antigravity session, then sign in again.";
 const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
 const holds = (...agents: AgentHeld[]) => ({ logins: [], skill: false, default: null, gateway: null, vims: null, agents });
 const agy = (signed_in?: boolean): AgentHeld => ({ provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-low" }], signed_in });
@@ -35,7 +34,7 @@ function page(protocols: Record<string, number> = { w5: ANTIGRAVITY_SINCE, mac: 
     protocol: ANTIGRAVITY_SINCE,
     protocols,
   };
-  return renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: ["w4", "w5", "mac", "bare"].map((id) => ({ ...machine(id), status: offline.includes(id) ? ("offline" as const) : ("online" as const) })), here: "w4" })} />), "/settings/accounts");
+  return renderApp(withFleet(<SettingsAccountAccess {...pageProps({ state, machines: ["w4", "w5", "mac", "bare"].map((id) => ({ ...machine(id), status: offline.includes(id) ? ("offline" as const) : ("online" as const) })), here: "w4" })} />), "/settings/accounts/access");
 }
 const section = () => screen.findByRole("region", { name: "Antigravity" });
 const rowOf = async (id: string) => within(await section()).getAllByRole("listitem").find((row) => row.textContent?.startsWith(`name-${id}`))!;
@@ -50,16 +49,14 @@ const signIn = async () => fireEvent.click(within(await rowOf("w5")).getByRole("
 const ends = (reads: { url: string }[]) => reads.filter((c) => /\/(cancel|close)$/.test(c.url));
 
 describe("Settings, AI accounts, Antigravity", () => {
-  it("has a row for each machine with agy, and its help", async () => {
+  it("has a row for each machine with agy", async () => {
     await page();
     const shown = await section();
     expect(within(shown).getByRole("heading", { level: 3 }).textContent).toBe("Antigravity");
-    expect(within(shown).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet"]);
-    const help = [...shown.querySelectorAll("p")].find((p) => p.textContent === HELP);
-    expect(help?.querySelector("code")?.textContent).toBe("/logout");
+    expect(within(shown).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings  →"]);
   });
 
-  it("has no control but Sign in", async () => {
+  it("has no button but Sign in", async () => {
     await page();
     const shown = within(await section());
     expect(shown.getAllByRole("button").map((b) => b.textContent)).toEqual(["Sign in"]);
@@ -86,7 +83,7 @@ describe("Settings, AI accounts, an agy that has not been read yet", () => {
       protocol: INSTALL_CLI_SINCE,
       protocols: {},
     };
-    await renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: [machine("w4")], here: "w4" })} />), "/settings/accounts");
+    await renderApp(withFleet(<SettingsAccountAccess {...pageProps({ state, machines: [machine("w4")], here: "w4" })} />), "/settings/accounts/access");
     const row = await rowOf("w4");
     expect(row.textContent).toBe("name-w4Not known yet");
     expect(within(row).queryByRole("button")).toBeNull();
@@ -116,9 +113,9 @@ describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
   it.each([
     ["it runs an older Foundry", since(INSTALL_CLI_SINCE - 1), []],
     ["it is offline", since(INSTALL_CLI_SINCE), ["bare"]],
-  ] as const)("has no row while %s", async (_, protocols, offline) => {
+  ] as const)("links to the machine's settings while %s", async (_, protocols, offline) => {
     await page(protocols, true, [...offline]);
-    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet"]);
+    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings  →"]);
   });
 });
 
