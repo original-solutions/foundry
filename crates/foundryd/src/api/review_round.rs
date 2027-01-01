@@ -736,7 +736,7 @@ async fn by_the_program(
     let watcher = Watcher {
         host: host.as_ref(),
         session,
-        worktree: worktree,
+        worktree,
         report: &report,
         nudge_every: job.nudge_every,
         look_every: job.look_every,

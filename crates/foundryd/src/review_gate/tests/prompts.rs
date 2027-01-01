@@ -154,7 +154,6 @@ mod built_in_review {
         PersonaEdit {
             on,
             prompt: prompt.map(|text| PromptText(text.to_owned())),
-            ..PersonaEdit::default()
         }
     }
 
