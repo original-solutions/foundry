@@ -38,9 +38,9 @@ use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE,
-    DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE, NewerKinds, PROTOCOL,
-    PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE,
+    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -161,8 +161,9 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
-const NEWER_OF_A_KIND: [(&str, u16); 2] = [
+const NEWER_OF_A_KIND: [(&str, u16); 3] = [
     ("director_action", DIRECTOR_COMMENTS_SINCE),
+    ("director_action", DIRECTOR_MESSAGE_SINCE),
     ("account", ANTIGRAVITY_ACCOUNTS_SINCE),
 ];
 
@@ -2272,6 +2273,31 @@ mod tests {
         }
 
         #[tokio::test]
+        async fn a_link_that_knows_comments_but_not_messages_is_sent_no_message() {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            let mut message = action(me, 2);
+            if let FactoryBody::DirectorAction(action) = &mut message.body {
+                action.index = 1;
+                action.act = DirectorAct::Message {
+                    session: SessionId(uuid::Uuid::from_u128(70)),
+                    text: "Is the branch done?".into(),
+                    answer: true,
+                };
+            }
+            for record in [action(me, 1), message] {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            assert_eq!(sent_to(&peers, DIRECTOR_COMMENTS_SINCE).await, (vec![1], 2));
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_MESSAGE_SINCE).await,
+                (vec![1, 2], 2)
+            );
+        }
+
+        #[tokio::test]
         async fn a_link_below_the_constant_is_sent_no_action_and_its_cursor_moves_past() {
             let data = tempfile::tempdir().unwrap();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -2407,15 +2433,23 @@ mod tests {
                 ["queue"]
             );
             assert_eq!(
-                kinds(RUN_ANSWER_SINCE, DIRECTOR_COMMENTS_SINCE),
+                kinds(RUN_ANSWER_SINCE, DIRECTOR_MESSAGE_SINCE),
                 ["director_action"]
             );
             assert_eq!(
-                kinds(DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE),
+                kinds(DIRECTOR_ACTS_SINCE, DIRECTOR_MESSAGE_SINCE),
                 ["director_action"]
             );
-            assert!(kinds(DIRECTOR_COMMENTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1).is_empty());
-            assert_eq!(kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL), ["account"]);
+            assert_eq!(
+                kinds(DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE),
+                ["director_action"]
+            );
+            assert_eq!(
+                kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL),
+                ["director_action", "account"]
+            );
+            assert!(kinds(DIRECTOR_MESSAGE_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1).is_empty());
+            assert_eq!(kinds(DIRECTOR_MESSAGE_SINCE, PROTOCOL), ["account"]);
             assert!(kinds(ANTIGRAVITY_ACCOUNTS_SINCE, PROTOCOL).is_empty());
         }
 

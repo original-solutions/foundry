@@ -61,7 +61,11 @@ fn worker() -> Router<Api> {
     for path in carry::WORKER_ROUTES
         .into_iter()
         .chain(carry::RELEASE_MANAGER_ROUTES)
-        .chain([carry::BASE_MERGE_ROUTE, carry::LAST_MESSAGES_ROUTE])
+        .chain([
+            carry::BASE_MERGE_ROUTE,
+            carry::LAST_MESSAGES_ROUTE,
+            carry::MESSAGE_ROUTE,
+        ])
     {
         let served = post(serve).fallback(no_route);
         let served = if THREAD_MESSAGE_ROUTES.contains(&path) {
@@ -110,6 +114,7 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ThreadSend(machine) => director_job::send(api, machine, &body).await,
         Worker::ThreadRead(machine) => director_job::read(api, machine, &body).await,
         Worker::ThreadEnd(machine) => director_job::end(api, machine, &body).await,
+        Worker::ThreadMessage(machine) => director_job::message(api, machine, &body).await,
         Worker::ThreadLastMessages(machine) => {
             director_job::last_messages(api, machine, &body).await
         }
