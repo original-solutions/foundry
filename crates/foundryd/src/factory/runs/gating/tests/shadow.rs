@@ -1060,6 +1060,123 @@ mod placed {
         }
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum Refuses {
+        Create,
+        CreateThenThePost,
+        StartOfAShownWorkspace,
+        StartOfAHiddenWorkspace,
+        StateRead,
+    }
+
+    impl Refuses {
+        const ALL: [Refuses; 5] = [
+            Refuses::Create,
+            Refuses::CreateThenThePost,
+            Refuses::StartOfAShownWorkspace,
+            Refuses::StartOfAHiddenWorkspace,
+            Refuses::StateRead,
+        ];
+
+        fn before(self) -> &'static str {
+            match self {
+                Refuses::Create | Refuses::CreateThenThePost => {
+                    "the council's workspace could not be made: "
+                }
+                Refuses::StartOfAShownWorkspace | Refuses::StartOfAHiddenWorkspace => {
+                    "the council could not be started: "
+                }
+                Refuses::StateRead => {
+                    "the council review's state could not be read: the call failed: "
+                }
+            }
+        }
+
+        fn drives(self, side: &mut Side, said: &str) {
+            let failed = || WorkerError::Failed(said.to_owned());
+            match self {
+                Refuses::Create => {
+                    side.flow.rig.worker.on_create(Err(failed()));
+                    side.drives();
+                }
+                Refuses::CreateThenThePost => {
+                    side.flow.rig.worker.on_create(Err(failed()));
+                    side.flow.rig.fake.fail(Op::CouncilPost, 1);
+                    side.drives();
+                    assert!(side.comments().is_empty());
+                    side.drives();
+                }
+                Refuses::StartOfAShownWorkspace => {
+                    side.flow.rig.worker.on_start_council(Err(failed()));
+                    side.starts();
+                    side.drives();
+                }
+                Refuses::StartOfAHiddenWorkspace => {
+                    side.flow.rig.worker.on_start_council(Err(failed()));
+                    side.starts();
+                    side.live.clear();
+                    for _ in 0..UNSEEN_PASSES {
+                        side.drives();
+                    }
+                }
+                Refuses::StateRead => {
+                    side.starts();
+                    for _ in 0..UNSEEN_PASSES {
+                        side.flow.rig.worker.on_council_state(Err(failed()));
+                        side.drives();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_names_an_account_or_a_machine_says_so_only_in_the_ledger() {
+        for refuses in Refuses::ALL {
+            for (said, public) in [
+                (
+                    "Person@example.com is not signed in on Studio",
+                    "an account a seat runs on could not be used",
+                ),
+                (
+                    "the disk of Studio is full",
+                    "its machine could not run the council",
+                ),
+            ] {
+                let mut side = Side::asked();
+                side.seat_names_an_account();
+                side.flow.settings.machines[0].name = "studio".into();
+                refuses.drives(&mut side, said);
+                side.incomplete(public);
+                assert_eq!(
+                    side.kept_in_full(),
+                    format!("{}{said}", refuses.before()),
+                    "{refuses:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_or_a_machine_named_like_a_word_foundry_puts_before_a_refusal_hides_nothing() {
+        let words = ["council", "workspace", "started", "state", "call"];
+        for refuses in Refuses::ALL {
+            for word in words {
+                for is_a_label in [true, false] {
+                    let mut side = Side::asked();
+                    if is_a_label {
+                        labelled(&mut side, &[word]);
+                    } else {
+                        side.flow.settings.machines[0].name = word.into();
+                    }
+                    refuses.drives(&mut side, "the disk is full");
+                    side.incomplete(&format!("{}the disk is full", refuses.before()));
+                    assert_eq!(side.kept_in_full(), "", "{refuses:?}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_shadow_whose_worker_names_only_its_machine_says_so_only_in_the_ledger_and_the_log() {
         for what in ["signed in", "installed"] {

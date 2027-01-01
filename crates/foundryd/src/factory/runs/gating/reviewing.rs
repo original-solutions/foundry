@@ -172,6 +172,7 @@ fn summary(saved: &Saved, findings: &[String]) -> String {
 }
 
 const REVIEW_VERDICT: &str = "the review's verdict";
+pub(in crate::factory::runs) const COUNCIL_NOT_STARTED: &str = "the council could not be started: ";
 pub(in crate::factory::runs) const COUNCIL_LOST: &str =
     "the council review ended with no result for this commit";
 pub(in crate::factory::runs) const SEAT_SILENT: &str = "a council seat gave no verdict";
@@ -2186,10 +2187,7 @@ impl RunContext<'_> {
     }
 
     pub(in crate::factory::runs) fn council_refused(&self, error: WorkerError) -> String {
-        format!(
-            "the council could not be started: {}",
-            self.hide(&error.into_reason())
-        )
+        format!("{COUNCIL_NOT_STARTED}{}", self.hide(&error.into_reason()))
     }
 
     pub(in crate::factory::runs) fn council_seats(

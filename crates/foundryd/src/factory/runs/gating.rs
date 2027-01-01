@@ -327,7 +327,9 @@ mod ci;
 pub(in crate::factory) mod failure;
 pub use ci::read_required_checks;
 mod reviewing;
-pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
+pub(super) use reviewing::{
+    COUNCIL_LOST, COUNCIL_NOT_STARTED, CouncilOf, SEAT_SILENT, reviewed_by_review_gate,
+};
 mod send_back;
 mod staying;
 pub(in crate::factory) use staying::with_its_reviewer;

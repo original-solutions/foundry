@@ -376,6 +376,15 @@ pub fn short_sha(sha: &str) -> String {
         .collect()
 }
 
+pub fn has_word(text: &str, word: &str, in_word: fn(char) -> bool) -> bool {
+    !word.is_empty()
+        && text.match_indices(word).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let after = text[at + word.len()..].chars().next();
+            !before.is_some_and(in_word) && !after.is_some_and(in_word)
+        })
+}
+
 /// Whether `text` is a full commit id: 40 hex digits (64 in a SHA-256 repo).
 pub fn is_commit_id(text: &str) -> bool {
     matches!(text.len(), 40 | 64) && text.bytes().all(|b| b.is_ascii_hexdigit())
