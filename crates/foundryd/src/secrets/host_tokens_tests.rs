@@ -125,6 +125,20 @@ fn a_name_that_only_looks_meant_for_a_git_host_is_told_the_rule_by_every_door() 
         "service",
         "git.example.com",
         "Git.Example.com",
+        "https://git.example.com",
+        "HTTPS://Git.Example.com/acme/app.git",
+        "git.example.com:8443",
+        "git.example.com/acme",
+        "git.example.com.",
+        "git_lab.example.com",
+        "alice@git.example.com",
+        "git@git.example.com:acme/app.git",
+        "ssh://git@forge:22/acme/app",
+        "forge:8443",
+        "http://forge",
+        "[::1]:8443",
+        "github.example.com",
+        "https://notgithub.com",
     ] {
         let (_dir, secrets) = file();
         let stored = store_value(&secrets, name, MARKER).unwrap_err();
@@ -141,12 +155,15 @@ fn a_name_that_only_looks_meant_for_a_git_host_is_told_the_rule_by_every_door() 
 fn a_name_not_meant_for_a_git_host_is_refused_as_it_was() {
     for name in [
         "",
-        ".",
         "nope",
         "forge:alice",
+        "forge:",
         "services",
-        "a b.test",
         "github.com",
+        "https://github.com/acme/app",
+        "git@github.com:acme/app.git",
+        "github:a.b",
+        "GitHub:a/b",
     ] {
         let (_dir, secrets) = file();
         let stored = store_value(&secrets, name, MARKER).unwrap_err();

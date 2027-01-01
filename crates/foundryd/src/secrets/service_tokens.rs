@@ -1,4 +1,4 @@
-use super::{Secrets, SecretsError};
+use super::{GITHUB_APP_PREFIX, GITHUB_PREFIX, Secrets, SecretsError};
 
 pub const GITLAB_PREFIX: &str = "gitlab:";
 pub const BITBUCKET_PREFIX: &str = "bitbucket:";
@@ -54,12 +54,26 @@ pub(crate) fn has_service_prefix(name: &str) -> bool {
     PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
+fn is_github_address(name: &str) -> bool {
+    let address = name.split_once("://").map_or(name, |(_, rest)| rest);
+    let host = address.split(['/', ':']).next().unwrap_or_default();
+    host.rsplit('@').next() == Some(GITHUB_HOST)
+}
+
+fn ends_in_a_port(name: &str) -> bool {
+    name.rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub(crate) fn is_meant_for_a_git_host(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let names_a_kind = PREFIXES
         .iter()
         .any(|prefix| name.starts_with(prefix) || name == prefix.trim_end_matches(':'));
-    names_a_kind || (name.contains('.') && name != GITHUB_HOST && is_hostname(&name))
+    let names_github = name.starts_with(GITHUB_PREFIX)
+        || name.starts_with(GITHUB_APP_PREFIX)
+        || is_github_address(&name);
+    names_a_kind || (!names_github && (name.contains(['.', '/', '@']) || ends_in_a_port(&name)))
 }
 
 pub(crate) fn service_tokens(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
