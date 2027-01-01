@@ -345,6 +345,57 @@ stop_tree() {
 oom_kills() {
   awk '$1 == "oom_kill" { print $2 }' /proc/vmstat
 }
+sum() {
+  total=0
+  while read -r n; do total=$((total + n)); done <"$1"
+  echo "$total"
+}
+only_waits() {
+  said=$(find "$dir/hold" -type f ! -name '.*' -newermt '5 seconds ago' -exec cat {} +)
+  case $said in
+    *running*) return 1 ;;
+    *waiting*) return 0 ;;
+  esac
+  return 1
+}
+count_waits() {
+  up=0
+  seen=
+  while :; do
+    before=$up
+    if read -r up rest </proc/uptime; then up=${up%%.*}; else up=$((before + 1)); fi
+    if only_waits; then
+      now=$(oom_kills)
+      if [ -n "$seen" ]; then
+        echo $((up - before)) >>"$dir/waited"
+        [ "$now" -gt "$seen" ] && echo $((now - seen)) >>"$dir/spared"
+      fi
+      seen=${now:-unread}
+    else
+      seen=
+    fi
+    sleep 1
+  done
+}
+watch() {
+  count_waits &
+  counter=$!
+  sleep "$limit"
+  given=0
+  while [ "$given" -lt "$limit" ]; do
+    more=$(($(sum "$dir/waited") - given))
+    if [ "$more" -le 0 ]; then
+      only_waits || break
+      more=1
+    fi
+    [ "$more" -gt $((limit - given)) ] && more=$((limit - given))
+    sleep "$more"
+    given=$((given + more))
+  done
+  stop_tree "$counter"
+  : > "$dir/killed"
+  stop_tree "$pid"
+}
 exec 3>&2 2>/dev/null
 dir=
 trap 'rm -rf "$dir"' EXIT
@@ -352,10 +403,13 @@ trap 'exit 1' HUP INT TERM
 for command do
   printf '$ %s\n' "$command"
   dir=$(mktemp -d 2>&3) || exit 1
+  mkdir "$dir/hold"
+  : > "$dir/waited"
+  : > "$dir/spared"
   kills=$(oom_kills)
-  /bin/sh -c "$command" 2>&3 3>&- &
+  FOUNDRY_HOLD_DIR="$dir/hold" /bin/sh -c "$command" 2>&3 3>&- &
   pid=$!
-  ( sleep "$limit"; : > "$dir/killed"; stop_tree "$pid" ) &
+  watch &
   watcher=$!
   wait "$pid"
   code=$?
@@ -364,9 +418,10 @@ for command do
     printf 'setup failed: %s ran past %s s and was stopped\n' "$command" "$limit"
     exit 124
   fi
+  spared=$(sum "$dir/spared")
   rm -rf "$dir"
   if [ "$code" -ne 0 ]; then
-    if [ "$(oom_kills)" -gt "$kills" ]; then
+    if [ $(($(oom_kills) - spared)) -gt "$kills" ]; then
       printf 'setup: the machine killed a process for lack of memory while %s ran\n' "$command"
     fi
     printf 'setup failed: %s exited %s\n' "$command" "$code"
