@@ -2587,8 +2587,19 @@ mod antigravity_accounts {
     use super::*;
 
     #[test]
-    fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
+    fn an_added_antigravity_account_has_a_protocol_of_its_own() {
         assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
-        assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
+        const { assert!(PROTOCOL >= ANTIGRAVITY_ACCOUNTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_ask {
+    use super::*;
+
+    #[test]
+    fn a_question_to_the_council_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(COUNCIL_ASK_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
+        assert_eq!(PROTOCOL, COUNCIL_ASK_SINCE);
     }
 }

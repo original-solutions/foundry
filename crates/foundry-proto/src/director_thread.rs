@@ -1047,3 +1047,113 @@ mod director_message {
         assert_round_trip(&answered);
     }
 }
+
+#[cfg(test)]
+mod council_question {
+    use serde_json::json;
+
+    use super::director_acts::action;
+    use super::*;
+    use crate::assert_round_trip;
+    use crate::factory::FactoryBody;
+    use crate::messages::COUNCIL_ASK_SINCE;
+    use crate::settings::Provider;
+
+    fn question() -> DirectorAct {
+        DirectorAct::Council {
+            question: "Keep the old column?".into(),
+            choices: vec!["Keep it".into(), "Drop it".into()],
+            leaning: 2,
+            why: "Nothing reads it.".into(),
+            issues: vec![DirectorIssue {
+                repo: "acme/app".into(),
+                issue: 12.into(),
+            }],
+            runs: vec![RunId::new("acme/app", 12, 1).unwrap()],
+        }
+    }
+
+    fn vote(choice: Option<u32>) -> CouncilVote {
+        CouncilVote {
+            member: "Opus".into(),
+            provider: Provider::Claude,
+            model: "opus".into(),
+            choice,
+            why: "It is unused.".into(),
+        }
+    }
+
+    #[test]
+    fn a_question_names_its_choices_its_leaning_and_what_it_is_about() {
+        let json = json!({
+            "do": "council",
+            "question": "Keep the old column?",
+            "choices": ["Keep it", "Drop it"],
+            "leaning": 2,
+            "why": "Nothing reads it.",
+            "issues": [{"repo": "acme/app", "issue": 12}],
+            "runs": [RunId::new("acme/app", 12, 1).unwrap()],
+        });
+        assert_eq!(serde_json::to_value(question()).unwrap(), json);
+        assert_round_trip(&question());
+    }
+
+    #[test]
+    fn a_question_needs_the_council_ask_protocol() {
+        let record = FactoryBody::DirectorAction(DirectorAction {
+            act: question(),
+            ..action(DirectorActionState::Asked)
+        });
+        assert_eq!(record.since(), COUNCIL_ASK_SINCE);
+    }
+
+    #[test]
+    fn an_action_keeps_each_vote_and_one_without_a_council_still_parses() {
+        let plain = action(DirectorActionState::Done);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("council").is_none(), "{json}");
+        let asked = DirectorAction {
+            act: question(),
+            council: Some(CouncilAsked {
+                turn_at: Some("2027-01-02T09:00:00.000Z".into()),
+                machine: Some(MachineId(Uuid::from_u128(3))),
+                votes: vec![vote(Some(2)), vote(None)],
+                decided: None,
+            }),
+            ..plain
+        };
+        let json = serde_json::to_value(&asked).unwrap();
+        assert_eq!(json["council"]["votes"][0]["choice"], 2);
+        assert!(json["council"]["votes"][1].get("choice").is_none());
+        assert!(json["council"].get("decided").is_none());
+        assert_round_trip(&asked);
+    }
+
+    #[test]
+    fn a_reply_says_which_decision_it_carries_out() {
+        let plain = DirectorReply {
+            message: DirectorMessageId(Uuid::from_u128(5)),
+            place: Stamp {
+                seq: 9,
+                by: MachineId(Uuid::from_u128(1)),
+            },
+            at: "2027-01-02T09:00:00.000Z".into(),
+            answer: DirectorAnswer::Answered { text: "Ok.".into() },
+            work: None,
+            actions: Vec::new(),
+            left: 0,
+            follow_up: false,
+            decision: None,
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("decision").is_none(), "{json}");
+        assert_round_trip(&plain);
+        assert_round_trip(&DirectorReply {
+            decision: Some(CouncilPlace {
+                reply: plain.place,
+                index: 3,
+            }),
+            ..plain
+        });
+    }
+}
