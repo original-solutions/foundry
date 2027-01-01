@@ -807,6 +807,15 @@ impl Store {
         self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |_| true)
     }
 
+    pub fn reviewed_head_in(&self, id: WorkspaceId) -> Result<Option<String>, StoreError> {
+        let of_a_review = self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |record| {
+            record.body.review.is_some()
+        })?;
+        Ok(of_a_review
+            .and_then(|record| record.body.review)
+            .map(|review| review.head))
+    }
+
     pub fn replacement_in(
         &self,
         workspace: WorkspaceId,

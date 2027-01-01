@@ -195,7 +195,7 @@ impl Inner {
             }
             let detached = false;
             let checked = match self
-                .refuse_dirty(&clone, listed, branch.unwrap_or(folder), detached)
+                .refuse_dirty(&clone, listed, branch.unwrap_or(folder), detached, None)
                 .await
             {
                 Ok(()) => self.ignored(listed).await,

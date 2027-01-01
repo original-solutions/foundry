@@ -34,10 +34,12 @@ impl Inner {
             return Err(WorkspaceError::Stranded { workspace: id, why });
         }
         let detached = self.detached(&clone, &body, &worktree).await?;
+        let reviewed = self.reviewed_head(&body).await?;
+        let reviewed = reviewed.as_deref();
         if !force {
             let factory_sessions = self.factory_sessions_in(id, running()).await?;
             match self
-                .refuse_dirty(&clone, &worktree, &body.branch, detached)
+                .refuse_dirty(&clone, &worktree, &body.branch, detached, reviewed)
                 .await
             {
                 Err(WorkspaceError::Dirty(dirty)) => {
@@ -62,7 +64,10 @@ impl Inner {
                     last_change
                 }
                 QuietArchive::Unshipped { last_change } => {
-                    self.refuse_off_upstream(&worktree, &body.branch).await?;
+                    match reviewed {
+                        Some(head) => self.refuse_off_review(&worktree, head).await?,
+                        None => self.refuse_off_upstream(&worktree, &body.branch).await?,
+                    }
                     last_change
                 }
             };
@@ -81,7 +86,7 @@ impl Inner {
         }
         let there = tokio::fs::try_exists(&worktree).await?;
         if there && !force {
-            self.refuse_dirty(&clone, &worktree, &body.branch, detached)
+            self.refuse_dirty(&clone, &worktree, &body.branch, detached, reviewed)
                 .await?;
         }
         let _removing = Removing::mark(self, id);
@@ -190,12 +195,22 @@ impl Inner {
         Ok(None)
     }
 
+    async fn reviewed_head(&self, body: &Workspace) -> Result<Option<String>, WorkspaceError> {
+        if !body.branch.is_empty() {
+            return Ok(None);
+        }
+        let id = body.id;
+        self.with_store(move |store| store.reviewed_head_in(id))
+            .await
+    }
+
     pub(super) async fn refuse_dirty(
         &self,
         clone: &Path,
         worktree: &Path,
         branch: &str,
         detached: bool,
+        reviewed: Option<&str>,
     ) -> Result<(), WorkspaceError> {
         let reference = format!("refs/heads/{branch}");
         let mut heads = Vec::new();
@@ -238,7 +253,9 @@ impl Inner {
                 ["--format=%h %s".to_owned()]
                     .into_iter()
                     .chain(heads)
-                    .chain(["--not", "--remotes", "--"].map(String::from)),
+                    .chain(["--not", "--remotes"].map(String::from))
+                    .chain(reviewed.filter(|_| present).map(str::to_owned))
+                    .chain(["--".to_owned()]),
             )
             .await?
             .lines()

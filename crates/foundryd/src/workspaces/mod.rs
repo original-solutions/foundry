@@ -444,6 +444,8 @@ pub enum WorkspaceError {
     MovedOn { branch: String, head: String },
     #[error("its worktree is not on branch {0} with every commit on a remote")]
     OffUpstream(String),
+    #[error("its worktree is no longer at {0}, the commit its review read")]
+    OffReview(String),
     #[error("GitHub could not say whether branch {0} has a pull request")]
     PullRequestUnknown(String),
     #[error("these build caches could not be moved aside: {}", .0.join(", "))]
