@@ -250,6 +250,7 @@ use super::worker::{FleetView, Guard, HostPlace, HostState, Target, Turn, Worker
 use crate::clock::Clock;
 use crate::gateway::{Pool, PoolView};
 use crate::lock::lock;
+use crate::placement::Work;
 use crate::store::factory::StoredDirector;
 use crate::store::{Applied, Store, StoreError};
 pub use book::Book;
@@ -2296,8 +2297,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                     if waited && !self.take_run() {
                         return Ok(NO_SLOT_TO_RESUME.into());
                     }
-                    let placed =
-                        placing::place_claim(world.view, world.shared, who, reserved, &[], avoid);
+                    let placed = placing::place_claim(
+                        world.view,
+                        world.shared,
+                        who,
+                        reserved,
+                        &[],
+                        avoid,
+                        Work::Other,
+                    );
                     let said = match placed {
                         // Its machine is reserved now, whatever the ledger shows of it later.
                         Ok(target) => resume::placed(&ctx, run, target)
@@ -2780,6 +2788,7 @@ impl<'a, 'w> Pass<'a, 'w> {
                     reserved,
                     kept,
                     &[],
+                    Work::Fresh,
                 )
             };
             let target = match place(reserved, &kept) {

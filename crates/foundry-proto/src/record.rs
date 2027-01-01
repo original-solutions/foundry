@@ -153,10 +153,24 @@ pub struct MachineSample {
     #[serde(default, skip_serializing_if = "none_failed")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<u32>"))]
     pub cleanup_failed: u32,
+    #[serde(default, skip_serializing_if = "none_waiting")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<u32>"))]
+    pub compiles_waiting: u32,
+    #[serde(default, skip_serializing_if = "no_wait")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, type = "number"))]
+    pub longest_wait_secs: u64,
 }
 
 fn none_failed(cleanups: &u32) -> bool {
     *cleanups == 0
+}
+
+fn none_waiting(compiles: &u32) -> bool {
+    *compiles == 0
+}
+
+fn no_wait(secs: &u64) -> bool {
+    *secs == 0
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -198,6 +212,8 @@ impl MachineSample {
             update_ready: None,
             archive_refused: vec![],
             cleanup_failed: 0,
+            compiles_waiting: 0,
+            longest_wait_secs: 0,
         }
     }
 }

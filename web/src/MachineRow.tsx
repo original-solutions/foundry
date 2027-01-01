@@ -3,7 +3,7 @@ import type { DragEvent, KeyboardEvent } from "react";
 import { ChevronIcon, GripIcon } from "./accountIcons";
 import type { MachineSample, Limits } from "./api";
 import type { MachineView } from "./fleet";
-import { plural } from "./labels";
+import { compilesWait, plural } from "./labels";
 import { isPaused } from "./machineApi";
 import { standing, type MachineProvider } from "./machineFacts";
 import { limitFields, limitShown, limitSteps, type LimitField } from "./machineLimits";
@@ -34,7 +34,7 @@ function Live({ machine, sample }: { machine: MachineView; sample: MachineSample
   if (!sample) return <span className="text-(--set-dim)">Not reported yet</span>;
   const low = lowDisk(sample, machine.limits);
   const over = machine.status !== "offline" && (low || overloaded(sample, machine.limits));
-  const facts = [plural(sample.sessions, "session"), `${rounded(sample.load_per_core)} load`, ...(low ? [`${(sample.free_disk / 1e9).toFixed(0)} GB free`] : [])];
+  const facts = [plural(sample.sessions, "session"), `${rounded(sample.load_per_core)} load`, ...(low ? [`${(sample.free_disk / 1e9).toFixed(0)} GB free`] : []), ...(sample.compiles_waiting ? [compilesWait(sample.compiles_waiting)] : [])];
   return (
     <span className={over ? "text-(--set-err)" : machine.status === "offline" ? "text-(--set-dim)" : "text-(--set-muted)"}>
       {facts.map((fact, i) => (

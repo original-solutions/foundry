@@ -2,6 +2,7 @@ use super::a_claim_placed_away_from_its_archived_workspace::{
     archived, claimed_with_its_workspace_archived_on_the_builder, steps_of,
 };
 use super::*;
+use crate::factory::worker::FleetViewBuilder;
 
 fn second() -> MachineId {
     MachineId(uuid::Uuid::from_u128(0x3))
