@@ -278,11 +278,7 @@ fn the_check_denies_when_the_daemon_answers_no_body_or_another_one() {
 #[test]
 fn the_check_denies_while_nothing_listens_after_the_retries() {
     let dir = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::test_ports::free_port();
     let curl = dir.path().join("s.curl");
     let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
     write_curl_config(&curl, &url, TOKEN).unwrap();
