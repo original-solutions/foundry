@@ -409,7 +409,7 @@ async fn the_token_stays_hidden_after_it_is_replaced_and_is_kept_only_where_a_bu
         })
         .collect();
     let given_file = shop.f.sessions_dir().join(format!("{id}.given"));
-    assert_eq!(holding, [given_file.clone()]);
+    assert_eq!(holding, std::slice::from_ref(&given_file));
     let mode = std::fs::metadata(given_file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     assert!(!logged.text().contains(TOKEN));
