@@ -43,10 +43,44 @@ function OverrideMark({ text }: { text: string }) {
 
 export const FollowMark = () => <span aria-hidden className="relative z-[1] inline-block size-2.5 shrink-0 rounded-full outline-2 -outline-offset-1 outline-(--set-rail)" />;
 
-const ownText = (machine: MachineView, field: LimitField) => {
+export const ownText = (machine: MachineView, field: LimitField) => {
   const text = machine.ownLimits ? field.read(machine.ownLimits) : "";
   return text === "" ? "" : `${limitShown(field.key, text)}${limitSteps[field.key].unit ? ` ${limitSteps[field.key].unit}` : ""}`;
 };
+
+export const dropping = (machine: MachineView, reorder: Reorder) => {
+  const ranked = machine.rank !== undefined;
+  return {
+    "data-over": reorder.over === machine.id || undefined,
+    onDragOver: (e: DragEvent) => {
+      if (!reorder.dragging || !ranked) return;
+      e.preventDefault();
+      reorder.hover(machine.id);
+    },
+    onDrop: (e: DragEvent) => {
+      if (ranked && reorder.drop(machine.id)) e.preventDefault();
+    },
+  };
+};
+
+export const gripping = (machine: MachineView, position: number, of: number, reorder: Reorder) => ({
+  draggable: !reorder.pending,
+  "aria-disabled": reorder.pending || undefined,
+  "aria-label": `Reorder ${machine.name}, ${position} of ${of}. Use the arrow keys or drag.`,
+  onDragStart: (e: DragEvent<HTMLButtonElement>) => {
+    reorder.start(machine.id);
+    e.dataTransfer?.setData("text/plain", machine.name);
+    const row = e.currentTarget.closest("li");
+    if (row) e.dataTransfer?.setDragImage(row, 0, 0);
+  },
+  onDragEnd: reorder.end,
+  onKeyDown: (e: KeyboardEvent) => {
+    const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
+    if (by === 0) return;
+    e.preventDefault();
+    reorder.step(machine.id, by);
+  },
+});
 
 function Rail({ broken, children }: { broken: boolean; children: React.ReactNode }) {
   const line = "absolute left-1/2 w-0.5 -translate-x-1/2 bg-(--set-rail)";
@@ -85,37 +119,14 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
   return (
     <li
       aria-label={machine.name}
-      data-over={reorder.over === machine.id || undefined}
-      onDragOver={(e: DragEvent) => {
-        if (!reorder.dragging || !ranked) return;
-        e.preventDefault();
-        reorder.hover(machine.id);
-      }}
-      onDrop={(e: DragEvent) => {
-        if (ranked && reorder.drop(machine.id)) e.preventDefault();
-      }}
+      {...dropping(machine, reorder)}
       className={`group relative flex min-h-[63px] items-center before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-(--set-border) data-over:shadow-[inset_0_2px_0_var(--set-accent)] ${chosen ? "bg-(--set-accent-wash) shadow-[inset_3px_0_0_var(--set-accent)]" : "hover:bg-(--set-accent-wash)"}`}
     >
       <span className="flex w-[58px] shrink-0 items-center gap-1.5 pb-px pl-[13px]">
         {movable ? (
           <button
             type="button"
-            draggable={!reorder.pending}
-            aria-disabled={reorder.pending || undefined}
-            aria-label={`Reorder ${machine.name}, ${position} of ${of}. Use the arrow keys or drag.`}
-            onDragStart={(e: DragEvent<HTMLButtonElement>) => {
-              reorder.start(machine.id);
-              e.dataTransfer?.setData("text/plain", machine.name);
-              const row = e.currentTarget.closest("li");
-              if (row) e.dataTransfer?.setDragImage(row, 0, 0);
-            }}
-            onDragEnd={reorder.end}
-            onKeyDown={(e: KeyboardEvent) => {
-              const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0;
-              if (by === 0) return;
-              e.preventDefault();
-              reorder.step(machine.id, by);
-            }}
+            {...gripping(machine, position, of, reorder)}
             className="relative z-10 flex cursor-grab rounded-sm text-(--set-dim) hover:text-(--set-text) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50"
           >
             <GripIcon />

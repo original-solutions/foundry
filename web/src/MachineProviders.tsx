@@ -1,11 +1,13 @@
 import { Link } from "@tanstack/react-router";
 import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
+import { usePhone } from "./AccountDialog";
 import { ChevronIcon } from "./accountIcons";
 import type { FleetState, MachineView } from "./fleet";
 import { AddAccount, useAntigravitySignIn, type AddAccountOpen } from "./AddAccount";
 import { machineProviders, type MachineProvider } from "./machineFacts";
-import { DownloadIcon } from "./machineIcons";
+import { ChevronRightIcon, DownloadIcon } from "./machineIcons";
+import { phoneCard, PhoneHeading, phoneLabel, phoneLink, phoneRow, phoneSub, phoneValue } from "./MachinePhone";
 import { AccountsLink, machineButton } from "./MachinesHead";
 import { menu, menuItem } from "./SettingsAccounts";
 
@@ -17,6 +19,34 @@ export function MachineProviders({ state, machine, machines, here }: { state: Fl
     else setAdding({ provider, method: "sign_in", selected: machine.id, ...(email !== undefined && { email }) });
   };
   const offline = machine.status === "offline";
+  const phone = usePhone();
+  const dialogs = (
+    <>
+      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={here} fleet={state} />
+      {antigravity.dialog}
+    </>
+  );
+  if (phone)
+    return (
+      <section aria-labelledby="machine-ai-accounts" className="-mt-0.5">
+        <PhoneHeading
+          id="machine-ai-accounts"
+          action={
+            <Link to="/settings/$category" params={{ category: "accounts" }} className={phoneLink}>
+              {"Priority  →"}
+            </Link>
+          }
+        >
+          AI accounts
+        </PhoneHeading>
+        <ul className={phoneCard}>
+          {machineProviders(state, here, machine.id).map((row) => (
+            <PhoneProvider key={row.provider} row={row} offline={offline} name={machine.name} onSignIn={signIn} />
+          ))}
+        </ul>
+        {dialogs}
+      </section>
+    );
   return (
     <section aria-labelledby="machine-ai-accounts" className="border-t border-(--set-border) px-4 pt-4 pb-px @3xl:pr-[25px] @3xl:pl-[22px]">
       <header className="flex items-center justify-between gap-4 pb-3">
@@ -40,28 +70,62 @@ export function MachineProviders({ state, machine, machines, here }: { state: Fl
           </li>
         ))}
       </ul>
-      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={here} fleet={state} />
-      {antigravity.dialog}
+      {dialogs}
     </section>
   );
 }
 
-function Act({ row, offline, name, onSignIn }: { row: MachineProvider; offline: boolean; name: string; onSignIn: (row: MachineProvider, email?: string) => void }) {
-  const why = row.older ? `Needs a newer Foundry on ${name}` : offline ? `${name} is offline` : undefined;
+interface ActProps {
+  row: MachineProvider;
+  offline: boolean;
+  name: string;
+  onSignIn: (row: MachineProvider, email?: string) => void;
+}
+
+const whyNot = ({ row, offline, name }: Omit<ActProps, "onSignIn">) => (row.older ? `Needs a newer Foundry on ${name}` : offline ? `${name} is offline` : undefined);
+
+function PhoneProvider(props: ActProps) {
+  const { row } = props;
+  const plan = row.provider === "claude" && !row.missing && row.account !== "" && !row.account.includes("@");
+  const says = row.signedIn || row.missing ? row.word : "Sign in";
+  const sub = [...(plan || row.missing ? [] : [row.account]), ...(row.signedIn || row.missing ? [] : [row.word]), ...(row.missing ? [whyNot(props)] : [])].filter(Boolean).join(" · ");
+  return (
+    <li aria-label={row.label} className={`${phoneRow} ${sub ? "min-h-[69px]" : "min-h-[54px]"} ${row.missing ? "" : "pr-3!"} py-2.5`}>
+      <span className="min-w-0 flex-1">
+        <span className={`block ${phoneLabel}`}>{plan ? `${row.label} · ${row.account}` : row.label}</span>
+        {sub && <span className={`mt-[7px] block break-words ${phoneSub}`}>{sub}</span>}
+      </span>
+      <span className={`${phoneValue} ${sub ? "mt-1 self-start" : ""} ${row.word === "At limit" ? "text-(--set-warn)!" : row.signedIn ? "text-(--set-ok-text)!" : row.missing ? "" : "text-(--set-accent-text)!"}`}>{says}</span>
+      {!row.missing && <ChevronRightIcon className="-ml-1.5 shrink-0 text-(--set-dim)" />}
+      <Act {...props} look="absolute inset-0 z-[2] text-[0px] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)" />
+    </li>
+  );
+}
+
+function Act({ row, offline, name, onSignIn, look }: ActProps & { look?: string }) {
+  const why = whyNot({ row, offline, name });
   const shape = `${machineButton} w-[142px]`;
   if (row.missing)
     return (
-      <button type="button" className={`${shape} pr-2.5!`} aria-label={`Install ${row.label}`} disabled={why !== undefined} title={why} onClick={() => onSignIn(row)}>
-        Install
-        <DownloadIcon className="text-(--set-muted)" />
+      <button type="button" className={look ?? `${shape} pr-2.5!`} aria-label={`Install ${row.label}`} disabled={why !== undefined} title={why} onClick={() => onSignIn(row)}>
+        {look === undefined && (
+          <>
+            Install
+            <DownloadIcon className="text-(--set-muted)" />
+          </>
+        )}
       </button>
     );
   const words = row.signedIn ? "Manage accounts" : "Sign in";
   return (
     <DropdownMenu.Root modal={false}>
-      <DropdownMenu.Trigger className={row.signedIn ? shape : `${shape} pr-2.5!`} aria-label={`${words}: ${row.label}`}>
-        {words}
-        <ChevronIcon className="text-(--set-muted)" />
+      <DropdownMenu.Trigger className={look ?? (row.signedIn ? shape : `${shape} pr-2.5!`)} aria-label={`${words}: ${row.label}`}>
+        {look === undefined && (
+          <>
+            {words}
+            <ChevronIcon className="text-(--set-muted)" />
+          </>
+        )}
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content align="end" sideOffset={4} collisionPadding={8} className={menu} style={{ minWidth: "var(--radix-dropdown-menu-trigger-width)" }}>

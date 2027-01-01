@@ -1,8 +1,10 @@
 import { Link } from "@tanstack/react-router";
 import { useContext, type CSSProperties, type ReactNode } from "react";
+import { usePhone } from "./AccountDialog";
 import type { Limits } from "./api";
 import { issueShown, runParts } from "./factory";
 import type { FleetState, MachineView } from "./fleet";
+import { phoneButton, phoneCard, PhoneHeading, phoneLabel, phoneOverlay, phoneRow, phoneSub, phoneValue } from "./MachinePhone";
 import { machineCard } from "./MachinesHead";
 import { faceOf, Faces } from "./face";
 import { NO_MAX_SESSIONS } from "./generated/limits";
@@ -69,6 +71,37 @@ function Title({ terminal, children }: { terminal?: string; children: ReactNode 
 export function MachineNow({ state, machine, limits, running }: { state: FleetState; machine: MachineView; limits: Limits | undefined; running: number | undefined }) {
   const work = workOn(state, machine);
   const most = limits && limits.max_sessions !== NO_MAX_SESSIONS ? limits.max_sessions : undefined;
+  const phone = usePhone();
+  if (phone)
+    return (
+      <section aria-labelledby="on-this-machine">
+        <PhoneHeading id="on-this-machine">On this machine</PhoneHeading>
+        <ul className={phoneCard}>
+          {work.length === 0 && <li className={`${phoneRow} min-h-[54px] ${phoneSub}`}>Nothing is running here.</li>}
+          {work.map((w) => (
+            <li key={w.key} className={`${phoneRow} min-h-[69px] items-start! py-3`}>
+              <span className="min-w-0 flex-1">
+                <span className="flex items-center gap-2">
+                  <span className={`min-w-0 truncate ${phoneLabel}`}>{w.what}</span>
+                  <Chip project={w.project} />
+                </span>
+                {w.terminal ? (
+                  <Link to="/terminals/$terminalId" params={{ terminalId: w.terminal }} className={`mt-[7px] line-clamp-2 ${phoneSub} ${phoneOverlay}`}>
+                    {w.title}
+                  </Link>
+                ) : (
+                  <span className={`mt-[7px] line-clamp-2 ${phoneSub}`}>{w.title}</span>
+                )}
+              </span>
+              {w.aside && <span className={`mt-px ${phoneValue} ${w.held ? "text-(--set-err)!" : ""}`}>{w.held ? `${w.aside[0]?.toUpperCase()}${w.aside.slice(1)}` : w.aside.replace(/m$/, " min")}</span>}
+            </li>
+          ))}
+        </ul>
+        <Link to="/machines" className={phoneButton}>
+          Open Machines view
+        </Link>
+      </section>
+    );
   return (
     <section aria-labelledby="on-this-machine" className={`self-start p-4 ${machineCard}`}>
       <header className="flex items-center justify-between gap-3 font-flow-mono text-[11px] leading-[14px] text-(--set-muted)">

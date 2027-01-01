@@ -8,7 +8,7 @@ import { button, field, Modal, primaryButton } from "./Modal";
 import { pageAction } from "./SettingsRow";
 import { useCopyCommand } from "./useCopyCommand";
 
-export function AddMachine({ machines }: { machines: MachineView[] }) {
+export function AddMachine({ machines, plain }: { machines: MachineView[]; plain?: string }) {
   const [open, setOpen] = useState(false);
   const [name, setName] = useState("");
   const { copied, command, copy, forget } = useCopyCommand();
@@ -30,10 +30,16 @@ export function AddMachine({ machines }: { machines: MachineView[] }) {
       open={open}
       onOpenChange={change}
       trigger={
-        <button type="button" className={`${pageAction} leading-[15px]`}>
-          <PlusIcon />
-          Add machine
-        </button>
+        plain === undefined ? (
+          <button type="button" className={`${pageAction} leading-[15px]`}>
+            <PlusIcon />
+            Add machine
+          </button>
+        ) : (
+          <button type="button" className={plain}>
+            Add machine<span aria-hidden>{"  +"}</span>
+          </button>
+        )
       }
       title="Add machine"
       description={added ? `Run this on ${added.name}, where foundryd is installed.` : "Type the new machine's Tailscale name to get the command to run on it."}

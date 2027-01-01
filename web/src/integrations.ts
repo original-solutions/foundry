@@ -39,6 +39,7 @@ export interface Integration {
   token: string;
   capability: keyof Capabilities;
   summary: (host: SharedSettings["host"]) => string;
+  limits: (host: SharedSettings["host"]) => string;
   open: (workspace: string) => string;
   held: (held: MachineHeld) => boolean | null | undefined;
 }
@@ -55,6 +56,7 @@ const entries = [
       const login = v.login.trim() === "" ? [] : [v.login];
       return [...login, vimsLimits(host)].join(" · ");
     },
+    limits: vimsLimits,
     open: (workspace) => `vims shell ${workspace}`,
     held: (held) => held.vims,
   },

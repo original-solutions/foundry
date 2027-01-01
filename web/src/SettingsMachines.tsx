@@ -1,6 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type FC } from "react";
 import { CheckIcon } from "./accountIcons";
+import { usePhone } from "./AccountDialog";
+import { AddMachine } from "./AddMachine";
 import { refusedField } from "./api";
 import { CliUpdates, useCliRows } from "./CliUpdates";
 import { waitingReleases, type MachineView } from "./fleet";
@@ -11,6 +13,7 @@ import { AccountsLink, FleetLink, headed, machineCard, MachinesPage } from "./Ma
 import { useLanding } from "./landing";
 import { limitNumbers, sendFleetLimits } from "./machineApi";
 import { machineProviders } from "./machineFacts";
+import { FleetSummary, ManageFleet, phoneCard, PhoneHeading, PhoneLimit, phoneLink, PhoneMachineRow, shownLimit } from "./MachinePhone";
 import { limitColumn, MachineRow, providerColumn } from "./MachineRow";
 import { limitFields, limitTexts, savedTexts, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
@@ -30,12 +33,14 @@ type Texts = Record<LimitKey, string>;
 
 const defs: Field<Texts>[] = limitFields.map((f) => ({ key: f.key, label: f.label, show: (v) => (v.trim() === "" ? "none" : v.trim()), numeric: true }));
 
-export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
+export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => {
+  const phone = usePhone();
+  return (
   <MachinesPage machines={machines}>
     <Fleet state={state} machines={machines} here={here} />
     <div className="mt-[33px] flex flex-col gap-3">
       <Release state={state} machines={machines} here={here} />
-      <OtherHosts host={state.settings.host} />
+      {!phone && <OtherHosts host={state.settings.host} />}
       <Section title="Credentials" sub="Enter a token once and choose which machines should store it." className={`mt-5 ${headed}`}>
         <div className="pt-3.5">
           <Link to="/settings/$category" params={{ category: "credentials" }} className="text-[13px] font-medium text-(--set-accent-text) hover:underline">
@@ -45,7 +50,8 @@ export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
       </Section>
     </div>
   </MachinesPage>
-);
+  );
+};
 
 function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
   const { listed, count, reorder, error } = useMachineOrder(machines);
@@ -57,6 +63,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
   const changes = diff(now, draft.values, defs);
   const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
   useLeaveGuard(changes.length > 0);
+  const phone = usePhone();
   const root = useRef<HTMLDivElement>(null);
   useLanding(root, "machines");
 
@@ -78,6 +85,76 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
     }
   };
 
+  const limits = limitFields.map((field) => ({
+    field,
+    mark: changeMark({ changed: changes.some((c) => c.key === field.key), stale: stale.includes(field.key) }),
+    stepper: (
+      <LimitStepper
+        limit={field.key}
+        label={`${field.label} for all machines`}
+        value={draft.values[field.key]}
+        disabled={!access.editable}
+        onChange={(value) => {
+          setRefusals((r) => r.filter((x) => x.key !== field.key));
+          draft.set({ [field.key]: value });
+        }}
+      />
+    ),
+  }));
+  const refused = refusals.map((r) => (
+    <p key={r.message} className="mt-3 text-[12px] text-(--set-err)">
+      {r.message}
+    </p>
+  ));
+  const locked = <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />;
+  const review = (
+    <ReviewBar
+      changes={changes}
+      onSave={save}
+      onDiscard={() => {
+        draft.discard();
+        setRefusals([]);
+      }}
+      stale={stale}
+      onLook={draft.look}
+      access={access}
+    />
+  );
+  const failed = error && (
+    <p role="alert" className="mt-3 text-[12px] text-(--set-err)">
+      {error.message}
+    </p>
+  );
+
+  if (phone)
+    return (
+      <>
+        <FleetSummary machines={machines} />
+        <div ref={root}>
+          <PhoneHeading action={<AddMachine machines={machines} plain={phoneLink} />}>All machines</PhoneHeading>
+          <div className={phoneCard}>
+            {limits.map(({ field, mark, stepper }) => (
+              <PhoneLimit key={field.key} field={field} value={shownLimit(field.key, draft.values[field.key])} mark={mark}>
+                {stepper}
+              </PhoneLimit>
+            ))}
+          </div>
+          {refused}
+          {locked}
+          <PhoneHeading>Coordinator order</PhoneHeading>
+          {failed}
+          <ol aria-label="Coordinator order" className={phoneCard}>
+            {listed.map((machine, i) => (
+              <PhoneMachineRow key={machine.id} machine={machine} position={i + 1} of={count} sample={sampleOf(machine.id)} providers={machineProviders(state, here, machine.id)} reorder={reorder} />
+            ))}
+          </ol>
+        </div>
+        <ManageFleet host={state.settings.host} />
+        <p className="mt-3 px-0.5 text-[12.5px] leading-[17px] text-(--set-muted)">{`${count >= 2 ? "Drag to reorder. " : ""}Set max sessions to 0 to pause new work.`}</p>
+        {review}
+      </>
+    );
+
   return (
     <>
       <div className="mt-8 flex flex-wrap items-start gap-x-[23px] gap-y-2">
@@ -89,11 +166,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
           <AccountsLink>AI accounts</AccountsLink>
         </span>
       </div>
-      {error && (
-        <p role="alert" className="mt-3 text-[12px] text-(--set-err)">
-          {error.message}
-        </p>
-      )}
+      {failed}
       <div ref={root} className={`@container mt-6 overflow-hidden pb-px ${machineCard}`}>
         <div className="flex flex-wrap items-center gap-x-5 gap-y-4 bg-(--set-raised) px-4 py-4 @3xl:h-[97px] @3xl:flex-nowrap @3xl:items-start @3xl:gap-0 @3xl:p-0">
           <div className="min-w-0 flex-1 basis-full @3xl:basis-auto @3xl:pt-[22px] @3xl:pl-[18px]">
@@ -103,24 +176,12 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
             </p>
             <p className="mt-[13px] text-[13px] leading-4 font-medium text-(--set-muted)">Live sessions and load per core</p>
           </div>
-            {limitFields.map((field) => {
-              const mark = changeMark({ changed: changes.some((c) => c.key === field.key), stale: stale.includes(field.key) });
-              return (
+            {limits.map(({ field, mark, stepper }) => (
                 <div key={field.key} {...mark.attributes} data-land={field.key} className={`flex flex-col gap-[11px] pl-2 @3xl:items-center @3xl:pt-[17px] @3xl:pr-0.5 @3xl:pl-0 ${limitColumn} ${mark.className}`}>
                   <span className="text-[12px] leading-[15px] font-semibold whitespace-nowrap text-(--set-muted) @3xl:self-start @3xl:pl-[round(17.9%,0.5px)]">{columnLabel[field.key]}</span>
-                  <LimitStepper
-                    limit={field.key}
-                    label={`${field.label} for all machines`}
-                    value={draft.values[field.key]}
-                    disabled={!access.editable}
-                    onChange={(value) => {
-                      setRefusals((r) => r.filter((x) => x.key !== field.key));
-                      draft.set({ [field.key]: value });
-                    }}
-                  />
+                  {stepper}
                 </div>
-              );
-            })}
+            ))}
           <div className={`flex-col gap-[15px] pt-[19px] font-semibold ${providerColumn}`}>
             <span className="text-[12px] leading-[15px] text-(--set-muted)">AI providers</span>
             <span className="text-[14px] leading-[17px] text-(--set-text)">Signed in</span>
@@ -132,12 +193,8 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
           ))}
         </ol>
       </div>
-      {refusals.map((r) => (
-        <p key={r.message} className="mt-3 text-[12px] text-(--set-err)">
-          {r.message}
-        </p>
-      ))}
-      <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />
+      {refused}
+      {locked}
       <div className="mt-[17px] flex flex-wrap items-start gap-x-8 gap-y-2 text-[12px] leading-[15px] font-medium text-(--set-muted)">
         <span className="flex items-start gap-[9px]">
           <CircleIcon className="mt-px text-(--set-rail)" />
@@ -152,17 +209,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
           <FleetLink>Fleet overview</FleetLink>
         </span>
       </div>
-      <ReviewBar
-        changes={changes}
-        onSave={save}
-        onDiscard={() => {
-          draft.discard();
-          setRefusals([]);
-        }}
-        stale={stale}
-        onLook={draft.look}
-        access={access}
-      />
+      {review}
     </>
   );
 }
