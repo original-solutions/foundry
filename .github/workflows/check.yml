@@ -201,7 +201,7 @@ jobs:
           # index pages (README.md and docs/specs/README.md), and every file that the ADRs and
           # docs/code-map.md name. The web tests also read every Markdown page, the guide's images,
           # the flow board's reference and three daemon files.
-          rust='crates/|web/|README\.md$|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(README|agent-providers|antigravity|grok)\.md$)'
+          rust='crates/|web/|README\.md$|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(README|agent-providers|antigravity|grok|provider-builds)\.md$)'
           web='web/|README\.md$|docs/(.*\.md$|guide/images/|specs/flow-board/)|crates/foundryd/src/(attention|raise|factory/status)\.rs$'
           if [ -n "$deleted" ]; then
             web='.*'
