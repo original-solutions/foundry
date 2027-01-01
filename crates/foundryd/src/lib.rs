@@ -47,6 +47,7 @@ pub mod review_gate;
 pub mod sandbox;
 pub mod schedule;
 pub mod scripts;
+mod seats;
 pub mod secrets;
 pub mod service;
 pub mod session_keys;

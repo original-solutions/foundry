@@ -199,16 +199,17 @@ struct Section {
 
 fn sections(text: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
-    let mut fence: Option<&str> = None;
+    let mut open: Option<(char, usize)> = None;
     for line in text.lines() {
-        let trimmed = line.trim_start();
-        match fence {
-            Some(open) if trimmed.starts_with(open) => fence = None,
-            Some(_) => {}
+        let fence = fence(line.trim_start());
+        match open {
+            Some((mark, length)) => {
+                if fence.is_some_and(|(other, longer)| other == mark && longer >= length) {
+                    open = None;
+                }
+            }
             None => {
-                fence = ["```", "~~~"]
-                    .into_iter()
-                    .find(|open| trimmed.starts_with(open));
+                open = fence;
                 if let Some(heading) = line.strip_prefix("## ") {
                     sections.push(Section {
                         heading: heading.trim().trim_end_matches('#').trim().to_owned(),
@@ -224,6 +225,15 @@ fn sections(text: &str) -> Vec<Section> {
         }
     }
     sections
+}
+
+fn fence(line: &str) -> Option<(char, usize)> {
+    let mark = line.chars().next().filter(|c| matches!(c, '`' | '~'))?;
+    let length = line
+        .chars()
+        .position(|c| c != mark)
+        .unwrap_or_else(|| line.chars().count());
+    (length >= 3).then_some((mark, length))
 }
 
 fn own_persona(heading: &str) -> Option<&str> {

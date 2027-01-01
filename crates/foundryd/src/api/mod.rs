@@ -189,6 +189,7 @@ mod guard;
 mod hidden;
 mod jobs;
 pub mod lessons;
+mod live_seat;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;

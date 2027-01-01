@@ -1960,11 +1960,24 @@ impl Sessions {
             model: start.model,
             effort: start.effort,
         };
+        self.start_seat(workspace, worktree, provider, &name, start, first)
+            .await
+    }
+
+    pub async fn start_seat(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        provider: Provider,
+        name: &str,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
         let kind = GateKind::council(provider, start.project);
         let seat = self
             .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
-        if let Err(error) = self.rename(seat, &name).await {
+        if let Err(error) = self.rename(seat, name).await {
             tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a council seat could not be named");
         }
         Ok(seat)
