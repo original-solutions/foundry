@@ -1475,3 +1475,306 @@ mod told {
         typed_once(&agy, id).await;
     }
 }
+
+mod on_an_added_account {
+    use foundry_proto::factory::{
+        AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan,
+    };
+    use foundry_proto::ids::AccountId;
+
+    use super::super::resume_on_its_account::{bound, replacement, resumed};
+    use super::*;
+
+    const CLOSED: &str = "Antigravity accounts are not open in this Foundry yet.";
+    const BUS: &str = "unix:path=/run/person/bus";
+    const SEEN: &str = "- print_env: HOME
+- print_env: FOUNDRY_USER_HOME
+- shell: 'echo \"command HOME=$HOME BUS=${DBUS_SESSION_BUS_ADDRESS-none} LEFT=${FOUNDRY_USER_HOME-none}\"'
+- print_args
+- print: script-done
+- wait_line: never
+";
+
+    async fn closed(script: &str) -> Agy {
+        let agy = Agy::new(script).await;
+        let data = agy.f.data.path().display().to_string();
+        std::fs::write(
+            agy.f.data.path().join("agy.sh"),
+            format!(
+                "case \"$HOME\" in '{data}/accounts/'*) ;; *) HOME='{}'; export HOME ;; esac\n\
+                 exec '{}' agy --script '{data}/script.yaml' \"$@\"\n",
+                agy.f.home.path().display(),
+                fake_agent().display(),
+            ),
+        )
+        .unwrap();
+        let _ = agy
+            .f
+            .sessions
+            .inner
+            .git_home
+            .set(agy.f.home.path().to_path_buf());
+        let login = agy.f.sessions.login();
+        login.hold(
+            agy.f.me,
+            agy.f.store.clone(),
+            Some(agy.f.data.path().join("default-login")),
+        );
+        login.set_agy(agy.f.sessions.inner.config.agy.clone());
+        agy
+    }
+
+    async fn open(script: &str) -> Agy {
+        let agy = closed(script).await;
+        agy.f.sessions.open_antigravity_accounts();
+        agy
+    }
+
+    fn write(agy: &Agy, record: &AccountRecord) {
+        let body = FactoryBody::Account(record.clone());
+        let mut store = lock(&agy.f.store);
+        store.write_own_factory(record.owner, body).unwrap();
+    }
+
+    fn account(agy: &Agy, label: &str, signed_in: bool) -> AccountRecord {
+        let id = AccountId::random();
+        let home = agy.f.data.path().join("accounts").join(id.to_string());
+        let kept = home.join(".gemini/antigravity-cli");
+        std::fs::create_dir_all(&kept).unwrap();
+        if signed_in {
+            let status = r#"{"loggedIn": true}"#;
+            std::fs::write(kept.join("fake-auth-status.json"), status).unwrap();
+            std::fs::write(kept.join("antigravity-oauth-token"), "a").unwrap();
+        }
+        let record = AccountRecord {
+            kind: AccountKind::Subscription,
+            id,
+            owner: agy.f.me,
+            provider: Provider::Antigravity,
+            identity: IdentityKey::new("antigravity", &id.to_string()),
+            email: label.into(),
+            plan: Plan::default(),
+            directory: home.display().to_string(),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        };
+        write(agy, &record);
+        record
+    }
+
+    fn on(record: &AccountRecord) -> StartChoice {
+        StartChoice {
+            account: Some(record.identity.clone()),
+            ..StartChoice::default()
+        }
+    }
+
+    fn ended_on(agy: &Agy, record: &AccountRecord) -> SessionId {
+        let old = Session {
+            account: bound(&record.identity, &record.directory),
+            ..agy.ended()
+        };
+        put(&agy.f, agy.f.me, false, old)
+    }
+
+    fn said<T: std::fmt::Debug>(result: Result<T, SessionError>) -> String {
+        match result {
+            Err(SessionError::Account { said, .. } | SessionError::Refused(said)) => said,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn assert_line(seen: &str, line: &str) {
+        let found = seen.lines().any(|shown| shown.trim_end() == line);
+        assert!(found, "{line:?} is not in {seen}");
+    }
+
+    fn ran_on(agy: &Agy, seen: &str, record: &AccountRecord) {
+        let person = agy.f.home.path().display();
+        assert_line(seen, &format!("HOME={}", record.directory));
+        assert_line(seen, &format!("FOUNDRY_USER_HOME={person}"));
+        let command = format!("command HOME={person} BUS={BUS} LEFT=none");
+        assert_line(seen, &command);
+    }
+
+    fn ran_on_the_machines_own_login(agy: &Agy, seen: &str) {
+        let person = agy.f.home.path().display();
+        assert_line(seen, &format!("HOME={person}"));
+        assert_line(seen, "FOUNDRY_USER_HOME unset");
+        assert!(!agy.f.data.path().join("antigravity-shell").exists());
+    }
+
+    fn nothing_started(agy: &Agy, sessions: usize) {
+        assert_eq!(agy.folders(), 0);
+        assert_eq!(session_records(&agy.f.store, agy.f.me), sessions);
+        assert!(lock(&agy.f.sessions.inner.live).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_start_runs_in_the_folder_of_the_account_it_names() {
+        let agy = open(SEEN).await;
+        agy.f
+            .sessions
+            .set_inherited(&[("DBUS_SESSION_BUS_ADDRESS", BUS)]);
+        account(&agy, "Other", true);
+        let work = account(&agy, "Work", true);
+
+        let id = agy.start_as(Some("fix it"), on(&work)).await.unwrap();
+
+        let body = agy.f.record(id).unwrap().body;
+        assert_eq!(body.account, bound(&work.identity, &work.directory));
+        ran_on(&agy, &agy.printed(id, DONE).await, &work);
+    }
+
+    #[tokio::test]
+    async fn a_start_that_names_none_runs_on_the_machines_own_login() {
+        let agy = open(SEEN).await;
+        account(&agy, "Work", true);
+
+        let id = agy.start(Some("fix it")).await;
+
+        assert_eq!(agy.f.record(id).unwrap().body.account, None);
+        ran_on_the_machines_own_login(&agy, &agy.printed(id, DONE).await);
+    }
+
+    #[tokio::test]
+    async fn a_resume_runs_on_the_account_of_the_session_it_continues() {
+        let agy = open(SEEN).await;
+        agy.f
+            .sessions
+            .set_inherited(&[("DBUS_SESSION_BUS_ADDRESS", BUS)]);
+        account(&agy, "Other", true);
+        let work = account(&agy, "Work", true);
+        let old = ended_on(&agy, &work);
+
+        let outcome = resumed(&agy.f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = replacement(&agy.f, old).unwrap().body;
+        assert_eq!(new.account, bound(&work.identity, &work.directory));
+        let seen = agy.printed(new.id, DONE).await;
+        ran_on(&agy, &seen, &work);
+        assert_eq!(after(&arguments(&seen), "--conversation"), Some("conv-a"));
+    }
+
+    #[tokio::test]
+    async fn a_resume_of_a_session_with_no_account_runs_on_the_machines_own_login() {
+        let agy = open(SEEN).await;
+        account(&agy, "Work", true);
+        let old = put(&agy.f, agy.f.me, false, agy.ended());
+
+        let outcome = resumed(&agy.f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let new = replacement(&agy.f, old).unwrap().body;
+        assert_eq!(new.account, None);
+        ran_on_the_machines_own_login(&agy, &agy.printed(new.id, DONE).await);
+    }
+
+    #[tokio::test]
+    async fn a_signed_out_account_is_refused_with_another_ready_and_the_machine_signed_in() {
+        let agy = open(SEEN).await;
+        account(&agy, "Other", true);
+        let work = account(&agy, "Work", false);
+        let words = "Work is signed out on this machine.";
+
+        let refused = said(agy.start_as(Some("fix it"), on(&work)).await);
+
+        assert_eq!(refused, words);
+        nothing_started(&agy, 0);
+
+        let old = ended_on(&agy, &work);
+        assert_eq!(said(resumed(&agy.f, old).await), words);
+        assert!(replacement(&agy.f, old).is_none());
+        nothing_started(&agy, 1);
+    }
+
+    #[tokio::test]
+    async fn a_resume_is_refused_when_its_account_was_removed() {
+        let agy = open(SEEN).await;
+        account(&agy, "Other", true);
+        let work = account(&agy, "Work", true);
+        let old = ended_on(&agy, &work);
+        write(
+            &agy,
+            &AccountRecord {
+                removed: true,
+                ..work
+            },
+        );
+
+        assert_eq!(
+            said(resumed(&agy.f, old).await),
+            "Work is no longer an account on this machine. \
+             Start a new session to use another account."
+        );
+        assert!(replacement(&agy.f, old).is_none());
+        nothing_started(&agy, 1);
+    }
+
+    #[tokio::test]
+    async fn a_build_that_is_not_open_refuses_an_account_and_runs_nothing_in_its_place() {
+        let agy = closed(SEEN).await;
+        let work = account(&agy, "Work", true);
+
+        assert_eq!(said(agy.start_as(Some("fix it"), on(&work)).await), CLOSED);
+        nothing_started(&agy, 0);
+
+        let old = ended_on(&agy, &work);
+        assert_eq!(said(resumed(&agy.f, old).await), CLOSED);
+        assert!(replacement(&agy.f, old).is_none());
+        nothing_started(&agy, 1);
+
+        let id = agy.start(Some("fix it")).await;
+        ran_on_the_machines_own_login(&agy, &agy.printed(id, DONE).await);
+    }
+
+    #[tokio::test]
+    async fn startup_files_that_print_cost_no_event_and_no_last_message() {
+        let agy = open(
+            "- wait_prompt
+- shell: 'echo \"command ran\"'
+- approval: touch it
+- stop: {last_assistant_message: All done.}
+- wait_line: never
+",
+        )
+        .await;
+        let home = agy.f.home.path();
+        for name in [".bash_profile", ".bashrc", ".profile", ".zshenv", ".zshrc"] {
+            std::fs::write(home.join(name), "echo NOISE\n").unwrap();
+        }
+        let noisy = home.join("noisy").display().to_string();
+        std::fs::write(&noisy, "echo NOISE\n").unwrap();
+        agy.f.sessions.set_inherited(&[("BASH_ENV", &noisy)]);
+        let work = account(&agy, "Work", true);
+
+        let id = agy.start_as(Some("fix it"), on(&work)).await.unwrap();
+
+        agy.until_state(id, SessionState::WaitingForYou).await;
+        assert!(agy.printed(id, "command ran").await.contains("NOISE"));
+        agy.types(id, "y").await;
+        agy.until_state(id, SessionState::Idle).await;
+        until("the last message", || {
+            agy.said(id).as_deref() == Some("All done.")
+        })
+        .await;
+        assert_eq!(agy.count(id, StepKind::Prompt), 1);
+        assert_eq!(agy.count(id, StepKind::Done), 1);
+        let journal = agy.journal(id);
+        for event in [
+            "SessionStart",
+            "PreInvocation",
+            "PreToolUse",
+            "PostToolUse",
+            "Stop",
+        ] {
+            let marker = format!(r#""hook_event_name":"{event}""#);
+            assert!(journal.contains(&marker), "{event} is not in {journal}");
+        }
+        assert!(journal.contains(r#""agent_state""#));
+        assert!(!journal.contains("NOISE"));
+    }
+}

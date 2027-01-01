@@ -186,3 +186,129 @@ async fn a_daemon_given_no_agy_changes_nothing() {
 
     assert_eq!(rig.records(), [record]);
 }
+
+mod starts_and_resumes {
+    use super::*;
+
+    fn bound(record: &AccountRecord) -> SessionAccount {
+        SessionAccount {
+            identity: record.identity.clone(),
+            directory: record.directory.clone(),
+            past_gateway: false,
+        }
+    }
+
+    fn refusal<T: std::fmt::Debug>(result: Result<T, SessionError>) -> (&'static str, String) {
+        match result {
+            Err(SessionError::Account { reason, said }) => (reason, said),
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+
+    fn signed_out() -> (&'static str, String) {
+        (
+            "account_signed_out",
+            "Work is signed out on this machine.".to_owned(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_start_gets_the_account_it_names_and_its_folder() {
+        for before in [
+            AccountStatus::Ready,
+            AccountStatus::SignedOut,
+            AccountStatus::Unknown,
+        ] {
+            let rig = Rig::new();
+            rig.account(AccountStatus::Ready, "0", Some("a"));
+            let named = rig.account(before, "0", Some("a"));
+
+            let chosen = rig.login.choose_antigravity(&named.identity).await.unwrap();
+
+            assert_eq!(chosen, bound(&named), "{before:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_account_found_signed_out_is_refused_with_another_ready() {
+        let rig = Rig::new();
+        let ready = rig.account(AccountStatus::Ready, "0", Some("a"));
+        let named = rig.account(AccountStatus::Ready, "1", Some("a"));
+
+        let refused = refusal(rig.login.choose_antigravity(&named.identity).await);
+
+        assert_eq!(refused, signed_out());
+        let records = rig.records();
+        assert!(records.contains(&ready));
+        assert!(records.contains(&AccountRecord {
+            status: AccountStatus::SignedOut,
+            ..named
+        }));
+    }
+
+    #[tokio::test]
+    async fn a_start_looks_at_no_account_but_the_one_it_names() {
+        let rig = Rig::new();
+        let other = rig.account(AccountStatus::Ready, "1", None);
+        let named = rig.account(AccountStatus::Ready, "0", Some("a"));
+
+        rig.login.choose_antigravity(&named.identity).await.unwrap();
+
+        assert!(rig.records().contains(&other));
+    }
+
+    #[tokio::test]
+    async fn a_start_on_an_account_that_is_not_there_is_refused_with_another_ready() {
+        let rig = Rig::new();
+        rig.account(AccountStatus::Ready, "0", Some("a"));
+        let removed = AccountRecord {
+            removed: true,
+            ..rig.account(AccountStatus::Ready, "0", Some("a"))
+        };
+        rig.write(&removed);
+
+        for pick in [
+            removed.identity,
+            IdentityKey::new("antigravity", "never-was"),
+        ] {
+            let (_, said) = refusal(rig.login.choose_antigravity(&pick).await);
+            assert_eq!(said, "No Antigravity account on this machine.");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_goes_on_while_its_account_is_signed_in_or_cannot_be_asked() {
+        for code in ["0", "2"] {
+            let rig = Rig::new();
+            let record = rig.account(AccountStatus::Ready, code, Some("a"));
+
+            let resumed = rig.login.resume_antigravity(&bound(&record)).await;
+
+            assert!(resumed.is_ok(), "{code}: {resumed:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_is_refused_when_its_account_is_signed_out_removed_or_moved() {
+        let rig = Rig::new();
+        rig.account(AccountStatus::Ready, "0", Some("a"));
+        let out = rig.account(AccountStatus::Ready, "1", Some("a"));
+        let refused = refusal(rig.login.resume_antigravity(&bound(&out)).await);
+        assert_eq!(refused, signed_out());
+
+        let record = rig.account(AccountStatus::Ready, "0", Some("a"));
+        let moved = SessionAccount {
+            directory: "/somewhere/else".into(),
+            ..bound(&record)
+        };
+        let refused = refusal(rig.login.resume_antigravity(&moved).await);
+        assert_eq!(refused.0, "account_removed");
+
+        rig.write(&AccountRecord {
+            removed: true,
+            ..record.clone()
+        });
+        let refused = refusal(rig.login.resume_antigravity(&bound(&record)).await);
+        assert_eq!(refused.0, "account_removed");
+    }
+}

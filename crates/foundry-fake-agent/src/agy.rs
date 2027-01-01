@@ -1,5 +1,6 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
@@ -104,6 +105,7 @@ enum Step {
     },
     Cancel,
     SleepMs(u64),
+    Shell(String),
     Print(String),
     PrintEnv(String),
     PrintArgs,
@@ -271,6 +273,24 @@ fn session(cli: Cli) -> Result<u8, String> {
     session.act(script.steps)
 }
 
+fn shell(command: &str) -> Result<(), String> {
+    let shell = if cfg!(target_os = "macos") {
+        "zsh"
+    } else {
+        "bash"
+    };
+    let status = Command::new(shell)
+        .args(["-c", command])
+        .stdin(Stdio::null())
+        .status()
+        .map_err(|e| format!("cannot run {shell}: {e}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("the command {status}"))
+    }
+}
+
 struct Session {
     home: PathBuf,
     cwd: String,
@@ -332,6 +352,7 @@ impl Session {
                     self.end_turn();
                 }
                 Step::SleepMs(ms) => std::thread::sleep(Duration::from_millis(ms)),
+                Step::Shell(command) => shell(&command)?,
                 Step::Print(text) => say(&text),
                 Step::PrintEnv(name) => match std::env::var(&name) {
                     Ok(value) => say(&format!("{name}={value}")),
