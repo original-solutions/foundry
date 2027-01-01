@@ -20,7 +20,8 @@ use crate::accounts::{
     GrokRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
 };
 use crate::coordinator::{
-    ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator, GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
+    ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES, ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator,
+    GROK_ACCOUNT_IS_ONE_MACHINES, codex_behind,
 };
 use crate::secrets::{Secrets, check_value, is_web_url};
 use crate::sign_in_terminal::Cancelled;
@@ -70,6 +71,13 @@ fn known(provider: Provider) -> Result<Provider, ApiError> {
     }
 }
 
+fn ordered(provider: Provider) -> Result<Provider, ApiError> {
+    if provider == Provider::Antigravity {
+        return Err(bad(ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES.to_owned()));
+    }
+    known(provider)
+}
+
 pub(super) fn can_run(provider: Provider) -> Result<(), ApiError> {
     match provider {
         Provider::Claude | Provider::Codex => Ok(()),
@@ -112,7 +120,7 @@ async fn order(
     State(accounts): State<Arc<Accounts>>,
     Body(wanted): Body<Order>,
 ) -> Result<Response, ApiError> {
-    let provider = known(wanted.provider)?;
+    let provider = ordered(wanted.provider)?;
     for (at, identity) in wanted.order.iter().enumerate() {
         if wanted.order[..at].contains(identity) {
             return Err(bad(format!("{} is in the order twice", identity.as_str())));
@@ -133,7 +141,7 @@ async fn disable(
 ) -> Result<Response, ApiError> {
     accounts
         .send(Edit::DisableAccount {
-            provider: known(wanted.provider)?,
+            provider: ordered(wanted.provider)?,
             identity: wanted.identity,
             disabled: true,
         })
@@ -147,7 +155,7 @@ async fn enable(
 ) -> Result<Response, ApiError> {
     accounts
         .send(Edit::DisableAccount {
-            provider: known(wanted.provider)?,
+            provider: ordered(wanted.provider)?,
             identity: wanted.identity,
             disabled: false,
         })
@@ -231,6 +239,10 @@ struct Start {
 
 const MOST_LABEL: usize = 64;
 
+const MACHINE_LOGIN: &str = "Machine login";
+
+const ANTIGRAVITY_ACCOUNTS_SHUT: &str = "Antigravity accounts are not open in this Foundry yet.";
+
 #[derive(Debug, PartialEq, Eq)]
 enum Asked {
     Claude,
@@ -265,12 +277,24 @@ fn sign_in_asked_when(body: &[u8], antigravity_open: bool) -> Result<Asked, ApiE
             })
         }
         Some(start) if start.provider == Provider::Antigravity.as_str() => {
-            if start.label.is_some() || start.device_auth {
+            if start.device_auth {
                 return Err(bad(
                     r#"the body must be exactly {"provider": "antigravity"}"#.to_owned(),
                 ));
             }
-            Ok(Asked::Antigravity)
+            if start.label.is_none() {
+                return Ok(Asked::Antigravity);
+            }
+            if !antigravity_open {
+                return Err(bad(ANTIGRAVITY_ACCOUNTS_SHUT.to_owned()));
+            }
+            let label = typed_label(start.label.as_deref())?;
+            if label == MACHINE_LOGIN {
+                return Err(bad(format!(
+                    "{MACHINE_LOGIN} is the name of this machine's own sign-in. Type another name."
+                )));
+            }
+            Ok(Asked::AntigravityAccount { label })
         }
         Some(start) if start.provider == Provider::Grok.as_str() => Ok(Asked::Grok {
             label: typed_label(start.label.as_deref())?,
@@ -2540,7 +2564,7 @@ mod antigravity {
             let answer = outcome(State(sign_ins.clone()), path).await;
             assert_eq!(
                 json_of(answer).await,
-                serde_json::json!({ "outcome": "signed_in", "email": "Work", "plan": "" })
+                serde_json::json!({ "state": "signed_in", "email": "Work", "plan": {} })
             );
             let record = rig.only();
             assert_eq!(record.status, AccountStatus::Ready);

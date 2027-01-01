@@ -60,7 +60,8 @@ use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, GROK_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE,
+    GROK_SINCE,
 };
 use serde::Deserialize;
 
@@ -495,6 +496,19 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     {
         return older_for_agent(&machine_name(&api, owner).await, "Antigravity");
     }
+    if speaks.is_some_and(|speaks| speaks < ANTIGRAVITY_ACCOUNTS_SINCE)
+        && signs_in(parts.uri.path())
+        && names(parts.uri.path(), &body, Provider::Antigravity)
+        && labelled(&body)
+    {
+        let name = machine_name(&api, owner).await;
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "{name} runs an older Foundry, which has one Antigravity login. Update it first."
+            ),
+        );
+    }
     let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
         if names(parts.uri.path(), &body, Provider::Codex) {
             return older_for_agent(&machine_name(&api, owner).await, "Codex");
@@ -610,6 +624,11 @@ fn names(path: &str, body: &[u8], provider: Provider) -> bool {
             body.get("provider")
                 .is_some_and(|named| named == provider.as_str())
         })
+}
+
+fn labelled(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body.get("label").is_some_and(|label| !label.is_null()))
 }
 
 fn chooses(path: &str, body: &[u8]) -> bool {
