@@ -14,6 +14,16 @@ function sameWhen(a: When, b: When): boolean {
   return a.every !== "week" || b.every !== "week" || a.day === b.day;
 }
 
+const fieldsOf = (s: Schedule) => ({
+  prompt: s.prompt,
+  repeat: s.when.every,
+  day: s.when.every === "week" ? s.when.day : ("mon" as Day),
+  time: clockOf(s.when.hour, s.when.minute),
+  model: s.model,
+});
+
+type Touched = Partial<ReturnType<typeof fieldsOf>>;
+
 export function ScheduleEdit({
   schedule: s,
   pending,
@@ -31,11 +41,9 @@ export function ScheduleEdit({
   onSave: (change: ScheduleChange) => void;
   onCancel: () => void;
 }) {
-  const [prompt, setPrompt] = useState(s.prompt);
-  const [repeat, setRepeat] = useState<When["every"]>(s.when.every);
-  const [day, setDay] = useState<Day>(s.when.every === "week" ? s.when.day : "mon");
-  const [time, setTime] = useState(clockOf(s.when.hour, s.when.minute));
-  const [model, setModel] = useState(s.model);
+  const [touched, setTouched] = useState<Touched>({});
+  const touch = (fields: Touched) => setTouched((was) => ({ ...was, ...fields }));
+  const { prompt, repeat, day, time, model } = { ...fieldsOf(s), ...touched };
   const [startedAt] = useState(s.effort ?? defaultEffort);
   const [effort, setEffort] = useState(startedAt);
   const [limitAt] = useState(() => limitOf(s));
@@ -66,17 +74,17 @@ export function ScheduleEdit({
         rows={3}
         value={prompt}
         disabled={pending}
-        onChange={(e) => setPrompt(e.target.value)}
+        onChange={(e) => touch({ prompt: e.target.value })}
         className={`${inlineField} block w-full resize-y font-sans text-sm`}
       />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 text-xs text-neutral-300">
-        <select name="repeat" aria-label="Repeat" value={repeat} disabled={pending} onChange={(e) => setRepeat(e.target.value as When["every"])} className={`${inlineField} font-sans`}>
+        <select name="repeat" aria-label="Repeat" value={repeat} disabled={pending} onChange={(e) => touch({ repeat: e.target.value as When["every"] })} className={`${inlineField} font-sans`}>
           <RepeatOptions />
         </select>
         {repeat === "week" && (
           <label className="flex items-center gap-1.5">
             on
-            <select name="day" aria-label="Day" value={day} disabled={pending} onChange={(e) => setDay(e.target.value as Day)} className={`${inlineField} font-sans`}>
+            <select name="day" aria-label="Day" value={day} disabled={pending} onChange={(e) => touch({ day: e.target.value as Day })} className={`${inlineField} font-sans`}>
               {days.map((d) => (
                 <option key={d.day} value={d.day}>
                   {d.label}
@@ -87,14 +95,14 @@ export function ScheduleEdit({
         )}
         <label className="flex items-center gap-1.5">
           at
-          <input type="time" name="time" aria-label="Time" required value={time} disabled={pending} onChange={(e) => setTime(e.target.value)} className={inlineField} />
+          <input type="time" name="time" aria-label="Time" required value={time} disabled={pending} onChange={(e) => touch({ time: e.target.value })} className={inlineField} />
           <span>{s.zone}</span>
         </label>
         <span className="flex items-center gap-1.5">
           Model
           <ModelPicker
             model={model}
-            onModel={setModel}
+            onModel={(picked) => touch({ model: picked })}
             disabled={pending}
             trigger={(open) => (
               <button type="button" aria-label={`Model ${model}`} disabled={pending} className={`${inlineField} flex items-center gap-1`}>

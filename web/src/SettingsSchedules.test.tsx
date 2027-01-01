@@ -1266,6 +1266,33 @@ describe("SettingsSchedules edit", () => {
       expect(changes(calls)[0].url).toBe("/api/schedules/s1/change");
       expect(screen.queryByRole("textbox", { name: "Task" })).toBeNull();
     });
+
+    it("sends the task someone else wrote when only the time was typed", async () => {
+      const calls = mockFetch(listed(active), listed(newTask), noContent(), listed(newTask));
+      await renderApp(<Harness />);
+      const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+      await choose(on, "Edit");
+      fireEvent.change(time(on), { target: { value: "10:15" } });
+      fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+      await waitFor(() => expect(task(on).value).toBe("Bump every dep"));
+      fireEvent.click(save(on));
+      await waitFor(() => expect(changes(calls)).toHaveLength(1));
+      expect(changes(calls)[0].body).toEqual({ model: "opus", prompt: "Bump every dep", when: { ...active.when, hour: 10, minute: 15 } });
+    });
+  });
+
+  describe("with two forms open", () => {
+    it("keeps what was typed in one when the other is opened and cancelled", async () => {
+      const { on } = await opened(listed(active, paused));
+      fireEvent.change(task(on), { target: { value: "My half-written task" } });
+      const other = row("Triage the new issues");
+      await choose(other, "Edit");
+      expect(task(on).value).toBe("My half-written task");
+      expect(task(other).value).toBe("Triage the new issues");
+      fireEvent.click(within(other).getByRole("button", { name: "Cancel" }));
+      expect(within(other).queryByRole("textbox", { name: "Task" })).toBeNull();
+      expect(task(on).value).toBe("My half-written task");
+    });
   });
 
   it("keeps the form open with what was typed and says why on the row when the change is refused", async () => {

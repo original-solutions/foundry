@@ -236,7 +236,7 @@ Settings gains a Schedules category after Projects. Its nav summary is counted f
 
 At the top, the Today card shows the browser's date and zone over a line of the day: a mark at each time a schedule runs today, those fired, those due and those whose time passed with any schedule due then not fired each drawn apart, its hover text naming what became of each, the time now, and the next run with how long until it. A paused schedule has no mark later today. A schedule in another zone has its mark at the browser's time for it. A day with no run shows the empty line and the next run.
 
-Schedules with the same prompt and the same repeat are one group, whose head shows the prompt's first line, the repeat and the count of listed projects. A schedule alone in its task is a group of one. A schedule whose Edit form is open stays in its group until the form closes, whatever changes elsewhere. Each row shows:
+Schedules with the same prompt and the same repeat are one group, whose head shows the prompt's first line, the repeat and the count of listed projects. A schedule alone in its task is a group of one. A schedule whose Edit form is open stays in its group until the form closes, whatever changes elsewhere. When the schedule changes elsewhere meanwhile, the task, repeat, day, time and model the person has not touched in the form show the new values, and `Save` sends those with what the person typed. Each row shows:
 
 - the project, or "project removed". Its chip has the shape and the dark colours of Flow's project chip ([flow-board.md](flow-board.md)), and the light colours the Settings frames draw, which differ from Flow's on purpose;
 - its time in its own zone, and that zone when it is not the browser's;

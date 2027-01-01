@@ -95,3 +95,30 @@ describe("unattended work", () => {
     expect(onSave.mock.calls).toEqual([[{ ...same, prompt: "Bump every dep" }]]);
   });
 });
+
+describe("a schedule that changes elsewhere while its form is open", () => {
+  const later = { every: "week", day: "fri", hour: 11, minute: 30 } as const;
+  const theirs = { prompt: "Bump every dep", when: later, model: "sonnet" };
+
+  it("shows the new task, repeat, time and model in fields not touched, with nothing to save", () => {
+    const { field, save, again } = edit();
+    again(theirs);
+    expect([field("Task").value, field("Repeat").value, field("Day").value, field("Time").value]).toEqual(["Bump every dep", "week", "fri", "11:30"]);
+    expect(screen.getByRole("button", { name: "Model sonnet" })).toBeTruthy();
+    expect(save().disabled).toBe(true);
+  });
+
+  it.each([
+    ["Task", "My task", { ...theirs, prompt: "My task" }],
+    ["Repeat", "weekday", { ...theirs, when: { every: "weekday", hour: 11, minute: 30 } }],
+    ["Day", "tue", { ...theirs, when: { ...later, day: "tue" } }],
+    ["Time", "10:15", { ...theirs, when: { ...later, hour: 10, minute: 15 } }],
+  ])("saves a typed %s over the change and keeps the rest of it", (label, value, sent) => {
+    const { onSave, field, change, save, again } = edit({ when: { every: "week", day: "mon", hour: 9, minute: 0 } });
+    change(label, value);
+    again(theirs);
+    expect(field(label).value).toBe(value);
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[sent]]);
+  });
+});
