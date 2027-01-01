@@ -515,7 +515,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         </ul>
         {members.length === 0 && empty}
       </div>
-      <button type="button" disabled={locked} onClick={() => show({ members })} className="mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
+      <button type="button" disabled={locked} onClick={() => show({ members })} className={`mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50 ${focusRing}`}>
         <PlusIcon />
         Add member
       </button>

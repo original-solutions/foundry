@@ -106,7 +106,7 @@ A pixel test cannot compare these parts, so the pull request that builds them sh
 
 More differences from the frames:
 
-- The example vote is an example, and shows only while no question has been asked. After that the newest decision takes its place. Right after a member is saved, the notice in `four-members` stands there instead, until the page is opened again.
+- The example vote is an example, and shows only while no question has been asked. After that the newest decision takes its place. Right after a member is saved, the notice in `four-members` stands there instead, until a member is removed or the page is opened again.
 - Until issue 6 ships, no question can be asked. The Council page then says "Members saved. Foundry cannot ask them yet." where the frames say "Ready for questions" and "Council can already vote on questions.", and the notice after a save says "<member> is saved." in the same panel. The pixel test leaves those labels out until then.
 - `director-council` also draws a response per project, and **Send** for missing information. Neither exists: the response is one fleet setting, and Foundry refuses `send` for it. This spec builds only the **Ask Council before answering** panel, in an open project in Settings → Projects (CD3), and the rest needs a spec of its own.
 - The Codex rows are drawn with the effort `Factory (high)`. A Codex member or seat has no Factory effort to follow (CN1), so its row shows the effort chosen for it, and the pixel test leaves that label out.

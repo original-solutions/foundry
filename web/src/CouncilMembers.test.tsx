@@ -384,6 +384,32 @@ describe("the council's members", () => {
     await waitFor(() => expect(asked()).toBe(before + 2));
   });
 
+  it.each<[string, object]>([
+    ["sandbox", { sandbox: false }],
+    ["sandbox reason", { sandbox_reason: "No bwrap." }],
+    ["Claude Code", { claude: { version: "1.0.0" } }],
+    ["unnamed Claude login", { claude_unnamed: true }],
+    ["gateway", { gateway: { key: true, management: false } }],
+    ["session keys", { session_keys: { mode: "issued" } }],
+  ])("asks again what is missing when a machine's %s changes", async (_, fact) => {
+    const { reads, hearState } = await show({ members: [claude, codex] });
+    await screen.findByRole("heading", { name: WAITING });
+    const asked = () => reads.filter((c) => c.url === "/api/council/members").length;
+    const before = asked();
+    await hearState({ held: { ...held, [ME]: { ...held[ME]!, ...fact } } });
+    await waitFor(() => expect(asked()).toBe(before + 1));
+  });
+
+  it("offers no account that is turned off, and still names one a member holds", async () => {
+    const off = { providers: { codex: { disabled: ["x-home"] } } } as unknown as FleetState["settings"]["accounts"];
+    const council = { members: [{ account: "x-home", codex: { model: "gpt-6-mini", effort: "low" } } satisfies CouncilSeat] };
+    await show(council, {}, { settings: settings({ council, accounts: off }) });
+    expect(shownIn(pick(member(1), "Agent & account"))).toBe("Codex · home@example.com");
+    const offered = [...pick(await openAdd(), "Agent & connected account").options].map((o) => o.value);
+    expect(offered).toContain("codex|x-work");
+    expect(offered).not.toContain("codex|x-home");
+  });
+
   it("says when a stored effort is not one the agent has", async () => {
     await show({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "huge" as "high" } }] });
     expect(shownIn(pick(member(1), "Effort"))).toBe("huge (not a known effort)");
@@ -437,6 +463,14 @@ describe("the council's members", () => {
       await click(screen.getByRole("button", { name: "Remove member" }));
       expect(posts()[1]).toEqual({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] });
       expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("locks the members while the coordinator cannot hold them", async () => {
+      narrow();
+      const acting = { id: "other", name: "other", listed: true, status: "online", acting: true, workspaces: [] } as unknown as MachineView;
+      await show({ members: [claude] }, {}, { protocols: { other: COUNCIL_MEMBERS_SINCE - 1 } }, [acting]);
+      for (const name of [/^Edit Claude/, "Add member"]) expect(screen.getByRole("button", { name }).matches(":disabled")).toBe(true);
+      expect(screen.getByText(`A council member can be edited once the acting coordinator speaks protocol ${COUNCIL_MEMBERS_SINCE}`)).toBeDefined();
     });
 
     it("does not remove a second copy of a member when a removal nobody answered was stored", async () => {
