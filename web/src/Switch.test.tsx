@@ -25,6 +25,17 @@ describe("Switch", () => {
     expect(track(sw).firstElementChild!.className).toContain("bg-(--set-muted)");
   });
 
+  it("is drawn filled in the solid tone, and points to what describes it", () => {
+    const { rerender } = render(<Switch label="Relay" describedBy="help note" tone="solid" checked onChange={() => {}} />);
+    const sw = screen.getByRole("switch", { name: "Relay" });
+    expect(sw.getAttribute("aria-describedby")).toBe("help note");
+    expect(track(sw).className.split(" ")).toEqual(expect.arrayContaining(["h-[26px]", "w-[46px]", "bg-(--set-accent)"]));
+    expect(track(sw).firstElementChild!.className).toContain("bg-(--set-on-accent)");
+    rerender(<Switch label="Relay" tone="solid" checked={false} onChange={() => {}} />);
+    expect(track(sw).className.split(" ")).toContain("bg-(--set-bg)");
+    expect(track(sw).firstElementChild!.className).toContain("bg-(--set-muted)");
+  });
+
   it("toggles on a click, and says the new state", () => {
     const onChange = vi.fn();
     render(<Switch label="Cards" checked={false} onChange={onChange} />);

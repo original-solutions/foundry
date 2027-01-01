@@ -1,27 +1,36 @@
 import type { KeyboardEvent } from "react";
 
-const TONES = {
-  accent: { on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
-  status: { on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
-  experiment: { on: "border-(--set-ok-text) bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
+const soft = {
+  track: "h-7 w-12 border max-sm:h-8 max-sm:w-14",
+  knob: "size-5 shadow-sm max-sm:size-6",
+  slid: "translate-x-5 max-sm:translate-x-6",
+};
+const drawn = { track: "h-7 w-12 border", knob: "size-5", slid: "translate-x-5" };
+const solid = {
+  track: "h-[26px] w-[46px] outline-1 outline-offset-[-0.5px] outline-solid",
+  knob: "size-5",
+  slid: "translate-x-5",
 };
 
-const GROWS = { track: "max-sm:h-8 max-sm:w-14", knob: "shadow-sm max-sm:size-6", on: "max-sm:translate-x-6" };
-const DRAWN = { track: "", knob: "", on: "" };
+const TONES = {
+  accent: { ...soft, on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
+  status: { ...soft, on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
+  solid: { ...solid, on: "bg-(--set-accent) outline-(--set-accent)", knobOn: "bg-(--set-on-accent)", off: "bg-(--set-bg) outline-(--set-dim)", knobOff: "bg-(--set-muted)" },
+  experiment: { ...drawn, on: "border-(--set-ok-text) bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
+};
 
 export type SwitchTone = keyof typeof TONES;
 
 export function SwitchTrack({ checked, disabled = false, tone = "accent" }: { checked: boolean; disabled?: boolean; tone?: SwitchTone }) {
   const look = TONES[tone];
-  const size = tone === "experiment" ? DRAWN : GROWS;
   return (
     <span
       aria-hidden="true"
       data-switch-track=""
       data-checked={checked ? "" : undefined}
-      className={`relative inline-flex h-7 w-12 shrink-0 rounded-full border transition-colors ${size.track} motion-reduce:transition-none ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
+      className={`relative inline-flex shrink-0 rounded-full transition-colors motion-reduce:transition-none ${look.track} ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
     >
-      <span className={`pointer-events-none absolute top-[3px] left-[3px] size-5 rounded-full transition-transform duration-200 ease-out ${size.knob} motion-reduce:transition-none ${checked ? `translate-x-5 ${look.knobOn} ${size.on}` : look.knobOff}`} />
+      <span className={`pointer-events-none absolute top-[3px] left-[3px] rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `${look.slid} ${look.knobOn}` : look.knobOff}`} />
     </span>
   );
 }
@@ -68,10 +77,10 @@ function CheckboxOver({
   );
 }
 
-export function Switch({ id, label, checked, disabled = false, tone, onChange }: { id?: string; label: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
+export function Switch({ id, label, describedBy, checked, disabled = false, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
   return (
     <span className="relative inline-flex shrink-0">
-      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
+      <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
       <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
     </span>
   );
