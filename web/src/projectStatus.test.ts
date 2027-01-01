@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FactoryStatus, Project, ProjectFactory } from "./api";
+import type { Shown } from "./factoryReadout";
 import { projectStatus, statusLine } from "./projectStatus";
 import { keyOn } from "./projectSavePlan";
 
@@ -26,6 +27,16 @@ describe("a project's status words", () => {
 
   it("reads as off when the factory is off, whatever the last status said", () => {
     expect(statusLine(words({ runs: [run(1)] }, { on: false }))).toBe("factory off");
+  });
+
+  it.each([
+    ["an idle reason", { line: "Idle: no machine can build it" }, "stopped · no machine can build it"],
+    ["a missing config", { line: "no config", createConfig: true as const }, "stopped · .dw/config.yml is missing"],
+    ["any other problem in its own words", { line: "the token is refused" }, "the token is refused"],
+  ])("leads with %s", (_, problem, line) => {
+    const shown = { entry: { id: "p1" }, facts: { problems: [{ key: "k", cards: ["status"], todo: { act: true, parts: [] }, ...problem }] } } as unknown as Shown;
+    const stopped = projectStatus({ project, saved, now: { [keyOn("p1")]: true }, shown, status: status({ runs: [run(1)] }), unread: undefined })!;
+    expect([statusLine(stopped), stopped.tone]).toEqual([line, "stopped"]);
   });
 
   it("says the status is unread while it is", () => {

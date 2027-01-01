@@ -292,6 +292,8 @@ describe("the drawn page", () => {
     await show({ factory: mixed, fleet: seeded, path: "/settings/projects#project:p2" });
     const region = await project("foundry");
     expect(within(region).getByRole("link", { name: "Workflow" }).getAttribute("href")).toBe("/settings/projects/p2/workflow");
+    expect(within(region).getByRole("link", { name: "GitHub logins" }).getAttribute("href")).toBe("/settings/credentials");
+    expect(within(region).getByRole("link", { name: "Factory settings" }).getAttribute("href")).toBe("/settings/factory");
     expect(within(region).queryByText(/Run settings|Factory config & Vims/)).toBeNull();
   });
 
