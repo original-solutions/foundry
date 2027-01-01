@@ -234,6 +234,53 @@ describe("the council's members", () => {
     expect(members()).toHaveLength(2);
   });
 
+  it("puts a refused edit back to the stored value beside the daemon's words, and keeps it there", async () => {
+    let refuse = true;
+    const { posts } = await show(
+      { members: [claude, codex] },
+      { "POST /api/council/settings": (init) => (refuse ? json(422, { error: "Not now.", field: "members" }) : json(200, { settings: JSON.parse(String(init.body)) })) },
+    );
+    await choose(pick(member(2), "Effort"), "medium");
+    expect(member(2).getByRole("alert").textContent).toBe("Not now.");
+    expect(pick(member(2), "Effort").value).toBe("high");
+    refuse = false;
+    await choose(pick(member(1), "Effort"), "low");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(pick(member(2), "Effort").value).toBe("high");
+    expect(posts()[1]).toEqual({ members: [{ account: "c-work", effort: "low" }, codex] });
+  });
+
+  it("adds a Grok member on a model typed by hand", async () => {
+    const { posts } = await show({});
+    const dialog = await openAdd();
+    await choose(pick(dialog, "Agent & connected account"), "grok|");
+    const model = dialog.getByLabelText("Model on Grok");
+    await act(async () => {
+      fireEvent.change(model, { target: { value: " grok-4.5 " } });
+      fireEvent.blur(model);
+    });
+    await choose(pick(dialog, "Effort"), "high");
+    await click(dialog.getByRole("button", { name: "Add member" }));
+    expect(posts()).toEqual([{ members: [{ account: "", agent: { provider: "grok", model: "grok-4.5", effort: "high" } }] }]);
+    expect(shownIn(pick(member(1), "Agent & account"))).toBe("Grok");
+    expect((member(1).getByLabelText("Model") as HTMLInputElement).value).toBe("grok-4.5");
+  });
+
+  it("clears the model and effort when the new account's machines lack the model", async () => {
+    const { posts } = await show({ members: [codex] });
+    await choose(pick(member(1), "Agent & account"), "codex|x-home");
+    expect(pick(member(1), "Agent & account").value).toBe("codex|x-home");
+    expect(pick(member(1), "Model").value).toBe("");
+    expect(pick(member(1), "Effort").value).toBe("");
+    expect(member(1).getByText("Choose a Codex model and an effort for this member.")).toBeDefined();
+    expect(posts()).toEqual([]);
+  });
+
+  it("says when a stored effort is not one the agent has", async () => {
+    await show({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "huge" as "high" } }] });
+    expect(shownIn(pick(member(1), "Effort"))).toBe("huge (not a known effort)");
+  });
+
   it("still names an account the fleet no longer holds", async () => {
     await show({ members: [{ account: "gone" }] });
     expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · gone");
@@ -255,6 +302,15 @@ describe("the council's members", () => {
     const before = asked();
     await click(member(2).getByRole("button", { name: "Remove Codex · codex@example.com" }));
     await waitFor(() => expect(asked()).toBe(before + 1));
+  });
+
+  it("keeps what it last knew on the page while it asks again", async () => {
+    let asked = 0;
+    await show({ members: [claude, codex] }, { "GET /api/council/members": () => (asked++ === 0 ? json(200, {}) : new Promise<Response>(() => undefined)) });
+    await screen.findByRole("heading", { name: WAITING });
+    await choose(pick(member(2), "Effort"), "medium");
+    await waitFor(() => expect(asked).toBe(2));
+    expect(screen.getByRole("heading", { name: WAITING })).toBeDefined();
   });
 
   describe("on a narrow screen", () => {
@@ -309,6 +365,28 @@ describe("review seats beside the members", () => {
         ],
       },
     ]);
+  });
+
+  it("sends each keyed seat's account with the seats", async () => {
+    const { posts } = await show({ intent: { account: "c-work" } });
+    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
+    await saveSeats();
+    expect(posts()).toEqual([{ correctness: { effort: "low", account: "" }, shipping_risk: { account: "" }, intent: { account: "c-work" } }]);
+  });
+
+  it("keeps a waiting seat edit while a member is saved, then saves the seats alone", async () => {
+    const { posts } = await show({ members: [claude] });
+    const effort = () => pick(within(screen.getByRole("region", { name: "Correctness" })), "Effort");
+    await choose(effort(), "low");
+    await choose(pick(member(1), "Effort"), "medium");
+    expect(posts()).toEqual([{ members: [{ account: "c-work", effort: "medium" }] }]);
+    expect(within(screen.getByRole("region", { name: "Unsaved changes" })).getByText(/Correctness/)).toBeDefined();
+    expect(effort().value).toBe("low");
+    await saveSeats();
+    expect(Object.keys(posts()[1] as object).sort()).toEqual(["correctness", "intent", "shipping_risk"]);
+    expect(pick(member(1), "Effort").value).toBe("medium");
+    expect(effort().value).toBe("low");
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
   });
 
   it("drops a seat's account when its agent changes", async () => {
