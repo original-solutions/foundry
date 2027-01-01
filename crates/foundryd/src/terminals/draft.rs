@@ -63,8 +63,9 @@ impl Draft {
         self.pasting = false;
         self.asked = None;
         self.held = match self.held {
-            Held::Clear | Held::Unseen | Held::Typed | Held::Sent => Held::Clear,
-            Held::SentThenTyped => Held::Typed,
+            Held::Clear | Held::Sent => Held::Clear,
+            Held::Unseen => Held::Unseen,
+            Held::Typed | Held::SentThenTyped => Held::Typed,
         };
     }
 
@@ -178,6 +179,7 @@ fn escape(bytes: &[u8]) -> (Key, usize) {
         Some(b'O') => match bytes.get(2) {
             Some(b'A' | b'B') => (Key::Pick, 3),
             Some(b'C' | b'D' | b'F' | b'H') => (Key::Move, 3),
+            Some(b'M') => (Key::Enter, 3),
             Some(_) => (Key::Text, 3),
             None => (Key::Text, 2),
         },
@@ -204,6 +206,7 @@ fn control(bytes: &[u8]) -> (Key, usize) {
         b'C' | b'D' | b'F' | b'H' | b'I' | b'M' | b'O' | b'R' | b'Z' | b'c' | b'm' | b'n'
         | b't' | b'y' => Key::Move,
         b'u' if parameters.starts_with(b"?") => Key::Move,
+        b'u' if matches!(parameters, b"13" | b"13;1") => Key::Enter,
         PAD_KEY
             if matches!(
                 parameters.split(|byte| *byte == b';').next(),

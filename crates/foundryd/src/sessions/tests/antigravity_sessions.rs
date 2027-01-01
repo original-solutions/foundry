@@ -1399,6 +1399,30 @@ mod told {
     }
 
     #[tokio::test]
+    async fn a_prompt_replayed_at_a_restart_does_not_end_a_slash_command_s_hold() {
+        let mut agy = Agy::new(
+            "- wait_prompt
+- stop: {last_assistant_message: Ready.}
+- wait_line: /help
+- wait_line: never
+",
+        )
+        .await;
+        let id = typed_into(&agy).await;
+        let terminal = agy.f.record(id).unwrap().body.terminal;
+        let line = crate::terminals::Typed::Input(Bytes::from_static(b"/help\r"));
+        let typed = agy.f.terminals.type_into(terminal, None, line);
+        typed.await.unwrap();
+        let before = tell(&agy, id).await;
+        assert!(matches!(before, Heard::Waiting(_)), "{before:?}");
+
+        agy.loses_posts().await;
+        agy.restarted().await;
+
+        assert_eq!(tell(&agy, id).await, before);
+    }
+
+    #[tokio::test]
     async fn an_answer_only_the_journal_holds_is_read_after_a_restart() {
         let mut agy = Agy::new(ANSWERS).await;
         let id = typed_into(&agy).await;

@@ -12,6 +12,7 @@ use super::super::sessions::FakeThreads;
 use super::super::{Acted, DirectorThread};
 use super::*;
 use crate::factory::ledger::testing::{T0, hiding, open_store, shown, ticking};
+use crate::store::Op;
 
 const ME: u128 = 1;
 const OTHER: u128 = 2;
@@ -154,6 +155,11 @@ impl Rig {
 
     fn tick(&mut self) {
         self.telling.turn(&*self.threads).unwrap();
+    }
+
+    fn cannot_keep_what_it_hears(&mut self) {
+        self.store.lock().unwrap().fail(Op::ApplyFactory, 1);
+        self.telling.turn(&*self.threads).unwrap_err();
     }
 
     fn hears(&mut self, told: Told) {
@@ -700,6 +706,97 @@ mod refusals {
     }
 }
 
+mod a_result_that_was_not_kept {
+    use super::*;
+
+    #[test]
+    fn is_asked_for_again_and_ends_the_action() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "Rebase it.", true)]);
+        rig.hears(waiting("The session is working."));
+        rig.threads.on_message(answered("Done."));
+        rig.cannot_keep_what_it_hears();
+        assert_eq!(rig.states(), [DirectorActionState::Asked]);
+        rig.hears(answered("Done."));
+        assert_eq!(rig.states(), [DirectorActionState::Done]);
+        assert_eq!(rig.records()[0].answer.as_deref(), Some("Done."));
+    }
+
+    #[test]
+    fn leaves_the_message_known_to_be_sent() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "Rebase it.", true)]);
+        rig.threads.on_message(waiting("The session is working."));
+        rig.tick();
+        rig.threads.on_message(answered("Done."));
+        rig.cannot_keep_what_it_hears();
+        rig.hears(Told::Refused("That session has ended.".into()));
+        assert_eq!(
+            rig.states(),
+            [unknown(
+                "The message was sent, but its answer was lost. That session has ended."
+            )]
+        );
+    }
+
+    #[test]
+    fn leaves_the_message_in_doubt_when_its_machine_was() {
+        for heard in [
+            read(MessageRead::Unsure {
+                reason: "The session ended.".into(),
+            }),
+            read(MessageRead::Unknown),
+        ] {
+            let mut rig = Rig::new();
+            rig.asks(1, &[item(session(7), "Rebase it.", false)]);
+            rig.hears(waiting("The session is working."));
+            rig.threads.on_message(heard);
+            rig.cannot_keep_what_it_hears();
+            rig.pass(30 * MINUTES);
+            rig.hears(Told::NotSent("Its machine is offline.".into()));
+            assert_eq!(
+                rig.states(),
+                [unknown(
+                    "It is not known whether the message was sent. Its machine is offline."
+                )]
+            );
+        }
+    }
+
+    #[test]
+    fn takes_nothing_from_what_another_message_heard_in_the_same_turn() {
+        let mut rig = Rig::new();
+        rig.has_session(8);
+        rig.asks(
+            1,
+            &[
+                item(session(7), "First.", false),
+                item(session(8), "Second.", false),
+            ],
+        );
+        rig.threads
+            .on_message(waiting("The session is working."))
+            .on_message(waiting("The session is working."));
+        rig.tick();
+        rig.threads
+            .on_message_to(session(7), read(MessageRead::Sent))
+            .on_message_to(session(8), Told::MaybeSent("No answer.".into()));
+        rig.cannot_keep_what_it_hears();
+        rig.pass(30 * MINUTES);
+        rig.threads
+            .on_message_to(session(7), read(MessageRead::Sent))
+            .on_message_to(session(8), Told::NotSent("Its machine is offline.".into()));
+        rig.tick();
+        assert_eq!(
+            rig.states(),
+            [
+                DirectorActionState::Done,
+                unknown("It is not known whether the message was sent. Its machine is offline.")
+            ]
+        );
+    }
+}
+
 mod a_takeover {
     use super::*;
 
@@ -743,6 +840,22 @@ mod a_takeover {
         next.hears(Told::NotSent("Its machine is offline.".into()));
         assert_eq!(
             next.states(),
+            [unknown(
+                "It is not known whether the message was sent. Its machine is offline."
+            )]
+        );
+    }
+
+    #[test]
+    fn that_comes_back_to_the_same_machine_keeps_no_certainty_from_before() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "Rebase it.", false)]);
+        rig.hears(waiting("The session is working."));
+        Part::stop(&mut rig.telling, &*rig.threads);
+        rig.pass(30 * MINUTES);
+        rig.hears(Told::NotSent("Its machine is offline.".into()));
+        assert_eq!(
+            rig.states(),
             [unknown(
                 "It is not known whether the message was sent. Its machine is offline."
             )]

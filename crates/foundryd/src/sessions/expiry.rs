@@ -1,4 +1,5 @@
 use std::collections::HashSet;
+use std::path::Path;
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, SessionId};
@@ -58,6 +59,7 @@ fn kept(store: &Store, body: &Session) -> Result<bool, StoreError> {
 
 fn expire(
     store: &mut Store,
+    dir: &Path,
     me: MachineId,
     now: u64,
     live: &HashSet<SessionId>,
@@ -82,6 +84,9 @@ fn expire(
             Ok(true) => continue,
             Ok(false) => {}
             Err(error) => return (deleted, Some(error)),
+        }
+        if told::holds_open(dir, body.id, now) {
+            continue;
         }
         let id = body.id;
         let gone = body.clone();
@@ -113,9 +118,9 @@ impl Inner {
     async fn expire_settled(&self) {
         let now = self.wall_now();
         let live: HashSet<SessionId> = lock(&self.live).keys().copied().collect();
-        let me = self.me;
+        let (me, dir) = (self.me, self.dir.clone());
         let outcome = self
-            .on_store(move |store| Ok(expire(store, me, now, &live)))
+            .on_store(move |store| Ok(expire(store, &dir, me, now, &live)))
             .await;
         let (deleted, failure) = match outcome {
             Ok((deleted, failure)) => (deleted, failure.map(|error| error.to_string())),
@@ -154,7 +159,7 @@ mod tests {
     const SINCE: u64 = 1_764_547_200_000;
 
     struct Held {
-        _dir: tempfile::TempDir,
+        dir: tempfile::TempDir,
         path: std::path::PathBuf,
         store: Store,
         me: MachineId,
@@ -167,7 +172,7 @@ mod tests {
             let path = dir.path().join("store.db");
             let store = Store::open(&path).unwrap();
             Held {
-                _dir: dir,
+                dir,
                 path,
                 store,
                 me: MachineId::random(),
@@ -306,7 +311,7 @@ mod tests {
 
         fn expire(&mut self, live: &HashSet<SessionId>) -> (Vec<SessionId>, Option<StoreError>) {
             let now = self.now();
-            expire(&mut self.store, self.me, now, live)
+            expire(&mut self.store, self.dir.path(), self.me, now, live)
         }
     }
 
@@ -334,7 +339,13 @@ mod tests {
             let closed = held.closed_terminal();
             let undated = held.settled_since(closed, None);
 
-            let (deleted, failure) = expire(&mut held.store, held.me, u64::MAX, &HashSet::new());
+            let (deleted, failure) = expire(
+                &mut held.store,
+                held.dir.path(),
+                held.me,
+                u64::MAX,
+                &HashSet::new(),
+            );
 
             assert!(deleted.is_empty());
             assert!(failure.is_none());
@@ -355,6 +366,33 @@ mod tests {
         }
     }
 
+    mod a_message_s_answer {
+        use super::*;
+
+        const A_DAY: u64 = 24 * 60 * 60 * 1000;
+
+        #[test]
+        fn keeps_its_session_until_its_24_hours_end() {
+            let mut held = Held::new();
+            let id = held.unsettled(TerminalId::random(), None);
+            told::answered_at(held.dir.path(), id, SINCE);
+            let mut expire_at = |now| {
+                let (deleted, failure) = expire(
+                    &mut held.store,
+                    held.dir.path(),
+                    held.me,
+                    now,
+                    &HashSet::new(),
+                );
+                assert!(failure.is_none());
+                deleted
+            };
+
+            assert_eq!(expire_at(SINCE + A_DAY - 1), Vec::new());
+            assert_eq!(expire_at(SINCE + A_DAY), vec![id]);
+        }
+    }
+
     mod unsettled_expiry {
         use super::*;
         use crate::store::Op;
@@ -362,11 +400,23 @@ mod tests {
         const A_PASS: usize = 50;
 
         fn expire_at_since(held: &mut Held) -> (Vec<SessionId>, Option<StoreError>) {
-            expire(&mut held.store, held.me, SINCE, &HashSet::new())
+            expire(
+                &mut held.store,
+                held.dir.path(),
+                held.me,
+                SINCE,
+                &HashSet::new(),
+            )
         }
 
         fn assert_kept(held: &mut Held, ids: &[SessionId]) {
-            let (deleted, failure) = expire(&mut held.store, held.me, u64::MAX, &HashSet::new());
+            let (deleted, failure) = expire(
+                &mut held.store,
+                held.dir.path(),
+                held.me,
+                u64::MAX,
+                &HashSet::new(),
+            );
 
             assert_eq!(deleted, Vec::new());
             assert!(failure.is_none());
@@ -544,7 +594,13 @@ mod tests {
             let settled = held.settled(closed);
             let before = held.now() - 1;
 
-            let (deleted, _) = expire(&mut held.store, held.me, before, &HashSet::new());
+            let (deleted, _) = expire(
+                &mut held.store,
+                held.dir.path(),
+                held.me,
+                before,
+                &HashSet::new(),
+            );
             assert!(deleted.is_empty());
             assert_eq!(held.kept(), vec![settled]);
 

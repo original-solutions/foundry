@@ -169,13 +169,39 @@ fn text_typed_after_the_answer_and_before_the_agent_goes_on_is_held() {
 }
 
 #[test]
-fn a_draft_a_new_daemon_cannot_see_is_held_until_the_next_prompt() {
+fn a_draft_a_new_daemon_cannot_see_is_held_until_a_line_it_saw_sent_is_taken() {
     let mut draft = Draft::unknown();
     assert_eq!(draft.held, Held::Unseen);
     draft.handled();
     assert_eq!(draft.held, Held::Unseen);
     draft.prompted();
+    assert_eq!(draft.held, Held::Unseen);
+    draft.typed(b"\r");
+    assert_eq!(draft.held, Held::Sent);
+    draft.prompted();
     assert!(draft.is_clear());
+}
+
+#[test]
+fn half_a_line_typed_after_two_queued_lines_is_held_through_both_their_prompts() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.typed(b"half");
+    draft.prompted();
+    assert_eq!(draft.held, Held::Typed);
+    draft.prompted();
+    assert_eq!(draft.held, Held::Typed);
+    draft.typed(b" a line\r");
+    draft.prompted();
+    assert!(draft.is_clear());
+}
+
+#[test]
+fn an_enter_a_terminal_reports_as_a_key_sends_the_line() {
+    for enter in [&b"\x1b[13u"[..], b"\x1b[13;1u", b"\x1bOM"] {
+        assert_eq!(after(&[b"ab", enter]), Held::Sent, "{enter:?}");
+    }
 }
 
 #[test]
@@ -190,7 +216,9 @@ fn a_command_the_agent_handled_itself_leaves_only_what_was_typed_after_it() {
     draft.handled();
     assert_eq!(draft.held, Held::Typed);
 
+    draft.typed(b" a line\r");
     draft.prompted();
+    assert!(draft.is_clear());
     draft.typed(b"/clear\r");
     draft.typed(b"half");
     draft.handled();

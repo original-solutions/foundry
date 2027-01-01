@@ -131,7 +131,10 @@ impl Wait {
                     return Step::Done(None);
                 }
             }
-            Told::Read(MessageRead::Answered { text }) => return Step::Done(Some(text)),
+            Told::Read(MessageRead::Answered { text }) => {
+                self.sent = true;
+                return Step::Done(Some(text));
+            }
             Told::Read(MessageRead::Dropped) => return Step::Refused(DROPPED.to_owned()),
             Told::Read(MessageRead::Refused { reason }) | Told::Refused(reason) => {
                 self.reason = reason;
@@ -146,8 +149,14 @@ impl Wait {
                     Step::Refused(self.reason.clone())
                 };
             }
-            Told::Read(MessageRead::Unsure { reason }) => return Step::Unknown(reason),
-            Told::Read(MessageRead::Unknown) => return Step::Unknown(NEWER_ANSWER.to_owned()),
+            Told::Read(MessageRead::Unsure { reason }) => {
+                self.maybe = true;
+                return Step::Unknown(reason);
+            }
+            Told::Read(MessageRead::Unknown) => {
+                self.maybe = true;
+                return Step::Unknown(NEWER_ANSWER.to_owned());
+            }
             Told::NotSent(reason) => self.reason = reason,
             Told::MaybeSent(reason) => {
                 self.maybe = true;
@@ -262,13 +271,13 @@ impl Telling {
 
     pub fn turn(&mut self, threads: &dyn ThreadSessions) -> Result<(), DirectorThreadError> {
         let revision = self.lock().thread_revision()?;
-        if self.read != Some(revision) {
+        if self.read.take() != Some(revision) {
             self.open = self.read_open()?;
             let open: HashSet<_> = self.open.iter().map(place).collect();
             self.waits.retain(|place, _| open.contains(place));
-            self.read = Some(revision);
         }
         if self.open.is_empty() {
+            self.read = Some(revision);
             return Ok(());
         }
         let paused = self.lock().settings()?.director.paused;
@@ -277,17 +286,24 @@ impl Telling {
             due.extend(self.due(action, paused)?);
         }
         let told = told_together(threads, &due);
+        let mut failed = None;
         for (due, told) in due.into_iter().zip(told) {
             let place = place(&due.action);
             let wait = self.waits.entry(place).or_insert_with(Wait::taken_over);
             match wait.step(told, due.answer, due.stopped, due.waited) {
                 Step::Wait => self.open.push(due.action),
-                step => {
-                    self.end(due.action, step)?;
-                    self.waits.remove(&place);
-                }
+                step => match self.end(due.action, step) {
+                    Ok(_) => {
+                        self.waits.remove(&place);
+                    }
+                    Err(error) => failed = failed.or(Some(error)),
+                },
             }
         }
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        self.read = Some(revision);
         Ok(())
     }
 

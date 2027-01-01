@@ -34,7 +34,7 @@ const ENDED_UNANSWERED: &str = "The session ended before it answered.";
 const HALF_TYPED: &str = "A person has typed into the session and not sent it yet.";
 const NOT_A_PROMPT: &str =
     "A person sent the session a line it has not taken as a prompt, such as a slash command.";
-const UNSEEN: &str = "Foundry cannot tell whether a line is half typed in the session. The next prompt it takes settles that.";
+const UNSEEN: &str = "Foundry cannot tell whether a line is half typed in the session. The next prompt typed in it settles that.";
 const NOT_READY: &str = "The session is still starting.";
 const ONE_AT_A_TIME: &str = "The session has not taken an earlier message yet.";
 const NOT_A_KEY: &str = "The message has no usable key.";
@@ -245,6 +245,18 @@ pub(super) fn holds_open(dir: &Path, session: SessionId, now: u64) -> bool {
     all(&folder(dir, session).join(TOLD)).map_or(true, |found| {
         found.iter().any(|(_, told)| !told.is_past(KEPT_FOR, now))
     })
+}
+
+#[cfg(test)]
+pub(super) fn answered_at(dir: &Path, session: SessionId, at: u64) {
+    let told = Told {
+        at,
+        wants: true,
+        prompts: 1,
+        answer: Some("Port 7000.".into()),
+        ..Told::default()
+    };
+    write(&folder(dir, session).join(TOLD), "key", &told).unwrap();
 }
 
 fn half_typed(held: Held) -> &'static str {

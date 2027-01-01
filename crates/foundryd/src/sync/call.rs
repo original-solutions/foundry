@@ -968,6 +968,45 @@ mod tests {
             );
         }
 
+        #[tokio::test]
+        async fn a_message_s_answer_that_cannot_be_read_is_not_a_lost_one() {
+            let (me, owner) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, owner);
+            peers.inner.heard_from(owner);
+            let (link, _unread) = mpsc::channel(4);
+            let since = foundry_proto::messages::DIRECTOR_MESSAGE_SINCE;
+            let _open = peers.inner.opened(owner, since, link);
+            let path = format!(
+                "/api/machines/{}/director-thread/message",
+                uuid::Uuid::new_v4()
+            );
+            let calling = tokio::spawn({
+                let peers = peers.clone();
+                async move { peers.call(owner, &path, None, b"{}").await }
+            });
+            let mut far = loop {
+                if let Some(far) = lock(&dialed).pop() {
+                    break far;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            far.recv.recv().await.unwrap();
+            let answer = Frame::Answer {
+                status: 200,
+                body: "not hex".into(),
+                version: 0,
+            };
+            far.send
+                .send(serde_json::to_string(&answer).unwrap())
+                .await
+                .unwrap();
+
+            match calling.await.unwrap() {
+                Err(CallError::Unread(name)) => assert_eq!(name, "peer"),
+                other => panic!("not an answer that cannot be read: {other:?}"),
+            }
+        }
+
         #[test]
         fn an_entrys_work_needs_director_thread_since() {
             let id = uuid::Uuid::new_v4();

@@ -181,7 +181,7 @@ async fn a_half_typed_line_is_never_joined_to_a_message() {
     for _ in 0..3 {
         assert_eq!(tell(&f, &ask).await, held);
     }
-    typed(&f, id, "ne\n").await;
+    typed(&f, id, "ne\r").await;
 
     assert_eq!(
         heard(&f, &ask, is_answered).await,
@@ -212,7 +212,7 @@ async fn a_message_that_was_dropped_while_it_waited_is_never_typed() {
     };
 
     assert!(matches!(tell(&f, &late).await, Heard::Waiting(_)));
-    typed(&f, id, " done\n").await;
+    typed(&f, id, " done\r").await;
     f.until_turn(id, 2, 2).await;
 
     assert_eq!(tell(&f, &ask).await, Heard::Dropped);

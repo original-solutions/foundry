@@ -157,6 +157,7 @@ struct Unrecorded {
     state: SessionState,
     new_lines: bool,
     prompts: usize,
+    taken: bool,
     conversation: Option<String>,
     turn_ended: bool,
     turns: VecDeque<(u64, String)>,
@@ -180,6 +181,7 @@ impl Following {
                 state: SessionState::Starting,
                 new_lines: false,
                 prompts: 0,
+                taken: false,
                 conversation: None,
                 turn_ended: false,
                 turns: VecDeque::new(),
@@ -216,6 +218,7 @@ impl Following {
     fn recorded(&self) {
         let unrecorded = &mut lock(&self.0).unrecorded;
         unrecorded.new_lines = false;
+        unrecorded.taken = false;
         unrecorded.conversation = None;
         unrecorded.turn_ended = false;
     }
@@ -223,7 +226,9 @@ impl Following {
 
 impl Journal {
     fn take(&mut self, session: SessionId, followed: &Followed) {
+        let before = self.unrecorded.prompts;
         self.unrecorded.take(followed);
+        self.unrecorded.taken |= !self.replayed && self.unrecorded.prompts > before;
         if self.replayed && followed.state == SessionState::Working {
             self.unrecorded.new_lines = false;
         }
@@ -316,8 +321,10 @@ impl Inner {
             *body = kept;
             return Err(error);
         }
-        if read.conversation.is_some() {
+        if read.taken {
             self.terminals.prompted(body.terminal).await;
+        }
+        if read.conversation.is_some() {
             self.trail_prompts(body, read.prompts, at).await?;
         }
         if read.turn_ended
@@ -2542,6 +2549,35 @@ mod antigravity_journal_cut_short {
             journal.take(id, &working(stopped));
             assert_eq!(journal.unrecorded.new_lines, new_lines);
         }
+    }
+
+    #[test]
+    fn a_prompt_is_taken_only_when_it_is_read_after_the_replay() {
+        let following = Following::adopted(FsPath::new("unused"));
+        let id = SessionId::random();
+        let prompted = |stopped| Followed {
+            events: vec![serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "a-conversation",
+                "prompt": "go",
+            })],
+            ..working(stopped)
+        };
+        for (read, taken) in [
+            (prompted(Some(ErrorKind::Other)), false),
+            (prompted(None), false),
+            (working(None), false),
+            (prompted(None), true),
+            (working(None), true),
+        ] {
+            let mut journal = lock(&following.0);
+            journal.take(id, &read);
+            assert!(journal.unrecorded.conversation.is_some());
+            assert_eq!(journal.unrecorded.taken, taken);
+        }
+
+        following.recorded();
+        assert!(!lock(&following.0).unrecorded.taken);
     }
 }
 

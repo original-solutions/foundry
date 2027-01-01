@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+mod clear_lines;
 mod draft;
 
 use bytes::Bytes;
@@ -29,6 +30,7 @@ use crate::lock::lock;
 use crate::redraw;
 use crate::removal::gone;
 use crate::store::{SharedStore, Store, StoreError};
+use clear_lines::LastBuild;
 use draft::Draft;
 pub(crate) use draft::Held;
 
@@ -813,23 +815,34 @@ impl Terminals {
         self.inner.remove_env_files().await?;
         self.inner.hang_up_held().await?;
         let (store, me) = (self.inner.store.clone(), self.inner.me);
-        let held = SharedStore::from(store)
-            .run(move |store| -> Result<Vec<Terminal>, StoreError> {
-                let records = store.since(me, 0)?;
-                Ok(records
-                    .into_iter()
-                    .filter_map(|record| match record {
-                        AnyRecord::Terminal(r) if !r.deleted => Some(r.body),
-                        _ => None,
-                    })
-                    .collect())
-            })
+        let (held, last) = SharedStore::from(store)
+            .run(
+                move |store| -> Result<(Vec<Terminal>, LastBuild), StoreError> {
+                    let (mut terminals, mut last) = (Vec::new(), LastBuild::NeverRan);
+                    for record in store.since(me, 0)? {
+                        match record {
+                            AnyRecord::Terminal(r) if !r.deleted => terminals.push(r.body),
+                            AnyRecord::MachineSample(r) => last = LastBuild::Ran(r.body.version),
+                            _ => {}
+                        }
+                    }
+                    Ok((terminals, last))
+                },
+            )
             .await?;
+        let folder = self.inner.clear_lines();
+        let trusted =
+            tokio::task::spawn_blocking(move || clear_lines::take_up(&folder, &last)).await?;
         for body in held {
             if self.inner.entry(body.id).is_ok() {
                 continue;
             }
             let socket = self.inner.socket(body.id);
+            let draft = if trusted {
+                self.inner.draft(body.id)
+            } else {
+                Draft::unknown()
+            };
             match connect(&socket).await {
                 Err(Unreachable::Gone { .. }) => {
                     let body = if body.state == TerminalState::Running {
@@ -843,10 +856,10 @@ impl Terminals {
                     } else {
                         body
                     };
-                    self.inner.insert(body, socket);
+                    self.inner.insert(body, socket, draft);
                 }
                 // A holder that answers, or may yet: the watcher finds out which.
-                Ok(_) | Err(Unreachable::Failed(_)) => self.inner.adopt(body, socket),
+                Ok(_) | Err(Unreachable::Failed(_)) => self.inner.adopt(body, socket, draft),
             }
         }
         Ok(())
@@ -896,14 +909,14 @@ impl Inner {
                 // Its record still says running. It stays live for a close to delete, and its
                 // watcher finds no socket and records the exit once the store takes it.
                 tracing::warn!(terminal = %id, %error, "failed terminal start not recorded");
-                self.adopt(body, socket);
+                self.adopt(body, socket, self.draft(id));
             }
             return Err(TerminalError::Start { id, reason });
         }
         if let Err(error) = self.mark_clear(id).await {
             tracing::warn!(terminal = %id, %error, "that no line is half typed was not kept");
         }
-        self.adopt(body, socket);
+        self.adopt(body, socket, self.draft(id));
         Ok(id)
     }
 
@@ -1014,7 +1027,19 @@ impl Inner {
     }
 
     fn clear(&self, id: TerminalId) -> PathBuf {
-        self.dir.with_file_name("clear-lines").join(id.to_string())
+        self.clear_lines().join(id.to_string())
+    }
+
+    fn clear_lines(&self) -> PathBuf {
+        self.dir.with_file_name("clear-lines")
+    }
+
+    fn draft(&self, id: TerminalId) -> Draft {
+        if self.clear(id).exists() {
+            Draft::default()
+        } else {
+            Draft::unknown()
+        }
     }
 
     async fn mark_clear(&self, id: TerminalId) -> std::io::Result<()> {
@@ -1069,12 +1094,7 @@ impl Inner {
     }
 
     /// Makes `body`'s terminal live with no watcher.
-    fn insert(&self, body: Terminal, socket: PathBuf) -> Arc<Entry> {
-        let draft = if self.clear(body.id).exists() {
-            Draft::default()
-        } else {
-            Draft::unknown()
-        };
+    fn insert(&self, body: Terminal, socket: PathBuf, draft: Draft) -> Arc<Entry> {
         let entry = Arc::new(Entry {
             draft: Arc::new(tokio::sync::Mutex::new(draft)),
             wire: Arc::new(Wire::new(body.id, socket)),
@@ -1086,8 +1106,8 @@ impl Inner {
     }
 
     /// Makes `body`'s terminal live and watches its holder for the child's exit.
-    fn adopt(self: &Arc<Self>, body: Terminal, socket: PathBuf) {
-        let entry = self.insert(body, socket);
+    fn adopt(self: &Arc<Self>, body: Terminal, socket: PathBuf, draft: Draft) {
+        let entry = self.insert(body, socket, draft);
         let watcher = tokio::spawn(watch(self.clone(), entry.clone()));
         *lock(&entry.watcher) = Some(watcher.abort_handle());
     }
@@ -2328,6 +2348,7 @@ mod tests {
                 exit_code: None,
             },
             setup.socket(id),
+            Draft::unknown(),
         );
         let holder = stand_in(
             setup.socket(id),
@@ -2387,6 +2408,7 @@ mod tests {
                 exit_code: None,
             },
             setup.socket(id),
+            Draft::unknown(),
         );
         let socket = setup.socket(id);
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
@@ -4078,7 +4100,7 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn a_terminal_an_older_daemon_left_with_no_mark_is_held_until_its_next_prompt() {
+        async fn a_terminal_with_no_mark_is_held_until_a_line_typed_in_it_is_taken() {
             let setup = Setup::new();
             let (terminals, _) = setup.daemon();
             let id = setup.start(&terminals, "cat").await;
@@ -4088,7 +4110,10 @@ mod tests {
             let (terminals, _) = setup.daemon();
             terminals.reattach_all().await.unwrap();
             assert!(terminals.claim(id).await.unwrap().is_none());
+            terminals.prompted(id).await;
             assert_eq!(terminals.held(id).await.unwrap(), Held::Unseen);
+            let line = Typed::Input(Bytes::from_static(b"a line\r"));
+            terminals.type_into(id, None, line).await.unwrap();
             terminals.prompted(id).await;
             assert!(terminals.claim(id).await.unwrap().is_some());
             drop(terminals);
@@ -4096,6 +4121,43 @@ mod tests {
             let (terminals, _) = setup.daemon();
             terminals.reattach_all().await.unwrap();
             assert!(terminals.claim(id).await.unwrap().is_some());
+        }
+
+        #[tokio::test]
+        async fn a_mark_from_before_another_build_ran_does_not_say_the_line_is_empty() {
+            let setup = Setup::new();
+            let (terminals, store) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+            let id = setup.start(&terminals, "cat").await;
+            assert!(terminals.inner.clear(id).exists());
+            drop(terminals);
+            let sample = foundry_proto::record::MachineSample {
+                load_per_core: 0.0,
+                free_memory: foundry_proto::units::Bytes(0),
+                free_data_volume: foundry_proto::units::Bytes(0),
+                sessions: 1,
+                update_refused: None,
+                version: Some("0.0.1".into()),
+                update_ready: None,
+                archive_refused: Vec::new(),
+                cleanup_failed: 0,
+            };
+            lock(&store)
+                .write_own(|version| {
+                    AnyRecord::MachineSample(Record {
+                        owner: setup.me,
+                        version,
+                        deleted: false,
+                        body: sample,
+                    })
+                })
+                .unwrap();
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+
+            assert_eq!(terminals.held(id).await.unwrap(), Held::Unseen);
+            assert!(!terminals.inner.clear(id).exists());
         }
 
         fn records(store: &Mutex<Store>, me: MachineId) -> usize {
