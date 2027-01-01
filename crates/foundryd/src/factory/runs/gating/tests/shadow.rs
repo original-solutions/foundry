@@ -1261,6 +1261,19 @@ mod placed {
     }
 
     #[test]
+    fn a_label_beside_a_hyphen_or_an_underscore_is_still_a_name() {
+        for said in ["/home/studio-data is full", "/home/studio_data is full"] {
+            let mut side = Side::asked();
+            labelled(&mut side, &["studio"]);
+            side.starts();
+            let whole = format!("seat 2 was not sent its turn 2: {said}");
+            side.reads(worker_says(whole.clone(), Some(said)));
+            side.incomplete("an account a seat runs on could not be used");
+            assert_eq!(side.kept_in_full(), whole);
+        }
+    }
+
+    #[test]
     fn a_shadow_whose_worker_names_only_its_machine_says_so_only_in_the_ledger_and_the_log() {
         for what in ["signed in", "installed"] {
             let why =

@@ -2001,6 +2001,7 @@ mod tests {
         busy_sends: u32,
         writes: bool,
         commits: bool,
+        breaks_git: Option<u64>,
         hold: Option<Arc<tokio::sync::Notify>>,
     }
 
@@ -2203,6 +2204,9 @@ mod tests {
                 }
                 if script.commits && turn == 1 {
                     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "seat"]);
+                }
+                if script.breaks_git == Some(turn) {
+                    std::fs::rename(worktree.join(".git"), worktree.join("git-gone")).unwrap();
                 }
                 if script.gone == Some(turn) {
                     return Ok(Look::Gone);
@@ -3287,6 +3291,32 @@ mod tests {
                 assert!(!format!("{message:?}").contains("pw0123"));
             }
         }
+
+        #[tokio::test]
+        async fn a_failed_seats_words_have_their_secrets_hidden_wherever_the_answer_holds_them() {
+            let repo = repo();
+            let host = Scripted::new(
+                &repo,
+                vec![
+                    Script {
+                        failed: Some((1, SECRET)),
+                        ..Script::default()
+                    },
+                    answers(yes(), Some(yes())),
+                    answers(yes(), Some(yes())),
+                ],
+            );
+
+            let (_, read) = review(&host, &repo).await;
+
+            let file = std::fs::read_to_string(repo.path.join(RESULT_PATH)).unwrap();
+            assert!(!file.contains("pw0123"), "{file}");
+            assert!(!format!("{read:?}").contains("pw0123"));
+            let (_, reason, _) = could_not_run(&read);
+            let its_words = quoted(&read).unwrap();
+            assert!(its_words.contains("github.com/a/b"), "{its_words}");
+            assert_eq!(reason, format!("seat 1's turn 1 failed: {its_words}"));
+        }
     }
 
     mod council_list {
@@ -4106,6 +4136,38 @@ mod tests {
             assert_eq!(kind, CouncilNoRun::Wrote);
             assert_eq!(turn, Some(1));
             all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
+        async fn a_worktree_that_cannot_be_read_after_a_turn_ends_the_review_with_gits_words() {
+            for turn in [1, 2] {
+                let repo = repo();
+                let host = Scripted::new(
+                    &repo,
+                    vec![
+                        answers(no_with("FINDING: new | - | x"), Some(yes())),
+                        Script {
+                            breaks_git: Some(turn),
+                            ..answers(yes(), Some(yes()))
+                        },
+                        answers(yes(), Some(yes())),
+                    ],
+                );
+
+                let (_, read) = review(&host, &repo).await;
+
+                let why = snapshot(&repo.path).await.unwrap_err();
+                assert_eq!(
+                    could_not_run(&read),
+                    (
+                        CouncilNoRun::Wrote,
+                        format!("the worktree could not be read after turn {turn}: {why}"),
+                        Some(turn)
+                    )
+                );
+                assert_eq!(quoted(&read), Some(why.as_str()));
+                all_started_are_ended(&host);
+            }
         }
 
         #[tokio::test]
@@ -5175,11 +5237,12 @@ mod tests {
             }
         }
 
-        fn ended_with(ran: &Ran, reason: &str, turn: u64) {
+        fn ended_with(ran: &Ran, reason: &str, its_words: &str, turn: u64) {
             assert_eq!(
                 could_not_run(&ran.read),
                 (CouncilNoRun::Ended, reason.to_owned(), Some(turn))
             );
+            assert_eq!(quoted(&ran.read), Some(its_words));
         }
 
         #[tokio::test(start_paused = true)]
@@ -5305,7 +5368,7 @@ mod tests {
             ])
             .await;
 
-            ended_with(&ran, "seat 3's turn 1 failed: rate_limit", 1);
+            ended_with(&ran, "seat 3's turn 1 failed: rate_limit", "rate_limit", 1);
             assert_eq!(ran.took, Duration::from_secs(30));
             assert_eq!(ran.retries(), [(2, 0)]);
         }
@@ -5323,6 +5386,7 @@ mod tests {
                 ended_with(
                     &ran,
                     &format!("seat 2's turn {turn} failed after 3 retries: server_error"),
+                    "server_error",
                     turn,
                 );
                 assert_eq!(ran.retries(), [(2, 0), (2, 70), (2, 200)]);
@@ -5345,7 +5409,12 @@ mod tests {
                     ])
                     .await;
 
-                    ended_with(&ran, &format!("seat 2's turn {turn} failed: {kind}"), turn);
+                    ended_with(
+                        &ran,
+                        &format!("seat 2's turn {turn} failed: {kind}"),
+                        kind,
+                        turn,
+                    );
                     assert_eq!(ran.retries(), []);
                     assert_eq!(ran.took, Duration::ZERO);
                 }
@@ -5361,7 +5430,7 @@ mod tests {
             ])
             .await;
 
-            ended_with(&ran, "seat 2's turn 1 failed: rate_limit", 1);
+            ended_with(&ran, "seat 2's turn 1 failed: rate_limit", "rate_limit", 1);
             assert_eq!(ran.retries(), [(2, 0)]);
         }
 
@@ -5381,6 +5450,7 @@ mod tests {
                 ended_with(
                     &ran,
                     &format!("seat 2 ended before its turn {turn} answer"),
+                    "",
                     turn,
                 );
                 assert_eq!(ran.took, Duration::from_secs(70));
@@ -5403,7 +5473,28 @@ mod tests {
             ended_with(
                 &ran,
                 "seat 2 was not sent its turn 1 retry: the terminal is closed",
+                "the terminal is closed",
                 1,
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_turn_two_that_cannot_be_sent_ends_the_review_with_why() {
+            let ran = council([
+                seat(vec![says(&unready())]),
+                Seat {
+                    refuses: |_| Some(Unsent::Failed("the terminal is closed".to_owned())),
+                    ..steady()
+                },
+                steady(),
+            ])
+            .await;
+
+            ended_with(
+                &ran,
+                "seat 2 was not sent its turn 2: the terminal is closed",
+                "the terminal is closed",
+                2,
             );
         }
 
