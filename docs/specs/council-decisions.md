@@ -94,7 +94,7 @@ Designed in `~/Documents/foundry-board.pen`, page **Page 1** and page **Director
 | `workflow` | `Settings · os-people-hub · Workflow` | the picker, and the `Decides` label |
 | `review-gate` | `Settings · Review Gate` | the header and rows of the Review Gate page |
 
-The desktop frames are 1440 wide and are compared by a pixel test, in both themes, as [ai-accounts.md](ai-accounts.md) does: `Settings Main` for a page, the dialog itself for a dialog, and only the switch's panel in `director-council`. `project`, `workflow` and `review-gate` are looks only. The phone frames, `mobile-council`, `mobile-add-member`, `mobile-gate-setup`, `mobile-gate-off`, `mobile-gate-on`, `mobile-add-lens` and `mobile-director-council`, are 390 wide and are looks only.
+The desktop frames are 1440 wide and are compared by a pixel test, in both themes, as [ai-accounts.md](ai-accounts.md) does: `Settings Main` for a page, the dialog itself for a dialog, and only the switch's panel in `director-council`. The test sizes its window so that the settings pane is 1180px wide, as `Settings Main` is on the board, whatever width the app's menu has. `project`, `workflow` and `review-gate` are looks only. The phone frames, `mobile-council`, `mobile-add-member`, `mobile-gate-setup`, `mobile-gate-off`, `mobile-gate-on`, `mobile-add-lens` and `mobile-director-council`, are 390 wide and are looks only.
 
 Where this spec and a frame disagree on looks, the frame wins. Where they disagree on behaviour, this spec wins.
 
