@@ -1382,8 +1382,8 @@ mod r5 {
 
     fn is_unchanged(done: &SignIn) {
         assert_eq!(done.ended, Some(0), "not produced: no sign-in was made");
-        let changed = &done.changed;
-        assert!(changed.is_empty(), "changed in ~/.grok: {changed:?}");
+        let changed = persons_files_to_show(&done.changed);
+        assert!(done.changed.is_empty(), "{changed}");
     }
 
     fn cancelled() {
@@ -1396,6 +1396,16 @@ mod r5 {
         let code = ended.expect("the cancelled sign-in did not end");
         show(&format!("the cancelled sign-in ended with {code}"));
         assert_ne!(code, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = r#"in ~/.grok: {"sessions/<folder>/0190/chat.jsonl"}"#)]
+    fn a_changed_file_is_named_without_the_path_in_its_folder() {
+        is_unchanged(&SignIn {
+            ended: Some(0),
+            there: true,
+            changed: vec!["sessions/-srv-client-x/0190/chat.jsonl".into()],
+        });
     }
 
     fn records_the_trust() {
