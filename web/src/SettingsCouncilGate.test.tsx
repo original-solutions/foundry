@@ -344,6 +344,7 @@ describe("the Council Review Gate page", () => {
       const { posts } = await show({ council: four });
       await press("Remove Shipping risk");
       expect(within(bar()!).getByText("Removed seat 02 (Shipping risk).")).toBeDefined();
+      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Add seat" })));
       await press("Discard", within(bar()!));
       expect(rows()).toHaveLength(4);
       expect(bar()).toBeNull();
