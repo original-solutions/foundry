@@ -443,7 +443,7 @@ async fn remove_grok(
             "Only a Grok account is removed on its own machine.".to_owned(),
         ),
         Err(cause) => {
-            tracing::warn!(error = %cause, "a Grok account could not be removed");
+            tracing::warn!(error = %cause, "the account could not be removed on its own machine");
             error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "the account was not removed; see the daemon log".to_owned(),

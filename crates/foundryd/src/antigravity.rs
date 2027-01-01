@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -156,19 +159,43 @@ async fn account_signed_in_within(
     if !signed_in(code_of(command, within).await)? {
         return Some(false);
     }
-    let folder = Path::new(home).join(ACCOUNT_SIGN_IN_FOLDER);
-    match tokio::task::spawn_blocking(move || keeps_a_sign_in(&folder)).await {
-        Ok(Ok(kept)) => Some(kept),
+    let home = Path::new(home).to_owned();
+    match tokio::task::spawn_blocking(move || account_sign_ins(&home)).await {
+        Ok(Ok(kept)) => Some(!kept.0.is_empty()),
         Ok(Err(error)) => unchecked(&format!("its folder could not be read: {}", error.kind())),
         Err(_) => unchecked("its folder could not be read"),
     }
 }
 
-fn keeps_a_sign_in(folder: &Path) -> io::Result<bool> {
-    let entries = match std::fs::read_dir(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountSignIns(BTreeMap<OsString, SignInFile>);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SignInFile {
+    inode: u64,
+    changed: (i64, i64),
+    bytes: u64,
+}
+
+impl AccountSignIns {
+    pub fn new_since(&self, before: &Self) -> bool {
+        !self.0.is_empty() && self != before
+    }
+
+    pub fn lost_since(&self, before: &Self) -> bool {
+        self.0.is_empty() && !before.0.is_empty()
+    }
+}
+
+pub fn account_sign_ins(home: &Path) -> io::Result<AccountSignIns> {
+    let entries = match std::fs::read_dir(home.join(ACCOUNT_SIGN_IN_FOLDER)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Ok(AccountSignIns::default());
+        }
         entries => entries?,
     };
+    let mut kept = BTreeMap::new();
+    let mut unread = None;
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
@@ -176,12 +203,22 @@ fn keeps_a_sign_in(folder: &Path) -> io::Result<bool> {
             continue;
         }
         match std::fs::metadata(entry.path()) {
-            Ok(file) if file.is_file() && file.len() > 0 => return Ok(true),
-            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            Ok(file) if file.is_file() && file.len() > 0 => {
+                let file = SignInFile {
+                    inode: file.ino(),
+                    changed: (file.mtime(), file.mtime_nsec()),
+                    bytes: file.len(),
+                };
+                kept.insert(name, file);
+            }
+            Err(error) if error.kind() != io::ErrorKind::NotFound => unread = Some(error),
             _ => {}
         }
     }
-    Ok(false)
+    match unread {
+        Some(error) if kept.is_empty() => Err(error),
+        _ => Ok(AccountSignIns(kept)),
+    }
 }
 
 pub async fn agy_version(agy: &[String]) -> Option<String> {
@@ -836,7 +873,7 @@ mod added_accounts {
     }
 
     #[test]
-    fn linux_keeps_the_sign_in_in_a_file_and_macos_in_the_accounts_own_keychain() {
+    fn each_system_sets_and_unsets_the_variables_that_keep_sign_ins_apart() {
         let linux = account_env_on("/accounts/one", true);
         assert_eq!(
             linux.argv(),

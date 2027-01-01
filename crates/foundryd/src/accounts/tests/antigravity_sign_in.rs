@@ -154,6 +154,7 @@ pub(crate) struct Desk {
     seats: Mutex<HashMap<TerminalId, Seat>>,
     envs: Mutex<Vec<Vec<(String, String)>>>,
     refuses: AtomicBool,
+    codes: Arc<Mutex<HashMap<TerminalId, i32>>>,
 }
 
 impl Desk {
@@ -222,8 +223,11 @@ impl Watched for Desk {
                 .get_mut(&terminal)
                 .and_then(|seat| seat.child.take())
                 .ok_or(TerminalError::Unknown(terminal))?;
+            let codes = self.codes.clone();
             let output: Output = stream::once(async move {
-                let _ = child.wait().await;
+                if let Some(code) = child.wait().await.ok().and_then(|ended| ended.code()) {
+                    lock(&codes).insert(terminal, code);
+                }
                 Ok(Bytes::new())
             })
             .boxed();
@@ -238,6 +242,10 @@ impl Watched for Desk {
             }
             Ok(())
         })
+    }
+
+    fn exit_code(&self, terminal: TerminalId) -> Option<i32> {
+        lock(&self.codes).get(&terminal).copied()
     }
 }
 

@@ -352,29 +352,161 @@ async fn a_sign_in_again_that_is_not_ready_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_cancelled_or_late_sign_in_again_changes_nothing() {
-    for late in [false, true] {
-        let deadline = Duration::from_millis(if late { 600 } else { 60_000 });
-        let rig = Rig::timed(Timing {
-            deadline,
-            ..Timing::DAEMON
-        });
-        let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
-        let (id, _) = rig.begins().await;
-        rig.signs_in().await;
-        if !late {
-            assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
-        }
+async fn a_sign_in_again_that_is_cancelled_or_late_says_what_became_of_the_login() {
+    const NEW: &str = "another-token-only-agy-may-read";
+    let cases = [
+        (None, None, None),
+        (Some(SECRET), None, None),
+        (None, Some(NEW), Some(ANTIGRAVITY_AGAIN_NOT_CONFIRMED)),
+        (
+            Some(SECRET),
+            Some(NEW),
+            Some(ANTIGRAVITY_AGAIN_NOT_CONFIRMED),
+        ),
+        (Some(SECRET), Some(""), Some(ANTIGRAVITY_AGAIN_LOGIN_GONE)),
+    ];
+    for (before, written, why) in cases {
+        for late in [false, true] {
+            let rig = Rig::timed(Timing {
+                deadline: Duration::from_millis(if late { 600 } else { 60_000 }),
+                ..Timing::DAEMON
+            });
+            let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
+            let home = Path::new(&record.directory);
+            if let Some(token) = before {
+                signed_in_at(home, token);
+            }
+            let (id, _) = rig.begins().await;
+            if let Some(token) = written {
+                signed_in_at(home, token);
+            }
+            if !late {
+                assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+            }
 
-        let why = if late {
-            ANTIGRAVITY_TOO_LATE
-        } else {
-            ANTIGRAVITY_NOT_SIGNED_IN
-        };
-        assert_eq!(rig.outcome(id).await, failed(why));
-        assert_eq!(rig.records(), std::slice::from_ref(&record));
-        assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+            let unchanged = if late {
+                ANTIGRAVITY_TOO_LATE
+            } else {
+                ANTIGRAVITY_NOT_SIGNED_IN
+            };
+            assert_eq!(
+                rig.outcome(id).await,
+                failed(why.unwrap_or(unchanged)),
+                "{before:?} then {written:?}, late: {late}"
+            );
+            assert_eq!(rig.records(), std::slice::from_ref(&record));
+            assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
+        }
     }
+}
+
+#[tokio::test]
+async fn a_new_login_antigravity_does_not_confirm_is_not_called_unchanged() {
+    for code in ["1", "2"] {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Antigravity, AccountStatus::Ready);
+        rig.agy.write("code", code);
+        let begun = rig.begins().await;
+        rig.signs_in().await;
+
+        assert_eq!(
+            rig.exits(begun).await,
+            failed(ANTIGRAVITY_AGAIN_NOT_CONFIRMED)
+        );
+        assert_eq!(rig.records(), [record]);
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_again_the_person_had_finished_is_too_late_to_cancel() {
+    let rig = Rig::new();
+    let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
+    rig.agy.holds_its_answer();
+    let (id, terminal) = rig.begins().await;
+    rig.signs_in().await;
+    rig.desk.types_exit(terminal).await;
+    until("the status is asked", || rig.agy.asked() == 1).await;
+
+    assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::TooLate);
+    rig.agy.answers();
+
+    assert_eq!(rig.outcome(id).await, added());
+    assert_eq!(
+        rig.records(),
+        [AccountRecord {
+            status: AccountStatus::Ready,
+            ..record
+        }]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_while_the_status_of_an_unchanged_login_is_read_changes_nothing() {
+    let rig = Rig::new();
+    let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
+    signed_in_at(Path::new(&record.directory), SECRET);
+    rig.agy.holds_its_answer();
+    let (id, terminal) = rig.begins().await;
+    rig.desk.types_exit(terminal).await;
+    until("the status is asked", || rig.agy.asked() == 1).await;
+
+    assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended);
+    rig.agy.answers();
+
+    assert_eq!(rig.outcome(id).await, failed(ANTIGRAVITY_NOT_SIGNED_IN));
+    assert_eq!(rig.records(), [record]);
+}
+
+#[tokio::test]
+async fn an_unchanged_login_frees_no_account_a_turn_stopped() {
+    for status in [AccountStatus::Failed, AccountStatus::AtLimit] {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Antigravity, status);
+        signed_in_at(Path::new(&record.directory), SECRET);
+
+        let begun = rig.begins().await;
+        assert_eq!(
+            rig.exits(begun).await,
+            failed(ANTIGRAVITY_AGAIN_UNCHANGED),
+            "{status:?}"
+        );
+        assert_eq!(rig.records(), std::slice::from_ref(&record));
+
+        let begun = rig.begins().await;
+        signed_in_at(Path::new(&record.directory), "a new login");
+        assert_eq!(rig.exits(begun).await, added());
+        assert_eq!(rig.only().status, AccountStatus::Ready);
+    }
+}
+
+#[tokio::test]
+async fn a_login_agy_says_works_signs_a_signed_out_account_in_without_a_new_one() {
+    let rig = Rig::new();
+    let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
+    signed_in_at(Path::new(&record.directory), SECRET);
+    let begun = rig.begins().await;
+
+    assert_eq!(rig.exits(begun).await, added());
+
+    assert_eq!(rig.only().status, AccountStatus::Ready);
+}
+
+#[tokio::test]
+async fn a_sign_in_again_makes_a_missing_folder_again_for_its_person_alone() {
+    let rig = Rig::new();
+    let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
+    let home = Path::new(&record.directory);
+    std::fs::remove_dir_all(home).unwrap();
+
+    let begun = rig.begins().await;
+
+    assert_eq!(rig.env("env")["HOME"], record.directory);
+    assert!(home.is_dir());
+    assert_eq!(mode(home), 0o700);
+    rig.signs_in().await;
+    assert_eq!(rig.exits(begun).await, added());
+    let again = rig.only();
+    assert_eq!((again.id, again.status), (record.id, AccountStatus::Ready));
 }
 
 #[tokio::test]

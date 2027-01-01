@@ -16,7 +16,9 @@ use foundry_proto::settings::{Edit, ReAddId, SharedSettings};
 use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::antigravity::{account_env, account_signed_in, agy_env, in_folder};
+use crate::antigravity::{
+    AccountSignIns, account_env, account_sign_ins, account_signed_in, agy_env, in_folder,
+};
 use crate::claude_auth::{self, LoggedOut};
 use crate::cli_install::{INSTALLERS, Installer, Installers};
 use crate::codex_auth::{self, LoginFile};
@@ -115,6 +117,14 @@ pub const ANTIGRAVITY_ACCOUNT_NOT_SIGNED_IN: &str = "The sign-in ended before An
 pub const ANTIGRAVITY_TOO_LATE: &str = "The sign-in was not finished within 15 minutes, so it was ended and nothing changed. Start it again.";
 
 pub const ANTIGRAVITY_NOT_CHECKED: &str = "Antigravity's sign-in could not be checked, so this machine may or may not be signed in. Nothing changed in Foundry. Start it again; if it fails again, this machine's daemon log says why.";
+
+pub const ANTIGRAVITY_AGAIN_NOT_CONFIRMED: &str = "Antigravity changed this account's stored login, but the sign-in ended before the login was confirmed, so the account's status did not change. Start the sign-in again and finish it in its terminal.";
+
+pub const ANTIGRAVITY_AGAIN_LOGIN_GONE: &str = "The account's old Antigravity login is gone, and Antigravity wrote no new one. Start the sign-in again and finish it in its terminal.";
+
+pub const ANTIGRAVITY_AGAIN_NOT_CHECKED: &str = "The sign-in could not be checked, so the account's status did not change. Start it again; if it fails again, this machine's daemon log says why.";
+
+pub const ANTIGRAVITY_AGAIN_UNCHANGED: &str = "Antigravity still has the login this account had before, so nothing changed. To use another login, sign out in Antigravity's terminal and sign in again there.";
 
 const SIGNING_IN: &str = ".signing-in";
 
@@ -263,6 +273,7 @@ struct Inner {
 enum Standing {
     Codex(StandingLogin),
     Grok(GrokLogin),
+    Antigravity(AgyLogin),
 }
 
 impl Standing {
@@ -273,7 +284,31 @@ impl Standing {
                 .now()
                 .await
                 .is_ok_and(|now| grok_auth::signed_in(login.before, now, code)),
+            Self::Antigravity(login) => login.signed_in(code).await,
         }
+    }
+}
+
+#[derive(Clone)]
+struct AgyLogin {
+    dir: PathBuf,
+    before: AccountSignIns,
+}
+
+impl AgyLogin {
+    async fn now(&self) -> io::Result<AccountSignIns> {
+        let dir = self.dir.clone();
+        tokio::task::spawn_blocking(move || account_sign_ins(&dir))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    async fn signed_in(&self, code: Option<i32>) -> bool {
+        code == Some(0)
+            && self
+                .now()
+                .await
+                .is_ok_and(|now| now.new_since(&self.before))
     }
 }
 
@@ -622,12 +657,14 @@ impl SignIns {
         };
         let scratch = inner.dir.join(AccountId::random().to_string());
         let (home, made) = (dir.clone(), scratch.clone());
-        let (workspace, settings) = tokio::task::spawn_blocking(move || {
+        let ((workspace, settings), before) = tokio::task::spawn_blocking(move || {
             let files = antigravity_folder(&made)?;
-            account_folder(&home, first).inspect_err(|_| {
-                let _ = std::fs::remove_dir_all(&made);
-            })?;
-            Ok::<_, io::Error>(files)
+            let before = account_folder(&home, first)
+                .and_then(|()| account_sign_ins(&home))
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_dir_all(&made);
+                })?;
+            Ok::<_, io::Error>((files, before))
         })
         .await
         .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
@@ -648,13 +685,27 @@ impl SignIns {
                 return Err(error);
             }
         };
-        inner.held.opened(id, terminal, Outcome::Pending, None);
+        let again = again.map(|record| {
+            let dir = dir.clone();
+            (record, AgyLogin { dir, before })
+        });
+        let standing = again
+            .as_ref()
+            .map(|(_, login)| Standing::Antigravity(login.clone()));
+        inner.held.opened(id, terminal, Outcome::Pending, standing);
         let (inner, label) = (inner.clone(), label.to_owned());
         tokio::spawn(async move {
-            let ended = inner.agy_account_ends(id, terminal, &dir, install).await;
+            let login = again.as_ref().map(|(_, login)| login);
+            let ended = inner
+                .agy_account_ends(id, terminal, &dir, login, install)
+                .await;
             remove_folder(scratch).await;
             let outcome = match again {
-                Some(record) => inner.follow_agy_account_again(id, ended, record).await,
+                Some((record, login)) => {
+                    inner
+                        .follow_agy_account_again(id, ended, record, &login)
+                        .await
+                }
                 None => inner.follow_new_agy_account(id, ended, dir, label).await,
             };
             inner.held.settled(id, outcome, inner.timing.kept).await;
@@ -1023,33 +1074,41 @@ impl Inner {
             });
         }
         self.held.begins_keeping(id);
-        self.ready_again(id, started).await
+        self.ready_again(id, started, true).await
     }
 
-    async fn ready_again(&self, id: AccountId, started: AccountRecord) -> Outcome {
+    async fn ready_again(&self, id: AccountId, started: AccountRecord, new_login: bool) -> Outcome {
         let (me, account, was_removed) = (self.me, started.id, started.removed);
         let kept = on_store(&self.store, move |store| {
             let held = store.accounts()?.into_iter().find(|record| {
                 record.id == account && record.owner == me && (was_removed || !record.removed)
             });
             let Some(record) = held else {
-                return Ok(false);
+                return Ok(Again::Gone);
             };
+            let stopped = matches!(
+                record.status,
+                AccountStatus::Failed | AccountStatus::AtLimit
+            );
+            if stopped && !new_login && !record.removed {
+                return Ok(Again::Stopped);
+            }
             let ready = AccountRecord {
                 status: AccountStatus::Ready,
                 removed: false,
                 ..record
             };
             store.write_own_factory(me, FactoryBody::Account(ready))?;
-            Ok::<_, StoreError>(true)
+            Ok::<_, StoreError>(Again::Ready)
         })
         .await;
         match kept {
-            Ok(true) => Outcome::SignedIn {
+            Ok(Again::Ready) => Outcome::SignedIn {
                 email: started.email,
                 plan: started.plan,
             },
-            Ok(false) => {
+            Ok(Again::Stopped) => failed(ANTIGRAVITY_AGAIN_UNCHANGED),
+            Ok(Again::Gone) => {
                 tracing::warn!(sign_in = %id, "the account was removed while it signed in again");
                 failed(NOT_KEPT)
             }
@@ -1073,22 +1132,31 @@ impl Inner {
         id: AccountId,
         terminal: TerminalId,
         dir: &Path,
+        login: Option<&AgyLogin>,
         install: Option<Install>,
     ) -> Result<(), AgyEnd> {
         let terminals: &dyn Holds = self.terminals.as_ref();
-        let watched = watch(terminals, terminal, self.timing.deadline).await;
+        let late = tokio::time::timeout(self.timing.deadline, follow(terminals, terminal))
+            .await
+            .is_err();
+        let code = self.held.last_code(id, terminals);
+        close(terminals, terminal).await;
         let installed = match install {
             Some(install) => install.result(self.agy()).await,
             None => Installed::Yes,
         };
-        match (watched, installed) {
-            (Watch::Ended, _) if self.held.cancelled(id) => Err(AgyEnd::NotSignedIn),
-            (_, Installed::Failed(name)) => Err(AgyEnd::NotInstalled(name)),
-            (Watch::Late, _) => Err(AgyEnd::Late),
-            (Watch::Ended, Installed::CutShort) => Err(AgyEnd::NotSignedIn),
-            (Watch::Ended, Installed::Yes) => {
+        let stands = match login {
+            Some(login) => login.signed_in(code).await,
+            None => false,
+        };
+        match installed {
+            _ if !late && !stands && self.held.cancelled(id) => Err(AgyEnd::NotSignedIn),
+            Installed::Failed(name) => Err(AgyEnd::NotInstalled(name)),
+            _ if late => Err(AgyEnd::Late),
+            Installed::CutShort => Err(AgyEnd::NotSignedIn),
+            Installed::Yes => {
                 match account_signed_in(self.agy(), &dir.display().to_string()).await {
-                    Some(true) if self.held.begins_keeping(id) => Ok(()),
+                    Some(true) if self.held.begins_keeping(id) || stands => Ok(()),
                     Some(_) => Err(AgyEnd::NotSignedIn),
                     None => Err(AgyEnd::NotChecked),
                 }
@@ -1122,15 +1190,25 @@ impl Inner {
         id: AccountId,
         ended: Result<(), AgyEnd>,
         started: AccountRecord,
+        login: &AgyLogin,
     ) -> Outcome {
+        if let Err(AgyEnd::NotInstalled(name)) = ended {
+            return failed(&could_not_be_installed(name, "nothing changed"));
+        }
+        let now = login.now().await.inspect_err(|error| {
+            tracing::warn!(sign_in = %id, %error, "the Antigravity account's sign-in files could not be looked at");
+        });
+        let new = now.as_ref().is_ok_and(|now| now.new_since(&login.before));
         let Err(end) = ended else {
-            return self.ready_again(id, started).await;
+            return self.ready_again(id, started, new).await;
         };
-        failed(&match end {
-            AgyEnd::NotInstalled(name) => could_not_be_installed(name, "nothing changed"),
-            AgyEnd::NotSignedIn => ANTIGRAVITY_NOT_SIGNED_IN.to_owned(),
-            AgyEnd::Late => ANTIGRAVITY_TOO_LATE.to_owned(),
-            AgyEnd::NotChecked => AGAIN_UNCHANGED_NOT_CHECKED.to_owned(),
+        failed(match (now, end) {
+            (Err(_), _) => ANTIGRAVITY_AGAIN_NOT_CHECKED,
+            _ if new => ANTIGRAVITY_AGAIN_NOT_CONFIRMED,
+            (Ok(now), _) if now.lost_since(&login.before) => ANTIGRAVITY_AGAIN_LOGIN_GONE,
+            (_, AgyEnd::Late) => ANTIGRAVITY_TOO_LATE,
+            (_, AgyEnd::NotChecked) => AGAIN_UNCHANGED_NOT_CHECKED,
+            _ => ANTIGRAVITY_NOT_SIGNED_IN,
         })
     }
 
@@ -1810,6 +1888,12 @@ enum GrokEnd {
     LoginGone,
     Late,
     NotChecked,
+}
+
+enum Again {
+    Ready,
+    Stopped,
+    Gone,
 }
 
 enum AgyEnd {
