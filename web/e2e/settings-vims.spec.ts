@@ -80,15 +80,13 @@ for (const theme of themes) {
       if (wanted.height > 0) expect(Math.abs(box.height - wanted.height)).toBeLessThanOrEqual(2);
     }
     expect(await fits(page)).toBe(true);
-    await page.setViewportSize({ ...PHONE, height: 1480 });
-    await page.screenshot({ path: test.info().outputPath(`mobile-vims-${theme}.png`), fullPage: true });
   });
 }
 
-for (const width of [1440, 390]) {
-  drawn(`a link reached with the keyboard shows its focus at ${width} wide`, async ({ page, guard }) => {
+drawn("a link reached with the keyboard shows its focus at 1440 and 390 wide", async ({ page, guard }) => {
+  const pane = await openSettings(page, guard, "dark", "/settings/integrations/vims");
+  for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    const pane = await openSettings(page, guard, "dark", "/settings/integrations/vims");
     await pane.getByLabel("Login", { exact: true }).focus();
     const ring = (link: Locator, after = false) =>
       link.evaluate((element, pseudo) => {
@@ -104,8 +102,8 @@ for (const width of [1440, 390]) {
     const overflow = pane.getByRole("link", { name: "Project overflow" });
     await overflow.focus();
     expect(await ring(overflow)).toBe("solid 2px");
-  });
-}
+  }
+});
 
 drawn("at 390 wide a changed field is marked at its edge and its input stays in place", async ({ page, guard }) => {
   await page.setViewportSize(PHONE);
@@ -134,10 +132,10 @@ const over = settingsTest({
   ),
 });
 
-for (const width of [1440, 768, 390]) {
-  over(`use above the limit stays inside the card at ${width} wide, with a full bar`, async ({ page, guard }) => {
+over("use above the limit stays inside the card at 1440, 768 and 390 wide, with a full bar", async ({ page, guard }) => {
+  const pane = await openSettings(page, guard, "dark", "/settings/integrations/vims");
+  for (const width of [1440, 768, 390]) {
     await page.setViewportSize({ width, height: 900 });
-    const pane = await openSettings(page, guard, "dark", "/settings/integrations/vims");
     await expect(card(pane).getByText("36 of 4 vCPU in use")).toBeVisible();
     const bar = (await card(pane).getByRole("meter").boundingBox())!;
     const ends = await card(pane).locator("[data-part]").evaluateAll((all) => [all[0]!.getBoundingClientRect().left, all.at(-1)!.getBoundingClientRect().right]);
@@ -145,5 +143,5 @@ for (const width of [1440, 768, 390]) {
     expect(Math.abs(ends[1]! - bar.x - bar.width)).toBeLessThanOrEqual(1);
     expect(await inside(card(pane))).toBe(0);
     expect(await fits(page)).toBe(true);
-  });
-}
+  }
+});
