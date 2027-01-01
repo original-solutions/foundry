@@ -103,17 +103,12 @@ fn due(seen: &Seen, body: &Session, now: u64) -> bool {
             || seen.replaced(body.workspace, review))
 }
 
-fn all_due(
-    store: &Store,
-    me: MachineId,
-    now: u64,
-    live: &HashSet<SessionId>,
-) -> Result<Vec<SessionId>, StoreError> {
+fn all_due(store: &Store, me: MachineId, now: u64) -> Result<Vec<SessionId>, StoreError> {
     let mine: Vec<Session> = store
         .sessions_of(me)?
         .into_iter()
         .map(|record| record.body)
-        .filter(|body| body.review.is_some() && !live.contains(&body.id))
+        .filter(|body| body.review.is_some())
         .collect();
     if mine.is_empty() {
         return Ok(Vec::new());
@@ -214,10 +209,9 @@ impl Sessions {
             tracing::warn!(%error, "the sessions of a review that broke off were not ended");
         }
         let (me, now) = (self.inner.me, self.inner.wall_now());
-        let live: HashSet<SessionId> = lock(&self.inner.live).keys().copied().collect();
         let found = self
             .inner
-            .on_store(move |store| all_due(store, me, now, &live))
+            .on_store(move |store| all_due(store, me, now))
             .await;
         let found = match found {
             Ok(found) => found,
