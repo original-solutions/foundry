@@ -1154,6 +1154,20 @@ impl Store {
         Ok(events)
     }
 
+    pub fn first_run_event(&self, run: &RunId) -> Result<Option<RunEvent>, StoreError> {
+        let (from, to) = range(&run.to_string());
+        let json: Option<String> = self
+            .db
+            .read(
+                "SELECT record FROM factory_records WHERE kind = 'run_event' AND id >= ?1 AND \
+                 id < ?2 ORDER BY json_extract(record, '$.body.generation'), version, owner \
+                 LIMIT 1",
+            )?
+            .query_row(params![from, to], |row| row.get(0))
+            .optional()?;
+        json.as_deref().map(run_event).transpose()
+    }
+
     pub fn runs_changed(
         &self,
         named: &[&str],
@@ -4410,6 +4424,41 @@ mod host_sessions {
         );
         assert!(stored[0].0 < stored[1].0, "{stored:?}");
         assert_eq!(store.run_events(&run).unwrap(), both);
+    }
+
+    #[test]
+    fn the_first_event_of_a_run_is_the_one_its_events_begin_with() {
+        let (_dir, mut store) = open();
+        let owner = MachineId::random();
+        let run = RunId::new("o/r", 7, 2).unwrap();
+        assert_eq!(store.first_run_event(&run).unwrap(), None);
+        let event = |run: &RunId, generation: u64, ms: u64| RunEvent {
+            run: run.clone(),
+            generation,
+            ts: "1970-01-01T00:00:00.000Z".into(),
+            ms,
+            event: "claimed".into(),
+            data: serde_json::json!({}),
+            cause: None,
+        };
+        let before = RunId::new("o/r", 7, 1).unwrap();
+        let (late, early) = (event(&run, 2, 20), event(&run, 1, 30));
+        store
+            .write_own_run_events(
+                owner,
+                vec![
+                    late,
+                    early.clone(),
+                    event(&run, 1, 10),
+                    event(&before, 1, 5),
+                ],
+            )
+            .unwrap();
+        assert_eq!(
+            store.first_run_event(&run).unwrap().as_ref(),
+            store.run_events(&run).unwrap().first()
+        );
+        assert_eq!(store.first_run_event(&run).unwrap(), Some(early));
     }
 
     #[test]

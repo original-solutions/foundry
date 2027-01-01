@@ -85,6 +85,7 @@ pub(crate) trait Makes: Send + Sync {
         project: ProjectId,
         base: &'a str,
         name: &'a str,
+        scheduled: bool,
     ) -> BoxFuture<'a, Result<Created, CallError>>;
     fn start_on<'a>(
         &'a self,
@@ -1080,7 +1081,8 @@ impl Queue {
     async fn place_picked(&self, api: &dyn Makes, id: Uuid, want: Want, picked: Picked) {
         let sent = self
             .send(api, picked, |machine| {
-                api.create_on(machine, want.project, &want.base, &want.name)
+                let scheduled = want.origin.is_some();
+                api.create_on(machine, want.project, &want.base, &want.name, scheduled)
             })
             .await;
         let outcome = match sent {
@@ -2097,6 +2099,7 @@ mod typed_answers {
             _: ProjectId,
             _: &'a str,
             _: &'a str,
+            _: bool,
         ) -> BoxFuture<'a, Result<Created, CallError>> {
             Box::pin(async { panic!("start never sends a create") })
         }
@@ -2430,6 +2433,7 @@ mod schedule_effort {
             _: ProjectId,
             _: &'a str,
             _: &'a str,
+            _: bool,
         ) -> BoxFuture<'a, Result<Created, CallError>> {
             Box::pin(async { panic!("start never sends a create") })
         }
@@ -2778,6 +2782,7 @@ mod skill_placement {
             _: ProjectId,
             _: &'a str,
             name: &'a str,
+            _: bool,
         ) -> BoxFuture<'a, Result<Created, CallError>> {
             lock(&self.created).push((name.to_owned(), machine));
             Box::pin(async { Ok(Created::Made(WorkspaceId::random())) })
@@ -3013,6 +3018,7 @@ mod scheduled {
         answer: Answer,
         created: Mutex<Vec<(String, MachineId, WorkspaceId)>>,
         asked: Mutex<Vec<MachineId>>,
+        scheduled: Mutex<Vec<bool>>,
         started: Mutex<Vec<Scheduling>>,
     }
 
@@ -3031,8 +3037,10 @@ mod scheduled {
             _: ProjectId,
             _: &'a str,
             name: &'a str,
+            scheduled: bool,
         ) -> BoxFuture<'a, Result<Created, CallError>> {
             lock(&self.asked).push(machine);
+            lock(&self.scheduled).push(scheduled);
             if matches!(self.answer, Answer::Down) {
                 return Box::pin(async { Err(CallError::Down("link down".into())) });
             }
@@ -3091,6 +3099,7 @@ mod scheduled {
             answer,
             created: Mutex::new(Vec::new()),
             asked: Mutex::new(Vec::new()),
+            scheduled: Mutex::new(Vec::new()),
             started: Mutex::new(Vec::new()),
         }
     }
@@ -3275,6 +3284,7 @@ mod scheduled {
             round(&queue, &api).await;
             assert_eq!(*lock(&api.asked), [vps]);
             assert!(queue.list().is_empty());
+            assert_eq!(*lock(&api.scheduled), [true]);
         }
 
         #[tokio::test]
@@ -3291,6 +3301,7 @@ mod scheduled {
             queue.wait(want("fix", None), Vec::new());
             round(&queue, &api).await;
             assert_eq!(*lock(&api.asked), [vps]);
+            assert_eq!(*lock(&api.scheduled), [false]);
         }
 
         #[test]
@@ -3588,6 +3599,7 @@ mod fleet_limits {
             _: ProjectId,
             _: &'a str,
             _: &'a str,
+            _: bool,
         ) -> BoxFuture<'a, Result<Created, CallError>> {
             Box::pin(async { panic!("reading the limits creates nothing") })
         }

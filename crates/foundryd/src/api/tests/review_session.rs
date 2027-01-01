@@ -13,6 +13,7 @@ async fn the_live_review_host_opens_a_read_only_session_with_no_project_settings
         project,
         model: MODEL.into(),
         effort: "high".into(),
+        run: None,
     };
     let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
     let session = host
@@ -60,6 +61,7 @@ async fn a_live_review_host_start_whose_round_was_stopped_opens_no_session() {
         project,
         model: MODEL.into(),
         effort: "high".into(),
+        run: None,
     };
     let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
     let stopped = Arc::new(AtomicBool::new(false));
@@ -88,6 +90,7 @@ async fn a_live_review_host_start_whose_round_stops_while_it_starts_ends_the_ses
         project,
         model: MODEL.into(),
         effort: "high".into(),
+        run: None,
     };
     let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
     let stopped = Arc::new(AtomicBool::new(false));

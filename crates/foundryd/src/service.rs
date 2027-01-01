@@ -396,9 +396,9 @@ WantedBy=multi-user.target\n"
 
 /// Puts `exe` and the holder beside it in `versions/<version>` and points `current` there,
 /// and records the install: a version lower than the one `current` named is kept by refusing
-/// the higher one. Returns the tag a go-back left refused. A copy is made in a stage
-/// directory outside the update lock and renamed in under it; when `exe` already runs from that
-/// directory nothing is copied.
+/// the higher one. Returns the tag a go-back left refused. The version is staged outside the
+/// update lock, unless `exe` already runs from it, and renamed in under it. The copy Rust
+/// compiles wait behind is always put under the lock, before `current` moves.
 fn place(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, UpdateError> {
     let from = exe.parent().unwrap_or(Path::new("."));
     let holder = from.join(HOLDER);
@@ -409,6 +409,11 @@ fn place(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, Updat
     // Runs under the update lock, before `current` moves, so `current` still names the
     // version this install replaces.
     let record = || {
+        update::put_hold_copy(home, exe).map_err(|error| {
+            io::Error::other(format!(
+                "cannot put the copy that Rust compiles wait behind: {error}"
+            ))
+        })?;
         let before = update::current_version(home);
         refused = update::placed_by_hand(home, version, before.as_deref())?;
         Ok(())
@@ -1674,6 +1679,57 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
 
         assert_eq!(first, None);
         assert_eq!(back.as_deref(), Some("v0.2.0"));
+    }
+
+    mod hold_copy {
+        use super::*;
+
+        #[test]
+        fn an_install_puts_the_copy_of_the_version_it_placed() {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let (two, one) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            binaries(two.path(), "two");
+            binaries(one.path(), "one");
+            let held = || fs::read_to_string(crate::home::hold_copy(home.path())).unwrap();
+
+            stage(home.path(), &two.path().join("foundryd"), "0.2.0").unwrap();
+            assert_eq!(held(), "two");
+            stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap();
+            assert_eq!(held(), "one");
+        }
+
+        #[test]
+        fn an_install_that_cannot_put_the_copy_says_so() {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(home.path().join(crate::home::BIN), "in the way").unwrap();
+            let one = tempfile::tempdir().unwrap();
+            binaries(one.path(), "one");
+
+            let error = stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap_err();
+
+            assert!(error.to_string().contains("Rust compiles"), "{error}");
+        }
+
+        #[test]
+        fn an_install_that_cannot_put_the_copy_leaves_the_installed_version_in_place() {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            binaries(one.path(), "one");
+            binaries(two.path(), "two");
+            stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap();
+            fs::remove_dir_all(home.path().join(crate::home::BIN)).unwrap();
+            fs::write(home.path().join(crate::home::BIN), "in the way").unwrap();
+
+            stage(home.path(), &two.path().join("foundryd"), "0.2.0").unwrap_err();
+
+            assert_eq!(
+                fs::read_to_string(home.path().join("current").join("foundryd")).unwrap(),
+                "one"
+            );
+        }
     }
 
     #[test]

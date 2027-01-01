@@ -21,7 +21,7 @@ export function Page({ title, intro, action, children }: { title: string; intro?
     <section aria-labelledby={`${id}-title`} aria-describedby={intro ? `${id}-intro` : undefined}>
       <header className="flex flex-wrap items-end gap-x-4 gap-y-3">
         <div className="flex min-w-0 flex-1 basis-64 flex-col gap-1.5">
-          <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold break-words text-(--set-text)">
+          <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold break-words max-md:text-[26px] max-md:font-normal text-(--set-text)">
             {title}
           </h2>
           {intro && (

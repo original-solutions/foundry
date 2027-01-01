@@ -21,6 +21,7 @@ pub(super) fn gate(project: ProjectId) -> GateStart {
         project,
         model: MODEL.into(),
         effort: EFFORT.into(),
+        run: None,
     }
 }
 

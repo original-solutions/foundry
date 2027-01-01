@@ -524,6 +524,7 @@ dependencies = [
  "ring",
  "rusqlite",
  "rust-embed",
+ "rustls",
  "security-framework",
  "serde",
  "serde_json",

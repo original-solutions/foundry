@@ -74,6 +74,21 @@ pub type RepoReader =
 
 const UNREAD: &str = "Foundry could not read that repo from this machine. Check the address for a typo. If the repo is private, git on this machine needs a login that can read it, such as the one `gh auth login` makes.";
 
+fn unread_with(name: &str) -> String {
+    format!(
+        "Foundry could not read that repo from this machine. Check the address for a typo, and \
+         that the token can read the repo. {}",
+        crate::workspaces::used_stored_token(name)
+    )
+}
+
+fn unchecked_for(host: &str) -> String {
+    format!(
+        "Foundry could not read the tokens this machine stores for {host}, so it did not check \
+         that repo. The foundryd log on this machine says why."
+    )
+}
+
 fn unread_by(login: &str) -> String {
     format!(
         "Foundry could not read that repo from this machine. A new project on GitHub uses the \
@@ -183,6 +198,12 @@ async fn add(
             RepoRead::NotByGit => return Err(unprocessable_field(UNREAD.to_owned(), "repo")),
             RepoRead::NotByLogin(login) => {
                 return Err(unprocessable_field(unread_by(&login), "repo"));
+            }
+            RepoRead::NotByStoredToken(name) => {
+                return Err(unprocessable_field(unread_with(&name), "repo"));
+            }
+            RepoRead::StoredTokensUnread(host) => {
+                return Err(unprocessable_field(unchecked_for(&host), "repo"));
             }
         }
     }
@@ -790,6 +811,12 @@ mod tests {
                         match added.project_factory.get(&id).filter(|factory| factory.on) {
                             Some(factory) => RepoRead::NotByLogin(factory.logins.join(", ")),
                             None if repo.contains("typo") => RepoRead::NotByGit,
+                            None if repo.contains("sealed") => {
+                                RepoRead::StoredTokensUnread("gitlab.com".into())
+                            }
+                            None if repo.contains("stored") => {
+                                RepoRead::NotByStoredToken("gitlab:alice".into())
+                            }
                             None => RepoRead::Read,
                         }
                     })
@@ -1006,6 +1033,50 @@ mod tests {
 
         assert_eq!(served.add("typo", repo).await.0, 201);
         assert_eq!(served.settings().projects[0].repo, repo);
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_a_stored_token_cannot_read_names_the_token() {
+        let served = Served::new(|_, _| {}).await;
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({
+                    "name": "private", "repo": "https://gitlab.com/o/stored", "check": true,
+                })),
+            )
+            .await;
+        assert_eq!(status, 422, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["field"], "repo");
+        assert_eq!(
+            answer["error"],
+            "Foundry could not read that repo from this machine. Check the address for a typo, \
+             and that the token can read the repo. Foundry used the stored token gitlab:alice."
+        );
+        assert!(served.settings().projects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_does_not_blame_the_repo_when_the_stored_tokens_cannot_be_read() {
+        let served = Served::new(|_, _| {}).await;
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({
+                    "name": "public", "repo": "https://gitlab.com/o/sealed", "check": true,
+                })),
+            )
+            .await;
+        assert_eq!(status, 422, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["field"], "repo");
+        assert_eq!(
+            answer["error"],
+            "Foundry could not read the tokens this machine stores for gitlab.com, so it did \
+             not check that repo. The foundryd log on this machine says why."
+        );
+        assert!(served.settings().projects.is_empty());
     }
 
     #[tokio::test]

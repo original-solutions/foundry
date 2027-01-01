@@ -29,7 +29,7 @@ In:
 
 Out:
 
-- Removing a token, token expiry and token scopes.
+- Removing a token, except one stored for a git host other than GitHub (`gitlab:<login>`, `bitbucket:<account>`, `service:<hostname>`), which `POST /api/machines/{id}/secrets/clear` takes. Token expiry and token scopes.
 - One action that applies a value to every machine at once.
 - Search across settings beyond the jump palette's entries (`settings-clarity.md`, SC15), and an overlay mode for Settings.
 - Install-time configuration (`FOUNDRY_PORT`, `FOUNDRY_HOME`, `FOUNDRY_GATEWAY_URL`) and a repo's `.dw/config.yml`. They stay where they are.
@@ -245,7 +245,7 @@ The events socket sends a machine's `held` again when its held record changes, a
 
 ### Routes
 
-`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management`, `gateway-url` or `github:<login>`, with the CLI's name rules. `gateway-url` is the machine's own gateway URL, not a secret ([ai-accounts.md](ai-accounts.md), "The gateway"); `POST /api/machines/{id}/secrets/clear` with `{ "name": "gateway-url" }` clears it, and is `409` while `FOUNDRY_GATEWAY_URL` in the service's environment sets the URL. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
+`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management`, `gateway-url`, `github:<login>`, `gitlab:<login>`, `bitbucket:<account>` or `service:<hostname>`, with the CLI's name rules. The last three are tokens for cloning and fetching a project on that host ([P1-core.md](P1-core.md), "Workspaces"). `POST /api/machines/{id}/secrets/clear` with such a name removes the token, and succeeds when the machine holds none. A machine reports the names it holds, never a value, in its record's `service_tokens`, and a call to store or clear one on a machine whose record has no `service_tokens` is refused before the value leaves the machine serving the page. `gateway-url` is the machine's own gateway URL, not a secret ([ai-accounts.md](ai-accounts.md), "The gateway"); `POST /api/machines/{id}/secrets/clear` with `{ "name": "gateway-url" }` clears it, and is `409` while `FOUNDRY_GATEWAY_URL` in the service's environment sets the URL. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
 
 `POST /api/machines/{id}/github/default` with `{ "login": ... }`. A login that fails `is_login` is `400`. A login the machine holds no token for is `409`. It does what `foundryd github default` does. The CLI may still name a default with no token.
 

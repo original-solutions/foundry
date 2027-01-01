@@ -243,6 +243,7 @@ async fn every_factory_kind_still_has_the_flag_once() {
     ] {
         let id = SessionId::random();
         let launch = factory::FactoryLaunch {
+            checks: None,
             builder: String::new(),
             provider: Provider::Claude,
             id,
