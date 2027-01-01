@@ -1654,7 +1654,7 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
             &run,
             &step,
             "gate-retries-used-up",
-            "the gate failed after 2 attempts: the branch conflicts with the base branch main",
+            "the gate failed after 3 attempts: the branch conflicts with the base branch main",
         );
         assert_eq!(sends(&rig).len(), 2);
     }
@@ -1673,7 +1673,7 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
             &run,
             &step,
             "gate-retries-used-up",
-            "the gate failed after 1 attempt: the branch conflicts with the base branch main",
+            "the gate failed after 2 attempts: the branch conflicts with the base branch main",
         );
         let GateStep::Stuck { reason } = step else {
             unreachable!()
@@ -1681,7 +1681,7 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         assert_eq!(
             reason,
             format!(
-                "the gate failed after 1 attempt\n\n{}",
+                "the gate failed after 2 attempts\n\n{}",
                 messages::prepare_output_tail(&messages::merge_conflict_text("main", &[]))
             )
         );

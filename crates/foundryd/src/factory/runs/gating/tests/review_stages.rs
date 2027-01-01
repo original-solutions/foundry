@@ -3079,6 +3079,66 @@ mod conflict_during_gating {
         );
     }
 
+    fn moved_off_the_recorded_conflict(mut rig: Rig, run: &RunId, hub: &Hub) {
+        rig.config.limits.gate_retries = 0;
+        hub.set_mergeable("MERGEABLE");
+        hub.set_head(MOVED);
+        done_again(&mut rig, run, 2);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        for _ in 0..3 {
+            let step = go(&rig, run);
+            assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        }
+        assert!(has_step(&rig, run, "gate-head-moved 1 "));
+        assert!(!has_step(&rig, run, "gate-failing"));
+        assert_eq!(sends(&rig), vec![]);
+        let log = Log::read(&rig.events(run));
+        assert_eq!(log.max_attempt, 2, "{:?}", rig.steps(run));
+        assert_eq!(log.tally(2).gate_retries, 0);
+    }
+
+    #[test]
+    fn a_new_head_after_a_conflict_recorded_while_ci_ran_is_gated_with_no_gate_retries() {
+        let (rig, run, hub) = conflict_recorded_while_ci_runs();
+        moved_off_the_recorded_conflict(rig, &run, &hub);
+    }
+
+    #[test]
+    fn a_new_head_after_a_conflict_that_followed_the_review_is_gated_with_no_gate_retries() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            for start in REVIEWED {
+                let flow = conflict_after_the_review_passed(start, state);
+                moved_off_the_recorded_conflict(flow.rig, &flow.run, &flow.hub);
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_head_after_a_conflict_that_followed_a_local_pass_is_gated_with_no_gate_retries() {
+        for state in [SessionState::Working, SessionState::Unreachable] {
+            let (rig, run, hub) = conflict_after_a_local_pass_with_nothing_running(state);
+            moved_off_the_recorded_conflict(rig, &run, &hub);
+        }
+    }
+
+    #[test]
+    fn a_new_head_after_a_receipt_failed_beside_a_conflict_spends_a_gate_retry() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        rig.worker
+            .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        hub.set_mergeable("CONFLICTING");
+        view_at(&mut rig, &run, SessionState::Unreachable, None, None, 1);
+        assert_eq!(go(&rig, &run), GateStep::NotReady);
+        assert_eq!(merge_lines(&rig, &run), [1]);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        rig.step(&run, &format!("gate-head-moved 1 {MOVED}"));
+        assert_eq!(Log::read(&rig.events(&run)).tally(2).gate_retries, 1);
+    }
+
     fn sent_back_after_the_archive_wait(rig: &Rig, run: &RunId, hub: &Hub) {
         rig.worker
             .on_archive(Err(WorkerError::Unreachable("a blip".into())));
