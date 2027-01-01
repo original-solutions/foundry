@@ -702,6 +702,46 @@ mod the_conversations_a_pass_read {
         assert!(refused.is_err());
         assert!(kept(&f, &made));
     }
+
+    #[tokio::test]
+    async fn serve_a_pass_and_a_forget_past_newer_records_that_cannot_be_read() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [passed, forgotten] = pulls.review(1, FINISHED);
+        let mut held = f.sessions.conversations().await.unwrap();
+        let at = workspace(&f, pulls.project, f.me);
+        let unreadable = pulls.put(pulls.session(at, None));
+        let newest = workspace(&f, pulls.project, f.me);
+        super::super::unsettled_expiry::spoil(&f, "session", &unreadable.id.to_string());
+        super::super::unsettled_expiry::spoil_the_workspace(&f, newest);
+
+        let deleted = f.sessions.delete_review_session(passed.id, &mut held).await;
+        let forgot = f.sessions.forget_settled(forgotten.id).await;
+
+        assert!(deleted.unwrap());
+        assert_eq!(forgot.unwrap(), Forgot::Done);
+        assert!([&passed, &forgotten].iter().all(|made| !kept(&f, made)));
+        assert!(unreadable.transcript.exists());
+    }
+
+    #[tokio::test]
+    async fn learn_that_a_session_deleted_since_gave_up_its_own() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [made, _] = pulls.review(1, FINISHED);
+        let sharer = Session {
+            conversation: f.record(made.id).unwrap().body.conversation,
+            ..pulls.session(workspace(&f, pulls.project, f.me), None)
+        };
+        put(&f, f.me, false, sharer.clone());
+        let mut held = f.sessions.conversations().await.unwrap();
+        put(&f, f.me, true, sharer);
+
+        let deleted = f.sessions.delete_review_session(made.id, &mut held).await;
+
+        assert!(deleted.unwrap());
+        assert!(!made.transcript.exists());
+    }
 }
 
 mod a_store_that_fails {

@@ -758,11 +758,30 @@ impl Store {
     ) -> Result<(Vec<Record<Session>>, Vec<SessionId>), StoreError> {
         #[cfg(test)]
         self.fault(Op::SessionsOf)?;
+        self.sessions_above(owner, -1)
+    }
+
+    pub(crate) fn sessions_since(
+        &self,
+        owner: MachineId,
+        version: u64,
+    ) -> Result<Vec<Record<Session>>, StoreError> {
+        #[cfg(test)]
+        self.fault(Op::Since)?;
+        let version = i64::try_from(version).unwrap_or(i64::MAX);
+        Ok(self.sessions_above(owner, version)?.0)
+    }
+
+    fn sessions_above(
+        &self,
+        owner: MachineId,
+        version: i64,
+    ) -> Result<(Vec<Record<Session>>, Vec<SessionId>), StoreError> {
         let mut query = self.db.read(
             "SELECT id, version, record FROM records WHERE owner = ?1 AND kind = 'session' \
-             ORDER BY version",
+             AND version > ?2 ORDER BY version",
         )?;
-        let rows = query.query_map(params![owner.to_string()], |row| {
+        let rows = query.query_map(params![owner.to_string(), version], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, i64>(1)?,

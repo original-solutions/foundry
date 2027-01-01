@@ -425,12 +425,10 @@ impl Sessions {
         let (me, id, held) = (self.inner.me, body.id, conversations.version);
         let newer = self
             .inner
-            .on_store(move |store| store.since(me, held))
+            .on_store(move |store| store.sessions_since(me, held))
             .await?;
         for record in newer {
-            if let AnyRecord::Session(record) = record {
-                conversations.take(record);
-            }
+            conversations.take(record);
         }
         if conversations.another_has(&conversation, id) {
             tracing::warn!(session = %id, "a review session's transcript was left: another session has it");
