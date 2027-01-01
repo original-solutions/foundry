@@ -95,3 +95,53 @@ test.describe("Settings → Factory on a short phone", () => {
     await expect(bar(page)).toHaveCount(0);
   });
 });
+
+const ORDERED = ["Runs", "When the model pool is spent", "Timing", "Related settings", "Build agent", "Status"];
+
+for (const [screen, width] of [["a phone", 390], ["a tablet", 800], ["a small laptop", 1024]] as const) {
+  test.describe(`Settings → Factory on ${screen}`, () => {
+    test.use({ viewport: { width, height: 900 } });
+
+    test("is read and tabbed through in the order it is drawn", async ({ page }) => {
+      await openFactory(page);
+      const content = page.getByTestId("settings-content");
+      await page.getByRole("spinbutton", { name: "Runs at once" }).fill("9");
+      await expect(content.getByRole("region", { name: "Build agent", exact: true })).toBeVisible();
+      await expect(content.getByText("The exception is a new model or effort")).toBeVisible();
+      const parts = await content.evaluate((pane) =>
+        [...pane.querySelectorAll<HTMLElement>("h2, h3, p, a, button, input, select, [role=switch]")]
+          .filter((one) => one.checkVisibility() && one.getBoundingClientRect().height > 1 && !one.closest('[aria-label="Unsaved changes"]'))
+          .map((one) => ({ text: (one.getAttribute("aria-label") ?? one.textContent ?? "").slice(0, 40), top: one.getBoundingClientRect().top, bottom: one.getBoundingClientRect().bottom })),
+      );
+      expect(parts.length).toBeGreaterThan(20);
+      expect(parts.filter((part, at) => at > 0 && part.bottom <= parts[at - 1]!.top)).toEqual([]);
+
+      const regions = await content.getByRole("region").evaluateAll((all) => all.map((one) => document.getElementById(one.getAttribute("aria-labelledby") ?? "")?.textContent));
+      expect(regions.filter((name) => ORDERED.includes(name ?? ""))).toEqual(ORDERED);
+
+      await page.getByRole("button", { name: "Raise Feedback minutes" }).focus();
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("link", { name: "Project overrides" })).toBeFocused();
+      await page.keyboard.press("Tab");
+      await expect(page.getByRole("link", { name: "Machine limits" })).toBeFocused();
+      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press("Shift+Tab");
+      await expect(page.getByRole("button", { name: "Raise Feedback minutes" })).toBeFocused();
+      await bar(page).getByRole("button", { name: "Discard" }).click();
+    });
+  });
+}
+
+test("Settings → Factory keeps an unsaved edit when the window is narrowed and widened again", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openFactory(page);
+  const runs = page.getByRole("spinbutton", { name: "Runs at once" });
+  const related = page.getByRole("region", { name: "Related settings" });
+  await runs.fill("9");
+  for (const width of [1024, 390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(related).toHaveCount(1);
+    await expect(runs).toHaveValue("9");
+  }
+  await bar(page).getByRole("button", { name: "Discard" }).click();
+});

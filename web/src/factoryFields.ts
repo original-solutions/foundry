@@ -82,6 +82,7 @@ export type FactoryGroup = "runs" | "pool" | "timing" | "agent";
 export interface FactoryField extends Field<FactoryTexts> {
   name?: string;
   help: string;
+  aside?: string;
   kind?: "switch" | "select" | "model" | "effort";
   group?: FactoryGroup;
   required?: true;
@@ -104,7 +105,8 @@ export const everyFactoryField: FactoryField[] = [
   {
     key: "pool",
     label: "Hold back",
-    help: "Leaves matching issues unclaimed while every account is cooling down. A gateway that can't be read holds nothing back.",
+    help: "Leaves matching issues unclaimed while every account is cooling down, or none is enabled. A gateway that can't be read holds nothing back.",
+    aside: ", or none is enabled",
     kind: "select",
     show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
     group: "pool",

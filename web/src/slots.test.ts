@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FactoryStatus, FactoryWaiting, LiveRun } from "./api";
 import { NO_MAX_SESSIONS } from "./generated/limits";
 import { rightNow, runDead, slotCounts, slotRoom } from "./slots";
-import { ME, session } from "./test-fixtures";
+import { ME, OTHER, session } from "./test-fixtures";
 
 const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({
   run: `acme__foundry__${n}__1`,
@@ -130,6 +130,7 @@ describe("rightNow", () => {
 
 describe("slotRoom", () => {
   const machine = (max_sessions: number | undefined, over: Partial<Parameters<typeof slotRoom>[1][number]> = {}) => ({
+    id: ME,
     listed: true,
     status: "online" as const,
     ...(max_sessions !== undefined && { limits: { max_sessions, max_load_per_core: 2, min_free_disk: 0 } }),
@@ -137,25 +138,38 @@ describe("slotRoom", () => {
   });
 
   it("is Runs at once, or what the machines hold together when that is less", () => {
-    expect(slotRoom(20, [machine(10), machine(6)], false)).toBe(16);
-    expect(slotRoom(12, [machine(10), machine(6)], false)).toBe(12);
-    expect(slotRoom(12, [machine(0), machine(6)], false)).toBe(6);
+    expect(slotRoom(20, [machine(10), machine(6)], [], false)).toBe(16);
+    expect(slotRoom(12, [machine(10), machine(6)], [], false)).toBe(12);
+    expect(slotRoom(12, [machine(0), machine(6)], [], false)).toBe(6);
   });
 
   it("leaves out a machine that is offline or not in the fleet", () => {
-    expect(slotRoom(20, [machine(10), machine(6, { status: "offline" }), machine(3, { listed: false })], false)).toBe(10);
+    expect(slotRoom(20, [machine(10), machine(6, { status: "offline" }), machine(3, { listed: false })], [], false)).toBe(10);
   });
 
-  it("gives a paused machine no room, whatever its own limit", () => {
-    expect(slotRoom(20, [machine(6), machine(10, { paused: true })], false)).toBe(6);
-    expect(slotRoom(20, [machine(6), machine(undefined, { paused: true })], false)).toBe(6);
-    expect(slotRoom(20, [machine(undefined, { paused: true })], false)).toBe(0);
+  it("gives a paused machine no room for more, whatever its own limit", () => {
+    expect(slotRoom(20, [machine(6), machine(10, { paused: true })], [], false)).toBe(6);
+    expect(slotRoom(20, [machine(6), machine(undefined, { paused: true })], [], false)).toBe(6);
+    expect(slotRoom(20, [machine(undefined, { paused: true })], [], false)).toBe(0);
+  });
+
+  it("counts the slots still held on a machine that takes no new run, over every project", () => {
+    const here = run(1);
+    const there = [2, 3, 4].map((n) => run(n, { machine: OTHER }));
+    const released = run(5, { machine: OTHER, holds_slot: false });
+    const runs = [status([here, there[0]!, released]), undefined, status(there.slice(1))];
+    expect(slotRoom(20, [machine(6), machine(10, { id: OTHER, paused: true })], runs, false)).toBe(9);
+    expect(slotRoom(20, [machine(6), machine(10, { id: OTHER, status: "offline" })], runs, false)).toBe(9);
+    expect(slotRoom(20, [machine(10, { id: OTHER, paused: true })], [status(there)], false)).toBe(3);
+    expect(slotRoom(8, [machine(6), machine(10, { id: OTHER, paused: true })], runs, false)).toBe(8);
+    const vims = run(6, { host: { kind: "vims", workspace: "fac-6", unreachable: false } });
+    expect(slotRoom(20, [machine(6)], [status([here, vims])], false)).toBe(7);
   });
 
   it("is Runs at once when no machine is known, one has no limit, or builds can go to Vims", () => {
-    expect(slotRoom(20, [], false)).toBe(20);
-    expect(slotRoom(20, [machine(4), machine(NO_MAX_SESSIONS)], false)).toBe(20);
-    expect(slotRoom(20, [machine(4), machine(undefined)], false)).toBe(20);
-    expect(slotRoom(20, [machine(4)], true)).toBe(20);
+    expect(slotRoom(20, [], [], false)).toBe(20);
+    expect(slotRoom(20, [machine(4), machine(NO_MAX_SESSIONS)], [], false)).toBe(20);
+    expect(slotRoom(20, [machine(4), machine(undefined)], [], false)).toBe(20);
+    expect(slotRoom(20, [machine(4)], [], true)).toBe(20);
   });
 });

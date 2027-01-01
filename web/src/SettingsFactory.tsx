@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useRef, useState, type FC, type ReactNode } from "react";
+import { Fragment, useId, useRef, useState, type FC, type ReactNode } from "react";
 import { outlined } from "./AccountDialog";
 import { ArrowUpRightIcon, InfoIcon, LineChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
@@ -14,6 +14,7 @@ import type { AgentHeldModel } from "./generated/wire";
 import { hostOn } from "./factoryReadout";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
+import { MD, useMediaQuery } from "./media";
 import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
@@ -86,11 +87,11 @@ export function OfferedSelect({ id, value, offered, unset, member, onPick }: { i
   );
 }
 
-const GROUPS: { group: FactoryGroup; title: string; sub?: string; order: string }[] = [
-  { group: "runs", title: "Runs", sub: "What each run starts with, and how many run at once", order: "order-4" },
-  { group: "pool", title: "When the model pool is spent", order: "order-5" },
-  { group: "timing", title: "Timing", order: "order-6" },
-  { group: "agent", title: "Build agent", sub: "The Director always uses fable.", order: "order-8" },
+const GROUPS: { group: FactoryGroup; title: string; sub?: string }[] = [
+  { group: "runs", title: "Runs", sub: "What each run starts with, and how many run at once" },
+  { group: "pool", title: "When the model pool is spent" },
+  { group: "timing", title: "Timing" },
+  { group: "agent", title: "Build agent", sub: "The Director always uses fable." },
 ];
 
 const RELATED: { category: string; label: string }[] = [
@@ -103,6 +104,8 @@ export function relatedSettings(pages: readonly { category: string }[]) {
   return RELATED.filter((link) => pages.some((page) => page.category === link.category));
 }
 
+const XL = "(min-width: 80rem)";
+
 const card = `bg-(--set-card) ${outlined}`;
 const phoneCard = "max-md:rounded-xl max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border)";
 
@@ -110,40 +113,46 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
   const id = useId();
   const access = settingAccess("factory", actingCoordinator(machines, here), state.protocols, state.protocol);
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
-  const now = overview && rightNow(overview.projects.map((p) => state.factory?.[p.id] ?? p.status ?? undefined));
-  const room = overview ? slotRoom(overview.settings.max_runs, machines, overview.projects.some((p) => hostOn(state.settings, p.id))) : 0;
+  const wide = useMediaQuery(XL, true);
+  const phone = !useMediaQuery(MD, true);
+  const statuses = overview?.projects.map((p) => state.factory?.[p.id] ?? p.status ?? undefined);
+  const now = statuses && rightNow(statuses);
+  const room = overview && statuses ? slotRoom(overview.settings.max_runs, machines, statuses, overview.projects.some((p) => hostOn(state.settings, p.id))) : 0;
+  const related = wide ? null : <RelatedSettings />;
+  const intro = (
+    <p id={`${id}-intro`} className="text-[13px] leading-[normal] text-(--set-muted) max-md:leading-[18px]">
+      How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.
+    </p>
+  );
   return (
     <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-intro`} className="flex flex-col gap-6 max-md:gap-[26px] xl:-mt-px xl:flex-row xl:items-start xl:gap-8">
-      <div className="max-xl:contents xl:flex xl:min-w-0 xl:flex-1 xl:flex-col xl:gap-6">
-        <header className="order-1 flex flex-col gap-1.5 max-md:contents xl:order-none">
-          <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold text-(--set-text) max-md:order-1 max-md:-mb-[11px] max-md:text-[26px] max-md:font-normal">
+      <div className="flex min-w-0 flex-col gap-6 max-md:gap-[26px] xl:flex-1">
+        <header className="flex flex-col gap-1.5">
+          <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold text-(--set-text) max-md:-mb-[11px] max-md:text-[26px] max-md:font-normal">
             Factory
           </h2>
-          <p id={`${id}-intro`} className="text-[13px] leading-[normal] text-(--set-muted) max-md:order-12 max-md:leading-[18px]">
-            How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.
-          </p>
+          {!phone && intro}
         </header>
         {error && !overview && (
-          <p role="alert" className="order-3 text-sm text-(--set-err) xl:order-none">
+          <p role="alert" className="text-sm text-(--set-err)">
             {couldNot("read the factory settings", error)}
           </p>
         )}
-        {!overview && !error && <p className="order-3 text-sm text-(--set-muted) xl:order-none">Loading…</p>}
-        {overview && now && <Form saved={overview.settings} access={access} models={reportedModels("codex", state.held, machines)} now={now} room={room} />}
-        <div className="order-9 xl:order-none">
-          <SettingsFactoryStatus state={state} machines={machines} here={here} overview={overview} />
-        </div>
+        {!overview && !error && <p className="text-sm text-(--set-muted)">Loading…</p>}
+        {overview && now ? <Form saved={overview.settings} access={access} models={reportedModels("codex", state.held, machines)} now={now} room={room} related={related} /> : related}
+        <SettingsFactoryStatus state={state} machines={machines} here={here} overview={overview} />
       </div>
-      <div className="max-xl:contents xl:sticky xl:top-6 xl:flex xl:w-[300px] xl:shrink-0 xl:flex-col xl:gap-4">
+      <div className="flex flex-col gap-6 max-md:gap-[26px] xl:sticky xl:top-6 xl:w-[300px] xl:shrink-0 xl:gap-4">
         <RightNowPanel now={now} settings={overview?.settings} room={room} />
-        <div className="order-2 flex flex-col gap-1.5 px-1 text-xs leading-[17px] text-(--set-dim) max-md:order-11 xl:order-none">
+        <div className="flex flex-col gap-1.5 px-1 text-xs leading-[17px] text-(--set-dim)">
           <p className="flex gap-2.5">
             <InfoIcon size={14} />
             Changes apply to the next run claimed. Runs already going keep the settings they started with.
           </p>
-          <p className="pl-6">The exception is a new model or effort: a run already going uses it for its next review or gate session.</p>
+          <p className="pl-6">The exception is a new model or effort: a run already going uses it for its next review or gate session, and a run on Claude also uses a new effort for its next build round.</p>
         </div>
-        <RelatedSettings />
+        {wide && <RelatedSettings />}
+        {phone && intro}
       </div>
     </section>
   );
@@ -152,7 +161,7 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
 function RelatedSettings() {
   const id = useId();
   return (
-    <section aria-labelledby={id} className="order-7 border-(--set-border) md:border-t md:pt-3.5 xl:order-none">
+    <section aria-labelledby={id} className="border-(--set-border) md:border-t md:pt-3.5">
       <h3 id={id} className="px-0.5 text-sm leading-[normal] font-semibold text-(--set-text) max-md:text-[17px] max-md:font-normal">
         Related settings
       </h3>
@@ -191,7 +200,7 @@ function RightNowPanel({ now, settings, room }: { now: RightNow | undefined; set
   const dash = "–";
   const full = !!now && room > 0 && now.runs >= room;
   return (
-    <aside aria-label="Right now" className={`order-2 rounded-[10px] p-4 max-md:order-10 xl:order-none ${card}`}>
+    <aside aria-label="Right now" className={`rounded-[10px] p-4 ${card}`}>
       <h3 className="font-flow-mono text-[10px] leading-[normal] font-normal tracking-[1.5px] text-(--set-muted) uppercase">Right now</h3>
       <dl className="mt-3 flex flex-col gap-3">
         <Fact label="Slots" value={now && settings ? `${now.runs}/${room}` : dash} note={now && now.freeing > 0 ? `${now.freeing} freeing up` : undefined} warm={full} />
@@ -203,22 +212,37 @@ function RightNowPanel({ now, settings, room }: { now: RightNow | undefined; set
   );
 }
 
-function Group({ title, sub, order, carded, children }: { title: string; sub?: string; order: string; carded: boolean; children: ReactNode }) {
+function Group({ title, sub, carded, children }: { title: string; sub?: string; carded: boolean; children: ReactNode }) {
   const id = useId();
+  const phone = !useMediaQuery(MD, true);
+  const about = sub && (
+    <p id={`${id}-sub`} className="text-xs leading-[normal] text-(--set-dim) max-md:mt-2 max-md:px-0.5">
+      {sub}
+    </p>
+  );
   return (
-    <section aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-sub` : undefined} className={`flex flex-col xl:order-none ${order}`}>
+    <section aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-sub` : undefined} className="flex flex-col">
       <header className="flex flex-col gap-0.5 -mb-[0.5px] border-b border-(--set-border) pb-[7.5px] max-md:contents">
         <h3 id={`${id}-title`} className="text-[13px] leading-[normal] font-semibold text-(--set-text) max-md:mb-[13px] max-md:px-0.5 max-md:text-[17px] max-md:font-normal">
           {title}
         </h3>
-        {sub && (
-          <p id={`${id}-sub`} className="text-xs leading-[normal] text-(--set-dim) max-md:order-last max-md:mt-2 max-md:px-0.5">
-            {sub}
-          </p>
-        )}
+        {!phone && about}
       </header>
       <div className={carded ? phoneCard : ""}>{children}</div>
+      {phone && about}
     </section>
+  );
+}
+
+function helpText({ help, aside }: FactoryField): ReactNode {
+  if (!aside) return help;
+  const [before, after] = help.split(aside);
+  return (
+    <>
+      {before}
+      <span>{aside}</span>
+      {after}
+    </>
   );
 }
 
@@ -266,7 +290,7 @@ function FactoryRow({ def, htmlFor, changed, stale, waits = false, note, childre
               <InfoIcon size={14} />
             </button>
             <p id={`${id}-help`} className={`mt-[3px] text-xs leading-[17px] text-(--set-dim) max-md:mb-1 max-md:w-full ${open ? "" : "max-md:hidden"}`}>
-              {def.help}
+              {helpText(def)}
             </p>
           </>
         )}
@@ -280,7 +304,7 @@ function FactoryRow({ def, htmlFor, changed, stale, waits = false, note, childre
   );
 }
 
-function Form({ saved, access, models, now: live, room }: { saved: FactorySettings; access: Access; models: CodexOffer; now: RightNow; room: number }) {
+function Form({ saved, access, models, now: live, room, related }: { saved: FactorySettings; access: Access; models: CodexOffer; now: RightNow; room: number; related: ReactNode }) {
   const client = useQueryClient();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -395,34 +419,37 @@ function Form({ saved, access, models, now: live, room }: { saved: FactorySettin
 
   return (
     <>
-      <div ref={root} className="max-xl:contents xl:flex xl:flex-col xl:gap-6">
-        <div className="order-3 xl:order-none">
+      <div ref={root} className="flex flex-col gap-6 max-md:gap-[26px]">
+        <div>
           <ClaimBanner id={`${id}-paused`} paused={values.paused} summary={`${summary}${looks}`} slots={slots} changed={changes.some((c) => c.key === "paused")} stale={stale.includes("paused")} note={claims && noteFor("paused", claims)} disabled={!access.editable} onChange={(paused) => set("paused", paused)} />
           <LockedReason reason={access.editable ? undefined : access.reason} className="mt-2" />
         </div>
-        {GROUPS.map(({ group, title, sub, order }) => (
-          <Group key={group} title={title} sub={sub} order={order} carded={group !== "pool"}>
-            {rows
-              .filter((def) => def.group === group)
-              .map((def) => (
-                <FactoryRow
-                  key={def.key}
-                  def={def}
-                  htmlFor={def.kind === "effort" ? undefined : `${id}-${def.key}`}
-                  changed={changes.some((c) => c.key === def.key)}
-                  stale={stale.includes(def.key)}
-                  waits={def.key === "pool" && values.pool === "defer_bulk"}
-                  note={noteFor(def.key, def)}
-                >
-                  <fieldset disabled={!access.editable} className={`m-0 flex max-w-full min-w-0 justify-end border-0 p-0 ${def.kind === "select" ? "max-md:w-full" : ""}`}>
-                    {control(def)}
-                  </fieldset>
-                </FactoryRow>
-              ))}
-          </Group>
+        {GROUPS.map(({ group, title, sub }) => (
+          <Fragment key={group}>
+            {group === "agent" && related}
+            <Group title={title} sub={sub} carded={group !== "pool"}>
+              {rows
+                .filter((def) => def.group === group)
+                .map((def) => (
+                  <FactoryRow
+                    key={def.key}
+                    def={def}
+                    htmlFor={def.kind === "effort" ? undefined : `${id}-${def.key}`}
+                    changed={changes.some((c) => c.key === def.key)}
+                    stale={stale.includes(def.key)}
+                    waits={def.key === "pool" && values.pool === "defer_bulk"}
+                    note={noteFor(def.key, def)}
+                  >
+                    <fieldset disabled={!access.editable} className={`m-0 flex max-w-full min-w-0 justify-end border-0 p-0 ${def.kind === "select" ? "max-md:w-full" : ""}`}>
+                      {control(def)}
+                    </fieldset>
+                  </FactoryRow>
+                ))}
+            </Group>
+          </Fragment>
         ))}
       </div>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} className="order-last" />
+      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
     </>
   );
 }

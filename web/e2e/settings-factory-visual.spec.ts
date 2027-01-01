@@ -72,7 +72,7 @@ const reference = {
   blank: ["Segmented"],
 };
 const app = (pane: Locator) => ({
-  remove: [pane.getByRole("region", { name: "Build agent" }), pane.getByRole("region", { name: "Status" }), pane.getByText("The exception is a new model or effort")],
+  remove: [pane.getByRole("region", { name: "Build agent" }), pane.getByRole("region", { name: "Status" }), pane.getByText("The exception is a new model or effort"), pane.getByText(", or none is enabled", { exact: true })],
   blank: [pane.getByRole("radiogroup", { name: "Effort" })],
 });
 

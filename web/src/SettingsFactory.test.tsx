@@ -538,7 +538,7 @@ describe("SettingsFactory", () => {
 
     it("says in its help what holding back does, and that an unread pool holds nothing back", async () => {
       await show();
-      expect(row(POOL).textContent).toContain("Leaves matching issues unclaimed while every account is cooling down. A gateway that can't be read holds nothing back.");
+      expect(row(POOL).textContent).toContain("Leaves matching issues unclaimed while every account is cooling down, or none is enabled. A gateway that can't be read holds nothing back.");
     });
 
     it("shows a refusal from an acting coordinator too old for the pool setting beside Save, and keeps the change", async () => {
@@ -601,7 +601,7 @@ describe("SettingsFactory", () => {
       expect(fact("Waiting").textContent).toBe("2+1 blocked");
       expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
       const note = screen.getByText("Changes apply to the next run claimed. Runs already going keep the settings they started with.");
-      expect(note.nextElementSibling?.textContent).toBe("The exception is a new model or effort: a run already going uses it for its next review or gate session.");
+      expect(note.nextElementSibling?.textContent).toBe("The exception is a new model or effort: a run already going uses it for its next review or gate session, and a run on Claude also uses a new effort for its next build round.");
     });
 
     it("counts a run asked to stop as freeing up, apart from those building and their average", async () => {
@@ -620,6 +620,24 @@ describe("SettingsFactory", () => {
       expect(fact("Slots").textContent).toBe("2/2");
       expect(fact("Slots").firstElementChild?.className).toContain("text-(--set-warn)");
       expect(screen.getByText("2 of 2 slots busy")).toBeDefined();
+    });
+
+    it("counts the runs a paused machine still holds as slots, and no more of its room", async () => {
+      const limits = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 };
+      const given = settings({
+        machines: [
+          { id: ME, name: "studio", address: "", key: "" },
+          { id: OTHER, name: "laptop", address: "", key: "" },
+        ],
+        limits: { [ME]: limits, [OTHER]: limits },
+        paused: [OTHER],
+      });
+      const runs = [run(1), run(2, { machine: OTHER })];
+      mockFetch(json(200, { settings: { ...saved, max_runs: 9 }, projects: [project(busy(runs))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given).map((m) => ({ ...m, status: "online" as const })) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("2/3");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
     });
 
     it("counts Runs at once, not the machines' room, while a project can build on Vims", async () => {
