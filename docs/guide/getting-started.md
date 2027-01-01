@@ -173,6 +173,12 @@ Write the tasks as a list of two or more items, one per line, each starting with
 
 A project is a repo and a name, shared by every machine in the fleet. A machine clones the repo the first time it hosts a workspace for that project.
 
+Which GitHub login a machine uses to clone and fetch the repo depends on the project:
+
+- While the project's factory is on, one of its factory logins.
+- Otherwise, when the project names a GitHub login and the machine holds that login's token, that login. A Claude Code session you start in the project can then run `git push` and `gh pr create` as that login too. Your own git settings still apply, and your commits carry your own `user.name` and `user.email` when you have set them. If GitHub refuses the token, the error says `GitHub refused the login <login> on <machine>. Sign in with GitHub again.`
+- Otherwise, the git credentials the machine already has. Every project added from the Projects dialog works this way, as projects always have.
+
 [Settings → Projects](settings.md#projects) is the main place to manage projects. **Projects** in the task box opens the same list as a dialog, a shortcut that keeps you at the task box.
 
 ![The Projects dialog listing two projects with their repos, and the Name and Repo URL fields to add one](images/getting-started-projects.png)

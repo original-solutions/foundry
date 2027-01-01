@@ -47,11 +47,12 @@ When the task starts on another machine, the path is that machine's own.
 
 ## Wire and API
 
-- `Project` gains an optional `login`. It follows the rule for a new wire field in `AGENTS.md`, and a machine on an older build ignores it and uses its own git login, as today.
+- `Project` gains an optional `login`. It follows the rule for a new wire field in `AGENTS.md`, and a machine on an older build ignores it and uses its own git login, as today. `POST /api/projects` takes it, and answers 422 when it is not a valid GitHub login or the repo is not `https://github.com/<owner>/<repo>`.
+- `POST /api/projects/{id}/download` downloads the project on the machine serving the page, and answers when it is done: 200 when the clone is there, at once if it already was, and 502 with the reason in `error` when the download failed. Two calls at once share one download. A caller that goes away does not stop it, and a later call can try again after a failure.
 - `POST /api/machines/{id}/github/repos` answers the repos of each login the machine holds: owner, name, default branch, whether it is private, when it was last pushed and the login. The first page shows as soon as it arrives.
 - `POST /api/machines/{id}/github/repo-config` takes a login and a repo, and answers `present`, `absent` or `unknown`. A GitHub error is `unknown`, never `absent`.
 
-Both run on the machine that holds the token. The token is in no answer, log line or error.
+The two `github` routes run on the machine that holds the token. The token is in no answer, log line or error of any of these routes.
 
 ## What can go wrong
 
