@@ -9,7 +9,9 @@ use clap::{Parser, Subcommand};
 use foundryd::checks::start;
 use foundryd::factory::config;
 use foundryd::sessions::antigravity_events;
-use foundryd::{daemon, dashboard, factory, join, scripts, secrets, service, session_keys, status};
+use foundryd::{
+    daemon, dashboard, factory, join, review_gate, scripts, secrets, service, session_keys, status,
+};
 use serde_yaml_ng::{Mapping, Value};
 
 #[path = "workspaces/review.rs"]
@@ -20,6 +22,18 @@ mod review;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum ReviewRoundCommand {
+    #[command(
+        about = "Review one head with Foundry's own personas and print the result; this spends model calls",
+        long_about = "Review one head with Foundry's own personas and print the result.\n\n\
+            This spends model calls: one session for each persona that is on, and one for the checker. \
+            It runs through this machine's daemon, reads no GitHub token and posts nothing. \
+            To stop it, archive the workspace it names when it starts."
+    )]
+    Try(review_gate::command::TryArgs),
 }
 
 #[derive(Subcommand)]
@@ -78,8 +92,14 @@ enum Command {
         #[command(subcommand)]
         command: KeysCommand,
     },
-    #[command(hide = true)]
+    #[command(
+        hide = true,
+        args_conflicts_with_subcommands = true,
+        subcommand_negates_reqs = true
+    )]
     ReviewRound {
+        #[command(subcommand)]
+        command: Option<ReviewRoundCommand>,
         #[arg(required = true, num_args = 1..=3, value_name = "MODE_AND_REQUEST")]
         args: Vec<String>,
     },
@@ -448,7 +468,14 @@ fn main() -> ExitCode {
         Command::Keys {
             command: KeysCommand::Show,
         } => session_keys::show_command(),
-        Command::ReviewRound { args } => review::command(&args),
+        Command::ReviewRound {
+            command: Some(ReviewRoundCommand::Try(args)),
+            ..
+        } => review_gate::command::try_command(&args),
+        Command::ReviewRound {
+            command: None,
+            args,
+        } => review::command(&args),
         Command::AgyEvent {
             session_dir,
             curl,

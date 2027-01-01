@@ -31,8 +31,10 @@ use crate::lock::lock;
 pub(crate) use crate::seats::{FailedTurn, Unsent};
 use crate::seats::{Refused, SeatHost, Seats};
 use crate::secrets::redact;
+#[cfg(test)]
+use crate::sessions::SessionError;
+use crate::sessions::Sessions;
 use crate::sessions::factory::CouncilStart;
-use crate::sessions::{SessionError, Sessions};
 use crate::workspaces::{REVIEW_LIMIT, Workspaces};
 
 pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
