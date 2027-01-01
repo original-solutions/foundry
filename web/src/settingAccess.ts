@@ -1,7 +1,7 @@
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
 
-export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council" | "away" | "project_model" | "project_defaults" | "fleet_limits" | "project_builder";
+export type Family = "factory" | "host" | "schedule" | "skill" | "lesson" | "account" | "director" | "learning" | "pause" | "council" | "away" | "project_model" | "project_defaults" | "fleet_limits" | "review_gate" | "project_builder";
 
 export type Access = { editable: true } | { editable: false; reason: string };
 
@@ -25,6 +25,7 @@ const families: Record<Family, { since: number; noun: string }> = {
   project_model: { since: PROJECT_MODEL_SINCE, noun: "A project's own model or effort" },
   project_defaults: { since: PROJECT_DEFAULTS_SINCE, noun: "A default for every project" },
   fleet_limits: { since: FLEET_LIMITS_SINCE, noun: "A limit for every machine" },
+  review_gate: { since: REVIEW_PERSONAS_SINCE, noun: "A review gate setting" },
   project_builder: { since: BUILDER_SINCE, noun: "A project's build workflow" },
 };
 

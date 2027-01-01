@@ -4,7 +4,7 @@ import { readyBlocked, upNext } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import type { MachineView } from "../fleet";
 import type { PoolMode } from "../generated/wire";
-import { claimsPaused, poolState, poolSuffix, poolWords } from "../factoryReadout";
+import { claimsPaused, factoryWatched, poolState, poolSuffix, poolWords } from "../factoryReadout";
 import { slotCounts } from "../slots";
 import { toggleMachine, useFlowFilter } from "./filter";
 import { LucideChevronDown } from "./icons";
@@ -68,10 +68,12 @@ function Meter({ taken, max }: { taken: number; max: number }) {
   );
 }
 
-export function machineNote(m: MachineView, held: Record<string, MachineHeld>, awaited = false): { off: boolean; stopped: boolean; why: string } {
+export const factoryUsed = (settings: SharedSettings): boolean => settings.projects.some((project) => factoryWatched(settings, project.id));
+
+export function machineNote(m: MachineView, held: Record<string, MachineHeld>, used: boolean, awaited = false): { off: boolean; stopped: boolean; why: string } {
   const off = m.status === "offline";
   const limited = m.limits?.max_sessions === 0;
-  const stopped = !off && ((held[m.id]?.logins.length ?? 0) === 0 || limited);
+  const stopped = !off && ((used && (held[m.id]?.logins.length ?? 0) === 0) || limited);
   const why = awaited
     ? `Waiting to hear from ${m.name} again`
     : off
@@ -131,6 +133,7 @@ export function SlotsStrip({
   const vims = Object.values(settings.project_host ?? {}).some((host) => host?.on === true);
   const chosen = useFlowFilter().machine;
   const names = machines.map((m) => m.name);
+  const used = factoryUsed(settings);
   const count = (
     <>
       <span className={`font-flow-mono text-[10px] tracking-[1.5px] text-(--flow-muted)`}>SLOTS</span>
@@ -155,7 +158,7 @@ export function SlotsStrip({
         <ul aria-label="Machines" className="flex flex-wrap items-center gap-3.5 max-md:hidden">
           {machines.map((m) => {
             const waits = awaited.includes(m.id);
-            const { off, stopped, why } = machineNote(m, held, waits);
+            const { off, stopped, why } = machineNote(m, held, used, waits);
             return (
               <li key={m.id} className="flex items-center gap-1.25" title={why}>
                 <button

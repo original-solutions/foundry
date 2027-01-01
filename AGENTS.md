@@ -52,6 +52,7 @@ Find the row for the area your issue changes. Read its spec, and its area rules 
   - `web/src/generated/wire.ts`, after changing a `foundry-proto` type the web reads, with `FOUNDRY_BLESS=1 cargo nextest run -p foundry-proto wire_ts`;
   - `web/src/generated/limits.ts`, after changing `crates/foundryd/src/web_limits.rs`, with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_limits`;
   - `web/src/generated/gate-steps.json`, after changing the text of a gate, review, council or ruling step in `crates/foundryd/src/factory/ledger/steps.rs`, with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_gate_steps`;
+  - `web/src/generated/review-prompts.json`, after changing a prompt in `docs/specs/review-gate/`, with `(cd web && FOUNDRY_BLESS=1 npx vitest run src/reviewPrompts.test.ts)`;
   - `web/src/generated/rest.ts`, after changing a response type `crates/foundryd/src/web_types.rs` lists, with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd web_types`;
   - `docs/guide/contracts/`, after changing a script's manifest, input or answer type in `crates/foundry-proto/src/script.rs`, `crates/foundryd/src/scripts/` or `crates/foundryd/src/public_event.rs`, with `FOUNDRY_BLESS=1 cargo nextest run -p foundryd script_schemas`;
   - `crates/foundryd/tests/comment_baseline.txt`, after removing a Rust comment, with `FOUNDRY_COMMENT_BASELINE=write cargo test -p foundryd --test no_comments`, which also resolves a merge conflict in the baseline when run again on the rebased branch.

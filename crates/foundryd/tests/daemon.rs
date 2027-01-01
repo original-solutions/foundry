@@ -3930,3 +3930,67 @@ mod project_login {
         assert_eq!(seen.gh, "<>");
     }
 }
+
+mod review_personas {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const ROUTE: &str = "/api/review-gate/settings";
+
+    fn save(fixture: &Fixture, body: &Value) {
+        let (status, answer) = fixture.call("POST", ROUTE, Some(body.clone()));
+        assert_eq!(status, 200, "{body} answered {answer}");
+    }
+
+    fn shown(fixture: &Fixture) -> Value {
+        let (status, answer) = fixture.call("GET", ROUTE, None);
+        assert_eq!(status, 200, "{answer}");
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    fn persona<'a>(shown: &'a Value, id: &str) -> &'a Value {
+        let personas = shown["personas"].as_array().unwrap();
+        personas.iter().find(|one| one["id"] == id).unwrap()
+    }
+
+    #[test]
+    fn a_switch_and_two_edited_prompts_outlive_a_restart_and_reset_to_nothing_stored() {
+        let mut fixture = Fixture::new();
+        fixture.start();
+        let fresh = shown(&fixture);
+        assert_eq!(persona(&fresh, "security")["on"], true);
+        save(
+            &fixture,
+            &json!({
+                "personas": {
+                    "security": { "on": false },
+                    "reliability": { "prompt": "Look for a retry with no limit." },
+                },
+                "shared": "Report only what you can show.",
+            }),
+        );
+
+        assert_eq!(fixture.stop(), Some(0));
+        fixture.start();
+
+        let kept = shown(&fixture);
+        assert_eq!(persona(&kept, "security")["on"], false);
+        let reliability = persona(&kept, "reliability");
+        assert_eq!(reliability["prompt"], "Look for a retry with no limit.");
+        assert_eq!(reliability["edited"], true);
+        assert_eq!(kept["shared"]["prompt"], "Report only what you can show.");
+        assert_eq!(kept["shared"]["edited"], true);
+
+        for reset in [
+            json!({ "personas": { "security": { "on": true } } }),
+            json!({ "personas": { "reliability": { "prompt": null } } }),
+            json!({ "shared": null }),
+        ] {
+            assert!(!settings_of(&fixture).review_gate.is_default());
+            save(&fixture, &reset);
+        }
+        assert!(settings_of(&fixture).review_gate.is_default());
+        assert_eq!(shown(&fixture), fresh);
+    }
+}

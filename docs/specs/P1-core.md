@@ -336,7 +336,7 @@ These are the assumptions the design rests on, with what a check of each found o
 | 4 | Claude Code runs as root on Linux with the permission mode the factory needs | Known to fail: mel-dev refused `--dangerously-skip-permissions` as root on 2026-11-05. `foundryd` runs as a non-root service user on Linux |
 | 5 | The gateway's management API can be read with the shared key | No. It takes its own management key, so that key is a second shared secret |
 
-One thing the check found that the design did not expect: in a folder Claude Code has not seen, it opens with a trust prompt whose default answer is "No, exit". `sessions` marks each worktree as trusted in Claude Code's own state before it starts a session there, and the contract test starts in a fresh folder to prove it.
+One thing the check found that the design did not expect: in a folder Claude Code has not seen, it opens with a trust prompt whose default answer is "No, exit". `sessions` marks each worktree as trusted in Claude Code's own state before it starts a session there, and the contract test starts in a fresh folder to prove it. In a config folder Claude Code has never run in, as a new account's is, it stops even earlier, at its theme picker and before `SessionStart`, so `sessions` sets `hasCompletedOnboarding` in the same write.
 
 ## Acceptance criteria
 

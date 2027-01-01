@@ -13,6 +13,12 @@ use crate::hex::Hex;
 use crate::ids::{LensId, LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
 use crate::units::{Bytes, EpochMs};
 
+mod review_gate;
+
+pub use review_gate::{
+    PersonaChange, PersonaEdit, PromptChange, PromptText, ReviewGateChange, ReviewGateSettings,
+};
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 pub struct SharedSettings {
@@ -225,6 +231,18 @@ pub struct SharedSettings {
         ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
     )]
     pub fleet_limits_seen: Box<BTreeMap<MachineId, u64>>,
+    #[serde(default, skip_serializing_if = "ReviewGateSettings::is_default")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<ReviewGateSettings>")
+    )]
+    pub review_gate: ReviewGateSettings,
+    #[serde(default, skip_serializing_if = "is_unseen")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<Box<BTreeMap<MachineId, u64>>>")
+    )]
+    pub review_gate_seen: Box<BTreeMap<MachineId, u64>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1355,6 +1373,7 @@ impl SharedSettings {
             Family::Queue => &self.queue_seen,
             Family::Dismissed => &self.dismissed_seen,
             Family::FleetLimits => &self.fleet_limits_seen,
+            Family::ReviewGate => &self.review_gate_seen,
         }
     }
 
@@ -1375,6 +1394,7 @@ impl SharedSettings {
             Family::Queue => &mut self.queue_seen,
             Family::Dismissed => &mut self.dismissed_seen,
             Family::FleetLimits => &mut self.fleet_limits_seen,
+            Family::ReviewGate => &mut self.review_gate_seen,
         }
     }
 
@@ -1407,6 +1427,7 @@ impl SharedSettings {
             Family::Pause => self.paused.clear(),
             Family::Dismissed => self.dismissed.clear(),
             Family::FleetLimits => self.fleet_limits = None,
+            Family::ReviewGate => self.review_gate = ReviewGateSettings::default(),
             Family::Council => self.council = CouncilSettings::default(),
             Family::Away => self.away = None,
             Family::Codex => {
@@ -1544,6 +1565,7 @@ pub enum SettingKey {
     ProjectQueue(ProjectId),
     Dismissed(String),
     FleetLimits,
+    ReviewGate,
 }
 
 pub const CODEX_KEYS: [SettingKey; 3] = [
@@ -1569,10 +1591,11 @@ pub enum Family {
     Queue,
     Dismissed,
     FleetLimits,
+    ReviewGate,
 }
 
 impl Family {
-    pub const ALL: [Family; 15] = [
+    pub const ALL: [Family; 16] = [
         Family::Factory,
         Family::Host,
         Family::Schedule,
@@ -1588,6 +1611,7 @@ impl Family {
         Family::Queue,
         Family::Dismissed,
         Family::FleetLimits,
+        Family::ReviewGate,
     ];
 
     pub fn since(self) -> u16 {
@@ -1606,6 +1630,7 @@ impl Family {
             Family::Queue => crate::messages::QUEUE_RECORD_SINCE,
             Family::Dismissed => crate::messages::DISMISSED_SINCE,
             Family::FleetLimits => crate::messages::FLEET_LIMITS_SINCE,
+            Family::ReviewGate => crate::messages::REVIEW_PERSONAS_SINCE,
         }
     }
 
@@ -1626,6 +1651,7 @@ impl Family {
             Family::Queue => "merge queue",
             Family::Dismissed => "dismissed card",
             Family::FleetLimits => "fleet limit",
+            Family::ReviewGate => "review gate",
         }
     }
 }
@@ -1654,6 +1680,7 @@ impl SettingKey {
             Self::ProjectQueue(_) => Some(Family::Queue),
             Self::Dismissed(_) => Some(Family::Dismissed),
             Self::FleetLimits => Some(Family::FleetLimits),
+            Self::ReviewGate => Some(Family::ReviewGate),
         }
     }
 
@@ -1754,6 +1781,7 @@ impl fmt::Display for SettingKey {
             Self::ProjectQueue(id) => write!(f, "merge_queue:{id}"),
             Self::Dismissed(card) => write!(f, "dismissed:{card}"),
             Self::FleetLimits => f.write_str("fleet_limits"),
+            Self::ReviewGate => f.write_str("review_gate"),
         }
     }
 }
@@ -1772,6 +1800,7 @@ impl FromStr for SettingKey {
             "council" => return Ok(Self::Council),
             "away" => return Ok(Self::Away),
             "fleet_limits" => return Ok(Self::FleetLimits),
+            "review_gate" => return Ok(Self::ReviewGate),
             _ => {}
         }
         let (kind, rest) = text.split_once(':').ok_or_else(refused)?;
@@ -1929,6 +1958,7 @@ pub enum SettingValue {
     Away(AwaySettings),
     ProjectQueue(ProjectQueue),
     Dismissed,
+    ReviewGate(ReviewGateSettings),
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -2166,6 +2196,11 @@ pub enum Edit {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limits: Option<Limits>,
     },
+    SetReviewGate {
+        change: ReviewGateChange,
+        #[serde(skip)]
+        settings: ReviewGateSettings,
+    },
 }
 
 impl Edit {
@@ -2214,6 +2249,7 @@ impl Edit {
             Self::SetAway { .. } => SettingKey::Away,
             Self::SetDismissed { card, .. } => SettingKey::Dismissed(card.clone()),
             Self::SetFleetLimits { .. } => SettingKey::FleetLimits,
+            Self::SetReviewGate { .. } => SettingKey::ReviewGate,
         };
         StampKey::Setting(setting)
     }
@@ -2270,6 +2306,10 @@ impl Edit {
             Self::SetDismissed {
                 dismissed: true, ..
             } => EditValue::Sets(SettingValue::Dismissed),
+            Self::SetReviewGate { settings, .. } if settings.is_default() => EditValue::Removes,
+            Self::SetReviewGate { settings, .. } => {
+                EditValue::Sets(SettingValue::ReviewGate(settings.clone()))
+            }
             Self::PauseSchedule { .. }
             | Self::ScheduleFired { .. }
             | Self::ChangeSchedule { .. }

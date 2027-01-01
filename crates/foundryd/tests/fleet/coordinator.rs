@@ -337,6 +337,7 @@ async fn a_project_added_through_a_machine_that_is_not_acting_shows_on_the_actin
     let app = foundryd::api::projects::router(
         fleet.daemons[1].coordinator(),
         fleet.daemons[1].store.clone(),
+        std::sync::Arc::new(|_, _| Box::pin(async { foundryd::workspaces::RepoRead::Read })),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 

@@ -1,11 +1,11 @@
 //! Adds, renames and removes projects through the acting coordinator, as every shared-settings
 //! change goes, so each shows on every machine, and reads and proposes a project's factory config.
 //!
-//! - `POST /api/projects` `{name, repo, id?, login?}`: adds a project with its name and repo trimmed,
+//! - `POST /api/projects` `{name, repo, id?, login?, check?}`: adds a project with its name and repo trimmed,
 //!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
 //!   and cannot make a second project; one that finds it held, same name, repo and login, answers `201`
 //!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
-//!   holding whitespace or a NUL, is `422`, as is a `login` that is no GitHub login or whose repo
+//!   holding whitespace or a NUL, or with `check` unreadable here as the added project would read it, is `422`, as is a `login` that is no GitHub login or whose repo
 //!   is not `https://github.com/<owner>/<repo>`. A name another project has in any case, or an id held
 //!   under another name or repo, is `409`.
 //! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
@@ -40,17 +40,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use foundry_proto::ids::ProjectId;
-use foundry_proto::settings::{Edit, Project};
+use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::{Edit, Project, SharedSettings};
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use super::actions::conflict;
+use super::actions::{conflict, unprocessable_field};
 use super::{
     ApiError, Body, acting_elsewhere, answered, created, not_carried, on_store, parse_id,
     unprocessable,
 };
 use crate::attention::{Retrier, no_answer};
-use crate::coordinator::{Coordinator, holding};
+use crate::coordinator::{Coordinator, holding, numbered};
 use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
 use crate::factory::github::{CodeHost, TrackerError};
@@ -59,7 +60,7 @@ use crate::secrets::{LOGIN_RULE, is_login, redact};
 use crate::store::Store;
 use crate::sync::Peers;
 use crate::sync::call::CallError;
-use crate::workspaces::{WorkspaceError, Workspaces};
+use crate::workspaces::{RepoRead, WorkspaceError, Workspaces};
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -69,16 +70,38 @@ pub const NAME_AT_MOST: usize = 100;
 struct Projects {
     coordinator: Arc<Coordinator>,
     store: Arc<Mutex<Store>>,
+    reader: RepoReader,
+}
+
+pub type RepoReader =
+    Arc<dyn Fn(ProjectId, SharedSettings) -> BoxFuture<'static, RepoRead> + Send + Sync>;
+
+const UNREAD: &str = "Foundry could not read that repo from this machine. Check the address for a typo. If the repo is private, git on this machine needs a login that can read it, such as the one `gh auth login` makes.";
+
+fn unread_by(login: &str) -> String {
+    format!(
+        "Foundry could not read that repo from this machine. A new project on GitHub uses the \
+         login `{login}`: check the address for a typo, and that this machine holds a token for \
+         `{login}` that can read the repo."
+    )
 }
 
 /// `POST /api/projects`, `POST /api/projects/{id}/remove` and `.../rename`. The caller guards
 /// them as it guards the rest of the API.
-pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
+pub fn router(
+    coordinator: Arc<Coordinator>,
+    store: Arc<Mutex<Store>>,
+    reader: RepoReader,
+) -> Router {
     Router::new()
         .route("/api/projects", post(add))
         .route("/api/projects/{id}/remove", post(remove))
         .route("/api/projects/{id}/rename", post(rename))
-        .with_state(Arc::new(Projects { coordinator, store }))
+        .with_state(Arc::new(Projects {
+            coordinator,
+            store,
+            reader,
+        }))
 }
 
 pub fn download_router(workspaces: Arc<Workspaces>) -> Router {
@@ -108,6 +131,8 @@ struct Add {
     repo: String,
     id: Option<ProjectId>,
     login: Option<String>,
+    #[serde(default)]
+    check: bool,
 }
 
 async fn add(
@@ -154,7 +179,18 @@ async fn add(
         repo: repo.to_owned(),
         login: login.map(str::to_owned),
     };
-    edit(&projects, Edit::SetProject { project }).await?;
+    let adds = Edit::SetProject { project };
+    if add.check {
+        let added = numbered(&settings, &adds, MachineId::random());
+        match (projects.reader)(id, added).await {
+            RepoRead::Read => {}
+            RepoRead::NotByGit => return Err(unprocessable_field(UNREAD.to_owned(), "repo")),
+            RepoRead::NotByLogin(login) => {
+                return Err(unprocessable_field(unread_by(&login), "repo"));
+            }
+        }
+    }
+    edit(&projects, adds).await?;
     Ok(created(id))
 }
 
@@ -690,6 +726,8 @@ mod tests {
     use crate::sync::{Conn, Dialer, Peers};
     use foundry_proto::hex::Hex;
 
+    const SLOW_READ: Duration = Duration::from_secs(1);
+
     struct NoDial;
 
     impl Dialer for NoDial {
@@ -736,8 +774,24 @@ mod tests {
             let workspaces =
                 crate::workspaces::Workspaces::new(me, store.clone(), data.path(), terminals)
                     .with_secrets(Arc::new(secrets));
-            let app =
-                router(coordinator, store.clone()).merge(download_router(Arc::new(workspaces)));
+            let app = router(
+                coordinator,
+                store.clone(),
+                Arc::new(|id: ProjectId, added: SharedSettings| {
+                    Box::pin(async move {
+                        let repo = &added.project(id).unwrap().repo;
+                        if repo.contains("slow") {
+                            tokio::time::sleep(SLOW_READ).await;
+                        }
+                        match added.project_factory.get(&id).filter(|factory| factory.on) {
+                            Some(factory) => RepoRead::NotByLogin(factory.logins.join(", ")),
+                            None if repo.contains("typo") => RepoRead::NotByGit,
+                            None => RepoRead::Read,
+                        }
+                    })
+                }),
+            )
+            .merge(download_router(Arc::new(workspaces)));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
@@ -928,6 +982,110 @@ mod tests {
                 login: None,
             }]
         );
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_of_a_repo_git_cannot_read_is_422_on_the_repo_field_and_adds_nothing() {
+        let served = Served::new(|_, _| {}).await;
+        let repo = "https://github.com/o/typo";
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({ "name": "typo", "repo": repo, "check": true })),
+            )
+            .await;
+        assert_eq!(status, 422, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["field"], "repo");
+        assert_eq!(answer["error"], UNREAD);
+        assert!(served.settings().projects.is_empty());
+
+        assert_eq!(served.add("typo", repo).await.0, 201);
+        assert_eq!(served.settings().projects[0].repo, repo);
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_of_a_held_project_or_a_taken_name_is_answered_without_the_check() {
+        let held = project("shop", "https://github.com/o/typo");
+        let id = held.id;
+        let served = Served::new({
+            let held = held.clone();
+            move |_, settings| settings.projects.push(held)
+        })
+        .await;
+        let seq = served.settings().seq;
+        let add = |id: ProjectId| {
+            Some(json!({ "name": held.name, "repo": held.repo, "id": id, "check": true }))
+        };
+        let (status, body) = served.post("/api/projects", add(id)).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(id_of(&body), id);
+        let (status, body) = served.post("/api/projects", add(ProjectId::random())).await;
+        assert_eq!(status, 409, "{body}");
+        assert_eq!(served.settings().seq, seq);
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_whose_caller_goes_away_during_the_check_adds_nothing() {
+        let served = Served::new(|_, _| {}).await;
+        let checked = |name: &str| {
+            let repo = format!("https://github.com/o/slow-{name}");
+            Some(json!({ "name": name, "repo": repo, "check": true }))
+        };
+        let left = tokio::time::timeout(
+            SLOW_READ / 4,
+            served.post("/api/projects", checked("cancelled")),
+        )
+        .await;
+        assert!(left.is_err(), "answered before the caller left");
+        let (status, body) = served.post("/api/projects", checked("kept")).await;
+        assert_eq!(status, 201, "{body}");
+        let names: Vec<String> = served
+            .settings()
+            .projects
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["kept"]);
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_reads_as_the_added_project_will_and_names_the_login_that_could_not() {
+        use foundry_proto::factory::{Priority, ProjectDefaults};
+        for (on, repo, status) in [
+            (true, "https://github.com/o/shop", 422),
+            (false, "https://github.com/o/shop", 201),
+            (true, "/srv/shop.git", 201),
+        ] {
+            let served = Served::new(|_, settings| {
+                settings.factory.get_or_insert_default().project_defaults = Some(ProjectDefaults {
+                    login: "bot".into(),
+                    on,
+                    priority: Priority::Normal,
+                });
+            })
+            .await;
+            let add = json!({ "name": "shop", "repo": repo, "check": true });
+            let (answered, body) = served.post("/api/projects", Some(add)).await;
+            assert_eq!(answered, status, "{on} {repo}: {body}");
+            if status == 422 {
+                assert_eq!(error_of(&body), unread_by("bot"));
+                assert!(served.settings().projects.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_of_a_repo_git_can_read_is_added() {
+        let served = Served::new(|_, _| {}).await;
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({ "name": "shop", "repo": "https://github.com/o/shop", "check": true })),
+            )
+            .await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(served.settings().projects.len(), 1);
     }
 
     #[tokio::test]

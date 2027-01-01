@@ -6822,6 +6822,7 @@ mod fetch_ahead;
 mod download;
 mod placement_login;
 mod project_login;
+mod repo_reading;
 
 mod perf_workspace_create;
 

@@ -124,7 +124,7 @@ describe("Projects", () => {
     fireEvent.click(addButton());
 
     await waitFor(() => expect(added).toHaveBeenCalledWith("p9"));
-    expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid) } }]);
+    expect(calls).toEqual([{ url: "/api/projects", method: "POST", body: { name: "api", repo: "git@github.com:o/api.git", id: expect.stringMatching(uuid), check: true } }]);
     expect(nameField().value).toBe("");
     expect(repoField().value).toBe("");
   });
@@ -151,6 +151,62 @@ describe("Projects", () => {
     expect(ids[1]).toBe(ids[0]);
     expect(ids[2]).not.toBe(ids[1]);
     expect(ids[3]).not.toBe(ids[2]);
+  });
+
+  it("offers Add anyway when the daemon cannot read the repo", async () => {
+    const calls = mockFetch(json(422, { error: "Foundry could not read that repo from this machine.", field: "repo" }), json(201, { id: "p9" }));
+    await show();
+    type("api", "o/private");
+    fireEvent.click(addButton());
+    fireEvent.click(await within(dialog()).findByRole("button", { name: "Add anyway" }));
+    await waitFor(() => expect(nameField().value).toBe(""));
+    expect(calls.map((call) => (call.body as { check?: boolean }).check)).toEqual([true, undefined]);
+  });
+
+  it("locks both fields and says it is adding while the daemon checks the repo", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await show();
+    type("api", "o/typo");
+    fireEvent.click(addButton());
+    const said = dialog().querySelector("form [aria-live=polite]")!;
+    expect(said.className).not.toContain("hidden");
+    await waitFor(() => expect(repoField().disabled).toBe(true));
+    expect(nameField().disabled).toBe(true);
+    expect(said.textContent).toBe("Adding api to the fleet…");
+    answer(json(422, { error: "Foundry could not read that repo from this machine.", field: "repo" }));
+    await within(dialog()).findByRole("button", { name: "Add anyway" });
+    expect(repoField().disabled).toBe(false);
+    expect(nameField().disabled).toBe(false);
+    expect(said.isConnected && said.textContent).toBe("");
+  });
+
+  it("gives up the add when the dialog closes during the check, and picks no project", async () => {
+    let asked: AbortSignal | null | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_: string, init?: RequestInit) =>
+          new Promise<Response>((_, reject) => {
+            asked = init?.signal;
+            asked?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          }),
+      ),
+    );
+    const added = vi.fn();
+    function Closes() {
+      const [open, setOpen] = useState(true);
+      return <Projects open={open} onOpenChange={setOpen} projects={projects} onAdded={added} />;
+    }
+    await renderApp(<Closes />);
+    type("api", "o/slow");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(asked).toBeDefined());
+    expect(asked?.aborted).toBe(false);
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(asked?.aborted).toBe(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(added).not.toHaveBeenCalled();
   });
 
   it("keeps Add disabled while the request is pending", async () => {

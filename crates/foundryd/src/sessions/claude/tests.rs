@@ -898,7 +898,7 @@ fn settings_are_written_new_with_mode_0600_in_a_0700_folder() {
 }
 
 #[test]
-fn a_missing_claude_json_is_created_with_mode_0600_and_just_the_trust() {
+fn a_missing_claude_json_is_created_with_mode_0600_and_just_the_two_marks() {
     let dir = tempfile::tempdir().unwrap();
     let worktree = tempfile::tempdir().unwrap();
     let file = dir.path().join(".claude.json");
@@ -908,7 +908,10 @@ fn a_missing_claude_json_is_created_with_mode_0600_and_just_the_trust() {
     let key = std::fs::canonicalize(worktree.path()).unwrap();
     assert_eq!(
         read(&file),
-        json!({"projects": {key.to_str().unwrap(): {"hasTrustDialogAccepted": true}}})
+        json!({
+            "hasCompletedOnboarding": true,
+            "projects": {key.to_str().unwrap(): {"hasTrustDialogAccepted": true}}
+        })
     );
     assert_eq!(mode(&file), 0o600);
 }
@@ -934,6 +937,7 @@ fn other_keys_and_the_entrys_other_fields_are_kept() {
 
     let mut want = before.clone();
     want["projects"][key]["hasTrustDialogAccepted"] = json!(true);
+    want["hasCompletedOnboarding"] = json!(true);
     assert_eq!(read(&file), want);
     assert_eq!(mode(&file), 0o646, "the file's mode is kept");
     let left: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
@@ -1022,7 +1026,7 @@ fn an_already_trusted_file_is_not_written_at_all() {
     let key = std::fs::canonicalize(worktree.path()).unwrap();
     let file = dir.path().join(".claude.json");
     let text = format!(
-        "{{ \"z\": 1,\n \"projects\": {{ {:?}: {{\"hasTrustDialogAccepted\":true}} }} }}",
+        "{{ \"z\": 1, \"hasCompletedOnboarding\": true,\n \"projects\": {{ {:?}: {{\"hasTrustDialogAccepted\":true}} }} }}",
         key.to_str().unwrap()
     );
     std::fs::write(&file, &text).unwrap();
@@ -1035,6 +1039,26 @@ fn an_already_trusted_file_is_not_written_at_all() {
         std::fs::metadata(&file).unwrap().modified().unwrap(),
         before
     );
+}
+
+#[test]
+fn a_trusted_folder_in_a_config_that_never_finished_first_run_setup_gets_that_mark() {
+    for unfinished in [json!({}), json!({"hasCompletedOnboarding": false})] {
+        let dir = tempfile::tempdir().unwrap();
+        let worktree = tempfile::tempdir().unwrap();
+        let key = std::fs::canonicalize(worktree.path()).unwrap();
+        let file = dir.path().join(".claude.json");
+        let mut before = unfinished;
+        before["oauthAccount"] = json!({"emailAddress": "a@b.c"});
+        before["projects"] = json!({key.to_str().unwrap(): {"hasTrustDialogAccepted": true}});
+        std::fs::write(&file, before.to_string()).unwrap();
+
+        mark_trusted(&file, worktree.path()).unwrap();
+
+        let mut want = before;
+        want["hasCompletedOnboarding"] = json!(true);
+        assert_eq!(read(&file), want);
+    }
 }
 
 #[test]

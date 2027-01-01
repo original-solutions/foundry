@@ -1521,6 +1521,50 @@ mod kind_names {
 
 mod claude_logged_out;
 
+mod review_gate {
+    use foundry_proto::settings::{PersonaEdit, PromptText, ReviewGateSettings};
+
+    use super::*;
+
+    #[test]
+    fn overwritten_review_personas_are_counted_and_no_prompt_is_shown() {
+        let mut world = World::new();
+        let by = world.me;
+        let edit = PersonaEdit {
+            on: Some(false),
+            prompt: Some(PromptText("Look for hunter2.".into())),
+        };
+        let kept = ReviewGateSettings {
+            personas: [("security".to_owned(), edit)].into(),
+            shared: Some(PromptText("Say hunter2.".into())),
+            ..ReviewGateSettings::default()
+        };
+        let lost = ReviewGateSettings {
+            checker: Some(PromptText("Doubt hunter2.".into())),
+            ..ReviewGateSettings::default()
+        };
+        world.settings.overwritten.insert(
+            SettingKey::ReviewGate,
+            Overwritten {
+                kept: Some(SettingValue::ReviewGate(kept)),
+                lost: Some(SettingValue::ReviewGate(lost)),
+                lost_stamp: Stamp { seq: 2, by },
+            },
+        );
+        let items = world.of(Kind::SettingOverwritten);
+        let what = &items[0].what;
+        assert!(what.contains("the review personas"), "{what}");
+        assert!(
+            what.contains(
+                "kept 9 personas on \u{b7} 2 edited prompts; replaced 10 personas on \u{b7} 1 \
+                 edited prompt"
+            ),
+            "{what}"
+        );
+        assert!(!format!("{items:?}").contains("hunter2"));
+    }
+}
+
 mod lesson_setting {
     use foundry_proto::ids::{LessonId, SessionId};
     use foundry_proto::settings::Lesson;

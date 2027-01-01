@@ -233,9 +233,14 @@ const BRANCH_AT_MOST: usize = 100;
 /// project's lock for good.
 const GIT_WITHIN: Duration = Duration::from_secs(10 * 60);
 
+const READ_WITHIN: Duration = Duration::from_secs(15);
+
 /// The folder in the data folder an archive moves a worktree into, to delete it after it
 /// answers.
 const REMOVING: &str = "removing";
+
+const CHECKS: &str = "check-";
+
 /// The folder of the data folder that keeps the files sent to workspaces, one folder each.
 const FILES: &str = "files";
 
@@ -801,6 +806,7 @@ struct Inner {
     terminals: Arc<Terminals>,
     data: PathBuf,
     git_within: Duration,
+    read_within: Duration,
     gh_within: Duration,
     /// The program run to ask GitHub about a branch's pull request.
     gh: std::ffi::OsString,
@@ -835,6 +841,13 @@ struct Inner {
     left: Mutex<HashMap<WorkspaceId, String>>,
     half_merged: Mutex<HashMap<WorkspaceId, Duration>>,
     terminal_closer: OnceLock<TerminalCloser>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepoRead {
+    Read,
+    NotByGit,
+    NotByLogin(String),
 }
 
 pub type TerminalCloser =
@@ -873,6 +886,7 @@ impl Workspaces {
                 terminals,
                 data,
                 git_within,
+                read_within: READ_WITHIN,
                 gh_within: pr::GH_WITHIN,
                 gh: pr::gh(),
                 git: "git".into(),
@@ -898,6 +912,31 @@ impl Workspaces {
                 half_merged: Mutex::default(),
                 terminal_closer: OnceLock::new(),
             }),
+        }
+    }
+
+    pub async fn can_read(
+        &self,
+        project: ProjectId,
+        added: &foundry_proto::settings::SharedSettings,
+    ) -> RepoRead {
+        let logins = match Credential::of(added, project, self.inner.me) {
+            Credential::Logins(logins) => Some(logins),
+            Credential::Machine | Credential::Project { .. } => None,
+        };
+        let unread = match &logins {
+            Some(logins) => RepoRead::NotByLogin(logins.join(", ")),
+            None => RepoRead::NotByGit,
+        };
+        let Some(repo) = added.project(project).map(|p| p.repo.clone()) else {
+            return unread;
+        };
+        let until = tokio::time::Instant::now() + self.inner.read_within;
+        let inner = self.inner.clone();
+        let check = tokio::spawn(async move { inner.can_read(&repo, logins, until).await });
+        match tokio::time::timeout_at(until, check).await {
+            Ok(Ok(true)) => RepoRead::Read,
+            _ => unread,
         }
     }
 
