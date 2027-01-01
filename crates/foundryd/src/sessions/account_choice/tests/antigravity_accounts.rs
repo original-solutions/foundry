@@ -317,6 +317,21 @@ mod starts_and_resumes {
     }
 
     #[tokio::test]
+    async fn an_account_at_its_limit_or_failed_is_refused_when_found_signed_out_and_keeps_its_status()
+     {
+        for before in [AccountStatus::AtLimit, AccountStatus::Failed] {
+            let rig = Rig::new();
+            let named = rig.account(before, "1", Some("a"));
+
+            let start = refusal(rig.login.choose_antigravity(&named.identity).await);
+            assert_eq!(start, signed_out(), "{before:?}");
+            let resume = refusal(rig.login.resume_antigravity(&bound(&named)).await);
+            assert_eq!(resume, signed_out(), "{before:?}");
+            assert_eq!(rig.records(), [named]);
+        }
+    }
+
+    #[tokio::test]
     async fn a_resume_goes_on_while_its_account_is_signed_in() {
         let rig = Rig::new();
         let record = rig.account(AccountStatus::Ready, "0", Some("a"));
