@@ -947,6 +947,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
     foundry_proto::factory::MachineHeld {
         agents: Vec::new(),
         unread_agents: Vec::new(),
+        claude_unnamed: false,
         writes_lessons: false,
         sandbox: Some(true),
         sandbox_reason: None,

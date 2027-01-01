@@ -178,6 +178,8 @@ mod council_seat_agents {
             provider,
             model: "a-model".into(),
             effort: effort.into(),
+            account: None,
+            added: None,
         };
         match check_seat(&seat, open) {
             Ok(()) => None,
@@ -454,6 +456,7 @@ mod council_list {
         let saying = |bytes: usize| CouncilReviewRead::CouldNotRun {
             kind: CouncilNoRun::NoVerdict,
             reason: "x".repeat(bytes),
+            quoted: None,
             turn: Some(1),
         };
         let limit = crate::api::carry::CARRIED_FILE;
@@ -470,7 +473,8 @@ mod council_list {
             said,
             serde_json::json!({
                 "state": "could_not_run", "kind": "unprepared",
-                "reason": "the council's result is too large to read back"
+                "reason": "the council's result is too large to read back",
+                "quoted": ""
             })
         );
     }
@@ -499,7 +503,8 @@ mod council_list {
             said,
             serde_json::json!({
                 "state": "could_not_run", "kind": "unprepared",
-                "reason": "the council's result is too large to read back"
+                "reason": "the council's result is too large to read back",
+                "quoted": ""
             })
         );
     }
@@ -673,4 +678,35 @@ async fn a_review_the_workspace_could_not_hold_answers_could_not_run_for_its_run
         serde_json::from_str::<Value>(&said).unwrap()["state"],
         "lost"
     );
+}
+
+mod added_lens {
+    use foundry_proto::ids::LensId;
+    use foundry_proto::settings::{AddedLens, CouncilLens};
+
+    use super::super::{SeatsOpen, check_seat};
+    use crate::factory::worker::CouncilSeatStart;
+
+    #[test]
+    fn a_seat_on_an_added_lens_is_taken_only_with_that_lenss_question() {
+        let added = |id| AddedLens {
+            id,
+            name: "Security".into(),
+            question: "Can a stranger reach this?".into(),
+        };
+        let id = LensId::random();
+        let seat = |added| CouncilSeatStart {
+            lens: CouncilLens::Added(id),
+            provider: Default::default(),
+            model: "opus".into(),
+            effort: "high".into(),
+            account: None,
+            added,
+        };
+        let taken = |added| check_seat(&seat(added), SeatsOpen::BUILT).is_ok();
+
+        assert!(taken(Some(added(id))));
+        assert!(!taken(Some(added(LensId::random()))));
+        assert!(!taken(None));
+    }
 }

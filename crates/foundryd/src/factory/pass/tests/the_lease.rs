@@ -557,3 +557,37 @@ fn a_guard_that_fails_in_the_middle_of_a_pass_stops_every_further_change() {
         }
     }
 }
+
+mod the_council_gate {
+    use super::*;
+    use foundry_proto::factory::CouncilRole;
+    use foundry_proto::settings::CouncilGate;
+
+    fn status_at(gate: CouncilGate, fails: bool) -> FactoryStatus {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n");
+        rig.project_settings(|factory| factory.council_gate = Some(gate));
+        if fails {
+            rig.hub.fail("factory:ready", 1);
+        }
+        assert_eq!(rig.pass().failed.is_some(), fails);
+        rig.status()
+    }
+
+    #[test]
+    fn a_status_names_what_the_projects_gate_gives_the_council() {
+        for fails in [false, true] {
+            for (gate, council) in [
+                (CouncilGate::Off, None),
+                (CouncilGate::Advises, Some(CouncilRole::Advises)),
+                (CouncilGate::Decides, Some(CouncilRole::Decides)),
+            ] {
+                assert_eq!(
+                    status_at(gate, fails).council,
+                    council,
+                    "{gate:?}, the pass fails: {fails}"
+                );
+            }
+        }
+    }
+}

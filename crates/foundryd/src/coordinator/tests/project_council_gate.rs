@@ -1,5 +1,5 @@
 use foundry_proto::factory::ProjectFactory;
-use foundry_proto::messages::COUNCIL_MEMBERS_SINCE;
+use foundry_proto::messages::{COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE};
 use foundry_proto::settings::CouncilGate;
 
 use super::director_login_older::{factory, portal};
@@ -70,6 +70,30 @@ fn only_an_edit_that_changes_the_held_gate_is_not_sent_to_an_acting_machine_too_
         id(B)
     );
     assert!(error.to_string().ends_with(&expected), "{error}");
+}
+
+#[test]
+fn turning_a_projects_gate_on_is_not_sent_to_an_acting_machine_that_only_holds_it() {
+    let (_dir, coordinator) = alone();
+    let held = held();
+    let ask = |edit: &Edit, speaks: u16| {
+        lock(&coordinator.speaks).insert(id(B), speaks);
+        coordinator.uncarried(id(B), edit, Held::of(&held, edit))
+    };
+    for gate in [CouncilGate::Advises, CouncilGate::Decides] {
+        let edit = edit_of(gated(Some(gate)));
+        assert_eq!(
+            ask(&edit, COUNCIL_MEMBERS_SINCE),
+            Some(COUNCIL_MEMBERS_SINCE)
+        );
+        assert_eq!(ask(&edit, COUNCIL_GATE_SINCE), None);
+        let held = Held::of(&held, &edit);
+        let said = coordinator
+            .held_back(&edit, id(B), COUNCIL_MEMBERS_SINCE, false, held)
+            .to_string();
+        let expected = format!("a project's review gate needs protocol {COUNCIL_GATE_SINCE}");
+        assert!(said.ends_with(&expected), "{said}");
+    }
 }
 
 async fn taken_from(speaks: u16, sent: Edit) -> ProjectFactory {

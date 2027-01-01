@@ -992,6 +992,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                     review: crate::factory::held::review_check(std::env::var_os("HOME")),
                     sandbox,
                     links: Some(sessions.link_check()),
+                    login: Some(sessions.login()),
                     claude,
                     codex,
                     agy: agy_watch,

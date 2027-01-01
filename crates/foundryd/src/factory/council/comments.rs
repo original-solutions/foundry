@@ -10,6 +10,7 @@ use super::{Risk, Site, TEXT_LIMIT, Win, cut};
 use crate::factory::arbiter::for_github;
 use crate::factory::ledger::steps::CouncilSeatEnd;
 pub(super) use crate::factory::text::short_sha;
+use crate::factory::worker::CouncilSeatStart;
 
 fn site_text(site: &Site) -> String {
     match site {
@@ -41,6 +42,7 @@ pub struct Posted<'a> {
     pub head: &'a str,
     pub base: &'a str,
     pub seats: &'a [CouncilSeatEnd],
+    pub started: &'a [CouncilSeatStart],
     pub open: &'a [&'a Held],
     pub passed: bool,
 }
@@ -49,13 +51,35 @@ fn shown(text: &str, hide: &dyn Fn(&str) -> String) -> String {
     for_github(&cut(&hide(text))).replace(['\r', '\n'], " ")
 }
 
+pub fn seat_labels(started: &[CouncilSeatStart], name: &dyn Fn(&str) -> String) -> Vec<String> {
+    let lenses: Vec<CouncilLens> = started.iter().map(|seat| seat.lens).collect();
+    CouncilLens::labels(&lenses)
+        .into_iter()
+        .zip(started)
+        .map(|(label, seat)| match &seat.added {
+            Some(added) => label.replacen(seat.lens.as_str(), &name(&added.name), 1),
+            None => label,
+        })
+        .collect()
+}
+
 pub(super) fn seat_lines(
     text: &mut String,
     seats: &[CouncilSeatEnd],
+    started: &[CouncilSeatStart],
     hide: &dyn Fn(&str) -> String,
 ) {
-    let lenses: Vec<CouncilLens> = seats.iter().map(|seat| seat.lens).collect();
-    for (seat, label) in seats.iter().zip(CouncilLens::labels(&lenses)) {
+    let ended: Vec<CouncilLens> = seats.iter().map(|seat| seat.lens).collect();
+    let labels = if started
+        .iter()
+        .map(|seat| seat.lens)
+        .eq(ended.iter().copied())
+    {
+        seat_labels(started, &|name| shown(name, hide))
+    } else {
+        CouncilLens::labels(&ended)
+    };
+    for (seat, label) in seats.iter().zip(labels) {
         text.push_str(&format!(
             "\n- {label} (model {}): COUNCIL-READY {}, WIN {}, RISK {}",
             shown(&seat.model, hide),
@@ -124,7 +148,7 @@ pub fn record_text(posted: &Posted<'_>, hide: &dyn Fn(&str) -> String) -> String
         commit(posted.head),
         commit(posted.base)
     );
-    seat_lines(&mut text, posted.seats, hide);
+    seat_lines(&mut text, posted.seats, posted.started, hide);
     text.push_str("\n\n");
     open_lines(&mut text, posted.open, hide);
     text.push_str(match (posted.passed, posted.open.is_empty()) {
@@ -173,6 +197,7 @@ pub fn shadow_incomplete_text(reason: &str, hide: &dyn Fn(&str) -> String) -> St
 pub fn shadow_text(
     facts: &MergeFacts,
     seats: &[CouncilSeatEnd],
+    started: &[CouncilSeatStart],
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) -> String {
@@ -183,18 +208,19 @@ pub fn shadow_text(
         would_merge(facts, passed, hide),
         as_they_stood(facts, hide)
     );
-    shadow_seats_and_findings(&mut text, seats, open, hide);
+    shadow_seats_and_findings(&mut text, seats, started, open, hide);
     text
 }
 
 pub fn shadow_text_while_queued(
     raw_diff_facts: Option<&[u8]>,
     seats: &[CouncilSeatEnd],
+    started: &[CouncilSeatStart],
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) -> String {
     let mut text = format!("{SHADOW_HEADING}\n{}", shadow_line_count(raw_diff_facts));
-    shadow_seats_and_findings(&mut text, seats, open, hide);
+    shadow_seats_and_findings(&mut text, seats, started, open, hide);
     text
 }
 
@@ -208,11 +234,12 @@ fn shadow_line_count(raw_diff_facts: Option<&[u8]>) -> String {
 fn shadow_seats_and_findings(
     text: &mut String,
     seats: &[CouncilSeatEnd],
+    started: &[CouncilSeatStart],
     open: &[&Held],
     hide: &dyn Fn(&str) -> String,
 ) {
     text.push_str("\n\nThe seats:\n");
-    seat_lines(text, seats, hide);
+    seat_lines(text, seats, started, hide);
     text.push_str("\n\n");
     open_lines(text, open, hide);
 }

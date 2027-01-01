@@ -21,6 +21,7 @@ pub(super) fn bound(identity: &IdentityKey, directory: &str) -> Option<SessionAc
     Some(SessionAccount {
         identity: identity.clone(),
         directory: directory.to_owned(),
+        past_gateway: false,
     })
 }
 
@@ -192,6 +193,56 @@ mod on_a_key {
             assert_eq!(asked(&held), "", "{kind:?} {status:?}");
             assert_eq!(stored(&f, &key), key);
         }
+    }
+}
+
+mod a_seat_past_the_gateway {
+    use super::*;
+
+    #[test]
+    fn a_start_or_a_resume_on_a_named_account_is_past_the_gateway_and_any_other_is_not() {
+        let named = IdentityKey::new(ORG, "a@example.com");
+        let resume = |past_gateway| {
+            let mut account = bound(&named, "/a").unwrap();
+            account.past_gateway = past_gateway;
+            Resume {
+                workspace: WorkspaceId::random(),
+                model: "m".into(),
+                from: SessionId::random(),
+                name: None,
+                folder: None,
+                conversation: "c".into(),
+                transcript: None,
+                account: Some(account),
+                provider: Provider::Claude,
+            }
+        };
+
+        assert!(past_the_gateway(Some(&named), None));
+        assert!(past_the_gateway(None, Some(&resume(true))));
+        assert!(!past_the_gateway(None, Some(&resume(false))));
+        assert!(!past_the_gateway(None, None));
+    }
+
+    #[tokio::test]
+    async fn a_seat_resumed_on_a_machine_with_a_gateway_stays_on_its_account() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_login(&mut f, Some("http://127.0.0.1:9/gateway"));
+        let record = account(&f, "a@example.com", AccountStatus::Ready);
+        let mut on = bound(&record.identity, &record.directory).unwrap();
+        on.past_gateway = true;
+        let old = settled(&f, Some(on.clone()));
+
+        let outcome = resumed(&f, old).await;
+
+        assert!(matches!(outcome, Ok(Unsettled::Started(_))), "{outcome:?}");
+        let again = replacement(&f, old).unwrap().body;
+        assert_eq!(again.account, Some(on));
+        let seen = seen(&f, again.id).await;
+        assert!(
+            seen.contains(&format!("CLAUDE_CONFIG_DIR={}", record.directory)),
+            "{seen}"
+        );
     }
 }
 
