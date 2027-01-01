@@ -448,6 +448,19 @@ describe("Pool capacity on the Vims page", () => {
     });
   });
 
+  describe("for a project that was removed and left its entries behind", () => {
+    it.each([
+      ["Vims on", true],
+      ["Vims off and its factory on", false],
+    ])("does not wait for a status that never comes, with %s", async (_, on) => {
+      await open({
+        factory: {},
+        settings: settings({ projects: [], host: { vims: vims() }, project_host: { p1: { ...projectHost, on } }, project_factory: { p1: { on: true, paused: false, logins: [], priority: "normal" } } }),
+      });
+      expect(within(card()).getByText("0 of 8 vCPU in use")).toBeDefined();
+    });
+  });
+
   it("says the use is not known when a project on Vims has not been heard from", async () => {
     await open({ factory: {} });
     unknown("No status yet from demo, so its workspaces are not counted");

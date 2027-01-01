@@ -27,7 +27,7 @@ export const vimsProjects = (settings: SharedSettings) =>
 
 export const vimsRunProjects = (settings: SharedSettings) =>
   Object.entries(settings.project_host ?? {})
-    .filter(([id, host]) => host?.on || settings.project_factory?.[id]?.on)
+    .filter(([id, host]) => settings.projects.some((p) => p.id === id) && (host?.on || settings.project_factory?.[id]?.on))
     .map(([id]) => id);
 
 export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings, unsized: string[], projects = vimsProjects(settings)): string[] {
