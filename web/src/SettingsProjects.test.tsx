@@ -9,7 +9,7 @@ import { cardKey } from "./cards";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
-import { BUILDER_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { BUILDER_SINCE, COUNCIL_GATE_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
@@ -44,6 +44,7 @@ type Given = {
   projects?: Project[];
   seq?: number;
   dismissed?: string[];
+  council?: string;
 };
 let setGiven: (change: Partial<Given>) => void = () => {};
 
@@ -55,7 +56,7 @@ function Harness({ initial }: { initial: Given }) {
   const state = {
     ...emptyState,
     synced: true,
-    settings: settings({ projects: given.projects ?? projects, ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }), ...(given.dismissed && { dismissed: given.dismissed }) }),
+    settings: settings({ projects: given.projects ?? projects, ...(given.council && { council: { gate: given.council } }), ...(given.seq !== undefined && { seq: given.seq }), ...(given.vims && { host: { vims: given.vims } }), ...(given.projectHost && { project_host: given.projectHost }), ...(given.fleetFactory && { factory: given.fleetFactory }), ...(given.dismissed && { dismissed: given.dismissed }) }),
     held: given.held ?? { m0: held(LOGINS) },
     factory: given.statuses,
   };
@@ -2639,6 +2640,119 @@ describe("SettingsProjects setting access", () => {
       const before = line();
       choose("foundry", "Build workflow", "quick-build");
       expect(line()).toBe(before);
+    });
+  });
+
+  describe("a project's council review", () => {
+    const row = () => settingRow("foundry", "Council review");
+    const ownGate = (council_gate: string) => ({ ...both, p2: { ...both.p2, council_gate } });
+    const inFile = (review: object) => ({ "GET /api/projects/p2/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [], ...review }) });
+    const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+    const counts = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
+
+    it("sits under Effort and follows the value for all projects", async () => {
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(row().previousElementSibling).toBe(settingRow("foundry", "Effort"));
+      expect(within(row()).getByText("Advises")).toBeDefined();
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+      expect(control("foundry", "Council review")).toBeNull();
+    });
+
+    it("is off for all projects until the council's page says otherwise", async () => {
+      await show({ factory: both }, "foundry");
+      expect(within(row()).getByText("Off")).toBeDefined();
+    });
+
+    it("starts an override at the value for all projects, and sends it alone", async () => {
+      const { calls } = fakeDaemon({}, json(200, { factory: ownGate("advises").p2 }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      press("foundry", "Council review", "Override");
+      const pick = control("foundry", "Council review")!;
+      expect(pick.value).toBe("advises");
+      expect(Array.from(pick.options).map((o) => [o.value, o.label])).toEqual([
+        ["off", "Off"],
+        ["advises", "Advises"],
+      ]);
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "advises" });
+    });
+
+    it("keeps a value equal to the default as the project's own", async () => {
+      await show({ factory: ownGate("advises"), council: "advises" }, "foundry");
+      expect(control("foundry", "Council review")!.value).toBe("advises");
+      expect(within(row()).queryByText("Inherited")).toBeNull();
+    });
+
+    it("is sent empty when the project goes back to the default", async () => {
+      const { calls } = fakeDaemon({}, json(200, { factory: both.p2 }));
+      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      press("foundry", "Council review", "Use default");
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "" });
+    });
+
+    it("is not sent when another setting is saved", async () => {
+      const { calls } = fakeDaemon({}, json(200, { factory: ownGate("off").p2 }));
+      await show({ factory: ownGate("off") }, "foundry");
+      choose("foundry", "Priority", "high");
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).not.toHaveProperty("council_gate");
+    });
+
+    it("counts as an override, and resets with the others", async () => {
+      await show({ factory: both }, "foundry");
+      const before = Number(counts()!.match(/^\d+/)![0]);
+      press("foundry", "Council review", "Override");
+      expect(counts()).toMatch(new RegExp(`^${before + 1} override`));
+      fireEvent.click(within(block("foundry")).getByRole("button", { name: "Reset all to defaults" }));
+      expect(within(row()).getByText("Inherited")).toBeDefined();
+    });
+
+    it("shows the daemon's refusal in its own row", async () => {
+      fakeDaemon({}, json(422, { error: "The council cannot answer questions: it needs two members.", field: "council_gate" }));
+      await show({ factory: both }, "foundry");
+      press("foundry", "Council review", "Override");
+      choose("foundry", "Council review", "advises");
+      save();
+      expect(await within(row()).findByText(/it needs two members\./)).toBeDefined();
+    });
+
+    it("cannot be changed while the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry");
+      expect(within(row()).getByRole<HTMLButtonElement>("button", { name: "Override Council review" }).disabled).toBe(true);
+      expect(within(row()).getByText(/council's gate/)).toBeDefined();
+    });
+
+    it.each([
+      ["council", "Decides"],
+      ["shadow", "Advises"],
+      ["review-gate", "Off"],
+      ["off", "No review"],
+    ])("shows a file's %s as %s, with no button", async (review, label) => {
+      fakeDaemon(inFile({ review, review_set: true }));
+      await show({ factory: ownGate("off"), council: "advises" }, "foundry");
+      expect(await within(row()).findByText("Set in .dw/config.yml")).toBeDefined();
+      expect(within(row()).getByText(label)).toBeDefined();
+      expect(within(row()).queryByRole("button")).toBeNull();
+      expect(within(row()).queryByRole("combobox")).toBeNull();
+    });
+
+    it("says when a project has no review for the council to join", async () => {
+      fakeDaemon(inFile({ review: "off" }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      expect(await within(row()).findByText("This project has no review.")).toBeDefined();
+    });
+
+    it("says nothing about the file when the file leaves the value to the page", async () => {
+      fakeDaemon(inFile({ review: "shadow" }));
+      await show({ factory: both, council: "advises" }, "foundry");
+      await waitFor(() => expect(within(row()).queryByRole("button", { name: "Override Council review" })).not.toBeNull());
+      expect(within(row()).queryByText("Set in .dw/config.yml")).toBeNull();
+      expect(within(row()).queryByText("This project has no review.")).toBeNull();
     });
   });
 
