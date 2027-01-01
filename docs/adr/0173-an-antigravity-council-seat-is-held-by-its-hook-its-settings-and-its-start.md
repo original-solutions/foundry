@@ -38,7 +38,8 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 - `crates/foundryd/src/sessions/factory.rs`: `SeatFiles`, `resumed_seat`
 - `crates/foundryd/src/sessions/mod.rs`: `antigravity_seat_env`, `seat_files`
 - `crates/foundryd/src/sessions/turns.rs`: `prepare`
-- `crates/foundryd/src/api/council_review.rs`: `instructs_agy`, `linked`, `FailedTurn`
+- `crates/foundryd/src/api/council_review.rs`: `instructs_agy`, `linked`
+- `crates/foundryd/src/seats.rs`: `FailedTurn`
 - `crates/foundryd/src/link_walk.rs`: `walk`, `MOST_LINKS`
 - `crates/foundryd/src/sessions/hooks.rs`: `follow`
 - `crates/foundryd/src/main.rs`: `AgyStarted`

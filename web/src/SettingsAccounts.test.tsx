@@ -1087,13 +1087,14 @@ describe("SettingsAccounts add account", () => {
     const one = [{ url: "/api/machines/w5/accounts/sign-in/s1/cancel", method: "POST" }];
     const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
     const terminal = () => screen.findByTestId("sign-in-terminal-modal");
+    const signIn = (shownForm: string) => within(modal()).getByRole("button", { name: shownForm === "Codex" ? "Sign in with a device code" : "Open terminal" });
 
     function start() {
       fireEvent.click(screen.getByRole("button", { name: "Add account" }));
       fireEvent.click(radio(provider));
       fireEvent.click(radio("name-w5"));
       if (provider === "Codex") fireEvent.change(within(modal()).getByLabelText("Label"), { target: { value: "Work" } });
-      fireEvent.click(openTerminal());
+      fireEvent.click(signIn(provider));
     }
 
     function heldBack(outcome = pending) {
@@ -1184,10 +1185,11 @@ describe("SettingsAccounts add account", () => {
       await shown();
       start();
       await startAsked(fake);
-      fireEvent.click(radio(provider === "Claude" ? "Codex" : "Claude"));
+      const other = provider === "Claude" ? "Codex" : "Claude";
+      fireEvent.click(radio(other));
       await answer();
       await waitFor(() => expect(cancels(fake)).toEqual(one));
-      expect(openTerminal()).toBeDefined();
+      expect(signIn(other)).toBeDefined();
       expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
     });
   });

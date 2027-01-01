@@ -60,7 +60,7 @@ A review runs in a workspace at the pull request's pushed head, on any machine t
 
 Every piece of text from the pull request, the issue or the repo sits between tags that end in a random mark, drawn for each review. It is too long to guess, and another is drawn when the material holds it.
 
-**Which personas.** A review uses the engine, personas and prompts as they were when it started, retries included. A machine that cannot run them refuses the review, and never falls back to other ones. A machine that does not know a persona that is on refuses too. Personas in `.review.md` run beside them, whatever Settings says, and its `## Test integrity` section turns test integrity on for that repo. An earlier finding is checked again even when its persona is now off.
+**Which personas.** A review uses the engine, personas and prompts as they were when it started, retries included. A machine that cannot run them refuses the review, and never falls back to other ones. A machine that does not know a persona that is on refuses too. Personas in `.review.md` run beside them, whatever Settings says, and its `## Test integrity` section turns test integrity on for that repo. Such a persona is a section headed `## Persona: <name>`, and the text of the section is its prompt ([ADR 212](../adr/0212-a-review-persona-is-a-seat-and-the-gate-holds-its-checker.md)). An earlier finding is checked again even when its persona is now off.
 
 **What the checker may do.** Foundry holds it to these rules in code:
 
@@ -182,7 +182,7 @@ The names and numbers in them are sample data. The Flow frames show only what th
 
 The new prompts have not been measured yet. The built-in review replaces the old one only when it does at least as well on the same pull requests.
 
-`foundryd review-round try` runs one review of a given head through the machine's daemon, and prints it. It reads no token and posts nothing. It is run by hand, because it spends model calls, on:
+`foundryd review-round try` runs one review of a given head through the machine's daemon, and prints it. It reads no token and posts nothing. It runs the default prompts of the installed build, whatever Settings says, and `--persona <id>` runs only the ones named: `.review.md` then turns on and adds none. It is run by hand, because it spends model calls, on:
 
 - 20 merged foundry pull requests, each at the head of its first review-gate round, half of them with a finding that was later fixed. Prompts may be changed between these runs;
 - 11 small branches with one planted defect each, one for each persona, with that persona on;

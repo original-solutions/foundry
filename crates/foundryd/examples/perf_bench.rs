@@ -221,6 +221,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         council: None,
         config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }

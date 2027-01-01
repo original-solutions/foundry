@@ -116,7 +116,7 @@ cat > "$HOMEDIR/bin/codex" <<'SH'
 #!/bin/sh
 case "$*" in
 --version) echo "codex-cli 0.179.0" ;;
-login) echo '{}' > "$CODEX_HOME/auth.json" ;;
+login|"login --device-auth") echo '{}' > "$CODEX_HOME/auth.json" ;;
 "login status") [ -f "$CODEX_HOME/auth.json" ] ;;
 *) exit 1 ;;
 esac

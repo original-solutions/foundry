@@ -3318,7 +3318,7 @@ exit 0
                 crate::Cli::try_parse_from(["foundryd", "review-round", "req.json"]).unwrap();
             assert!(matches!(
                 parsed.command,
-                crate::Command::ReviewRound { args } if args == ["req.json"]
+                crate::Command::ReviewRound { args, .. } if args == ["req.json"]
             ));
             let cli = crate::Cli::command();
             let sub = cli
@@ -4292,7 +4292,7 @@ exit 0
                 let mut argv = vec!["foundryd"];
                 argv.extend(args);
                 let parsed = crate::Cli::try_parse_from(argv).unwrap();
-                let crate::Command::ReviewRound { args } = parsed.command else {
+                let crate::Command::ReviewRound { args, .. } = parsed.command else {
                     panic!("not review-round");
                 };
                 assert_eq!(
@@ -4313,7 +4313,7 @@ exit 0
                     "/data/reviews/w/r/tree",
                 ])
                 .unwrap();
-                let crate::Command::ReviewRound { args } = parsed.command else {
+                let crate::Command::ReviewRound { args, .. } = parsed.command else {
                     panic!("not review-round");
                 };
                 assert_eq!(

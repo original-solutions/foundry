@@ -40,16 +40,16 @@ const picked = () => pickedIn("Machine").map((option) => option.textContent).joi
 
 describe("MachineProviders", () => {
   it.each([
-    ["Claude", { provider: "claude" }],
-    ["Codex", { provider: "codex", label: "ann@acme.dev" }],
-  ])("signs a signed-out %s account in again on this machine, under its own email", async (label, body) => {
+    ["Claude", "Open terminal", { provider: "claude" }],
+    ["Codex", "Sign in with a device code", { provider: "codex", label: "ann@acme.dev", device_auth: true }],
+  ])("signs a signed-out %s account in again on this machine, under its own email", async (label, signIn, body) => {
     const calls = mockFetch(json(500, { error: "stop here" }));
     await show({ accounts: [account({ provider: label === "Claude" ? "claude" : "codex" })], agents: [{ provider: "codex" }] });
     unfold(label);
     fireEvent.click(item("Sign in ann@acme.dev again"));
     expect(screen.getByRole("dialog", { name: "Sign in as ann@acme.dev" })).toBeDefined();
     expect(picked()).toContain("laptop");
-    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
+    fireEvent.click(screen.getByRole("button", { name: signIn }));
     await waitFor(() => expect(calls).toEqual([{ url: expect.stringContaining(`/api/machines/${OTHER}/`), method: "POST", body }]));
   });
 

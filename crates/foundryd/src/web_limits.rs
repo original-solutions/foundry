@@ -1,14 +1,16 @@
 use std::path::PathBuf;
 
 use foundry_proto::factory::{
-    ANTIGRAVITY_SEATS_OPEN, FactorySettings, POLL_SECONDS_MAX, POLL_SECONDS_MIN,
+    ANTIGRAVITY_ACCOUNTS_OPEN, ANTIGRAVITY_SEATS_OPEN, FactorySettings, POLL_SECONDS_MAX,
+    POLL_SECONDS_MIN,
 };
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, AWAY_SINCE, BUILDER_SINCE,
-    COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE,
-    GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
-    MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE, STORAGE_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE,
+    AWAY_SINCE, BUILDER_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE,
+    FLEET_LIMITS_SINCE, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, LEARNINGS_SINCE,
+    LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE,
+    STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -108,6 +110,16 @@ fn build() -> String {
             "ANTIGRAVITY_SEATS_OPEN",
             None,
             json!(ANTIGRAVITY_SEATS_OPEN),
+        ),
+        (
+            "ANTIGRAVITY_ACCOUNTS_OPEN",
+            None,
+            json!(ANTIGRAVITY_ACCOUNTS_OPEN),
+        ),
+        (
+            "ANTIGRAVITY_ACCOUNTS_SINCE",
+            None,
+            json!(ANTIGRAVITY_ACCOUNTS_SINCE),
         ),
         ("GROK_SINCE", None, json!(GROK_SINCE)),
         (
@@ -556,6 +568,21 @@ mod antigravity {
             crate::antigravity::OLDEST_VERSION
         );
         assert!(written.contains(&line), "{line} in {written}");
+    }
+}
+
+mod antigravity_accounts {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_that_added_accounts_are_shut_and_the_protocol_they_need() {
+        let written = build();
+        for line in [
+            "export const ANTIGRAVITY_ACCOUNTS_OPEN = false;\n".to_owned(),
+            format!("export const ANTIGRAVITY_ACCOUNTS_SINCE = {ANTIGRAVITY_ACCOUNTS_SINCE};\n"),
+        ] {
+            assert!(written.contains(&line), "{line} in {written}");
+        }
     }
 }
 

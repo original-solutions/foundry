@@ -2368,3 +2368,158 @@ mod script_new_and_try {
         assert_eq!(main.permissions().mode() & 0o111, 0o111);
     }
 }
+
+mod review_try {
+    use std::io::{BufRead as _, BufReader, Read as _};
+
+    use foundry_proto::ids::ProjectId;
+    use foundry_proto::messages::PROTOCOL;
+    use foundry_proto::settings::Project;
+
+    use super::*;
+
+    #[test]
+    fn help_says_it_spends_model_calls_reads_no_token_and_posts_nothing() {
+        let out = foundryd(&["review-round", "try", "--help"]);
+
+        assert!(out.status.success());
+        let said = words(&out.stdout);
+        for part in [
+            "spends model calls",
+            "reads no GitHub token",
+            "posts nothing",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+
+    #[test]
+    fn help_asks_only_for_instructors_comments_on_the_issue() {
+        let out = foundryd(&["review-round", "try", "--help"]);
+
+        let said = words(&out.stdout);
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            said.contains("Instructors' comments on the issue, one file for each"),
+            "{said}"
+        );
+        assert!(
+            said.contains("Leave out comments on the pull request"),
+            "{said}"
+        );
+    }
+
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let done = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .expect("git runs");
+        assert!(done.success(), "{args:?}");
+    }
+
+    fn request(stream: &std::net::TcpStream) -> String {
+        let mut from = BufReader::new(stream);
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            from.read_line(&mut header).unwrap();
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap();
+            }
+        }
+        std::io::copy(&mut from.take(length), &mut std::io::sink()).unwrap();
+        let (asked, _) = line.trim().rsplit_once(' ').unwrap();
+        asked.to_owned()
+    }
+
+    #[test]
+    fn a_daemon_that_forgot_the_review_ends_the_command_and_names_the_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        for message in ["first", "second"] {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
+        }
+        let mut settings = Store::open(home.path().join("store.sqlite"))
+            .unwrap()
+            .settings()
+            .unwrap();
+        settings.projects.push(Project {
+            id: ProjectId::random(),
+            name: "demo".to_owned(),
+            repo: "https://github.com/acme/demo".to_owned(),
+            login: None,
+        });
+        let state = serde_json::json!({
+            "type": "state", "protocol": PROTOCOL, "records": [], "settings": settings,
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon = std::thread::spawn(move || {
+            let answers = [
+                ("200 OK", state.to_string()),
+                ("201 Created", r#"{"id": "the-workspace"}"#.to_owned()),
+                ("404 Not Found", r#"{"error": "no review here"}"#.to_owned()),
+            ];
+            answers.map(|(status, body)| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let asked = request(&stream);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                asked
+            })
+        });
+
+        let out = isolated(
+            &[
+                "review-round",
+                "try",
+                "--project",
+                "demo",
+                "--repo",
+                repo.to_str().unwrap(),
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+            ],
+            &home,
+        )
+        .env("FOUNDRY_PORT", port.to_string())
+        .output()
+        .unwrap();
+
+        let said = words(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            said.contains("the daemon no longer knows this review"),
+            "{said}"
+        );
+        assert!(said.contains("Archive workspace the-workspace"), "{said}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert_eq!(
+            daemon.join().unwrap(),
+            [
+                "GET /api/state",
+                "POST /api/review-tries",
+                "GET /api/review-tries/the-workspace",
+            ]
+        );
+    }
+}

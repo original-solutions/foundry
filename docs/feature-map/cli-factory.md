@@ -1,8 +1,8 @@
 # CLI: factory
 
-A user writes every factory run the machine holds into a folder with `foundryd factory export <dir>`, in the layout the runner's `retro` reads. A user starts a repo's `.dw/config.yml` from the one `foundryd factory init --login <login> --gate <command>` prints, and checks that one loads with `foundryd factory check [<file>]`. A hidden command, `foundryd review-round <request>`, is what a factory run calls to run one review round.
+A user writes every factory run the machine holds into a folder with `foundryd factory export <dir>`, in the layout the runner's `retro` reads. A user starts a repo's `.dw/config.yml` from the one `foundryd factory init --login <login> --gate <command>` prints, and checks that one loads with `foundryd factory check [<file>]`. A hidden command, `foundryd review-round <request>`, is what a factory run calls to run one review round. `foundryd review-round try` is run by hand: it reviews one head with the built-in personas and prints the result.
 
-Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.rs, crates/foundryd/src/factory/config.rs, crates/foundryd/src/workspaces/review.rs
+Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.rs, crates/foundryd/src/factory/config.rs, crates/foundryd/src/workspaces/review.rs, crates/foundryd/src/review_gate/command.rs, crates/foundryd/src/api/review_try.rs
 
 ## Sub-features
 
@@ -19,7 +19,8 @@ Source: crates/foundryd/src/main.rs, crates/foundryd/src/factory/ledger/export.r
 - `foundryd factory export <dir>` in a terminal, to feed the runner's `retro`.
 - `foundryd factory init --login <login> --gate '<test command>' > .dw/config.yml` from a repo's root, as `docs/install.md` shows, then commit the file yourself.
 - `foundryd factory check` from a repo's root, or `foundryd factory check <file>`, as `docs/install.md` shows.
-- `foundryd review-round <request>` is hidden from `foundryd --help` and from every doc. The factory's gate session runs it in a workspace with a request file; a user does not type it.
+- `foundryd review-round` is hidden from `foundryd --help`. A person types only its `try` subcommand, which reviews a head by hand and posts nothing; `foundryd review-round try --help` lists its arguments and says that it spends model calls.
+- `foundryd review-round <request>` is in no user guide. The factory's gate session runs it in a workspace with a request file; a user does not type it.
 
 ## Driving it
 

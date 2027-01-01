@@ -101,6 +101,7 @@ fn able(served: &Served, grok_accounts: &[&str]) {
         },
         build: AgentCan::default(),
         signed_in: None,
+        accounts: false,
     };
     let held = MachineHeld {
         agents: vec![agent],

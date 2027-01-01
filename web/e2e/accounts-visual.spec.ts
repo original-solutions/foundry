@@ -67,7 +67,7 @@ const DRAWN: Drawn[] = [
     testId: "add-account-modal",
     picks: [["Provider", "Codex"], ["Machine", "foundry-w4"]],
     typed: [["Label", "Work"]],
-    outside: "Sign in with a device code",
+    outside: "Use this computer's browser",
     undrawn: (modal) => [modal.getByRole("note", { name: "About this sign-in" })],
   },
   {
