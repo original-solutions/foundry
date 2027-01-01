@@ -135,13 +135,14 @@ export function Composer({
   const accounts = view?.state.accounts;
   const accountSettings = view?.state.settings.accounts;
   const gateway = runsOn === undefined ? undefined : everyHeld[runsOn]?.gateway?.url;
-  const provider = providerOn(on, draft.provider ?? defaultProvider({ on, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention }));
+  const unpicked = defaultProvider({ on, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention });
+  const provider = providerOn(on, draft.provider ?? unpicked);
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
   const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
   const grokHeld = grok && runsOn !== undefined ? grokAccounts(accounts, runsOn) : [];
-  const grokAccount = grokHeld.find((record) => record.identity === draft.grokAccount) ?? (grok && runsOn !== undefined && draft.provider === undefined ? defaultGrokAccount(grok, runsOn, runsOnName, accounts, accountSettings) : grokHeld[0]);
-  const pinned = { provider, ...(draft.provider === undefined && grokAccount ? { grokAccount: grokAccount.identity } : {}) };
+  const grokAccount = grokHeld.find((record) => record.identity === draft.grokAccount) ?? (grok && runsOn !== undefined && unpicked !== "claude" ? defaultGrokAccount(grok, runsOn, runsOnName, accounts, accountSettings) : grokHeld[0]);
+  const pinned = draft.provider === undefined && runsOn !== undefined ? { provider, ...(grokAccount ? { grokAccount: grokAccount.identity } : {}) } : {};
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
   const refusal = antigravityBlocked ?? grokBlocked;
@@ -412,7 +413,7 @@ export function Composer({
                   current: provider,
                   offered: on.offered,
                   missing: on.missing,
-                  onPick: (picked) => change(picked === provider ? pinned : { provider: picked }),
+                  onPick: (picked) => change(picked === provider ? { provider, ...pinned } : { provider: picked }),
                 }}
                 onModel={(picked) => change({ ...pinned, ...{ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider] })}
                 trigger={(open) => (

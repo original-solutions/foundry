@@ -291,7 +291,8 @@ export function NewSession({
   const on = agentsOn(fleet, view?.here, machine?.id, machine?.name ?? "");
   const attention = useAllAttention(on.offered.length > 0 && wanted === undefined);
   const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
-  const provider = providerOn(on, wanted ?? defaultProvider({ on, machine: machine?.id, name: machine?.name ?? "", accounts: fleet?.accounts, settings: fleet?.settings.accounts, gateway, attention }));
+  const unpicked = defaultProvider({ on, machine: machine?.id, name: machine?.name ?? "", accounts: fleet?.accounts, settings: fleet?.settings.accounts, gateway, attention });
+  const provider = providerOn(on, wanted ?? unpicked);
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
@@ -313,7 +314,7 @@ export function NewSession({
         });
   const gatewayed = provider === "claude" && usesGateway(gateway);
   const picked = signed.find((s) => s.identity === account?.identity);
-  const unpickedGrok = wanted === undefined && grok && machine ? defaultGrokAccount(grok, machine.id, machine.name, fleet?.accounts, fleet?.settings.accounts) : undefined;
+  const unpickedGrok = grok && machine && unpicked !== "claude" ? defaultGrokAccount(grok, machine.id, machine.name, fleet?.accounts, fleet?.settings.accounts) : undefined;
   const current = picked ?? signed.find((s) => s.identity === unpickedGrok?.identity) ?? signed[0];
   const antigravityBlocked = antigravity && machine && antigravityRefusal(antigravity, machine.name);
   const grokBlocked = grok && machine && grokRefusal(grok, machine.name, grokHeld.find((record) => record.identity === current?.identity));
@@ -349,7 +350,7 @@ export function NewSession({
   };
   const pinShown = () => {
     setWanted(provider);
-    if (wanted === undefined && grok && current) setAccount({ provider, identity: current.identity });
+    if (grok && current) setAccount({ provider, identity: current.identity });
   };
   const send = (tryAgain: boolean) => {
     if (start.isPending || nameless || antigravityBlocked) return;
