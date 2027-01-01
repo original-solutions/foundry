@@ -12,9 +12,11 @@ The built-in Review Gate ([review-gate.md](../specs/review-gate.md)) replaces th
 - **What the old block cannot hold goes in a second hidden block,** `foundry-review:more`, just before it. It names its round and head. When either differs from the state block's, another program wrote the comment after it, and it is not used. A reader that does not know it loses nothing it had before.
 - **The form was learned from public output.** The fixtures are comments and threads of this repository's own merged pull requests. No text or code is copied from `tc-review-gate`, and its checkout was not read (RG2).
 - **A settle is a line, `settle <id>: <reason>`,** in a comment by a login that GitHub says may write to the repository, newer than the last comment the state has taken in. A settle from the reviewing login never counts, because anyone who can make a review quote text could otherwise settle. The factory can hand in settles of its own (P2b, R11). A permission that cannot be read stops the read, so no settle is lost without a word.
-- **Threads first, the comment last.** The comment is what the gate reads, so nothing passes until all of it is posted. A thread carries its finding's id, and the next try finds it there. A try whose answer was lost writes nothing twice.
+- **Threads first, the comment last.** The comment is what the gate reads, so nothing passes until all of it is posted. A thread carries its finding's id, and the next try finds it there. A try whose answer was lost writes nothing twice. When the comment never landed and the next review is another one, on a newer commit or with other findings, it closes each thread of ours that is not its own, so no thread stays open that no state holds.
+- **One rule says when a thread has ended.** The post and the factory's read of open threads share it, so a thread the factory counts as open is one the post will close. A settled finding's thread is closed even when its lines changed since: only the finding raised again opens it.
+- **A finding with no site is taken as it is.** The Python program could write one, and refusing it would stop the pull request for good. A finding that a session raises or a person hands in must still have one.
 - **The head is read before the first write and after the last.** Moved before: nothing is posted. Moved during: the comment stays, marked stale, and the caller is told.
-- **Hidden first, then escaped, then cut.** Known secrets and the token are hidden in what the state holds, so the visible text and the block agree. Text from a finding is escaped so that it cannot end a fold or start an HTML comment. When the comment is too long, details are cut from the visible part and never from the state. When the state alone does not fit, a comment that hands the review to a person takes its place.
+- **Hidden first, then cut, then escaped.** Known secrets and the token are hidden in what the state holds, so the visible text and the block agree. Text from a finding is escaped so that it cannot end a fold or start an HTML comment. When the comment is too long, details are cut from the visible part and never from the state. When the state alone does not fit, a comment that hands the review to a person takes its place.
 
 ## Consequences
 
@@ -27,5 +29,6 @@ The built-in Review Gate ([review-gate.md](../specs/review-gate.md)) replaces th
 - `crates/foundryd/src/review_gate/state.rs`: `Past`, `read`, `blocks`
 - `crates/foundryd/src/review_gate/comment.rs`: `Sheet`, `thread`, `closing`
 - `crates/foundryd/src/review_gate/posted.rs`: `PullRequest`, `Failure`
+- `crates/foundryd/src/factory/github/read.rs`: `FindingThread`
 - `crates/foundryd/src/review_gate/rules.rs`: `Left`
 - `crates/foundryd/src/factory/review.rs`: `last_state_block`, `posted_pass`
