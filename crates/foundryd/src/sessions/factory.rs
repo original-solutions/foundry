@@ -1978,7 +1978,7 @@ impl Sessions {
             .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
         if let Err(error) = self.rename(seat, name).await {
-            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a council seat could not be named");
+            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a review session or a council seat could not be named");
         }
         Ok(seat)
     }

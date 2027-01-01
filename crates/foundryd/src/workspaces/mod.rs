@@ -401,6 +401,12 @@ pub enum WorkspaceError {
     LoginRefused(String),
     #[error("the project's remote has no commit {0}")]
     UnknownCommitId(String),
+    #[error("commit {sha} could not be taken from {}: {why}", checkout.display())]
+    CheckoutUnread {
+        sha: String,
+        checkout: PathBuf,
+        why: String,
+    },
     #[error("branch {0} is checked out in another workspace of this project")]
     BranchCheckedOut(String),
     #[error(
@@ -745,6 +751,20 @@ pub fn branch_refused(branch: &str) -> bool {
 #[cfg(test)]
 pub(crate) use crate::tail::STDERR_TAIL;
 pub use crate::tail::stderr_tail;
+
+async fn lacks(checkout: &Path, commit: &str) -> bool {
+    let mut listed = crate::git_copy::git(checkout);
+    crate::git_auth::only_local_remotes(&mut listed);
+    listed.args(["ls-remote", "--quiet"]).arg(checkout);
+    let mut held = crate::git_copy::git(checkout);
+    held.args(["cat-file", "-e", commit]);
+    crate::git_copy::run(listed, "the look at the checkout")
+        .await
+        .is_ok()
+        && crate::git_copy::run(held, "the look for the commit in the checkout")
+            .await
+            .is_err()
+}
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
 pub fn is_commit_id(sha: &str) -> bool {
@@ -1536,10 +1556,18 @@ impl Inner {
                 continue;
             }
             let fetch = crate::git_copy::fetch_command(&clone, from, &sha, &sha);
-            let _ = crate::git_copy::run(fetch, "the fetch from the checkout").await;
-            if self.rev(&clone, &commit).await?.is_none() {
-                return Err(WorkspaceError::UnknownCommitId(sha));
+            let fetched = crate::git_copy::run(fetch, "the fetch from the checkout").await;
+            if self.rev(&clone, &commit).await?.is_some() {
+                continue;
             }
+            return Err(match fetched {
+                Err(why) if !lacks(from, &commit).await => WorkspaceError::CheckoutUnread {
+                    sha,
+                    checkout: from.to_path_buf(),
+                    why,
+                },
+                _ => WorkspaceError::UnknownCommitId(sha),
+            });
         }
         Ok(())
     }

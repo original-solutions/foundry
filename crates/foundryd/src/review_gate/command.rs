@@ -47,7 +47,7 @@ pub struct TryArgs {
         long,
         value_name = "FILE",
         num_args = 1..,
-        help = "Comments on the issue and the pull request, one file for each"
+        help = "Instructors' comments on the issue, one file for each. Leave out comments on the pull request: a checker may drop a finding on these words"
     )]
     comments: Vec<PathBuf>,
     #[arg(

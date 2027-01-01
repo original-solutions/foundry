@@ -49,6 +49,8 @@ pub struct Prompts {
     pub personas: Vec<Persona>,
     pub shared: String,
     pub checker: String,
+    #[serde(default)]
+    pub chosen: bool,
 }
 
 impl Prompts {
@@ -66,6 +68,7 @@ impl Prompts {
                 .collect(),
             shared: review_personas::shared_rules().to_owned(),
             checker: review_personas::checker().to_owned(),
+            chosen: false,
         }
     }
 
@@ -83,12 +86,13 @@ impl Prompts {
         for persona in &mut self.personas {
             persona.on = chosen.contains(&persona.id);
         }
+        self.chosen = true;
         Ok(self)
     }
 
     pub fn for_repo(&self, review_md: Option<&str>) -> Result<Vec<Persona>, String> {
         let mut personas = self.personas.clone();
-        if let Some(text) = review_md {
+        if let Some(text) = review_md.filter(|_| !self.chosen) {
             let sections = sections(text);
             if sections
                 .iter()

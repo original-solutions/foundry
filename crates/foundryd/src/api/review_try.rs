@@ -274,7 +274,19 @@ pub(super) async fn begin(
     State(api): State<Api>,
     Body(asked): Body<TryAsked>,
 ) -> Result<Response, ApiError> {
-    Ok(created(api.tries.begin(asked).await?))
+    let begun = even_if_dropped(async move { api.tries.begin(asked).await });
+    Ok(created(begun.await?))
+}
+
+async fn even_if_dropped<T: Send + 'static>(
+    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::spawn(work).await.unwrap_or_else(|_| {
+        Err(ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            BROKE_OFF.to_owned(),
+        ))
+    })
 }
 
 pub(super) async fn read(
