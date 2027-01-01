@@ -132,15 +132,23 @@ export function RepoPicker({ machine, logins, busy, onPick, children }: { machin
         )}
       </div>
       {list.errors.length > 0 && (
-        <div role="alert" className="flex flex-wrap items-center gap-2 px-1 text-sm text-red-400">
-          <span className="min-w-0 break-words">{list.errors.join(" ")}</span>
-          <button type="button" className={button} onClick={list.retry}>
-            Try again
-          </button>
+        <div className="px-1">
+          <Retry reason={list.errors.join(" ")} retry={list.retry} />
         </div>
       )}
       <p className="px-1 text-xs text-neutral-400">Missing a repo? Its organisation may need to approve GitHub CLI.</p>
       {children}
+    </div>
+  );
+}
+
+export function Retry({ reason, retry }: { reason: string; retry: () => void }) {
+  return (
+    <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-400">
+      <span className="min-w-0 break-words">{reason}</span>
+      <button type="button" className={button} onClick={retry}>
+        Try again
+      </button>
     </div>
   );
 }
