@@ -208,7 +208,11 @@ export function refusedField<K extends string>(error: unknown, keys: readonly K[
 }
 
 export function cannotFetch(error: unknown): boolean {
-  return error instanceof ApiError && error.reason === "git_fetch";
+  return (error instanceof ApiError && error.reason === "git_fetch") || usedStoredToken(error);
+}
+
+export function usedStoredToken(error: unknown): boolean {
+  return error instanceof ApiError && error.reason === "git_fetch_token";
 }
 
 export const unreachable = (): string => `Can't reach the daemon at ${location.host}. Check your connection, then try again.`;

@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef, useState } from "react";
-import { cannotFetch } from "./api";
+import { cannotFetch, usedStoredToken } from "./api";
 import { safeBranch } from "./branch";
 import { makeWorkspace, SessionNotStarted, type CreateInput } from "./launch";
 import { buttonShape, pressed } from "./Modal";
@@ -17,6 +17,7 @@ interface Missed {
   why: string;
   made: boolean;
   unfetched: boolean;
+  storedToken: boolean;
 }
 
 export const SplitEnded = createContext<((text: string) => void) | undefined>(undefined);
@@ -49,7 +50,7 @@ export function useStartEach() {
           if (warning) warned.push(`${input.name}: ${warning}`);
           setStarted((done) => [...done, true]);
         } catch (error) {
-          missed.push({ name: input.name, prompt: input.prompt, why: error instanceof Error ? error.message : String(error), made: error instanceof SessionNotStarted, unfetched: cannotFetch(error) });
+          missed.push({ name: input.name, prompt: input.prompt, why: error instanceof Error ? error.message : String(error), made: error instanceof SessionNotStarted, unfetched: cannotFetch(error), storedToken: usedStoredToken(error) });
           setStarted((done) => [...done, false]);
         }
       }

@@ -16,7 +16,7 @@ export interface PageProps {
 export const pageAction = "flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-accent) px-[11px] text-[12px] font-semibold whitespace-nowrap text-(--set-on-accent) hover:brightness-110 disabled:opacity-50 disabled:hover:brightness-100";
 
 const PAGE = {
-  plain: { page: "", header: "items-end", words: "gap-1.5", title: "text-[22px] font-semibold", intro: "text-[13px] leading-[18px]", body: "mt-6" },
+  plain: { page: "", header: "items-end", words: "gap-1.5", title: "text-[22px] font-semibold max-md:text-[26px] max-md:font-normal", intro: "text-[13px] leading-[18px]", body: "mt-6" },
   large: { page: "relative", header: "items-start", words: "gap-[9px]", title: "text-[25px] font-normal", intro: "text-[14px] leading-[normal] font-medium max-md:sr-only", body: "mt-[11px] md:mt-[39px]" },
 };
 

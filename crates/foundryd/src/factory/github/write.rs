@@ -15,14 +15,15 @@ use serde::Deserialize;
 
 use super::gh::{invalid_argument, parse_error};
 use super::read::{
-    FactoryIdentity, encode_segment, gh_json, gh_pages, held_pull_label, is_branch_path,
-    is_plain_file_path, is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
+    FactoryIdentity, gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path,
+    is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
 };
 use super::{CodeHost, Commenting, Gh, IssueHost, OtherKind, TextCheck, TrackerError, gh_number};
 use crate::factory::decision;
 use crate::factory::lifecycle::State;
 use crate::factory::text;
 use crate::factory::worker::Target;
+use crate::git_auth::percent_encoded;
 
 /// Ends every comment the factory posts, so it can tell its own comments from instructors'.
 pub const MARKER: &str = "<!-- softfac -->";
@@ -1376,7 +1377,7 @@ pub fn set_pull_label<G: Gh + ?Sized>(
             "api".into(),
             "-X".into(),
             "DELETE".into(),
-            format!("{labels}/{}", encode_segment(&name)),
+            format!("{labels}/{}", percent_encoded(&name)),
         ]) {
             Err(TrackerError::NotFound { stderr, .. })
                 if stderr.contains("Label does not exist") =>

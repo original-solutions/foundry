@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::secrets::service_tokens::{HostToken, usable};
 use crate::secrets::{self, Secrets, SecretsError};
 
 /// The variable the askpass script reads the token from. It is set on one child only.
@@ -63,6 +64,22 @@ const SCRIPT: &str = "#!/bin/sh
 case \"$1\" in
 \"Username for 'https://github.com': \") printf '%s\\n' x-access-token ;;
 \"Password for 'https://x-access-token@github.com': \") printf '%s\\n' \"$FOUNDRY_GIT_TOKEN\" ;;
+*) exit 1 ;;
+esac
+";
+
+pub const SERVICE_ASKPASS: &str = "git-askpass-service";
+
+const HOST_VAR: &str = "FOUNDRY_GIT_HOST";
+const USER_VAR: &str = "FOUNDRY_GIT_USER";
+const ENCODED_USER_VAR: &str = "FOUNDRY_GIT_USER_ENCODED";
+
+const SERVICE_SCRIPT: &str = "#!/bin/sh
+[ -n \"$FOUNDRY_GIT_HOST\" ] && [ -n \"$FOUNDRY_GIT_USER\" ] || exit 1
+case \"$1\" in
+\"Username for 'https://$FOUNDRY_GIT_HOST': \") printf '%s\\n' \"$FOUNDRY_GIT_USER\" ;;
+\"Password for 'https://$FOUNDRY_GIT_USER@$FOUNDRY_GIT_HOST': \") printf '%s\\n' \"$FOUNDRY_GIT_TOKEN\" ;;
+\"Password for 'https://$FOUNDRY_GIT_USER_ENCODED@$FOUNDRY_GIT_HOST': \") printf '%s\\n' \"$FOUNDRY_GIT_TOKEN\" ;;
 *) exit 1 ;;
 esac
 ";
@@ -147,6 +164,7 @@ pub struct GitAuth {
     login: String,
     token: String,
     askpass: PathBuf,
+    asked_by: Vec<(&'static str, String)>,
 }
 
 /// Why a git call cannot have a login's token. No variant holds a token.
@@ -156,6 +174,8 @@ pub enum NoToken {
     Unset { login: String },
     #[error("the GitHub token for {login} could not be read: {source}")]
     Store { login: String, source: SecretsError },
+    #[error("the tokens stored for {host} could not be read: {source}")]
+    Host { host: String, source: SecretsError },
     #[error("the git askpass script {} could not be written: {source}", path.display())]
     Askpass { path: PathBuf, source: io::Error },
 }
@@ -192,15 +212,28 @@ impl GitAuth {
                 login: label.to_owned(),
             });
         };
-        let askpass = data_dir.join(ASKPASS);
-        write_askpass(data_dir, &askpass).map_err(|source| NoToken::Askpass {
-            path: askpass.clone(),
-            source,
-        })?;
         Ok(GitAuth {
             login: label.to_owned(),
             token: token.to_owned(),
-            askpass,
+            askpass: askpass(data_dir, ASKPASS, SCRIPT)?,
+            asked_by: Vec::new(),
+        })
+    }
+
+    pub(crate) fn for_host(
+        host: &str,
+        held: HostToken,
+        data_dir: &Path,
+    ) -> Result<GitAuth, NoToken> {
+        Ok(GitAuth {
+            askpass: askpass(data_dir, SERVICE_ASKPASS, SERVICE_SCRIPT)?,
+            asked_by: vec![
+                (HOST_VAR, host.to_owned()),
+                (ENCODED_USER_VAR, percent_encoded(&held.user)),
+                (USER_VAR, held.user),
+            ],
+            login: held.name,
+            token: held.token,
         })
     }
 
@@ -253,7 +286,8 @@ impl GitAuth {
         harden(command);
         command
             .env("GIT_ASKPASS", &self.askpass)
-            .env(TOKEN_VAR, &self.token);
+            .env(TOKEN_VAR, &self.token)
+            .envs(self.asked_by.iter().map(|(name, value)| (name, value)));
     }
 }
 
@@ -379,11 +413,6 @@ pub fn first_login_with_token(
     Ok(None)
 }
 
-fn usable(token: &str) -> Option<&str> {
-    let token = token.trim();
-    (!token.is_empty() && !token.chars().any(char::is_control)).then_some(token)
-}
-
 impl fmt::Debug for GitAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GitAuth")
@@ -393,16 +422,32 @@ impl fmt::Debug for GitAuth {
     }
 }
 
-/// Writes [`SCRIPT`] to `path` in `dir`, 0700, unless a regular file with that mode and
-/// content is there already. A new script goes to a file of its own in `dir` first and is
-/// renamed over `path`, so a git call running the old one never sees half of it, and a symlink
-/// at `path` is replaced, never written through.
-fn write_askpass(dir: &Path, path: &Path) -> io::Result<()> {
+pub(crate) fn percent_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                char::from(b).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn askpass(dir: &Path, name: &str, script: &str) -> Result<PathBuf, NoToken> {
+    let path = dir.join(name);
+    write_askpass(dir, &path, script).map_err(|source| NoToken::Askpass {
+        path: path.clone(),
+        source,
+    })?;
+    Ok(path)
+}
+
+fn write_askpass(dir: &Path, path: &Path, script: &str) -> io::Result<()> {
     // The mode and content are those of the file `path` leads to, and the type is that of
     // `path` itself, so a link to a good copy, whatever the link's own mode, is replaced.
     if fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
         && fs::metadata(path).is_ok_and(|meta| meta.permissions().mode() & 0o7777 == 0o700)
-        && fs::read(path).is_ok_and(|held| held == SCRIPT.as_bytes())
+        && fs::read(path).is_ok_and(|held| held == script.as_bytes())
     {
         return Ok(());
     }
@@ -420,7 +465,7 @@ fn write_askpass(dir: &Path, path: &Path) -> io::Result<()> {
             .open(&staged)?;
         // The mode a umask may have narrowed, made exact.
         file.set_permissions(fs::Permissions::from_mode(0o700))?;
-        file.write_all(SCRIPT.as_bytes())?;
+        file.write_all(script.as_bytes())?;
         file.sync_all()?;
         drop(file);
         fs::rename(&staged, path)
@@ -1150,6 +1195,403 @@ mod tests {
         let error = GitAuth::for_login(&blank, LOGIN, data.path()).unwrap_err();
         assert!(matches!(error, NoToken::Unset { .. }), "{error:?}");
         assert!(!data.path().join(ASKPASS).exists());
+    }
+
+    mod host_tokens {
+        use super::*;
+
+        const HOST_TOKEN: &str = "madeUpHostToken1234567890abcdef";
+
+        fn for_host(host: &str, user: &str, data_dir: &Path) -> GitAuth {
+            let held = HostToken {
+                name: "service:secret-name".to_owned(),
+                user: user.to_owned(),
+                token: HOST_TOKEN.to_owned(),
+            };
+            let auth = GitAuth::for_host(host, held, data_dir).unwrap();
+            settle(Command::new(data_dir.join(SERVICE_ASKPASS)).arg("probe"));
+            auth
+        }
+
+        fn answer(auth: &GitAuth, prompt: &str) -> Option<String> {
+            let asked = run_fake_git(auth, &["fetch"]);
+            let out = spawn(
+                Command::new(&asked.env["GIT_ASKPASS"])
+                    .env_clear()
+                    .envs(&asked.env)
+                    .arg(prompt)
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::piped()),
+            )
+            .wait_with_output()
+            .unwrap();
+            let said = String::from_utf8(out.stdout).unwrap();
+            assert_eq!(out.status.success(), !said.is_empty(), "{prompt}");
+            (!said.is_empty()).then_some(said)
+        }
+
+        #[test]
+        fn the_script_answers_the_two_prompts_of_its_own_host_and_no_other() {
+            let data = tempfile::tempdir().unwrap();
+            let auth = for_host("gitlab.com", "oauth2", data.path());
+            assert_eq!(
+                answer(&auth, "Username for 'https://gitlab.com': ").as_deref(),
+                Some("oauth2\n")
+            );
+            assert_eq!(
+                answer(&auth, "Password for 'https://oauth2@gitlab.com': "),
+                Some(format!("{HOST_TOKEN}\n"))
+            );
+            for prompt in [
+                "Username for 'https://github.com': ",
+                "Password for 'https://oauth2@github.com': ",
+                "Username for 'https://evil.example': ",
+                "Password for 'https://oauth2@evil.example': ",
+                "Password for 'https://oauth2@gitlab.com.evil.example': ",
+                "Password for 'https://oauth2@evil.gitlab.com': ",
+                "Password for 'https://oauth2@gitlabxcom': ",
+                "Password for 'https://oauth2@gitlab.com:8443': ",
+                "Password for 'https://alice@gitlab.com': ",
+                "Password for 'https://gitlab.com': ",
+                "Password for 'http://oauth2@gitlab.com': ",
+                "Username for 'http://gitlab.com': ",
+                "Password for 'https://oauth2@gitlab.com'",
+                "x Password for 'https://oauth2@gitlab.com': ",
+                "",
+            ] {
+                assert_eq!(answer(&auth, prompt), None, "{prompt}");
+            }
+        }
+
+        #[test]
+        fn a_host_or_user_with_a_pattern_character_matches_only_itself() {
+            let data = tempfile::tempdir().unwrap();
+            let auth = for_host("git.example.com", "*", data.path());
+            assert!(answer(&auth, "Password for 'https://*@git.example.com': ").is_some());
+            assert!(answer(&auth, "Password for 'https://%2A@git.example.com': ").is_some());
+            assert_eq!(
+                answer(&auth, "Password for 'https://bob@git.example.com': "),
+                None
+            );
+        }
+
+        #[test]
+        fn a_github_token_is_answered_for_no_host_a_service_token_serves() {
+            let data = tempfile::tempdir().unwrap();
+            let auth = auth(data.path());
+            for host in ["gitlab.com", "bitbucket.org", "git.example.com"] {
+                for prompt in [
+                    format!("Username for 'https://{host}': "),
+                    format!("Password for 'https://{LOGIN}@{host}': "),
+                ] {
+                    assert_eq!(answer(&auth, &prompt), None, "{prompt}");
+                }
+            }
+        }
+
+        #[test]
+        fn real_git_gives_the_token_to_its_own_host_only_whatever_the_user_name() {
+            for user in [
+                "oauth2",
+                "x-bitbucket-api-token-auth",
+                "bob@example.com",
+                "a b",
+            ] {
+                let machine = Machine::new();
+                let data = tempfile::tempdir().unwrap();
+                let auth = for_host("git.example.com", user, data.path());
+                let own = fill(&mut machine.hardened(&auth), "git.example.com");
+                let text = String::from_utf8_lossy(&own.stdout);
+                assert!(text.contains(&format!("username={user}\n")), "{user}");
+                assert!(text.contains(&format!("password={HOST_TOKEN}\n")), "{user}");
+                for host in ["evil.example", "github.com", "git.example.com:8443"] {
+                    let other = fill(&mut machine.hardened(&auth), host);
+                    assert!(!other.status.success(), "{user} {host}");
+                    assert!(
+                        !String::from_utf8_lossy(&other.stdout).contains(HOST_TOKEN),
+                        "{user} {host}"
+                    );
+                }
+            }
+        }
+
+        #[test]
+        fn the_call_is_hardened_as_a_github_logins_is() {
+            let data = tempfile::tempdir().unwrap();
+            let github = run_fake_git(&auth(data.path()), &["fetch"]);
+            let host = run_fake_git(&for_host("gitlab.com", "oauth2", data.path()), &["fetch"]);
+            assert_eq!(host.argv, github.argv);
+            let without = |seen: &Seen| {
+                let mut env = seen.env.clone();
+                for name in [
+                    "GIT_ASKPASS",
+                    TOKEN_VAR,
+                    HOST_VAR,
+                    USER_VAR,
+                    ENCODED_USER_VAR,
+                    "PWD",
+                    "_",
+                ] {
+                    env.remove(name);
+                }
+                env
+            };
+            assert_eq!(without(&host), without(&github));
+            assert!(!github.env.contains_key(HOST_VAR));
+            assert!(!host.argv.contains(HOST_TOKEN));
+        }
+
+        #[test]
+        fn the_script_holds_no_token_and_the_debug_form_shows_only_the_name() {
+            let data = tempfile::tempdir().unwrap();
+            let auth = for_host("gitlab.com", "oauth2", data.path());
+            let path = data.path().join(SERVICE_ASKPASS);
+            let text = fs::read_to_string(&path).unwrap();
+            assert!(!text.contains(HOST_TOKEN));
+            assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o700);
+            let debug = format!("{auth:?}");
+            assert!(debug.contains("service:secret-name"), "{debug}");
+            assert!(!debug.contains(HOST_TOKEN), "{debug}");
+        }
+
+        mod a_remote_that_redirects {
+            use std::io::{BufRead, BufReader};
+            use std::net::{TcpListener, TcpStream};
+            use std::sync::{Arc, Mutex};
+            use std::time::Duration;
+
+            use ring::rand::SystemRandom;
+            use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+            use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+            use rustls::{ServerConfig, ServerConnection, Stream};
+
+            use super::*;
+
+            const OTHER_HOST: &str = "evil.example";
+            const ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+            const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+            const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+            const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+
+            #[derive(Clone, Debug, PartialEq)]
+            struct Asked {
+                host: String,
+                path: String,
+                authorization: Option<String>,
+            }
+
+            struct Hosts {
+                proxy: String,
+                asked: Arc<Mutex<Vec<Asked>>>,
+            }
+
+            impl Hosts {
+                fn start() -> Self {
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let proxy = format!("http://{}", listener.local_addr().unwrap());
+                    let asked = Arc::new(Mutex::new(Vec::new()));
+                    let tls = tls();
+                    let log = Arc::clone(&asked);
+                    std::thread::spawn(move || {
+                        for stream in listener.incoming() {
+                            let (tls, log) = (Arc::clone(&tls), Arc::clone(&log));
+                            std::thread::spawn(move || serve(stream.unwrap(), tls, &log));
+                        }
+                    });
+                    Self { proxy, asked }
+                }
+
+                fn ls_remote(&self, auth: &GitAuth, path: &str) -> (Output, Vec<Asked>) {
+                    let machine = Machine::new();
+                    let mut git = machine.hardened(auth);
+                    for name in ["NO_PROXY", "no_proxy"] {
+                        git.env_remove(name);
+                    }
+                    let out = spawn(
+                        git.env("https_proxy", &self.proxy)
+                            .env("GIT_SSL_NO_VERIFY", "1")
+                            .env("LC_ALL", "C")
+                            .args(["ls-remote", &format!("https://gitlab.com{path}")])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped()),
+                    )
+                    .wait_with_output()
+                    .unwrap();
+                    (out, std::mem::take(&mut self.asked.lock().unwrap()))
+                }
+            }
+
+            fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+                let body = parts.concat();
+                let [high, low] = u16::try_from(body.len()).unwrap().to_be_bytes();
+                let length: &[u8] = match (high, low) {
+                    (0, 0..=0x7f) => &[low],
+                    (0, _) => &[0x81, low],
+                    _ => &[0x82, high, low],
+                };
+                [&[tag], length, &body].concat()
+            }
+
+            fn bits(bytes: &[u8]) -> Vec<u8> {
+                der(0x03, &[&[0], bytes])
+            }
+
+            fn tls() -> Arc<ServerConfig> {
+                let random = SystemRandom::new();
+                let algorithm = &ECDSA_P256_SHA256_ASN1_SIGNING;
+                let key = EcdsaKeyPair::generate_pkcs8(algorithm, &random).unwrap();
+                let pair = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref(), &random).unwrap();
+                let signed_with = [&[0x30, 10, 0x06, 8], ECDSA_WITH_SHA256].concat();
+                let attribute = der(
+                    0x30,
+                    &[&[0x06, 3], COMMON_NAME, &[0x0c, 4], b"test".as_slice()],
+                );
+                let name = der(0x30, &[&der(0x31, &[&attribute])]);
+                let day = |text: &[u8]| [&[0x17, 13], text].concat();
+                let lifetime = der(0x30, &[&day(b"200101000000Z"), &day(b"491231000000Z")]);
+                let curve = der(0x30, &[&[0x06, 7], EC_PUBLIC_KEY, &[0x06, 8], P256]);
+                let public = der(0x30, &[&curve, &bits(pair.public_key().as_ref())]);
+                let certified = der(
+                    0x30,
+                    &[
+                        &[0xa0, 3, 0x02, 1, 2],
+                        &[0x02, 1, 1],
+                        &signed_with,
+                        &name,
+                        &lifetime,
+                        &name,
+                        &public,
+                    ],
+                );
+                let signature = pair.sign(&random, &certified).unwrap();
+                let certificate = der(0x30, &[&certified, &signed_with, &bits(signature.as_ref())]);
+                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let config = ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(
+                        vec![CertificateDer::from(certificate)],
+                        PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.as_ref().to_vec())),
+                    )
+                    .unwrap();
+                Arc::new(config)
+            }
+
+            fn head(reader: impl std::io::Read) -> Vec<String> {
+                BufReader::new(reader)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect()
+            }
+
+            fn serve(mut stream: TcpStream, tls: Arc<ServerConfig>, log: &Mutex<Vec<Asked>>) {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                let connect = head(&stream);
+                let Some(host) = connect
+                    .first()
+                    .and_then(|line| line.strip_prefix("CONNECT "))
+                    .and_then(|line| line.split_once(":443 "))
+                    .map(|(host, _)| host.to_owned())
+                else {
+                    return;
+                };
+                stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                let mut connection = ServerConnection::new(tls).unwrap();
+                let mut secure = Stream::new(&mut connection, &mut stream);
+                let request = head(&mut secure);
+                let Some(path) = request.first().and_then(|line| line.split(' ').nth(1)) else {
+                    return;
+                };
+                let authorization = request.iter().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case("authorization")
+                        .then(|| value.to_owned())
+                });
+                let signed_in = authorization.is_some();
+                log.lock().unwrap().push(Asked {
+                    host: host.clone(),
+                    path: path.to_owned(),
+                    authorization,
+                });
+                let moves = host == "gitlab.com"
+                    && (path.starts_with("/acme/moved.git/")
+                        || signed_in && path.starts_with("/acme/moved-once-signed-in.git/"));
+                let answer = if moves {
+                    format!("302 Found\r\nLocation: https://{OTHER_HOST}{path}")
+                } else if signed_in {
+                    "404 Not Found".to_owned()
+                } else {
+                    "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"".to_owned()
+                };
+                let _ = write!(
+                    secure,
+                    "HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                secure.conn.send_close_notify();
+                let _ = secure.flush();
+            }
+
+            fn sent_to<'a>(asked: &'a [Asked], host: &str) -> Vec<Option<&'a str>> {
+                asked
+                    .iter()
+                    .filter(|asked| asked.host == host)
+                    .map(|asked| asked.authorization.as_deref())
+                    .collect()
+            }
+
+            fn basic() -> String {
+                let pair = format!("oauth2:{HOST_TOKEN}");
+                format!("Basic {}", crate::base64::encode(pair.as_bytes()))
+            }
+
+            #[test]
+            fn to_another_host_gets_no_answer_there() {
+                let data = tempfile::tempdir().unwrap();
+                let auth = for_host("gitlab.com", "oauth2", data.path());
+                let hosts = Hosts::start();
+
+                let (_, asked) = hosts.ls_remote(&auth, "/acme/widget.git");
+                assert_eq!(
+                    sent_to(&asked, "gitlab.com"),
+                    [None, Some(basic().as_str())],
+                    "the token's own host is answered"
+                );
+
+                let (out, asked) = hosts.ls_remote(&auth, "/acme/moved.git");
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{said}");
+                assert!(
+                    said.contains("could not read Username for 'https://evil.example'"),
+                    "{said}"
+                );
+                assert!(!said.contains(HOST_TOKEN));
+                assert_eq!(sent_to(&asked, "gitlab.com"), [None]);
+                assert_eq!(sent_to(&asked, OTHER_HOST), [None]);
+            }
+
+            #[test]
+            fn after_its_own_host_took_the_token_sends_none_to_the_other() {
+                let data = tempfile::tempdir().unwrap();
+                let auth = for_host("gitlab.com", "oauth2", data.path());
+
+                let (out, asked) =
+                    Hosts::start().ls_remote(&auth, "/acme/moved-once-signed-in.git");
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{said}");
+                assert_eq!(
+                    sent_to(&asked, "gitlab.com"),
+                    [None, Some(basic().as_str())]
+                );
+                let other = sent_to(&asked, OTHER_HOST);
+                assert!(!other.is_empty(), "the redirect was not followed: {said}");
+                assert!(other.iter().all(Option::is_none), "{other:?}");
+            }
+        }
     }
 
     mod a_login_in_another_case {

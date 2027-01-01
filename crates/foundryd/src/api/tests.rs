@@ -151,6 +151,11 @@ impl Secrets for Flaky {
         self.inner.update(name, edit)
     }
 
+    fn remove(&self, name: &str) -> Result<Option<String>, crate::secrets::SecretsError> {
+        self.failed()?;
+        self.inner.remove(name)
+    }
+
     fn names(&self) -> Result<Vec<String>, crate::secrets::SecretsError> {
         self.inner.names()
     }
@@ -963,6 +968,7 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         }),
         review: false,
         notify_webhook: None,
+        service_tokens: None,
         session_keys: None,
         claude: None,
         hub: None,
@@ -6730,6 +6736,8 @@ mod start_choice {
 mod gateway_url;
 
 mod clearing_gateway_keys;
+
+mod host_tokens;
 
 mod login_in_another_case;
 

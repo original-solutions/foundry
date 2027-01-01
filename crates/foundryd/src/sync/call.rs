@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
 
-use crate::secrets::host_token;
+use crate::secrets::{has_service_prefix, host_token};
 
 use super::link::listed;
 use super::relay::{beat, last_word};
@@ -88,15 +88,30 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
     if !matches!(parts.as_slice(), ["", "api", "machines", _, "secrets"]) {
         return Vec::new();
     }
-    /// The one field read of a store's body; the value is never parsed out.
+    named(body).map_or_else(
+        || HostKind::ALL.to_vec(),
+        |name| host_token(&name).into_iter().collect(),
+    )
+}
+
+/// The one field read of a store's body; the value is never parsed out.
+fn named(body: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Named {
         name: String,
     }
-    match serde_json::from_slice::<Named>(body) {
-        Ok(named) => host_token(&named.name).into_iter().collect(),
-        Err(_) => HostKind::ALL.to_vec(),
-    }
+    serde_json::from_slice::<Named>(body)
+        .ok()
+        .map(|named| named.name)
+}
+
+fn names_a_service_token(path: &str, body: &[u8]) -> bool {
+    let store = match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "api", "machines", _, "secrets"] => true,
+        ["", "api", "machines", _, "secrets", "clear"] => false,
+        _ => return false,
+    };
+    named(body).map_or(store, |name| has_service_prefix(&name))
 }
 
 /// The protocol a link must speak for a call to `path` with `body`. A secret that may be a host's
@@ -372,14 +387,18 @@ impl Peers {
         // A machine at a host's protocol may be a build that still refuses the token's name: its
         // own record must say it holds the token's flag (set or not) before the token is sent.
         let tokens = tokens_in(path, body);
-        if !tokens.is_empty() {
+        let service = names_a_service_token(path, body);
+        if service || !tokens.is_empty() {
             let held = on_store(&self.inner.store, move |store| store.held(owner))
                 .await
                 .map_err(|e| {
                     CallError::Refused(format!("cannot read the machine's record: {e}"))
                 })?;
             let takes = |kind| held.as_ref().and_then(|held| held.token(kind)).is_some();
-            if !tokens.into_iter().all(takes) {
+            let lists = held
+                .as_ref()
+                .is_some_and(|held| held.service_tokens.is_some());
+            if !tokens.into_iter().all(takes) || (service && !lists) {
                 return Err(CallError::Older(peer.name));
             }
         }
@@ -1999,6 +2018,75 @@ mod tests {
                 GROK_SINCE
             );
             assert_eq!(needs("/api/accounts/remove", b""), MIN_PROTOCOL);
+        }
+    }
+
+    mod host_tokens {
+        use foundry_proto::factory::MachineHeld;
+
+        use super::*;
+
+        const ROUTES: [&str; 2] = ["secrets", "secrets/clear"];
+
+        fn held(record: &str) -> MachineHeld {
+            serde_json::from_str(record).unwrap()
+        }
+
+        async fn sent(record: Option<&str>, route: &str, body: &[u8]) -> bool {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            holds(&peers, old, record.map(held));
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers
+                .inner
+                .opened(old, foundry_proto::messages::PROTOCOL, link);
+            let path = format!("/api/machines/{old}/{route}");
+            let answer = peers.call(old, &path, None, body).await;
+            let dialed = !lock(&dialed).is_empty();
+            match answer {
+                Err(CallError::Older(name)) => {
+                    assert_eq!(name, "peer");
+                    assert!(!dialed, "refused, yet dialled");
+                }
+                other => assert!(dialed, "neither refused nor dialled: {other:?}"),
+            }
+            dialed
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn none_is_sent_to_a_machine_whose_record_has_no_list_of_them() {
+            let older = r#"{"logins":[],"skill":true,"vims":false}"#;
+            for name in ["gitlab:alice", "bitbucket:acme", "service:git.test"] {
+                let body = serde_json::json!({"name": name, "value": "glpat"}).to_string();
+                for route in ROUTES {
+                    for record in [None, Some(older)] {
+                        assert!(
+                            !sent(record, route, body.as_bytes()).await,
+                            "{name} {route}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn one_is_sent_to_a_machine_that_lists_them_and_other_names_need_no_list() {
+            let lists = r#"{"logins":[],"skill":true,"service_tokens":[]}"#;
+            let older = r#"{"logins":[],"skill":true}"#;
+            let body = br#"{"name":"gitlab:alice","value":"glpat"}"#;
+            for route in ROUTES {
+                assert!(sent(Some(lists), route, body).await, "{route}");
+                let gateway = br#"{"name":"gateway","value":"sk"}"#;
+                assert!(sent(Some(older), route, gateway).await, "{route}");
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_store_whose_body_does_not_read_is_taken_for_one_of_them() {
+            let older = r#"{"logins":[],"skill":true,"vims":false}"#;
+            assert!(!sent(Some(older), "secrets", b"{").await);
+            assert!(sent(Some(older), "secrets/clear", b"{").await);
         }
     }
 
