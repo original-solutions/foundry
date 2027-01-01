@@ -4484,6 +4484,7 @@ mod antigravity {
             seat: AgentCan::default(),
             build: AgentCan::default(),
             signed_in,
+            accounts: false,
         }
     }
 
@@ -4548,6 +4549,54 @@ mod antigravity {
     }
 }
 
+mod antigravity_accounts {
+    use super::*;
+    use crate::messages::{ACCOUNTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE};
+
+    #[test]
+    fn a_held_agent_says_that_it_takes_added_accounts_and_writes_nothing_when_it_does_not() {
+        let older = serde_json::json!({ "provider": "antigravity", "signed_in": false });
+        let read: AgentHeld = serde_json::from_value(older.clone()).unwrap();
+        assert!(!read.accounts);
+        assert_eq!(serde_json::to_value(&read).unwrap(), older);
+        let open = AgentHeld {
+            accounts: true,
+            ..read
+        };
+        assert_round_trip(&open);
+        assert_eq!(
+            serde_json::to_value(&open).unwrap(),
+            serde_json::json!({
+                "provider": "antigravity",
+                "signed_in": false,
+                "accounts": true,
+            })
+        );
+    }
+
+    #[test]
+    fn only_an_antigravity_account_needs_the_newer_protocol() {
+        for (provider, since) in [
+            (Provider::Claude, ACCOUNTS_SINCE),
+            (Provider::Codex, ACCOUNTS_SINCE),
+            (Provider::Grok, ACCOUNTS_SINCE),
+            (Provider::Unknown, ACCOUNTS_SINCE),
+            (Provider::Antigravity, ANTIGRAVITY_ACCOUNTS_SINCE),
+        ] {
+            let body = FactoryBody::Account(AccountRecord {
+                provider,
+                ..accounts::account(MachineId::random())
+            });
+            assert_eq!(body.since(), since, "{provider:?}");
+        }
+    }
+
+    #[test]
+    fn added_accounts_are_closed_in_this_build() {
+        const { assert!(!ANTIGRAVITY_ACCOUNTS_OPEN) };
+    }
+}
+
 mod agent_providers {
     use super::*;
 
@@ -4570,6 +4619,7 @@ mod agent_providers {
                 account_only: false,
             },
             signed_in: None,
+            accounts: false,
         }
     }
 

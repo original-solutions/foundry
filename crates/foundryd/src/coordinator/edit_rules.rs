@@ -1701,6 +1701,9 @@ fn director_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
 pub(crate) const ANTIGRAVITY_HAS_NO_ACCOUNTS: &str =
     "Antigravity uses the Google account signed in on each machine.";
 
+pub(crate) const ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES: &str =
+    "An added Antigravity account belongs to one machine.";
+
 pub(crate) const GROK_ACCOUNT_IS_ONE_MACHINES: &str = "A Grok account belongs to one machine.";
 
 fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
@@ -1721,9 +1724,14 @@ fn account_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
         _ => return None,
     };
     if provider == Provider::Antigravity {
-        return Some(Verdict::Breaks(Refusal::in_full(
-            ANTIGRAVITY_HAS_NO_ACCOUNTS,
-        )));
+        let why = match edit {
+            Edit::SetAccountOrder { .. }
+            | Edit::AppendAccount { .. }
+            | Edit::SetDisabledAccounts { .. }
+            | Edit::DisableAccount { .. } => ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES,
+            _ => ANTIGRAVITY_HAS_NO_ACCOUNTS,
+        };
+        return Some(Verdict::Breaks(Refusal::in_full(why)));
     }
     if provider == Provider::Grok {
         return Some(Verdict::Breaks(Refusal::in_full(

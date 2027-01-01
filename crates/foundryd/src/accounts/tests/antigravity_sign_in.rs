@@ -12,6 +12,9 @@ use crate::sign_in_terminal::Watched;
 use crate::terminals::Output;
 use crate::test_log::Logged;
 
+#[path = "antigravity_accounts.rs"]
+pub(crate) mod added_accounts;
+
 const WAIT: Duration = Duration::from_secs(20);
 
 pub(crate) const EMAIL: &str = "someone.private@example.test";
@@ -151,6 +154,7 @@ pub(crate) struct Desk {
     seats: Mutex<HashMap<TerminalId, Seat>>,
     envs: Mutex<Vec<Vec<(String, String)>>>,
     refuses: AtomicBool,
+    codes: Arc<Mutex<HashMap<TerminalId, i32>>>,
 }
 
 impl Desk {
@@ -219,8 +223,11 @@ impl Watched for Desk {
                 .get_mut(&terminal)
                 .and_then(|seat| seat.child.take())
                 .ok_or(TerminalError::Unknown(terminal))?;
+            let codes = self.codes.clone();
             let output: Output = stream::once(async move {
-                let _ = child.wait().await;
+                if let Some(code) = child.wait().await.ok().and_then(|ended| ended.code()) {
+                    lock(&codes).insert(terminal, code);
+                }
                 Ok(Bytes::new())
             })
             .boxed();
@@ -235,6 +242,10 @@ impl Watched for Desk {
             }
             Ok(())
         })
+    }
+
+    fn exit_code(&self, terminal: TerminalId) -> Option<i32> {
+        lock(&self.codes).get(&terminal).copied()
     }
 }
 

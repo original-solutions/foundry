@@ -21,8 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, CliUpdate, FactoryBody,
-    GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
+    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode,
+    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -369,6 +370,7 @@ impl CodexWatch {
                 seat: read.seat.clone(),
                 build: read.build.clone(),
                 signed_in: None,
+                accounts: false,
             })
             .collect()
     }
@@ -473,6 +475,7 @@ impl AntigravityWatch {
             seat: antigravity_seat(known.map(|read| read.version.as_str()), self.signed_in),
             build: AgentCan::default(),
             signed_in: self.signed_in,
+            accounts: ANTIGRAVITY_ACCOUNTS_OPEN,
         })
     }
 }
@@ -555,6 +558,7 @@ impl GrokWatch {
             seat: AgentCan::default(),
             build: AgentCan::default(),
             signed_in: None,
+            accounts: false,
         })
     }
 }
@@ -3904,6 +3908,7 @@ pub(crate) mod tests {
                 },
                 build: AgentCan::default(),
                 signed_in,
+                accounts: false,
             }
         }
 
@@ -3990,6 +3995,50 @@ pub(crate) mod tests {
                 rig.machine
                     .holds(&[with_seat("1.7.0", None, unknown)])
                     .await;
+            }
+        }
+
+        mod added_accounts {
+            use foundry_proto::factory::{
+                AccountKind, AccountRecord, AccountStatus, IdentityKey, Plan,
+            };
+            use foundry_proto::ids::AccountId;
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_ready_account_does_not_sign_the_machine_in_or_give_it_a_seat() {
+                let rig = rig(|agy| agy.prints_version("agy 1.7.0"));
+                let id = AccountId::random();
+                let account = AccountRecord {
+                    kind: AccountKind::Subscription,
+                    id,
+                    owner: rig.machine.me,
+                    provider: Provider::Antigravity,
+                    identity: IdentityKey::new("antigravity", &id.to_string()),
+                    email: "Work".into(),
+                    plan: Plan::default(),
+                    directory: "/accounts/work".into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                };
+                lock(&rig.machine.store)
+                    .write_own_factory(rig.machine.me, FactoryBody::Account(account))
+                    .unwrap();
+                rig.changed.store(true, Ordering::SeqCst);
+                let signed_out = AgentHeld {
+                    seat: AgentCan {
+                        can: false,
+                        why: Some("Antigravity is not signed in.".to_owned()),
+                        account_only: false,
+                    },
+                    ..entry(Some("1.7.0"), &[], Some(false))
+                };
+
+                rig.machine.holds(std::slice::from_ref(&signed_out)).await;
+                rig.machine.still_holds(&[signed_out]).await;
             }
         }
 
@@ -4279,6 +4328,7 @@ pub(crate) mod tests {
                 },
                 build: AgentCan::default(),
                 signed_in: None,
+                accounts: false,
             }
         }
 
@@ -4605,6 +4655,7 @@ pub(crate) mod tests {
                     }
                 },
                 signed_in: None,
+                accounts: false,
             }
         }
 

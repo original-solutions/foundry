@@ -1036,8 +1036,8 @@ async fn a_removed_label_comes_back_with_its_old_folder() {
     let rig = Rig::new();
     let record = rig.has(Provider::Grok, AccountStatus::Ready);
     assert_eq!(
-        rig.sign_ins.remove_grok(record.id).await.unwrap(),
-        GrokRemoval::Removed
+        rig.sign_ins.remove_account(record.id).await.unwrap(),
+        AccountRemoval::Removed
     );
     rig.finishes();
 
@@ -1053,7 +1053,7 @@ async fn an_account_removed_while_it_signs_in_again_stays_removed() {
     let rig = Rig::new();
     let record = rig.has(Provider::Grok, AccountStatus::Failed);
     let (id, _) = rig.sign_ins.start_grok("Work", false).await.unwrap();
-    rig.sign_ins.remove_grok(record.id).await.unwrap();
+    rig.sign_ins.remove_account(record.id).await.unwrap();
     rig.finishes();
 
     assert_eq!(rig.outcome(id).await, failed(NOT_KEPT));
@@ -1173,8 +1173,8 @@ async fn remove_marks_a_grok_record_removed_and_keeps_its_folder() {
 
     for _ in 0..2 {
         assert_eq!(
-            rig.sign_ins.remove_grok(record.id).await.unwrap(),
-            GrokRemoval::Removed
+            rig.sign_ins.remove_account(record.id).await.unwrap(),
+            AccountRemoval::Removed
         );
         assert_eq!(rig.version(), Some(2));
     }
@@ -1210,14 +1210,14 @@ async fn remove_refuses_an_account_that_is_not_groks_or_not_here() {
 
     for record in &kept {
         assert_eq!(
-            rig.sign_ins.remove_grok(record.id).await.unwrap(),
-            GrokRemoval::NotGrok
+            rig.sign_ins.remove_account(record.id).await.unwrap(),
+            AccountRemoval::OtherProvider
         );
     }
     for account in [there.id, AccountId::random()] {
         assert_eq!(
-            rig.sign_ins.remove_grok(account).await.unwrap(),
-            GrokRemoval::Unknown
+            rig.sign_ins.remove_account(account).await.unwrap(),
+            AccountRemoval::Unknown
         );
     }
 

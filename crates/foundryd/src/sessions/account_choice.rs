@@ -17,6 +17,7 @@ use crate::accounts::{
     Keys, PROVIDERS, is_at, is_default_login, kept_of, key_name, live_any, live_here, live_of,
     removed_claude, removed_of, url_name,
 };
+use crate::antigravity::account_signed_in;
 use crate::claude_auth::{LoggedOut, logged_in};
 use crate::codex_auth;
 use crate::grok_auth;
@@ -280,7 +281,7 @@ fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(),
     }
 }
 
-fn codex_answer(identity: &IdentityKey, login: Result<(), LoggedOut>) -> Answer {
+fn labelled_answer(identity: &IdentityKey, login: Result<(), LoggedOut>) -> Answer {
     login.map(|()| {
         Ok(SignIn {
             identity: identity.clone(),
@@ -427,7 +428,8 @@ impl Held {
             let held = store
                 .accounts()?
                 .into_iter()
-                .find(|record| record.id == id && live_any(me)(record));
+                .filter(|record| record.id == id)
+                .find(|held| live_any(me)(held) || live_of(me, Provider::Antigravity)(held));
             let Some(record) = held else {
                 return Ok(None);
             };
@@ -455,15 +457,12 @@ impl Held {
         }
     }
 
-    async fn codex_accounts(&self) -> Vec<AccountRecord> {
+    async fn accounts_of(&self, provider: Provider) -> Vec<AccountRecord> {
         let me = self.me;
         match on_store(&self.store, move |store| store.accounts()).await {
-            Ok(records) => records
-                .into_iter()
-                .filter(live_of(me, Provider::Codex))
-                .collect(),
+            Ok(records) => records.into_iter().filter(live_of(me, provider)).collect(),
             Err(error) => {
-                tracing::debug!(%error, "the accounts were not read to check their Codex logins");
+                tracing::debug!(%error, ?provider, "the accounts were not read to check their logins");
                 Vec::new()
             }
         }
@@ -665,6 +664,7 @@ enum Through {
 pub struct Login {
     claude: Vec<String>,
     codex: OnceLock<Vec<String>>,
+    agy: OnceLock<Vec<String>>,
     install: Option<String>,
     secrets: OnceLock<Arc<dyn Secrets>>,
     every: Duration,
@@ -679,6 +679,7 @@ impl Login {
         Self {
             claude,
             codex: OnceLock::new(),
+            agy: OnceLock::new(),
             install: crate::gateway::gateway_url(gateway_url),
             secrets: OnceLock::new(),
             every: LOGIN_EVERY,
@@ -697,6 +698,15 @@ impl Login {
         let _ = self.secrets.set(secrets);
     }
 
+    pub fn set_agy(&self, agy: Vec<String>) {
+        let _ = self.agy.set(agy);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn agy(&self) -> Option<&[String]> {
+        self.agy.get().map(Vec::as_slice)
+    }
+
     pub fn set_codex(&self, codex: Vec<String>) {
         let _ = self.codex.set(codex);
     }
@@ -709,7 +719,7 @@ impl Login {
     async fn check_codex(&self, held: &Held, record: &AccountRecord) -> Answer {
         let codex = self.codex.get().map(Vec::as_slice).unwrap_or_default();
         let login = codex_auth::signed_in(codex, Path::new(&record.directory)).await;
-        let answer = codex_answer(&record.identity, login);
+        let answer = labelled_answer(&record.identity, login);
         held.settle(record.id, answer.clone()).await;
         answer
     }
@@ -1210,8 +1220,19 @@ impl Login {
             held.settle(id, answer).await;
         }
         if self.codex.get().is_some() {
-            for record in held.codex_accounts().await {
+            for record in held.accounts_of(Provider::Codex).await {
                 let _ = self.check_codex(held, &record).await;
+            }
+        }
+        if let Some(agy) = self.agy.get() {
+            for record in held.accounts_of(Provider::Antigravity).await {
+                let login = match account_signed_in(agy, &record.directory).await {
+                    Some(true) => Ok(()),
+                    Some(false) => Err(LoggedOut::NotLoggedIn),
+                    None => Err(LoggedOut::Unchecked),
+                };
+                let answer = labelled_answer(&record.identity, login);
+                held.settle(record.id, answer).await;
             }
         }
         held.check_grok().await;
@@ -1286,6 +1307,10 @@ mod account_at_start;
 #[cfg(test)]
 #[path = "account_choice/tests/grok_accounts.rs"]
 mod grok_accounts;
+
+#[cfg(test)]
+#[path = "account_choice/tests/antigravity_accounts.rs"]
+mod antigravity_accounts;
 
 #[cfg(test)]
 #[path = "account_choice/tests/refused_turns.rs"]
