@@ -197,3 +197,25 @@ fn a_start_that_waits_for_its_turn_can_be_stopped() {
     });
     drop(held);
 }
+
+#[test]
+fn a_child_a_script_left_running_when_it_answered_is_gone_before_the_start_ends() {
+    let rig = Rig::new();
+    let ask = rig.ask(
+        "script",
+        "import subprocess, os\n\
+         quiet = subprocess.DEVNULL\n\
+         child = subprocess.Popen(['sleep', '61.2847'], stdin=quiet, stdout=quiet, stderr=quiet)\n\
+         with open(os.environ['HOME'] + '/pids', 'w') as out:\n\
+         \x20   out.write(f'{os.getppid()} {os.getpid()} {child.pid}')\n\
+         print('{\"badge\":{\"text\":\"Built\",\"tone\":\"good\"}}')\n",
+    );
+    let ran = keeper().start(&ask, &AtomicBool::new(false));
+    let [_, _, child] = rig.pids();
+    let left = alive(child);
+    if left {
+        kill(Pid::from_raw(child), Signal::SIGKILL).unwrap();
+    }
+    assert!(!left, "the child outlived the start");
+    assert_eq!(ran.answer.unwrap().badge.unwrap().unwrap().text, "Built");
+}
