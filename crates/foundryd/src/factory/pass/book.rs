@@ -399,6 +399,7 @@ fn reviews(need: placing::Need) -> bool {
             | placing::Need::Arbiter
             | placing::Need::Director
             | placing::Need::ReleaseManager
+            | placing::Need::NotedReleaseManager
             | placing::Need::Council
             | placing::Need::Shadow
             | placing::Need::Thread { .. }

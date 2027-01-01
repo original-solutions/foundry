@@ -31,8 +31,9 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, BUILDER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE,
-    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, RELEASE_MANAGER_SINCE,
-    REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, QUEUE_NOTE_SINCE,
+    RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE,
+    SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -599,6 +600,7 @@ pub enum Need {
     Arbiter,
     Director,
     ReleaseManager,
+    NotedReleaseManager,
     Council,
     Shadow,
     Thread { slot: bool },
@@ -619,6 +621,7 @@ impl Need {
             | Need::Arbiter
             | Need::Director
             | Need::ReleaseManager
+            | Need::NotedReleaseManager
             | Need::Thread { .. } => false,
         }
     }
@@ -733,6 +736,7 @@ fn place_avoiding(
                     | Need::Arbiter
                     | Need::Director
                     | Need::ReleaseManager
+                    | Need::NotedReleaseManager
                     | Need::Council
                     | Need::Shadow
                     | Need::Thread { .. }
@@ -1129,6 +1133,9 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
             RELEASE_MANAGER_SINCE,
             "RELEASE_MANAGER_SINCE",
         )),
+        Need::NotedReleaseManager => {
+            why.extend(below(speaks, QUEUE_NOTE_SINCE, "QUEUE_NOTE_SINCE"));
+        }
         Need::Council | Need::Shadow => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
                 .or_else(|| below(speaks, CREATE_LOGIN_SINCE, "CREATE_LOGIN_SINCE"))
@@ -5046,7 +5053,7 @@ mod tests {
         use super::*;
         use crate::factory::worker::HostedView;
         use foundry_proto::factory::HostKind;
-        use foundry_proto::messages::{RELEASE_MANAGER_SINCE, SANDBOX_SINCE};
+        use foundry_proto::messages::{QUEUE_NOTE_SINCE, RELEASE_MANAGER_SINCE, SANDBOX_SINCE};
 
         fn picked(
             view: &dyn FleetView,
@@ -5100,6 +5107,27 @@ mod tests {
             let paused = paused(settings, mac);
             let view = one(mac, 0, plain(), RELEASE_MANAGER_SINCE);
             assert!(picked(&view, &paused, 0).is_err());
+        }
+
+        #[test]
+        fn a_question_with_a_note_goes_only_to_a_machine_that_reads_one() {
+            let (mac, _, settings) = two();
+            let noted = |speaks| {
+                let view = one(mac, 0, plain(), speaks);
+                let need = Need::NotedReleaseManager;
+                let here = ForGates::default();
+                place_check(&view, &settings, LOGIN, need, &|_| 0, &here)
+                    .map_err(|refused| refused.reasons)
+            };
+            let old = QUEUE_NOTE_SINCE - 1;
+            assert_eq!(
+                noted(old),
+                Err(vec![format!(
+                    "mac: speaks protocol {old}, below QUEUE_NOTE_SINCE"
+                )])
+            );
+            assert_eq!(noted(QUEUE_NOTE_SINCE), Ok(mac));
+            assert_eq!(picked(&one(mac, 0, plain(), old), &settings, 0), Ok(mac));
         }
 
         #[test]

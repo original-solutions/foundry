@@ -43,8 +43,8 @@ use foundry_proto::messages::{
     DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE,
     DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE,
     FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE,
-    PeerMessage, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE,
-    RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    PeerMessage, QUEUE_NOTE_SINCE, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE,
+    RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -157,6 +157,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "factory", "runs", _, "pull"] => PULL_READ_SINCE,
         ["", "api", "factory", "runs", _, "queue"]
         | ["", "api", "projects", _, "merge-queue", "try-again"] => QUEUE_RECORD_SINCE,
+        ["", "api", "projects", _, "merge-queue", "note"] => QUEUE_NOTE_SINCE,
         ["", "api", "factory", "runs", _, "answer"] if is_the_directors(body) => {
             DIRECTOR_ACTS_SINCE
         }
@@ -995,6 +996,29 @@ mod tests {
                 assert_eq!(needs(&format!("{run}/{part}"), b"{}"), RUN_ANSWER_SINCE);
             }
             assert_eq!(needs(&format!("{run}/stop"), b"{}"), MIN_PROTOCOL);
+        }
+    }
+
+    mod queue_note {
+        use foundry_proto::messages::QUEUE_NOTE_SINCE;
+
+        use super::*;
+
+        const NOTE: &str = "/api/projects/0b8f5a0e-5b0c-4f3e-9d43-0d0f7a6f2c11/merge-queue/note";
+
+        #[tokio::test]
+        async fn a_note_to_a_peer_below_the_constant_is_older_and_never_dialled() {
+            assert_eq!(needs(NOTE, b"{}"), QUEUE_NOTE_SINCE);
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers.inner.opened(old, QUEUE_NOTE_SINCE - 1, link);
+            match peers.call(old, NOTE, Some("application/json"), b"{}").await {
+                Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                other => panic!("not refused as older: {other:?}"),
+            }
+            assert!(lock(&dialed).is_empty());
         }
     }
 

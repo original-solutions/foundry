@@ -5301,6 +5301,7 @@ pub(crate) mod queue_records {
                 tip: "d".repeat(40),
                 tried_again: true,
             }],
+            note: None,
         }
     }
 
@@ -5654,5 +5655,87 @@ mod project_builder {
         assert_eq!(shown["on"], true);
         assert_eq!(shown["follows"]["on"], true);
         assert!(shown.get("needs").is_none());
+    }
+}
+
+mod queue_note {
+    use super::queue_records::queue;
+    use super::*;
+    use crate::settings::Stamp;
+
+    fn stamp() -> Stamp {
+        Stamp {
+            seq: 7,
+            by: MachineId(uuid::Uuid::from_u128(3)),
+        }
+    }
+
+    fn noted(state: QueueNoteState) -> QueueRecord {
+        QueueRecord {
+            note: Some(QueueNote {
+                reply: stamp(),
+                index: 2,
+                text: "#12 first, please.".into(),
+                state,
+            }),
+            ..queue()
+        }
+    }
+
+    #[test]
+    fn a_queue_with_no_note_says_nothing_of_one() {
+        let json = serde_json::to_value(queue()).unwrap();
+        assert_eq!(json.get("note"), None, "{json}");
+        let read: QueueRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(read.note, None);
+    }
+
+    #[test]
+    fn a_note_keeps_its_place_its_words_and_where_it_is() {
+        for (state, word) in [
+            (QueueNoteState::Waiting, "waiting"),
+            (QueueNoteState::Sent, "sent"),
+            (
+                QueueNoteState::Answered {
+                    answer: "Done.".into(),
+                },
+                "answered",
+            ),
+            (QueueNoteState::NoReply, "no_reply"),
+            (
+                QueueNoteState::Refused {
+                    reason: "off".into(),
+                },
+                "refused",
+            ),
+            (
+                QueueNoteState::Failed {
+                    reason: "gone".into(),
+                },
+                "failed",
+            ),
+        ] {
+            let json = serde_json::to_value(noted(state.clone())).unwrap();
+            assert_eq!(json["note"]["state"], word, "{json}");
+            assert_eq!(json["note"]["index"], 2, "{json}");
+            assert_eq!(json["note"]["text"], "#12 first, please.", "{json}");
+            assert_round_trip(&noted(state));
+        }
+    }
+
+    #[test]
+    fn a_state_a_later_build_adds_is_read_as_unknown() {
+        let mut json = serde_json::to_value(noted(QueueNoteState::Waiting)).unwrap();
+        json["note"]["state"] = "weighed".into();
+        let read: QueueRecord = serde_json::from_value(json).unwrap();
+        assert_eq!(read.note.unwrap().state, QueueNoteState::Unknown);
+    }
+
+    #[test]
+    fn a_note_is_the_one_its_reply_and_index_name() {
+        let note = noted(QueueNoteState::Waiting).note.unwrap();
+        assert!(note.is(stamp(), 2));
+        assert!(!note.is(stamp(), 1));
+        assert!(!note.is(Stamp { seq: 8, ..stamp() }, 2));
     }
 }
