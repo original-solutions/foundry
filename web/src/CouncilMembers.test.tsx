@@ -38,11 +38,11 @@ async function show(council: CouncilSettings, routes: Record<string, Reply> = {}
   const state = { ...emptyState, synced: true, accounts, held, settings: settings({ council }), ...more };
   const view = await renderApp(<SettingsCouncil {...pageProps({ state, machines })} />);
   await screen.findByRole("heading", { name: "Council" });
-  return { ...daemon, view, posts: () => daemon.calls.filter((c) => c.method === "POST").map((c) => c.body) };
+  return { ...daemon, view, posts: () => daemon.reads.filter((c) => c.method === "POST").map((c) => c.body) };
 }
 
-const roster = () => screen.getByRole("list", { name: "Voting members" });
-const members = () => within(roster()).queryAllByRole("listitem");
+const roster = () => screen.getByRole("list", { name: "Voting members", hidden: true });
+const members = () => within(roster()).queryAllByRole("listitem", { hidden: true });
 const member = (n: number) => within(members()[n - 1]!);
 const pick = (within_: ReturnType<typeof within>, label: string) => within_.getByLabelText(label) as HTMLSelectElement;
 const shownIn = (select: HTMLSelectElement) => select.options[select.selectedIndex]?.textContent;
