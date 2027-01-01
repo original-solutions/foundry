@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = SCHEDULED_CREATE_SINCE;
+pub const PROTOCOL: u16 = BUILT_IN_REVIEW_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -144,6 +144,7 @@ pub const PROJECT_LOGIN_SINCE: u16 = 96;
 pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
 pub const SCHEDULED_CREATE_SINCE: u16 = 99;
+pub const BUILT_IN_REVIEW_SINCE: u16 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2600,8 +2601,19 @@ mod scheduled_create {
     use super::*;
 
     #[test]
-    fn a_create_for_a_scheduled_session_is_the_newest_thing_this_build_speaks() {
+    fn a_create_for_a_scheduled_session_follows_an_added_antigravity_account() {
         assert_eq!(SCHEDULED_CREATE_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
-        assert_eq!(PROTOCOL, SCHEDULED_CREATE_SINCE);
+        const { assert!(PROTOCOL >= SCHEDULED_CREATE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod built_in_review {
+    use super::*;
+
+    #[test]
+    fn the_built_in_review_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(BUILT_IN_REVIEW_SINCE, SCHEDULED_CREATE_SINCE + 1);
+        assert_eq!(PROTOCOL, BUILT_IN_REVIEW_SINCE);
     }
 }

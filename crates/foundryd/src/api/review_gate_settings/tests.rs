@@ -283,11 +283,6 @@ async fn each_refusal_has_its_words_names_its_field_and_saves_nothing() {
             "A prompt can be 16 KB at most.",
             json!("checker"),
         ),
-        (
-            json!({ "built_in": true }),
-            review_personas::BUILT_IN_NOT_YET,
-            json!("built_in"),
-        ),
         (json!({ "shared": [SECRET] }), NOT_A_TEXT, json!("shared")),
         (
             json!({ "personas": { "security": { "on": SECRET } } }),
