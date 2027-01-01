@@ -56,7 +56,7 @@ Foundry sets `RUSTC_WRAPPER` to it in a terminal it opens when all of these hold
 
 To turn the wait off in one terminal, run `unset RUSTC_WRAPPER`. Neither that nor an update makes cargo build anything again.
 
-The wrapper runs its first argument with the rest, as they came. It waits first only when `CARGO_MANIFEST_DIR` is set and is outside the registry and git folders of `CARGO_HOME`, there is a `.rs` file among the arguments, and the crate is not a build script. All else, such as cargo's questions to `rustc`, runs at once. The compiler's output, exit code and signal are passed on as they are, and its jobserver is left alone.
+The wrapper runs its first argument with the rest, as they came. It waits first only when `CARGO_MANIFEST_DIR` is set and is outside the registry and git folders of `CARGO_HOME`, there is a `.rs` file among the arguments, and the crate is not a build script. All else, such as cargo's questions to `rustc`, runs at once. The compiler's output, exit code and signal are passed on as they are, and its jobserver is left alone. A signal the wrapper was started ignoring, as under `nohup`, the compiler ignores too.
 
 ## The queue
 
@@ -174,7 +174,7 @@ Not measured: a wrapper inside a live Codex session, whose sandbox filters syste
 
 ## Cut
 
-1. **The wrapper and the queue.** `foundry-hold`, `foundryd capacity`, the files, the rules, the peaks, and the ADR. It starts with the run inside a live Claude Code and a live Codex session. Nothing sets the variable yet. New `crates/foundryd/src/capacity/`.
+1. **The wrapper and the queue.** `foundry-hold`, `foundryd capacity`, the files, the rules, the peaks, and the ADR. It starts with the run inside a live Claude Code session; #2929 checks it inside a Codex session. Nothing sets the variable yet. New `crates/foundryd/src/capacity/`.
 2. **Foundry's terminals use it.** The copy, the variable and its conditions, the place in the order, the sandboxes, and the time limit of a gate command. After 1.
 3. **What waits.** The two numbers in the sample, the rule for new work, and the line on the card. After 1.
 4. **The week.** By hand, once 2 and 3 are on every worker and none of them names another wrapper. Read from the kernel logs every kill, by process, and count the runs, the compiles that queued and how long they waited. Then decide whether tests, Node or stopping need more.

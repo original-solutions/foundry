@@ -2,15 +2,18 @@
 mod test_env;
 
 use std::fs::{self, File};
+use std::io::Read as _;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::process::ExitStatusExt as _;
+use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use foundryd::capacity;
+use nix::libc;
+use nix::pty::openpty;
 use nix::sys::signal::{Signal, kill};
-use nix::unistd::Pid;
+use nix::unistd::{Pid, setsid};
 use tempfile::TempDir;
 
 const GB: u64 = 1 << 30;
@@ -86,6 +89,51 @@ fn program(path: &Path, text: &str) {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+fn through(script: &str, command: &Command) -> Command {
+    let mut shell = Command::new("bash");
+    shell
+        .args(["-c", script])
+        .arg(command.get_program())
+        .args(command.get_args())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (name, value) in command.get_envs() {
+        match value {
+            Some(value) => shell.env(name, value),
+            None => shell.env_remove(name),
+        };
+    }
+    if let Some(folder) = command.get_current_dir() {
+        shell.current_dir(folder);
+    }
+    shell
+}
+
+fn without_a_terminal(command: &mut Command) -> &mut Command {
+    // SAFETY: between fork and exec the closure makes one system call, which is safe there.
+    unsafe {
+        command.pre_exec(|| {
+            setsid()?;
+            Ok(())
+        })
+    }
+}
+
+fn on_the_terminal_of_its_input(command: &mut Command) -> &mut Command {
+    let command = without_a_terminal(command);
+    // SAFETY: between fork and exec the closure makes one system call, which takes a number and
+    // touches no memory of ours.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::ioctl(libc::STDIN_FILENO, libc::TIOCSCTTY as _, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        })
+    }
 }
 
 impl Bench {
@@ -303,6 +351,23 @@ mod passes_on {
     }
 
     #[test]
+    fn a_signal_the_wrapper_was_started_ignoring_ends_neither() {
+        let bench = Bench::new();
+        let compile = bench.running(&mut through(
+            "trap '' HUP INT QUIT; exec \"$0\" \"$@\"",
+            &bench.compile("acme"),
+        ));
+        std::thread::sleep(Duration::from_millis(500));
+        for signal in [Signal::SIGHUP, Signal::SIGINT, Signal::SIGQUIT] {
+            compile.signal(signal);
+            send(bench.compiler_of(&compile), signal);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(bench.end(compile).status.code(), Some(0));
+        assert_eq!(bench.log(), ["starts acme", "ends acme"]);
+    }
+
+    #[test]
     fn a_compiler_that_cannot_be_started_is_said_once_with_the_shells_code() {
         let bench = Bench::new();
         fs::write(bench.path("plain"), "").unwrap();
@@ -321,20 +386,7 @@ mod passes_on {
     fn a_compile_runs_as_itself_when_no_process_can_be_started_for_it() {
         let bench = Bench::new();
         let wrapper = bench.wrapper("acme", &["/bin/echo", "lib.rs"]);
-        let mut limited = Command::new("bash");
-        limited
-            .args(["-c", "ulimit -u 1 && exec \"$0\" \"$@\""])
-            .arg(wrapper.get_program())
-            .args(wrapper.get_args());
-        for (name, value) in wrapper.get_envs() {
-            match value {
-                Some(value) => limited.env(name, value),
-                None => limited.env_remove(name),
-            };
-        }
-        if let Some(folder) = wrapper.get_current_dir() {
-            limited.current_dir(folder);
-        }
+        let mut limited = through("ulimit -u 1 && exec \"$0\" \"$@\"", &wrapper);
         let output = limited.output().unwrap();
         assert_eq!(text(&output.stderr), "");
         assert_eq!(output.status.code(), Some(0));
@@ -575,18 +627,7 @@ mod ends {
     fn a_waiter_whose_cargo_has_gone_leaves_without_compiling() {
         let bench = Bench::new();
         let first = bench.running(&mut bench.compile("first"));
-        let mut command = bench.compile("orphan");
-        let mut cargo = Command::new("bash");
-        cargo.args(["-c", "\"$@\" & wait", "cargo"]);
-        cargo.arg(command.get_program()).args(command.get_args());
-        cargo.current_dir(bench.path("crate"));
-        for (name, value) in command.get_envs() {
-            match value {
-                Some(value) => cargo.env(name, value),
-                None => cargo.env_remove(name),
-            };
-        }
-        command = cargo;
+        let mut command = through("\"$0\" \"$@\" & wait", &bench.compile("orphan"));
         command.stdout(Stdio::null()).stderr(Stdio::null());
         let orphan = bench.waiting(&mut command);
         orphan.signal(Signal::SIGKILL);
@@ -709,6 +750,26 @@ mod memory {
     }
 }
 
+mod unread_memory {
+    use super::*;
+
+    #[test]
+    fn a_compile_that_comes_or_waits_runs_once() {
+        let bench = Bench::new();
+        let first = bench.running(&mut bench.compile("first"));
+        let waits = bench.waiting(bench.compile("waits").env("CODE", "3"));
+        fs::remove_file(bench.path("machine/total")).unwrap();
+        let comes = bench.running(bench.compile("comes").env("CODE", "4"));
+        assert!(!bench.runs(&waits));
+        fs::remove_file(bench.path("machine/available")).unwrap();
+        bench.until_runs(&waits);
+        assert_eq!(bench.end(waits).status.code(), Some(3));
+        assert_eq!(bench.end(comes).status.code(), Some(4));
+        assert_eq!(bench.end(first).status.code(), Some(0));
+        assert_eq!(bench.log().len(), 6, "{:?}", bench.log());
+    }
+}
+
 mod folder {
     use super::*;
 
@@ -794,6 +855,28 @@ mod folder {
         assert!(bench.end(second).status.success());
         assert!(bench.end(first).status.success());
         assert_eq!(bench.log().len(), 4, "{:?}", bench.log());
+    }
+
+    #[test]
+    fn a_lock_that_never_comes_free_runs_each_compile_once() {
+        let bench = Bench::new();
+        let first = bench.running(&mut bench.compile("first"));
+        let waits = bench.waiting(bench.compile("waits").env("CODE", "3"));
+        let lock = File::options()
+            .write(true)
+            .open(bench.queue().join("lock"))
+            .unwrap();
+        lock.lock().unwrap();
+        let started = Instant::now();
+        let comes = bench.start(bench.compile("comes").env("CODE", "4"));
+        bench.until_runs(&waits);
+        bench.until_runs(&comes);
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(20), "{took:?}");
+        assert_eq!(bench.end(waits).status.code(), Some(3));
+        assert_eq!(bench.end(comes).status.code(), Some(4));
+        assert_eq!(bench.end(first).status.code(), Some(0));
+        assert_eq!(bench.log().len(), 6, "{:?}", bench.log());
     }
 }
 
@@ -891,6 +974,59 @@ mod told {
         bench.end(second);
         assert_eq!(said(), []);
         assert_eq!(fs::read_dir(&notes).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_compiler_ended_by_a_signal_leaves_nothing_in_the_folder() {
+        let bench = Bench::new();
+        let notes = bench.path("notes");
+        let compile = bench.running(bench.compile("acme").env("FOUNDRY_HOLD_DIR", &notes));
+        until("it is told", || {
+            fs::read_to_string(notes.join("1")).is_ok_and(|said| said == "running")
+        });
+        send(bench.compiler_of(&compile), Signal::SIGKILL);
+        let status = compile.output().status;
+        assert_eq!(status.signal(), Some(Signal::SIGKILL as i32));
+        assert_eq!(fs::read_dir(&notes).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn with_no_terminal_a_wait_adds_nothing_to_the_compilers_output() {
+        let bench = Bench::new();
+        let first = bench.running(&mut bench.compile("first"));
+        let second = bench.waiting(without_a_terminal(&mut bench.compile("second")));
+        bench.stays_waiting(&second, Duration::from_secs(3));
+        bench.end(first);
+        bench.until_runs(&second);
+        let output = bench.end(second);
+        assert!(output.status.success());
+        assert_eq!(text(&output.stdout), "out --crate-name second lib.rs\n");
+        assert_eq!(text(&output.stderr), "err second\n");
+    }
+
+    #[test]
+    fn a_wait_is_said_once_on_the_terminal_and_not_in_the_compilers_output() {
+        let bench = Bench::new();
+        let first = bench.running(&mut bench.compile("first"));
+        let terminal = openpty(None, None).unwrap();
+        let mut command = bench.compile("second");
+        command.stdin(terminal.slave);
+        let second = bench.waiting(on_the_terminal_of_its_input(&mut command));
+        drop(command);
+        bench.stays_waiting(&second, Duration::from_secs(4));
+        bench.end(first);
+        bench.until_runs(&second);
+        let output = bench.end(second);
+        assert_eq!(text(&output.stdout), "out --crate-name second lib.rs\n");
+        assert_eq!(text(&output.stderr), "err second\n");
+        let mut shown = Vec::new();
+        let _ = File::from(terminal.master).read_to_end(&mut shown);
+        let shown = text(&shown);
+        assert_eq!(shown.matches("waits for memory").count(), 1, "{shown:?}");
+        assert!(
+            shown.contains("foundry: second waits for memory: needs 16 GB, "),
+            "{shown:?}"
+        );
     }
 }
 

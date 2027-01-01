@@ -9,6 +9,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use nix::fcntl::{FcntlArg, FdFlag, OFlag, fcntl};
+use nix::libc;
 use nix::sys::resource::{Resource, setrlimit};
 use nix::sys::signal::{SigHandler, Signal, kill, raise, signal};
 use nix::unistd::Pid;
@@ -61,13 +62,9 @@ pub(super) fn run(command: &[OsString]) -> ExitCode {
     };
     let mut note = Note::new();
     match wait(&queue, &request, &world, &mut note) {
-        Ok(Some(runner)) => {
-            let code = compile(
-                command, runner, &request, &queue, &world, &runtime, &mut note,
-            );
-            note.remove();
-            code
-        }
+        Ok(Some(runner)) => compile(
+            command, runner, &request, &queue, &world, &runtime, &mut note,
+        ),
         Ok(None) => ExitCode::FAILURE,
         Err(_) => run_at_once(command),
     }
@@ -196,6 +193,7 @@ fn compile(
     };
     let ended = runtime.block_on(watched.end());
     watched.runner.finish(queue, world, LAST_PATIENCE);
+    watched.note.remove();
     match ended {
         Ok(status) => pass_on(status),
         Err(error) => {
@@ -251,12 +249,22 @@ impl Watched<'_> {
 fn listen() -> Vec<(Signal, Arrivals)> {
     PASSED_ON
         .into_iter()
+        .filter(|wanted| !is_ignored(*wanted))
         .chain([Signal::SIGCHLD])
         .filter_map(|wanted| {
             let arrivals = tokio::signal::unix::signal(SignalKind::from_raw(wanted as i32));
             Some((wanted, arrivals.ok()?))
         })
         .collect()
+}
+
+fn is_ignored(wanted: Signal) -> bool {
+    let mut now = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    // SAFETY: with no new action the call changes nothing, and it writes the present one where it
+    // is told to.
+    let read = unsafe { libc::sigaction(wanted as i32, std::ptr::null(), now.as_mut_ptr()) };
+    // SAFETY: the call wrote `now` when it gave 0.
+    read == 0 && unsafe { now.assume_init() }.sa_sigaction == libc::SIG_IGN
 }
 
 async fn next(arrivals: &mut [(Signal, Arrivals)]) -> Signal {
