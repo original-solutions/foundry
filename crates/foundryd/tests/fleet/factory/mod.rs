@@ -20,6 +20,7 @@
 mod build;
 mod codex;
 mod director_message;
+mod director_responses;
 mod failover;
 mod github;
 mod project_builder;
@@ -52,7 +53,7 @@ use foundry_proto::units::Bytes;
 use foundryd::api::{self, Api};
 use foundryd::clock::{Clock, FakeClock};
 use foundryd::coordinator::Coordinator;
-use foundryd::factory::github::{Commenting, Hiding};
+use foundryd::factory::github::{Commenting, DirectorPoster, DirectorPosting, Hiding};
 use foundryd::factory::lease::Lease;
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
@@ -591,9 +592,14 @@ impl Host for FleetHost {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.token(&watched.login)?;
-        let github = self.github.clone();
+        let github = self.github.of(&watched.repo);
+        let director = github.clone();
+        let posting = DirectorPosting::new(
+            || Ok(()),
+            move || Ok(director.clone() as Arc<dyn DirectorPoster>),
+        );
         Some((
-            Arc::new(Hiding::new(github, self.hide())),
+            Arc::new(Hiding::new(github, self.hide()).with_director_poster(posting)),
             ActingAs::Login {
                 login: watched.login.clone(),
             },
@@ -1170,7 +1176,11 @@ impl Harness {
     /// The next session of issue `issue` runs `script`, a shell script with the helpers
     /// [`SHIM`] names.
     pub fn script(&self, issue: u64, script: &str) {
-        let dir = self.scripts.join(issue.to_string());
+        self.script_at(&issue.to_string(), script);
+    }
+
+    fn script_at(&self, key: &str, script: &str) {
+        let dir = self.scripts.join(key);
         std::fs::create_dir_all(&dir).unwrap();
         let k = (1..)
             .find(|k| !dir.join(format!("{k}.sh")).exists())
@@ -1582,6 +1592,7 @@ impl Machine {
                 hide,
             ))
         });
+        api.secrets = Some(secrets.clone());
         api.relay = relay.clone();
         if let Some(relay) = &relay {
             peers.serve_relay(relay.clone());

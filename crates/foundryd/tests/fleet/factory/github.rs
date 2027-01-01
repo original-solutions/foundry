@@ -10,10 +10,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use foundryd::factory::github::{OtherKind, TrackerError, label_write_of};
+use foundry_proto::factory::IssueKey;
+use foundryd::factory::github::{
+    DirectorPoster, IssueComment, IssueHost, OtherKind, TrackerError, label_write_of,
+};
+use foundryd::factory::lifecycle::State;
 use serde_json::{Value, json};
 
 /// The factory's labels, as GitHub has them on the repo.
@@ -149,6 +153,7 @@ pub struct FakeTracker {
     /// The bare repo that stands for the repo's git.
     origin: PathBuf,
     hub: Mutex<Hub>,
+    others: Mutex<BTreeMap<String, Arc<FakeTracker>>>,
 }
 
 impl FakeTracker {
@@ -162,7 +167,24 @@ impl FakeTracker {
                 next_comment: 1000,
                 ..Hub::default()
             }),
+            others: Mutex::default(),
         }
+    }
+
+    pub fn beside(&self, other: Arc<FakeTracker>) {
+        self.others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(other.repo.clone(), other);
+    }
+
+    pub fn of(self: &Arc<Self>, repo: &str) -> Arc<FakeTracker> {
+        self.others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+            .unwrap_or(self)
+            .clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, Hub> {
@@ -729,6 +751,50 @@ impl foundryd::factory::github::Gh for FakeTracker {
 
     fn label_writes(&self, repo: &str) -> u64 {
         self.lock().label_writes.get(repo).copied().unwrap_or(0)
+    }
+}
+
+impl std::fmt::Debug for FakeTracker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeTracker").finish_non_exhaustive()
+    }
+}
+
+impl DirectorPoster for FakeTracker {
+    fn login(&self) -> &str {
+        &self.login
+    }
+
+    fn post_comment(&self, _: &str, issue: IssueKey, text: &str) -> Result<String, TrackerError> {
+        let on = issue.plain().expect("a GitHub issue's number");
+        let id = self.comment_as(on, &self.login, text);
+        Ok(format!("{}#issuecomment-{id}", self.url(on)))
+    }
+
+    fn issue_comments(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+    ) -> Result<Vec<IssueComment>, TrackerError> {
+        IssueHost::issue_comments(self, repo, issue)
+    }
+
+    fn post_pr_comment(&self, repo: &str, pr: u64, text: &str) -> Result<String, TrackerError> {
+        self.post_comment(repo, pr.into(), text)
+    }
+
+    fn pr_comments(&self, repo: &str, pr: u64) -> Result<Vec<IssueComment>, TrackerError> {
+        IssueHost::issue_comments(self, repo, pr.into())
+    }
+
+    fn move_label(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        _: State,
+        to: State,
+    ) -> Result<(), TrackerError> {
+        IssueHost::set_state(self, repo, issue, to)
     }
 }
 

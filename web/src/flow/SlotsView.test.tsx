@@ -23,6 +23,7 @@ function view(cards: FlowCard[], machines: MachineView[], extra: Partial<Paramet
       machines={machines}
       reachOf={(one) => (machines.find((m) => m.id === one.run?.item.machine)?.status === "offline" ? { machine: "rack", offline: true } : undefined)}
       held={{}}
+      used
       projects={[{ id: "p1", name: "demo", repo: "r" }]}
       max={6}
       qualifier=""
@@ -59,6 +60,14 @@ describe("slot by slot", () => {
     });
     expect(under("rack")).toEqual([expect.stringMatching(/Last known: Setting up the build$/), expect.stringMatching(/Last known: Building·frees in ~.+$/)]);
     expect(under("Machines with no run")).toEqual(["Waiting to hear from studio again"]);
+  });
+
+  it("calls a machine with no GitHub login paused only once the factory is used", () => {
+    view([], [machine(ME, "studio")], { used: false });
+    expect(under("Machines with no run")).toEqual(["studio is online"]);
+    cleanup();
+    view([], [machine(ME, "studio")]);
+    expect(under("Machines with no run")).toEqual([expect.stringContaining("studio is paused for the factory")]);
   });
 
   it("says a run is dead or needs you before what it was doing", () => {
