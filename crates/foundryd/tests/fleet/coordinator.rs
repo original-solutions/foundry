@@ -3258,6 +3258,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
         council: None,
         config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }

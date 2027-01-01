@@ -105,7 +105,7 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
           {!overview && !error && <p className="text-sm text-(--set-muted)">Loading…</p>}
           {overview && now && <Form saved={overview.settings} access={access} models={reportedModels("codex", state.held, machines)} now={now} />}
           <div className="mt-12">
-            <SettingsFactoryStatus state={state} machines={machines} overview={overview} />
+            <SettingsFactoryStatus state={state} machines={machines} here={here} overview={overview} />
           </div>
         </div>
         <RightNowPanel now={now} settings={overview?.settings} />

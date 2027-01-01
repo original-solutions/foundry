@@ -451,6 +451,7 @@ pub(crate) fn status() -> FactoryStatus {
         council: None,
         config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -2232,6 +2233,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     council: None,
                     config_unread: false,
                     runs_unlisted: false,
+                    config_missing: false,
                     queue: None,
                 }),
             },
@@ -4364,6 +4366,22 @@ mod council_role {
         assert_round_trip(&status);
         assert_eq!(
             serde_json::to_value(&status).unwrap()["config_unread"],
+            true
+        );
+    }
+
+    #[test]
+    fn a_missing_config_round_trips_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().config_missing);
+        let written = serde_json::to_value(before()).unwrap();
+        assert!(written.get("config_missing").is_none());
+        let status = FactoryStatus {
+            config_missing: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["config_missing"],
             true
         );
     }
