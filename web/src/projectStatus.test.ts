@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { FactoryStatus, Project, ProjectFactory } from "./api";
 import { IDLE_LEAD } from "./factory";
 import type { Shown } from "./factoryReadout";
-import { projectStatus, statusLine } from "./projectStatus";
+import { phoneStatusLine, projectStatus, statusLine } from "./projectStatus";
 import { keyOn } from "./projectSavePlan";
 
 const project: Project = { id: "p1", name: "demo", repo: "https://github.com/o/demo" };
@@ -35,6 +35,14 @@ describe("a project's status words", () => {
     ["adds what is in review to the builds", { runs: [run(2), run(1, { step: "pr-open", holds_slot: false })], held_up: [{}] }, "1 building · 1 in review · 1 needs attention", "busy"],
   ])("%s", (_, over, line, tone) => {
     expect([statusLine(words(over)), words(over).tone]).toEqual([line, tone]);
+  });
+
+  it.each([
+    ["a first attempt beside a held-up run", { runs: [run(1)], held_up: [{}] }, "1 building · first attempt · 1 needs attention"],
+    ["a blocked issue beside a held-up run", { ready: [queued(97, 73)], held_up: [{}] }, "Idle · #97 waits on #73 · 1 needs attention"],
+    ["nothing ready", { runs: [run(1, { holds_slot: false })] }, "Nothing ready"],
+  ])("writes %s on a phone with a capital and each part apart", (_, over, line) => {
+    expect(phoneStatusLine(words(over))).toBe(line);
   });
 
   it("reads as off when the factory is off, whatever the last status said", () => {

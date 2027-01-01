@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { factoryOverview, type FactoryStatus, type Project, type ProjectFactory } from "./api";
-import { CheckIcon, PlusIcon } from "./accountIcons";
+import { CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { useComposerDrafts } from "./composerDraft";
 import { ConfigButton, useConfigChecks } from "./CreateConfig";
@@ -13,7 +13,7 @@ import type { MachineView } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
 import { onGithub } from "./integrations";
 import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
-import { useWidth } from "./media";
+import { useMeasuredWidth } from "./media";
 import { button, compactButton, linkButton, Modal, tallButton } from "./Modal";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
 import { ProjectChip } from "./ProjectChip";
@@ -21,7 +21,7 @@ import { ActsAsLine, CoverageLine, DefaultControl, LoginHint, Machines, Override
 import { FactoryConfigBlock } from "./ProjectFactoryConfig";
 import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, heldLogins, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, machinesWithoutBuilder, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, SETTINGS, splitIds } from "./projectFields";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
-import { ArrowIcon16, BranchIcon, GitHubIcon17, InfoIcon16, InheritIcon, LayersIcon20, MoreIcon18, ResetIcon14 } from "./projectIcons";
+import { ArrowIcon16, BranchIcon, GitHubIcon17, InheritIcon, LayersIcon20, MoreIcon18, ResetIcon14 } from "./projectIcons";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
 import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
@@ -55,9 +55,9 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const projects = state.settings.projects;
   const context = useProjectFactory();
   const body = useRef<HTMLDivElement>(null);
-  const width = useWidth(body);
+  const width = useMeasuredWidth(body);
   const phone = usePhone();
-  const small = phone || (width !== undefined && width < PHONE_BELOW);
+  const small = phone || (!!width && width < PHONE_BELOW);
   const spot = readProject(useLocation({ select: (l) => l.hash }))?.mark;
   const open = projects.find((p) => projectSpot(p.id) === spot);
   const removal = useRemoval();
@@ -75,7 +75,7 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
         action={small && open ? menu : small && projects.length > 0 ? undefined : add}
       >
         {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
-        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} selected={open} spot={spot} add={add} menu={menu} removal={removal} renaming={renaming} />
+        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} measured={width !== undefined} selected={open} spot={spot} add={add} menu={menu} removal={removal} renaming={renaming} />
       </Page>
       <AddProject adding={adding} setAdding={setAdding} />
     </div>
@@ -121,6 +121,7 @@ function AddProject({ adding, setAdding }: { adding: boolean; setAdding: (adding
 
 interface BlocksProps extends ProjectsDraftProps {
   small: boolean;
+  measured: boolean;
   selected: Project | undefined;
   spot: string | undefined;
   add: ReactNode;
@@ -129,11 +130,11 @@ interface BlocksProps extends ProjectsDraftProps {
   renaming: Renaming;
 }
 
-function Blocks({ small, selected, spot, add, menu, removal, renaming, ...props }: BlocksProps) {
+function Blocks({ small, measured, selected, spot, add, menu, removal, renaming, ...props }: BlocksProps) {
   const { projects, context, state, machines, here } = props;
   const draft = useProjectsDraft(props);
   const { fleetRefusal, nameOf, seeded, savedOf, now, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
-  const checks = useConfigChecks(selected?.id);
+  const checks = useConfigChecks(selected !== undefined);
   const navigate = useNavigate();
   const openProject = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
   const heading = useRef<HTMLElement>(null);
@@ -282,7 +283,7 @@ function Blocks({ small, selected, spot, add, menu, removal, renaming, ...props 
                   {projects.map((p) => rowOf(p, p.id === parts.project.id))}
                 </div>
               )}
-              <OpenProject {...parts} small={small} heading={heading} />
+              <OpenProject {...parts} small={small} measured={measured} heading={heading} />
             </div>
           </div>
         </>
@@ -397,10 +398,13 @@ const overrideCount = ({ savedOf, hasDefault, overridesOf, values }: ProjectsDra
   return { own, words: `${counted(own, "override", "overrides")} · ${counted(SETTINGS.filter(hasDefault).length - own, "inherited setting", "inherited settings")}` };
 };
 
-function OpenProject({ small, ...parts }: ProjectParts & { small: boolean }) {
+function OpenProject({ small, measured, ...parts }: ProjectParts & { small: boolean; measured: boolean }) {
   const { project: p } = parts;
   const section = useRef<HTMLElement>(null);
-  useLanding(section, "build-workflow", readProjectPart);
+  useLanding(section, "build-workflow", (hash) => {
+    const at = measured ? readProjectPart(hash) : undefined;
+    return at?.mark === projectSpot(p.id, "build-workflow") ? at : undefined;
+  });
   return (
     <section ref={section} aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-3 min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
       {small ? <PhoneProject {...parts} /> : <ProjectCard {...parts} />}
@@ -476,7 +480,7 @@ function ProjectLinks({ project: p }: { project: Project }) {
   return (
     <>
       <p className="mt-[21px] flex gap-[9px] text-[13px] leading-[18px] font-medium text-(--set-muted)">
-        <InfoIcon16 className="mt-px" />
+        <InfoIcon size={16} className="mt-px" />
         <span className="min-w-0 break-words">{`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}</span>
       </p>
       <div className="mt-6 flex flex-wrap items-center gap-x-[35px] [&>a:not(:last-child)]:mt-1 gap-y-3">

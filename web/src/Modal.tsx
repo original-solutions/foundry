@@ -1,5 +1,6 @@
 import { Dialog } from "radix-ui";
 import { isValidElement, type ReactNode } from "react";
+import { focusRing, outlined } from "./AccountDialog";
 
 export const buttonShape = "rounded border px-2 py-0.5 text-xs disabled:opacity-50";
 export const button = `${buttonShape} border-neutral-600 hover:bg-neutral-800`;
@@ -13,6 +14,9 @@ export const tallButton = `${cardButton} ${plainCard} h-[46px] w-full justify-ce
 const linkShape = "inline-flex h-[34px] shrink-0 items-center justify-center gap-[7px] rounded-md border px-3.5 text-[13px] leading-[normal] font-semibold whitespace-nowrap";
 export const linkButton = `${linkShape} border-(--set-border) bg-(--set-card) hover:bg-(--set-raised)`;
 export const filledLinkButton = `${linkShape} border-(--set-accent) bg-(--set-accent) text-(--set-on-accent) hover:brightness-110`;
+const rowShape = `h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold disabled:opacity-50 ${focusRing}`;
+export const rowButton = `${rowShape} text-(--set-text) ${outlined} enabled:hover:bg-(--set-raised)`;
+export const dangerRowButton = `${rowShape} text-(--set-err) outline -outline-offset-[0.5px] outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
 export const pressed = "aria-pressed:border-sky-400/50 aria-pressed:bg-sky-400/10 aria-pressed:text-sky-200";
 export const viewLook = { on: "bg-neutral-700 text-neutral-50", off: "text-neutral-400 hover:text-neutral-200" };
 export const primaryButton =

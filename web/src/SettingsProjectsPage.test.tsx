@@ -15,6 +15,7 @@ beforeEach(() => void fakeDaemon({}));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 const projects = [
@@ -445,7 +446,7 @@ describe("a project with no factory config", () => {
   const TASK = "Add .dw/config.yml to o/foundry.";
   const status = (project: string, extra: object): FactoryStatus => ({ project, pass: 1, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "app", slug: "bot" }, ...extra });
 
-  const list = async (extra: object, answer?: Promise<void>) => {
+  const list = async (extra: object, answer?: Promise<void>, path = "/settings/projects") => {
     const factory = { p1: working, p2: working };
     const daemon = fakeDaemon({
       "GET /api/factory": () =>
@@ -468,7 +469,7 @@ describe("a project with no factory config", () => {
           </FactoryContext.Provider>
         </TerminalActions>,
       ),
-      "/settings/projects",
+      path,
     );
     return { daemon, onNewTask };
   };
@@ -488,10 +489,10 @@ describe("a project with no factory config", () => {
     expect(daemon.reads.filter((call) => call.method === "POST")).toEqual([{ url: `/api/machines/${ME}/github/repo-config`, method: "POST", body: { login: "bot", owner: "o", name: "foundry" } }]);
   });
 
-  const checking = async () => {
+  const checking = async (path?: string) => {
     const resize = resizable();
     let answer = () => {};
-    const shown = await list(missing, new Promise<void>((done) => (answer = done)));
+    const shown = await list(missing, new Promise<void>((done) => (answer = done)), path);
     fireEvent.click(await screen.findByRole("button", { name: "Add config" }));
     return { ...shown, resize, answer: () => act(async () => answer()) };
   };
@@ -517,6 +518,16 @@ describe("a project with no factory config", () => {
     expect((again as HTMLButtonElement).disabled).toBe(false);
     expect(onNewTask).not.toHaveBeenCalled();
     expect(screen.queryByText(/abort/i)).toBeNull();
+  });
+
+  it("keeps a check going when another project is picked in the side list", async () => {
+    const { daemon, onNewTask, answer } = await checking("/settings/projects#project:p1");
+    fireEvent.click(screen.getByRole("button", { name: "Edit foundry" }));
+    await project("foundry");
+    expect((screen.getByRole("button", { name: "Checking…" }) as HTMLButtonElement).disabled).toBe(true);
+    await answer();
+    await waitFor(() => expect(onNewTask).toHaveBeenCalledWith({ project: "p2", task: TASK, name: "" }));
+    expect([onNewTask.mock.calls.length, checks(daemon)]).toEqual([1, 1]);
   });
 
   it("says Stopped on a phone only for what stops the factory", async () => {
@@ -593,5 +604,43 @@ describe("a window that crosses between the two layouts", () => {
       resize(wide);
       expect(document.activeElement).toBe(document.body);
     }
+  });
+});
+
+describe("a link to a part of an open project", () => {
+  const until = <T,>() => {
+    let give: (value: T) => void = () => {};
+    const waited = new Promise<T>((done) => (give = done));
+    return { waited, give: (value: T) => act(async () => give(value)) };
+  };
+  const inPart = (part: string) => document.activeElement?.closest(`[data-land="project:p1/${part}"]`) != null;
+
+  it("lands on Build workflow in a pane that turns out to be narrow", async () => {
+    resizable();
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 560 } as DOMRect);
+    await show({ path: "/settings/projects#project:p1/build-workflow" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Build workflow for demo")));
+    expect(screen.getByRole("heading", { name: "Project settings" })).toBeDefined();
+  });
+
+  it.each([
+    ["factory-config", "GET /api/projects/p1/factory-config", { text: "factory:\n", head: "abc", branch: "main", errors: [], gate: { commands: 1, in_ci: false }, review: "review-gate" }],
+    ["merge-queue", "GET /api/projects/p1/merge-queue", { open: true, waits_for: [], refused: "" }],
+  ])("lands on %s once, when its answer is late", async (part, route, body) => {
+    const { waited, give } = until<Response>();
+    const focused = vi.spyOn(HTMLElement.prototype, "focus");
+    const landings = () => focused.mock.contexts.filter((on) => (on as HTMLElement).closest(`[data-land="project:p1/${part}"]`)).length;
+    const daemon = fakeDaemon({ [route]: () => waited });
+    await show({ path: `/settings/projects#project:p1/${part}` });
+    await waitFor(() => expect(daemon.reads.length).toBeGreaterThan(0));
+    expect(inPart(part)).toBe(false);
+    await give(json(200, body));
+    await waitFor(() => expect(inPart(part)).toBe(true));
+    const director = screen.getByLabelText("Director login for demo");
+    director.focus();
+    fireEvent.change(director, { target: { value: "ruler" } });
+    expect(lines()).toHaveLength(1);
+    expect(document.activeElement).toBe(director);
+    expect(landings()).toBe(1);
   });
 });

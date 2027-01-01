@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { focusRing, outlined } from "./AccountDialog";
 import type { Shown } from "./factoryReadout";
 import type { FleetState, MachineView } from "./fleet";
 import { holds, targetsOf } from "./githubAccounts";
 import { repoConfig, type RepoConfig } from "./githubRepos";
 import { githubRepo } from "./integrations";
-import { compactButton, lostFocus } from "./Modal";
+import { compactButton, lostFocus, rowButton } from "./Modal";
 import { useTerminalActions } from "./TerminalMenu";
 
 export interface Fleet {
@@ -60,7 +59,7 @@ const LOOK = {
   row: {
     label: "Add config",
     box: "text-xs [&>p]:px-5 [&>p]:pb-3",
-    button: `absolute top-[31px] right-(--add-right) h-[26px] rounded-md px-[9px] text-xs font-semibold whitespace-nowrap text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`,
+    button: `absolute top-[31px] right-(--add-right) pb-px whitespace-nowrap ${rowButton}`,
   },
 };
 
@@ -75,14 +74,14 @@ export interface ConfigChecks {
   ask: (shown: Shown, fleet: Fleet) => Promise<void>;
 }
 
-export function useConfigChecks(page?: string): ConfigChecks {
+export function useConfigChecks(opened = false): ConfigChecks {
   const actions = useTerminalActions();
   const [checks, setChecks] = useState<Record<string, Check | undefined>>({});
   const going = useRef(new Set<AbortController>());
   useEffect(() => {
     const all = going.current;
     return () => all.forEach((one) => one.abort());
-  }, [page]);
+  }, [opened]);
 
   const ask = async ({ entry, factory }: Shown, fleet: Fleet) => {
     const put = (now: Check | undefined) => setChecks((was) => ({ ...was, [entry.id]: now }));

@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { focusRing, outlined } from "./AccountDialog";
+import { outlined } from "./AccountDialog";
 import { CheckIcon } from "./accountIcons";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
@@ -8,6 +8,7 @@ import { LucideCopy, LucideSparkles } from "./flow/icons";
 import type { HeldLesson } from "./generated/rest";
 import { listed, plural } from "./labels";
 import { listLessons, removeLesson } from "./lessonsApi";
+import { dangerRowButton, rowButton } from "./Modal";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { Page, type PageProps } from "./SettingsRow";
@@ -20,9 +21,6 @@ const NO_WRITER = "No machine writes lessons. Run foundryd lessons write-here on
 const NAME_RULE = "a skill name is lowercase letters, digits and hyphens.";
 
 const INTRO = "Named by slash command. Claude sessions use their own machine's skills.";
-const rowShape = `h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold disabled:opacity-50 ${focusRing}`;
-const rowButton = `${rowShape} text-(--set-text) ${outlined} enabled:hover:bg-(--set-raised)`;
-const dangerRowButton = `${rowShape} text-(--set-err) outline -outline-offset-[0.5px] outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
 
 const lessonsKey = ["lessons"];
 
