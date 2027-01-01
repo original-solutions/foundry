@@ -123,6 +123,15 @@ fn install_writes_the_unit_and_uninstall_removes_it() {
         text.contains(&format!("Environment=\"FOUNDRY_GATEWAY_URL={GATEWAY}\"")),
         "{text}"
     );
+    let service = text
+        .split_once("\n[Service]\n")
+        .and_then(|(_, rest)| rest.split_once("\n[Install]\n"))
+        .map(|(service, _)| service)
+        .unwrap();
+    assert!(
+        service.lines().any(|line| line == "OOMPolicy=continue"),
+        "{text}"
+    );
     assert_eq!(
         fs::metadata(&unit).unwrap().permissions().mode() & 0o777,
         0o644
