@@ -1,8 +1,8 @@
 # Machine capacity
 
-Product: Foundry. Heavy work on a machine waits for memory instead of running the machine out of it.
+Product: Foundry. Rust compiles on a machine wait for memory instead of running the machine out of it.
 
-Status: draft 2027-01-01. See [docs/specs/README.md](README.md) for build status.
+Status: draft 2027-01-01, version 5. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu). On version 4, Gemini, Grok and GLMu approved it as written, and Claude on one condition, which version 5 meets. Codex did not: it asked for a stricter memory rule and for no compile to start after 5 minutes unless what it asks for is free. Version 5 closes the case it gave for the first and lessens the second. No council has read version 5. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -15,137 +15,157 @@ A machine's limits are its sessions, its load per core and its free disk. Free m
 ## Goal
 
 - Two compiles that do not fit in a machine's memory together run one after the other, whoever started them.
-- Agents never wait. Only compiles, and the commands named here, do.
-- What a person started goes first, then work that is already under way, then new issues.
-- A machine with work waiting for memory takes no new issue.
-- A person sees what waits and why.
+- Agents never wait, only compiles do.
+- What a person started goes first, then gates, then the rest.
+- A machine where a compile has waited for a minute takes no new issue.
+- A person can see what waits and why.
 
-Exit criterion: over 7 days of ordinary factory work on the same five workers, no compile that Foundry held is killed for lack of memory. Measured from each kernel log, as the 84 were.
+Exit criterion: in the 7 days after every worker runs it, the five kernel logs show at most 4 kills of `rustc` and `clippy-driver`, against more than 70 in under three days, and the factory finishes at least as many runs as in the 7 days before.
 
 ## Out
 
 - Making the compiles smaller. [foundryd-crates.md](foundryd-crates.md) does that for Foundry itself.
-- Limits on CPU. Load per core stays as it is.
-- Freezing a process. A frozen compile keeps its memory.
-- Stopping a session, or anything a person started.
+- Running tests, Node and every other heavy command. None of the kills that were read was a test binary, and two were Node. They still take memory, and the sum below counts what they use. If the week shows kills of them, they get a way into the same queue.
+- Stopping a compile that runs. The rule for it is agreed: a last resort, the newest factory work first, never anything a person started. It is not built now, because cargo cannot be kept from noticing (see "Why nothing is stopped").
+- A limit on free memory in Settings. "New work on a machine" does its job with nothing to set.
+- macOS. The wrapper is set on Linux only, until it has been measured on a Mac.
 - Work on Vims and in GitHub Actions. Each run there has a machine of its own.
-- Recognising the heavy commands of other tools. `foundryd hold` is there for a person or a project to put in front of one.
+- Limits on CPU. Load per core stays as it is.
 
 ## Decisions
 
 | # | Question | Decision |
 |---|---|---|
-| MC1 | What waits | Each Rust compile of a local crate in a Foundry terminal, each `factory.provision` and `factory.gate` command a machine runs, and any command started with `foundryd hold -- <command>` |
-| MC2 | How a compile is caught | Foundry sets `RUSTC_WRAPPER` in the terminals it opens. Cargo then starts every `rustc` and `clippy-driver` through the wrapper. Holding an agent's whole command from its hook was rejected: a hook cannot tell a heavy command from a light one, and sees nothing a person types |
-| MC3 | Where the queue lives | In files with locks, in the machine's `cache` folder. No server: a factory session's sandbox has no network and cannot reach the daemon, and the queue has to work while the daemon restarts |
-| MC4 | How much a compile asks for | The peak it had last time on this machine |
-| MC5 | Order | A person's work, then gates and reviews, then runs that were resumed or have a pull request, then everything else. The oldest first within each |
-| MC6 | New work | A fourth limit, **Min free memory**, beside the other three. Whatever it says, a machine where something waits for memory takes no new issue |
-| MC7 | When the guess was wrong | The newest factory compile is stopped and queued again, without cargo noticing |
-| MC8 | When the wrapper itself fails | The compile runs as if there were no wrapper |
+| MC1 | What waits | Each compile of a crate that is not from a registry or a git dependency, in any terminal Foundry opens on Linux: a person's, a session's, a gate's or a setup's |
+| MC2 | How a compile is caught | `RUSTC_WRAPPER`. Cargo then starts every `rustc` and `clippy-driver` through the wrapper. Holding an agent's whole command from its hook was rejected: a hook cannot tell a heavy command from a light one, and sees nothing a person types. Holding a whole gate command was rejected too: its compiles would run beside each other unseen, and it would keep its peak reserved while its tests run |
+| MC3 | Where the queue lives | In files under one lock, in the machine's `cache` folder. No server: a factory session's sandbox has no network and cannot reach the daemon, and the queue has to work while the daemon restarts |
+| MC4 | How much a compile asks for | The highest peak it had on this machine in the last 7 days. Half the machine's memory when there is none |
+| MC5 | Order | A person's, then a gate's, then everything else. Within each, the session or run that started first, then the lowest ticket |
+| MC6 | New work | A machine where a compile has waited for a minute takes no new issue and no scheduled session |
+| MC7 | When the wrapper itself fails | Before the compile has started, the compile runs as if there were no wrapper. After, the wrapper never starts it again |
 
 ## The wrapper
 
-`install` and an update copy the binary to `<home>/bin/foundry-hold`. It is the same program as `foundryd`, and acts as the wrapper when it is started under that name. It is a copy and not a link, because a factory session's sandbox hides `<home>` but for the paths it lists. `<home>/bin` joins that list for reading, for every agent kind that is confined. It never goes in `cache`, which those sessions can write: one of them could then replace a program that a person's terminals run.
+`install` and an update copy the binary to `<home>/bin/foundry-hold`, by writing beside it and renaming, since a wrapper can be running. A rolled back update puts the earlier one back. It is the same program as `foundryd`, and acts as the wrapper when it is started under that name. It is a copy and not a link, because a factory session's sandbox hides `<home>` but for the paths it lists. `<home>/bin` joins that list for reading, for every agent kind that is confined. It never goes in `cache`, which those sessions can write: one of them could then replace a program that a person's terminals run.
 
-Foundry sets `RUSTC_WRAPPER` to it in each terminal it opens, unless the terminal's environment already has one or `~/.cargo/config.toml` names one. A person's own wrapper wins, and then nothing waits. To turn the wait off in one terminal, run `unset RUSTC_WRAPPER`.
+Foundry sets `RUSTC_WRAPPER` to it in a terminal it opens when all of these hold. Otherwise cargo would fail every build, or a wrapper someone chose would be lost.
 
-A compile waits only when cargo passes it a relative `.rs` path, which is how it names the workspace's own crates. Dependencies and cargo's own questions to `rustc` run at once. So does a compile whose last peak was under 1 GB.
+- The file is there, and the terminal's sandbox, if it has one, may read it.
+- The terminal's environment names no wrapper (`RUSTC_WRAPPER`, `CARGO_BUILD_RUSTC_WRAPPER`).
+- Neither does the cargo config in the `CARGO_HOME` that terminal uses, nor one in the folder it opens in or a folder above it. A factory session has a `CARGO_HOME` of its own.
 
-Under a held command (a gate's, or `foundryd hold`) nothing waits again. The command has asked for all it starts.
+To turn the wait off in one terminal, run `unset RUSTC_WRAPPER`. Neither that nor an update makes cargo build anything again.
+
+The wrapper runs its first argument with the rest, as they came. It waits first only when `CARGO_MANIFEST_DIR` is set and is outside the registry and git folders of `CARGO_HOME`, there is a `.rs` file among the arguments, and the crate is not a build script. All else, such as cargo's questions to `rustc`, runs at once. The compiler's output, exit code and signal are passed on as they are, and its jobserver is left alone.
+
+## The queue
+
+`<home>/cache/capacity/v1/` holds:
+
+- **`lock`**, the one lock. Everything below is read and written under it. It is never held while waiting or compiling.
+- **A record for each compile**, waiting or running: its ticket (the next number, given under the lock), its place in the order, whether it waits or runs, what it asked for, what it uses, and when it was last written. Replaced by renaming.
+- **A life file for each record**, never replaced, empty and locked. The wrapper takes that lock, and the compiler inherits it. So it is free only when the wrapper, the compiler and its linker have all ended. A record whose life file can be locked is deleted. A process id would not do: each sandbox has its own numbering.
+- **The peaks**, one file for each kind of compile. One that cannot be read counts as no peak.
+- **When a compile last ran**, for the 5 minute rule.
+
+The wrapper writes its record each second. A waiter that has not for 5 seconds is passed over until it does, so a build someone suspended holds nobody up. A waiter whose cargo has gone leaves. These times come from the machine's clock since boot, never the wall clock. Only the 7 days of the peaks are counted by the wall clock.
+
+While a record that is alive cannot be read, nothing new goes: its compile may have asked for anything. A later release may add fields here, which an earlier one ignores, and may not change what one means.
+
+Sessions can write in this folder. So each open refuses a link and anything that is not a plain file, reads at most 64 KB, and nothing in it is ever run or used as a path.
 
 ## Asking for memory
 
-`<home>/cache/capacity/` holds one file for each waiter and each holder, which that process keeps locked while it lives, and the last peaks. A killed process loses its lock, so nothing has to be cleaned up before the next one can go. The lock is the sign of life, never a process id: a sandbox has its own numbering.
+The **reserve** is a tenth of the machine's memory, and at least 1 GB. What a machine can **offer** is its memory less the reserve. The first in line goes when both hold:
 
-A holder's file says what it asked for, what it uses now (written each second), its place in the order, and when it started. The peak is kept by crate name, whether it is a test build, and the compiler's name.
+1. what it asks for, and what all that run asked for, is at most the offer;
+2. `available - reserve - sum of max(0, asked - used) over all that run >= what it asks for`.
 
-The first in line goes when
+The first keeps what compiles were promised within what there is. The second leaves room for everything that is not in the queue. While another compile runs, **available** is read, then a newer record of each that runs is awaited, then it is read again, and the lower of the two counts. What it uses is the lowest in its last 5 seconds. Otherwise memory that one of them has just let go of, and will take again, would be counted as free and as used. A running record that has not been written for 5 seconds is not awaited, and counts as using nothing, so all it asked for stays reserved. **Available** is `MemAvailable` in `/proc/meminfo`, read at that moment. **Used** is the memory of the compiler and all it started, without what is only mapped from files.
 
-`free memory - reserve - what holders asked for and do not use yet >= what it asks for`
+- Nothing asks for more than the offer.
+- When nothing has run for 5 minutes and the first in line has waited that long, it goes without 2. Something outside the queue has the memory, and may never give it back. Without this, one large process that stays would stop every build on the machine. If memory does run out, a factory's compile is what the kernel kills (below).
+- What the first in line asks for is looked up again just before it goes, since a compile of the same kind may have raised the peak.
+- Only the first in line may go. A small one behind it waits too, or a large one would never find room.
 
-- **Free memory** is what the machine's sample reports as free today.
-- **The reserve** is a tenth of the machine's memory, and at least 1 GB.
-- **A holder that outgrows what it asked for** counts as what it uses.
-- **With no peak known**, a compile asks for 4 GB and a held command for 2 GB.
-- **When nothing else holds**, the first in line goes whatever the sum says. One that is larger than the machine can offer still gets its try, and nothing waits for ever.
+**The kernel's choice.** For a compile that no person started, the wrapper raises `oom_score_adj` to 1000 for the compiler before it starts, and what the compiler starts inherits that. So when a machine runs out all the same, the kernel takes such a compile before a person's process, an agent or the daemon. A person's compile is left alone: raised, it would go before a factory's tests or Node. Where the score cannot be raised, the compile runs all the same, and does not get the 5 minute rule.
 
-Only the first in line may go. A small one behind it waits too, or a large one would never find room.
+**A peak** is the highest that **used** was. The write each second raises the kept one as soon as it is passed, so a kill loses at most the last second. Nothing lowers it but time: the highest of each of the last 7 days is kept. A count of builds would not do. Five quick rebuilds after an edit would push out the one cold build, and the next two cold builds would start together.
 
-While it waits, the wrapper writes one line to the terminal: `foundry: waiting for memory: foundryd (test) needs 16 GB, 9 GB is free, 1 ahead`.
+It is kept by project (its id, not the worktree's path), crate, source file (its path from `CARGO_MANIFEST_DIR`), whether it is a test build, whether it makes code or only checks, its optimisation level, and the compiler's name.
 
-A gate command's time limit counts from when it starts, not while it waits. A run's `limits.minutes` does count the wait.
+## Why nothing is stopped
 
-## When the guess was wrong
+The first draft stopped the newest factory compile when memory ran low, and started it again under the same cargo. All five council seats found that this cannot be made safe. A library's metadata is handed to cargo before the part that takes the memory, so crates that depend on it may be reading what the second try writes. One warning has the same effect on a test build. A killed compiler does not give back the job tokens it took.
 
-When free memory stays under half the reserve for 3 seconds, the newest compile that a factory or scheduled session started is stopped by its own wrapper. It goes back in the queue, in its old place, asking for at least what it had reached. Cargo sees one slow compile.
+What is left is a compile that outgrows every peak it has had. The kernel may kill it, or a neighbour, as today. Its new peak is kept, so it asks for more next time.
 
-- A compile that has already written something is not stopped, because cargo may have acted on it. The wrapper passes its output on as it comes, to know. The large ones, test builds and binaries, write nothing until they end.
-- The only holder is not stopped. Nothing would be gained.
-- Stopped twice, a compile waits until nothing else holds.
-- A held command is not stopped. Running one again may not be safe. If the kernel kills it, a gate is tried again as it is today (#2539).
-- A person's compile is never stopped.
+## Gates and runs
+
+A gate command and a setup command have a time limit, which the setup script counts. A second in which a compile of that command waits and none of them runs is not counted, up to the limit again. So a command ends by twice its limit, whatever the queue does. Nor does a process the kernel killed in such a second count as this command's (#2539). The script gives its command a folder, by an environment variable, and the wrapper says there each second what it does. What is older than 5 seconds is ignored.
+
+A run's `limits.minutes` does count the wait.
 
 ## New work on a machine
 
-**Min free memory (GB)** is a limit as the three others are: the fleet's, or the machine's own, and none at first. It applies wherever they do. Its reason reads `vps: free memory 3.0 GB under limit 6.0 GB`.
+A machine's sample gains two numbers: how many compiles wait, and how long the one that has waited longest has, wherever it is in the line. The daemon counts as the queue does, so a dead or suspended one is never counted.
 
-A machine's sample gains what waits. A machine with a waiter is skipped for a fresh claim and for a scheduled session, with the reason `vps: 2 compiles wait for memory`. It is not skipped for a gate, a review or a resume, which finish work already started, and never for a machine a person picks by name.
+When that is 60 seconds or more, the machine is skipped for a fresh claim and for a scheduled session, with the reason `vps: 2 compiles wait for memory`. This passes by itself, so it counts as busy, as the load limit does. It applies with no limits set. It does not apply to a gate, a review, a resume or other work on a run that exists, nor to a machine a person picks by name. A claim and a resume are placed by the same code today (`place_claim`), so the call has to say which it is.
 
 ## What a person sees
 
-- A machine's card: `2 compiles wait for memory`, and nothing when none do.
-- The machine's page, under its live numbers: each holder and waiter in order, with what it is, its session, what it asked for and how long it has waited or run.
-- Settings → Machines: **Min free memory**, after **Min free disk**, in **All machines** and on each machine's page.
-
-The names in these files are written by sessions, so the page shows them as plain text, cut to 80 characters.
+- In a terminal, while a compile waits: `foundry: foundryd (test) waits for memory: needs 16 GB, 9 GB is free, 1 ahead`. It goes to the terminal itself (`/dev/tty`), and nowhere when there is none. Cargo keeps what a compiler writes to its output and shows it again on later builds, when nothing waits.
+- On a machine's card: `2 compiles wait for memory`, and nothing when none do.
+- `foundryd capacity`, on the machine: each that runs or waits, in order, with its crate, what it asked for and uses, and how long it has run or waited. Names are cut to 80 characters and shown without control characters.
 
 ## Wire
 
-- `Limits` gains `min_free_memory`. Saving one is refused while a listed machine is below `MEMORY_LIMIT_SINCE`.
-- `MachineSample` gains `holds`, a list, absent when empty. A machine that does not send it has nothing waiting.
-- The start of a session or a gate workspace gains its place in the order. Without one, it is the last.
+- `MachineSample` gains `compiles_waiting` and `longest_wait_secs`, absent when 0. A machine that does not send them has nothing waiting.
+- Nothing else. The place in the order and the project's id are in the environment of the terminal. They come from what the machine knows when it opens the terminal: a gate's workspace, a factory or scheduled session, or else a person's.
 
 ## Measured so far
 
-On 2027-01-01, on one of the workers, in a `bwrap` sandbox built with the main flags of a live factory session's (its own user, process and network spaces, the disk read-only, one folder writable), with a prototype wrapper:
+On 2027-01-01, on one of the workers, with cargo 1.100.1 and prototypes:
 
-- Two `cargo build`s in two sandboxes waited for a lock held outside them, then ran one after the other, and both passed.
-- The wrapper could read the machine's free memory and its compile's peak.
-- A sandbox killed while it held the lock freed it.
+- In two `bwrap` sandboxes built with the main flags of a live factory session's, two `cargo build`s waited for a lock held outside them, then ran in turn. The wrapper could read the machine's available memory. Killing a sandbox freed the lock.
+- In the live session's own sandbox, `/proc/meminfo` is readable and `<home>/current/foundryd` is not.
+- Changing the wrapper's content, size, time or path, or unsetting it, made cargo compile nothing again.
+- `cargo clippy` starts the wrapper with `clippy-driver rustc …` for the workspace's crates.
+- `CARGO_MANIFEST_DIR` is set for each of them.
+- A process in such a sandbox could raise its `oom_score_adj`, and its child had it too. In a group held to 600 MB, a growing process at 1000 was killed and one of 450 MB at 0 lived, three times out of three.
+- A line the wrapper writes to its error output shows at once, and again on a later build that compiles nothing.
 
-In the live session's own sandbox, `/proc/meminfo` is readable and `<home>/current/foundryd` is not, which is why the wrapper has its own folder.
-
-Not measured: a wrapper inside a live Claude Code or Codex session, which the first issue does before anything else, and macOS, where Codex and Claude Code confine commands in another way.
+Not measured: a wrapper inside a live Claude Code or Codex session, whose sandboxes also filter system calls. The first issue does that before anything else. If one of them cannot take the lock, that agent kind does not get the variable, and the issue says so.
 
 ## Risks
 
-- **Builds take longer on a busy machine.** About one compile of Foundry's own tests fits on a 32 GB worker at a time. Today two at once often end in a kill and a build from nothing.
-- **An agent's command can time out while it waits.** Claude Code stops a command at the limit the agent gave it. The line the wrapper prints says why nothing moves. If this happens often, the wait belongs in the placement, not in the compile.
-- **New issues can wait a long time** behind people and gates. The machine takes no more of them meanwhile, so the line does not grow.
-- **The first compile on a machine has no peak.** It asks for 4 GB and may take 16. "When the guess was wrong" is for this.
-- **A session can write in the queue's folder**, so it can hold others up or jump the line. It can already fill the machine's memory. Nothing in the folder is run, and a file that does not parse is skipped.
-- **A gate command that compiles asks for the whole command's peak**, so a large one keeps others waiting until it ends.
+- **Builds take longer on a busy machine.** About one compile of Foundry's own tests fits on a 32 GB worker at a time, and a waiting compile keeps its cargo job. Today two at once often end in a kill and a build from nothing.
+- **An agent's command can time out while it waits.** Claude Code stops a command at the limit the agent gave it. The next try keeps the session's place in the order.
+- **Factory builds can wait long** behind people and gates. The machine takes no more of them meanwhile.
+- **A quick rebuild asks for as much as a cold build.** It keeps others waiting for less time than a cold one does. If the week shows that it costs much, the two get peaks of their own.
+- **The first builds on a machine run one local crate at a time**, since each asks for half the memory until it has a peak.
+- **A compile can be started into too little memory**, after 5 minutes in which nothing else ran. A factory's is then the one that is killed. A person's is weighed against that person's own processes, and the largest goes. The week counts both.
+- **Dependencies do not wait.** Several cold builds at once take some memory that nobody asked for. The reserve, and the second rule, are for this.
+- **Two samples are 5 seconds apart**, so a machine can get one more issue just as its first compile starts to wait. Its compiles still queue.
+- **A session can write in the queue's folder**, so it can hold others up or jump the line. It can already fill the machine's memory.
 
 ## Changes to other work
 
 - ADR 0179 says nothing in the repo sets `rustc-wrapper`. The first issue writes the ADR that amends it. Its reason, that sccache saves nothing, still holds.
 - [session-permissions.md](session-permissions.md), SP4: `<home>/bin` joins what a factory session may read.
-- The `rustc-slot` script some machines have in `~/.cargo/config.toml` keeps working, and keeps Foundry's wrapper out. Remove its line to use this one.
 
 ## Tests
 
-- **Unit:** the sum, over a table of free memory, holders and requests. The order. The rule that lets the first in line go alone. Each reason a compile is not stopped.
-- **A property:** for any sequence of requests whose real use stays within what they asked for, what the holders use never goes over the machine's memory less the reserve, unless one runs alone.
-- **Process tests with a stand-in compiler** that takes a set amount of memory, a stand-in for the machine's free memory, and real locks: two that do not fit run in turn, two that fit run together, a killed holder lets the next one go, a stopped one runs again and its exit code and output are the compiler's own, and a wrapper that cannot open the folder runs the compile.
+- **Unit:** the two rules over a table of memory, records and requests; the order; which command lines wait; the key of a peak; each condition for setting the variable.
+- **A property:** for any sequence of requests, what all that run asked for is never more than the offer.
+- **Process tests, with real locks, a stand-in compiler and a stand-in for the machine's memory:** two that start at the same moment and do not fit run in turn; two that fit run together; a wrapper killed alone keeps its compiler counted; a killed waiter, a suspended one and one whose cargo has gone hold nobody up; nothing goes while a live record cannot be read; a compiler killed as it grows leaves its peak; five small builds after a large one do not lower what it asks for; the lock lasts through a real linker; a suspended runner that asked for little lets one that fits go; memory that a runner lets go of and takes again is not counted as free, also when its newest record is from before it let go; only a compile no person started has its score raised; a gate command's clock skips a wait, and ends by twice its limit; a link in the folder is not followed; a folder that cannot be opened runs the compile once.
+- **Real cargo:** a small workspace with a library, its dependant, a test and a build script, built and checked with clippy through the wrapper, gives the same output and exit code as without it.
 - **Sandbox:** each confined agent kind's settings let it read `<home>/bin`, not write there, and write in `cache/capacity`.
 - **By hand, on a Linux worker:** two worktrees of Foundry run `cargo build --workspace --tests` at once in two factory sessions. They take turns, and the kernel log has no kill.
 
 ## Cut
 
-1. **The wrapper and the queue.** `foundry-hold`, `foundryd hold`, the files, the sum, the order, the peaks, and the ADR. It starts with the run inside a live Claude Code and a live Codex session. Nothing sets `RUSTC_WRAPPER` yet. New `crates/foundryd/src/capacity/`.
-2. **Foundry's terminals use it.** `install` and update place the copy, terminals get the variable and their place in the order, sandboxes may read it, and gate commands are held. After 1.
-3. **Stopping the newest.** After 1.
-4. **The limit.** `min_free_memory` in the settings, the placement, the Settings page and the guide. Waits on nothing.
-5. **What waits.** `holds` in the sample, the rule for new issues, the card and the machine's page. After 1.
-6. **The week.** Read the kernel logs 7 days after 2 and 3 are on every worker, by hand.
+1. **The wrapper and the queue.** `foundry-hold`, `foundryd capacity`, the files, the rules, the peaks, and the ADR. It starts with the run inside a live Claude Code and a live Codex session. Nothing sets the variable yet. New `crates/foundryd/src/capacity/`.
+2. **Foundry's terminals use it.** The copy, the variable and its conditions, the place in the order, the sandboxes, and the time limit of a gate command. After 1.
+3. **What waits.** The two numbers in the sample, the rule for new work, and the line on the card. After 1.
+4. **The week.** By hand, once 2 and 3 are on every worker and none of them names another wrapper. Read from the kernel logs every kill, by process, and count the runs, the compiles that queued and how long they waited. Then decide whether tests, Node or stopping need more.
