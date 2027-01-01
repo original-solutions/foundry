@@ -6820,6 +6820,7 @@ mod widened_archive;
 mod fetch_ahead;
 
 mod placement_login;
+mod project_login;
 
 mod perf_workspace_create;
 

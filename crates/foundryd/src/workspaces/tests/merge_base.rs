@@ -1410,3 +1410,38 @@ mod a_file_git_ignores {
         assert_eq!(m.text("config/local/x.cache"), "mine\n");
     }
 }
+
+mod project_login {
+    use super::*;
+
+    #[tokio::test]
+    async fn the_base_is_fetched_with_the_projects_login_and_the_merge_is_not_committed_as_it() {
+        let m = Merging::on(Setup::with_git_log(Some(secrets_with_token())), &[]).await;
+        {
+            let mut store = m.s.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings
+                .projects
+                .iter_mut()
+                .find(|p| p.id == m.remote.project)
+                .unwrap()
+                .login = Some("rawphp".into());
+            assert!(store.apply_settings(settings).unwrap());
+        }
+        m.base(&[(SKILL, "two\n")]);
+        let mark = m.s.git_calls().len();
+
+        assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+
+        let fetched: Vec<_> =
+            m.s.git_calls()
+                .into_iter()
+                .skip(mark)
+                .filter(|(_, _, args, ..)| args.contains("+refs/heads/main:"))
+                .collect();
+        assert_eq!(fetched.len(), 1, "{fetched:#?}");
+        assert!(fetched[0].0, "{fetched:#?}");
+        assert!(!m.said(&["log", "-1", "--format=%an %cn"]).contains("rawphp"));
+    }
+}
