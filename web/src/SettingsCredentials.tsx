@@ -2,7 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, XIcon } from "./accountIcons";
-import { ChevronRightIcon, ChosenIcon, FieldLockIcon, KeyIcon, LockIcon, MinusIcon } from "./credentialIcons";
+import { FieldLockIcon, KeyIcon, LockIcon, MinusIcon } from "./credentialIcons";
+import { LucideChevronRight } from "./flow/icons";
 import { useFactoryOverview } from "./factory";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
@@ -275,7 +276,7 @@ function Accounts({ entries, unread, adding, disabled, phone, projects }: { entr
 
 function AccountRow({ login, note, segments, count, current, disabled, phone, onOpen }: Omit<Entry, "key"> & { disabled: boolean; phone: boolean }) {
   const shade = current ? "bg-[color-mix(in_srgb,var(--set-accent)_var(--set-menu-new),transparent)]" : "enabled:hover:bg-(--set-raised)";
-  const Arrow = phone && current ? ChosenIcon : ChevronRightIcon;
+  const place = `absolute top-[29px] right-[21px] md:top-[39px] md:right-[19px] ${current ? "text-(--set-accent-text)" : "text-(--set-muted)"}`;
   return (
     <li className={`rounded-[10px] max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:rounded-lg ${current ? "" : "max-md:bg-(--set-card)"}`}>
       <button
@@ -297,7 +298,7 @@ function AccountRow({ login, note, segments, count, current, disabled, phone, on
         <span className={`mt-[13px] whitespace-nowrap md:mt-3 ${small}`}>
           {count} of {segments.length}
         </span>
-        <Arrow className={`absolute top-[29px] right-[21px] md:top-[39px] md:right-[19px] ${current ? "text-(--set-accent-text)" : "text-(--set-muted)"}`} />
+        {phone && current ? <CheckIcon size={18} className={place} /> : <LucideChevronRight className={`size-[18px] ${place}`} />}
       </button>
     </li>
   );
@@ -388,7 +389,7 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
               {row.lock && <LockIcon className="mt-[21px] text-(--set-muted)" />}
               {!row.lock && mark !== "failed" && row.linked && (
                 <span data-open-machine="" className="mt-[19px]">
-                  <ChevronRightIcon className="text-(--set-muted)" />
+                  <LucideChevronRight className="size-[18px] shrink-0 text-(--set-muted)" />
                 </span>
               )}
               {mark === "failed" && (
