@@ -207,4 +207,28 @@ mod what_it_keeps {
         })
         .await;
     }
+
+    #[tokio::test]
+    async fn a_session_that_could_not_be_closed_is_not_marked_until_a_pass_ends_it() {
+        let f = Fx::new(CLEARED).await;
+        let id = started(&f, ProjectId::random(), of("security")).await;
+        f.shown(id, |t| t.contains("asked again")).await;
+        let outcome = || recorded(&f, id).review.unwrap().outcome;
+        let faults = 1000;
+        f.store.lock().unwrap().fail(Op::Apply("terminal"), faults);
+
+        f.sessions.expire_settled().await;
+
+        let left = f.store.lock().unwrap().failing(Op::Apply("terminal"));
+        assert!((1..faults).contains(&left), "{left}");
+        assert_eq!(outcome(), None);
+
+        f.store.lock().unwrap().clear_faults();
+        f.sessions.expire_settled().await;
+
+        until("the next pass to end and mark the session", || {
+            recorded(&f, id).state.is_ended() && outcome() == Some(ReviewOutcome::Incomplete)
+        })
+        .await;
+    }
 }

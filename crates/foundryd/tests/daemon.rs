@@ -4721,5 +4721,54 @@ fi
             incomplete_sessions(&repo, 3);
             still_there(&repo);
         }
+
+        fn round_and_its_workspace(repo: &Repo, round: u32) -> Option<(Vec<Session>, bool)> {
+            let records = repo.fixture.state()?;
+            let sessions: Vec<Session> = records
+                .iter()
+                .filter_map(|record| match record {
+                    AnyRecord::Session(one) => Some(one.body.clone()),
+                    _ => None,
+                })
+                .filter(|body| body.review.as_ref().is_some_and(|r| r.round == round))
+                .collect();
+            let workspace = sessions.first()?.workspace;
+            let there = records.iter().any(
+                |record| matches!(record, AnyRecord::Workspace(one) if one.body.id == workspace),
+            );
+            Some((sessions, there))
+        }
+
+        #[test]
+        fn a_reviews_workspace_is_archived_before_its_outcome_is_written() {
+            let mut repo = resumable("action");
+            let mut kept = raised("The total is wrong", "action");
+            kept["from"] = json!(["n1"]);
+            repo.answers(
+                "The checker",
+                &json!({"keep": [kept], "drop": [], "open": []}),
+            );
+            let trying = repo
+                .trying(&["--persona", "security", "--pull-request", "7"])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            wait_for("the running review's workspace to be listed", || {
+                round_and_its_workspace(&repo, 1).filter(|(_, there)| *there)
+            });
+
+            let (sessions, there) = wait_for("the review's outcome to be written", || {
+                round_and_its_workspace(&repo, 1).filter(|(sessions, _)| {
+                    sessions
+                        .iter()
+                        .any(|body| body.review.as_ref().unwrap().outcome.is_some())
+                })
+            });
+
+            assert!(!there, "{sessions:?}");
+            let out = trying.wait_with_output().unwrap();
+            printed(&out, &repo);
+        }
     }
 }
