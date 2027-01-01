@@ -325,7 +325,8 @@ impl Telling {
                     continue;
                 }
                 let DirectorAct::Message { session, .. } = act else {
-                    earlier = true;
+                    earlier |= !(matches!(act, DirectorAct::QueueNote { .. })
+                        && results.held(reply, index).is_some());
                     continue;
                 };
                 let action = match results.held(reply, index).cloned() {
@@ -361,7 +362,7 @@ impl Telling {
             at: format_ts((self.wall)()),
             act: act.clone(),
             before: None,
-            answer: None,
+            result: None,
             state: DirectorActionState::Asked,
         };
         let refusal = match acts::refusal(settings, reply, results) {
@@ -434,7 +435,7 @@ impl Telling {
         };
         let ended = DirectorAction {
             state,
-            answer: answer.map(|text| (self.hide)(&text)),
+            result: answer.map(|text| (self.hide)(&text)),
             ..action
         };
         acts::write(&self.store, self.me, ended.clone())?;

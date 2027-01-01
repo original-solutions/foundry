@@ -225,7 +225,7 @@ async fn a_question_is_answered_in_the_thread() {
     .await;
     let done = message_action(&h, 0).unwrap();
     assert_eq!(done.state, DirectorActionState::Done, "{done:?}");
-    let brought = done.answer.clone().expect("the answer was asked for");
+    let brought = done.result.clone().expect("the answer was asked for");
     assert!(brought.contains(ANSWER), "{brought}");
     assert!(!brought.contains(TOKEN), "a known secret is hidden");
 
@@ -252,7 +252,7 @@ async fn a_question_is_answered_in_the_thread() {
     assert_eq!(shown["answer"], json!(brought));
 
     until(WAIT, "another machine holds the same result", || {
-        message_action(&h, 2).is_some_and(|action| action.answer == done.answer)
+        message_action(&h, 2).is_some_and(|action| action.result == done.result)
     })
     .await;
 }

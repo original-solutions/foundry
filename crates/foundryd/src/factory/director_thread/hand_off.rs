@@ -846,7 +846,7 @@ mod tests {
                 at: days_ago(20),
                 act: stop(),
                 before: None,
-                answer: None,
+                result: None,
                 state,
             })
         }

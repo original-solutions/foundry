@@ -531,18 +531,21 @@ mod release_manager {
     use foundry_proto::messages::{PROTOCOL, RELEASE_MANAGER_SINCE};
 
     fn place(book: &Book, ticket: Ticket, view: &StoreView) -> Result<MachineId, Refused> {
+        place_for(Need::ReleaseManager, book, ticket, view)
+    }
+
+    fn place_for(
+        need: Need,
+        book: &Book,
+        ticket: Ticket,
+        view: &StoreView,
+    ) -> Result<MachineId, Refused> {
         Queueing {
             book,
             ticket,
             pass: 1,
         }
-        .place_alone(
-            view,
-            &settings(1),
-            LOGIN,
-            Need::ReleaseManager,
-            &release_manager_name(),
-        )
+        .place_alone(view, &settings(1), LOGIN, need, &release_manager_name())
     }
 
     fn asked() -> Held {
@@ -609,10 +612,14 @@ mod release_manager {
         let book = Book::default();
         let a = begun(&book, project_id());
         wait(&book, a, &gate(5), Need::GateSession, true, 100);
-        assert_eq!(
-            place(&book, a, &one_machine(0)).unwrap_err().reasons,
-            ["builder: kept for a waiting gate"]
-        );
+        for need in [Need::ReleaseManager, Need::NotedReleaseManager] {
+            assert_eq!(
+                place_for(need, &book, a, &one_machine(0))
+                    .unwrap_err()
+                    .reasons,
+                ["builder: kept for a waiting gate"]
+            );
+        }
     }
 
     fn two_machines(builder: u16, reviewer: u16) -> StoreView {
@@ -697,7 +704,13 @@ mod release_manager {
         let name = release_manager_name();
         let old = RELEASE_MANAGER_SINCE - 1;
         let refused = a
-            .place(&two_machines(old, old), &settings(1), LOGIN, &name)
+            .place(
+                &two_machines(old, old),
+                &settings(1),
+                LOGIN,
+                placing::Need::ReleaseManager,
+                &name,
+            )
             .unwrap_err();
         assert!(
             refused.reasons.contains(&format!(
@@ -710,7 +723,16 @@ mod release_manager {
             (old, RELEASE_MANAGER_SINCE, reviewer_machine()),
         ] {
             let view = two_machines(builder, reviewer);
-            assert_eq!(a.place(&view, &settings(1), LOGIN, &name), Ok(picked));
+            assert_eq!(
+                a.place(
+                    &view,
+                    &settings(1),
+                    LOGIN,
+                    placing::Need::ReleaseManager,
+                    &name
+                ),
+                Ok(picked)
+            );
             assert_eq!(held_on(&book, &view, picked), 1);
         }
         let view = two_machines(PROTOCOL, PROTOCOL);

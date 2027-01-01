@@ -31,6 +31,10 @@ pub use self::ordering::Manager;
 
 const TAKEN_OUT_WORDS: &str = "It was taken out of the queue.";
 const TAKEN_OUT_WHY: &str = "it was taken out of the queue";
+const QUEUE_OFF: &str = "the merge queue of this project is off";
+const RELEASE_MANAGER_OFF: &str = "the Release Manager is off for this project";
+const NOTE_WAITED: &str =
+    "The Release Manager could not be asked within 8 minutes, so the note was not passed on.";
 const TURNED_OFF_WHY: &str = "the queue was turned off";
 const NOT_ANSWERED: &str = "Waiting for GitHub to answer";
 const ORDER: &str = "the order";
@@ -89,7 +93,7 @@ impl Driver<'_, '_> {
             .ledger
             .lock()
             .runs_that_joined_a_queue(self.ctx.repo())?;
-        let stopped = self.stop_ordering();
+        let stopped = self.stop_ordering(QUEUE_OFF);
         let mut done = stopped.is_ok();
         self.settled(ORDER, stopped)?;
         if !runs.is_empty() {
@@ -153,8 +157,9 @@ impl Driver<'_, '_> {
         let ordering = self.ctx.settings.project.release_manager;
         let followed = if ordering {
             self.follow_the_order()
+                .and_then(|()| self.refuse_a_late_note())
         } else {
-            self.stop_ordering()
+            self.stop_ordering(RELEASE_MANAGER_OFF)
         };
         self.settled(ORDER, followed)?;
         let mut kept = record.cloned();

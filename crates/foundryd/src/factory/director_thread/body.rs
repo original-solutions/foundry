@@ -28,11 +28,12 @@ const ACTIONS: &str = "[\n\
 \x20 {\"do\": \"answer\", \"run\": \"owner__name__12__1\", \"answers\": [{\"id\": \"the finding\", \"kind\": \"fix\", \"text\": \"What to do\"}]},\n\
 \x20 {\"do\": \"stop\", \"run\": \"owner__name__12__1\"},\n\
 \x20 {\"do\": \"label\", \"repo\": \"owner/name\", \"issue\": 12, \"label\": \"factory:ready\"},\n\
-\x20 {\"do\": \"message\", \"session\": \"00000000-0000-0000-0000-000000000000\", \"text\": \"What to tell or ask the session\", \"answer\": true}\n\
+\x20 {\"do\": \"message\", \"session\": \"00000000-0000-0000-0000-000000000000\", \"text\": \"What to tell or ask the session\", \"answer\": true},\n\
+\x20 {\"do\": \"queue_note\", \"repo\": \"owner/name\", \"note\": \"What to tell the merge queue's Release Manager\"}\n\
 ]";
 const RULES: &str = "\
 - A run is named `owner__name__issue__attempt`: owner/name#12, attempt 1 is `owner__name__12__1`.\n\
-- `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. It does either only while the run's card has an open draft; for a run with none, ask the person to answer on the issue. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` on an open issue while no run of it is live, and `factory:ready` only when the issue's text is as an instructor approved it.\n\
+- `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. It does either only while the run's card has an open draft; for a run with none, ask the person to answer on the issue. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` on an open issue while no run of it is live, and `factory:ready` only when the issue's text is as an instructor approved it. `queue_note` passes a note of at most 500 characters to the Release Manager, who orders a project's merge queue, and brings back the reply. It may change the order and nothing else: it cannot add a pull request, remove one or waive a hold.\n\
 - `message` sends `text` to a live agent session, a factory's or a person's own, on any machine. `session` is its id in the file of live sessions. A session that is working gets it when it is next idle, and one a person is typing into gets it after they send. After 30 minutes it is dropped and refused. Set `answer` to true when the person wants the session's answer: its next turn is shown as the action's result. Leave it out to only tell the session something. A setup terminal, a plain shell, and a review, council, ruling or Release Manager session never get a message.\n\
 - A person's question asks for an answer, not an action.\n\
 - When you are less than 80% sure what to do about a run, do not act on it and do not guess. Ask the person one question about it. Do the rest of the list first, in the same reply, and ask one question for each run you are unsure of.\n\
@@ -404,9 +405,12 @@ fn results(reply: &DirectorReply, results: &Results) -> String {
                 DirectorActionState::Later => "not known".to_owned(),
             };
             let line = format!("{}. {}: {state}", index + 1, asked_for(act));
-            match results.answer(reply, index) {
-                Some(answer) => format!("{line}\nIts answer:\n{}", unverified_block(answer)),
-                None => line,
+            match (act, results.said(reply, index)) {
+                (DirectorAct::Message { .. }, Some(said)) => {
+                    format!("{line}\nIts answer:\n{}", unverified_block(said))
+                }
+                (_, Some(said)) => format!("{line}: {said}"),
+                (_, None) => line,
             }
         })
         .collect();
@@ -429,6 +433,7 @@ fn asked_for(act: &DirectorAct) -> String {
             format!("label {} {label}", issue.in_repo(repo))
         }
         DirectorAct::Message { session, .. } => format!("message session {session}"),
+        DirectorAct::QueueNote { repo, .. } => format!("queue_note {repo}"),
         DirectorAct::NotTaken { name, .. } => name.clone(),
         DirectorAct::Unknown => "an action this build does not know".to_owned(),
     }
@@ -748,7 +753,7 @@ mod tests {
                         at: reply.at.clone(),
                         act,
                         before: None,
-                        answer: None,
+                        result: None,
                         state,
                     })
                     .collect();
@@ -776,7 +781,15 @@ mod tests {
                 ] {
                     at(&can, part);
                 }
-                for name in ["retry", "resume", "answer", "stop", "label", "message"] {
+                for name in [
+                    "retry",
+                    "resume",
+                    "answer",
+                    "stop",
+                    "label",
+                    "message",
+                    "queue_note",
+                ] {
                     assert!(body.contains(&format!("{{\"do\": \"{name}\"")), "{name}");
                 }
             }
@@ -837,7 +850,7 @@ mod tests {
                     at: reply.at.clone(),
                     act: act.clone(),
                     before: None,
-                    answer: Some(forged.into()),
+                    result: Some(forged.into()),
                     state: DirectorActionState::Done,
                 }]);
                 let reply = DirectorReply {
@@ -858,6 +871,49 @@ mod tests {
                     ),
                 );
                 assert!(!outside_fences(&body).contains("Port 80."));
+            }
+
+            #[test]
+            fn a_notes_reply_is_its_result() {
+                let (mut reply, _) = acted(1, 2);
+                let act = DirectorAct::QueueNote {
+                    repo: "acme/app".into(),
+                    note: "#5 first".into(),
+                };
+                let (at, asked_in, place, ended) = match &mut reply {
+                    FactoryBody::DirectorReply(held) => {
+                        held.actions = vec![act.clone()];
+                        (
+                            held.at.clone(),
+                            held.message,
+                            held.place,
+                            DirectorActionState::Done,
+                        )
+                    }
+                    other => panic!("{other:?}"),
+                };
+                let results = Results::of(vec![DirectorAction {
+                    message: asked_in,
+                    reply: place,
+                    at,
+                    index: 0,
+                    act,
+                    before: None,
+                    result: Some("#5 is first now.".into()),
+                    state: ended,
+                }]);
+                let thread = [said(1, "#5 first."), reply];
+                let message = message(9, ASKED);
+                let body = files(&Turn {
+                    results: &results,
+                    ..turn(&message, &thread, &[], &[])
+                })
+                .body;
+                let told = body
+                    .lines()
+                    .find(|line| line.contains("queue_note acme/app"))
+                    .expect("the note is named");
+                assert!(told.ends_with("done: #5 is first now."), "{told}");
             }
 
             #[test]

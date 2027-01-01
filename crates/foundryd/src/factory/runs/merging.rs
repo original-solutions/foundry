@@ -640,10 +640,17 @@ pub(in crate::factory) fn pauses(
     shared: &SharedSettings,
     me: MachineId,
 ) -> Pauses {
-    let stored = shared.factory.as_ref().is_some_and(|fleet| fleet.paused);
+    let stored = stored_pauses(shared, ctx.project.id, me);
     Pauses {
-        factory: ctx.settings.fleet.paused || stored,
-        switch_on: switch_on(shared, ctx.project.id),
+        factory: ctx.settings.fleet.paused || stored.factory,
+        ..stored
+    }
+}
+
+fn stored_pauses(shared: &SharedSettings, project: ProjectId, me: MachineId) -> Pauses {
+    Pauses {
+        factory: shared.factory.as_ref().is_some_and(|fleet| fleet.paused),
+        switch_on: switch_on(shared, project),
         machine: placing::paused(shared).contains(&me),
     }
 }
@@ -651,6 +658,23 @@ pub(in crate::factory) fn pauses(
 impl Pauses {
     fn wait(&self) -> Option<&'static str> {
         council::pause_wait(self.factory, self.switch_on, self.machine)
+    }
+}
+
+pub(crate) fn paused_why(
+    shared: &SharedSettings,
+    project: ProjectId,
+    me: MachineId,
+) -> Option<&'static str> {
+    let pauses = stored_pauses(shared, project, me);
+    if pauses.factory {
+        Some("the factory is paused")
+    } else if !pauses.switch_on {
+        Some("the factory is off or paused for this project")
+    } else if pauses.machine {
+        Some("the machine that runs this project's queue is paused")
+    } else {
+        None
     }
 }
 

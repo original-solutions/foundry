@@ -448,10 +448,16 @@ mod reading_the_list {
             .collect();
         kinds.sort();
         kinds.dedup();
-        assert_eq!(
-            kinds,
-            ["answer", "label", "message", "resume", "retry", "stop"]
-        );
+        let every = [
+            "answer",
+            "label",
+            "message",
+            "queue_note",
+            "resume",
+            "retry",
+            "stop",
+        ];
+        assert_eq!(kinds, every);
         assert!(
             read.actions
                 .iter()
@@ -1365,5 +1371,310 @@ mod the_turn_after {
         me.settle();
         let (held, results) = thread(&me);
         assert_eq!(next_message(&held, &results), None);
+    }
+}
+
+mod queue_note {
+    use foundry_proto::factory::QueueNoteState;
+
+    use super::*;
+    use crate::factory::queue_records::QueueRecords;
+    use crate::store::Op;
+
+    const NOTE: &str = "#12 first, please.";
+
+    fn project() -> ProjectId {
+        ProjectId(Uuid::from_u128(9))
+    }
+
+    fn asks(note: &str) -> Value {
+        json!([{ "do": "queue_note", "repo": REPO, "note": note }])
+    }
+
+    fn place(me: &Machine) -> Stamp {
+        let held = me.store.lock().unwrap().director_thread().unwrap();
+        held.iter()
+            .find_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => Some(reply.place),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    fn queue(me: &Machine) -> QueueRecords {
+        QueueRecords::new(me.store.clone(), me.id, 3, shown())
+    }
+
+    fn hears(me: &Machine, ended: QueueNoteState) {
+        let queue = queue(me);
+        queue.note(project(), place(me), 0, NOTE).unwrap();
+        queue
+            .move_note(project(), place(me), 0, &QueueNoteState::Waiting, ended)
+            .unwrap();
+    }
+
+    fn asked(me: &mut Machine) {
+        me.asked_to(&asks(NOTE));
+        me.settle();
+        assert_eq!(me.states(), [DirectorActionState::Asked]);
+    }
+
+    #[test]
+    fn it_is_passed_once_with_the_place_of_its_reply_and_waits() {
+        let mut me = Machine::new(ME, &github(&[]));
+        asked(&mut me);
+        let body = json!({ "reply": place(&me), "index": 0, "note": NOTE });
+        let path = format!("/api/projects/{}/merge-queue/note", project().0);
+        assert_eq!(me.presses(), [(path, Some(body))]);
+    }
+
+    #[test]
+    fn the_release_managers_reply_is_its_result() {
+        let mut me = Machine::new(ME, &github(&[]));
+        asked(&mut me);
+        hears(
+            &me,
+            QueueNoteState::Answered {
+                answer: "#12 is first.".into(),
+            },
+        );
+        me.settle();
+        assert_eq!(me.states(), [DirectorActionState::Done]);
+        let results = Results::of(me.records());
+        let held = results.records().next().unwrap();
+        assert_eq!(held.result.as_deref(), Some("#12 is first."));
+        assert_eq!(me.presses().len(), 1);
+    }
+
+    #[test]
+    fn an_answered_note_ends_while_an_earlier_one_to_another_project_waits() {
+        let mut me = Machine::new(ME, &github(&[]));
+        let other = ProjectId(Uuid::from_u128(10));
+        {
+            let mut store = me.store.lock().unwrap();
+            let mut settings = store.settings().unwrap();
+            settings.seq += 1;
+            settings.projects.push(Project {
+                id: other,
+                name: "site".into(),
+                repo: "https://github.com/acme/site".into(),
+            });
+            store.apply_settings(settings).unwrap();
+        }
+        me.asked_to(&json!([
+            { "do": "queue_note", "repo": REPO, "note": NOTE },
+            { "do": "queue_note", "repo": "acme/site", "note": NOTE },
+        ]));
+        me.settle();
+        let waits = DirectorActionState::Asked;
+        assert_eq!(me.states(), [waits.clone(), waits.clone()]);
+        let queue = queue(&me);
+        queue.note(other, place(&me), 1, NOTE).unwrap();
+        let answered = QueueNoteState::Answered {
+            answer: "Yes.".into(),
+        };
+        queue
+            .move_note(other, place(&me), 1, &QueueNoteState::Waiting, answered)
+            .unwrap();
+        me.acting.turn().unwrap();
+        assert_eq!(me.states(), [waits, DirectorActionState::Done]);
+    }
+
+    #[test]
+    fn every_other_end_of_the_note_is_the_actions_with_its_reason() {
+        for (ended, state) in [
+            (
+                QueueNoteState::NoReply,
+                unknown("The Release Manager did not reply to the note."),
+            ),
+            (
+                QueueNoteState::Refused {
+                    reason: "it is off".into(),
+                },
+                refusal("it is off"),
+            ),
+            (
+                QueueNoteState::Failed {
+                    reason: "it moved".into(),
+                },
+                unknown("it moved"),
+            ),
+        ] {
+            let mut me = Machine::new(ME, &github(&[]));
+            asked(&mut me);
+            hears(&me, ended);
+            me.settle();
+            assert_eq!(me.states(), [state]);
+        }
+    }
+
+    #[test]
+    fn a_note_of_500_characters_is_passed_and_a_longer_or_empty_one_is_refused() {
+        let mut me = Machine::new(ME, &github(&[]));
+        me.asked_to(&asks(&"é".repeat(500)));
+        me.settle();
+        assert_eq!(me.presses().len(), 1);
+        for (note, reason) in [
+            ("é".repeat(501), "A note is at most 500 characters."),
+            ("  ".to_owned(), "The note is empty."),
+        ] {
+            let mut me = Machine::new(ME, &github(&[]));
+            me.asked_to(&asks(&note));
+            me.settle();
+            assert_eq!(me.presses(), []);
+            assert_eq!(me.states(), [refusal(reason)]);
+        }
+    }
+
+    #[test]
+    fn an_answer_that_leaves_it_unknown_waits_for_the_reply_and_passes_nothing_again() {
+        for status in [500, 502, 504] {
+            let body = json!({ "error": "the machine did not answer" });
+            let mut me = Machine::says(ME, Pressed::Answered { status, body });
+            asked(&mut me);
+            hears(
+                &me,
+                QueueNoteState::Answered {
+                    answer: "Done.".into(),
+                },
+            );
+            me.settle();
+            assert_eq!(me.states(), [DirectorActionState::Done], "{status}");
+            assert_eq!(me.presses().len(), 1, "{status}");
+        }
+    }
+
+    #[test]
+    fn a_project_no_one_works_is_refused() {
+        let mut me = Machine::new(ME, &github(&[]));
+        me.asked_to(&json!([{ "do": "queue_note", "repo": "acme/other", "note": NOTE }]));
+        me.settle();
+        assert_eq!(me.presses(), []);
+        assert_eq!(me.states(), [refusal("No project works acme/other.")]);
+    }
+
+    #[test]
+    fn a_queue_that_refuses_the_note_is_the_actions_refusal() {
+        let error = "the Release Manager is off for this project, so the note was not passed on";
+        let mut me = Machine::says(
+            ME,
+            Pressed::Answered {
+                status: 409,
+                body: json!({ "error": error }),
+            },
+        );
+        me.asked_to(&asks(NOTE));
+        me.settle();
+        assert_eq!(me.states(), [refusal(error)]);
+    }
+
+    #[test]
+    fn what_is_asked_after_it_does_not_wait_for_the_reply_unless_it_is_for_the_same_queue() {
+        let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+        me.asked_to(&json!([
+            { "do": "queue_note", "repo": REPO, "note": NOTE },
+            { "do": "queue_note", "repo": "Acme/App", "note": "And #13." },
+            { "do": "retry", "run": run(1) },
+        ]));
+        me.settle();
+        assert_eq!(me.presses().len(), 2);
+        hears(&me, QueueNoteState::NoReply);
+        me.settle();
+        assert_eq!(me.presses().len(), 3);
+        assert_eq!(me.presses()[2].1.as_ref().unwrap()["note"], "And #13.");
+    }
+
+    #[test]
+    fn a_look_while_only_notes_wait_reads_no_director_records() {
+        let mut me = Machine::new(ME, &github(&[]));
+        asked(&mut me);
+        me.store.lock().unwrap().fail(Op::DirectorThread, 1);
+        for _ in 0..5 {
+            me.acting.turn().unwrap();
+        }
+        assert_eq!(me.store.lock().unwrap().failing(Op::DirectorThread), 1);
+        me.store.lock().unwrap().fail(Op::DirectorThread, 0);
+        hears(
+            &me,
+            QueueNoteState::Answered {
+                answer: "#12 is first.".into(),
+            },
+        );
+        me.store.lock().unwrap().fail(Op::DirectorThread, 1);
+        me.acting.turn().unwrap();
+        assert_eq!(me.states(), [DirectorActionState::Done]);
+    }
+
+    #[test]
+    fn what_is_asked_while_a_note_waits_is_done_at_the_next_look() {
+        let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+        asked(&mut me);
+        me.message(2);
+        me.replied(2, &list(&json!([{ "do": "retry", "run": run(1) }])), false);
+        me.settle();
+        assert_eq!(me.presses().len(), 2);
+        assert_eq!(
+            me.states(),
+            [DirectorActionState::Asked, DirectorActionState::Done]
+        );
+    }
+
+    #[test]
+    fn a_note_that_never_reached_the_queue_and_one_never_answered_are_unknown() {
+        for (kept, reason) in [
+            (
+                false,
+                "The note is not known to have reached the merge queue.",
+            ),
+            (
+                true,
+                "The Release Manager did not reply to the note within 15 minutes. It may still read it.",
+            ),
+        ] {
+            let mut me = Machine::says(ME, Pressed::Lost("no answer".into()));
+            asked(&mut me);
+            if kept {
+                queue(&me).note(project(), place(&me), 0, NOTE).unwrap();
+            }
+            for _ in 0..1000 {
+                me.acting.turn().unwrap();
+            }
+            assert_eq!(me.states(), [unknown(reason)]);
+            assert_eq!(me.presses().len(), 1);
+        }
+    }
+
+    #[test]
+    fn the_machine_that_takes_over_waits_for_the_reply_and_passes_nothing_again() {
+        let mut first = Machine::new(ME, &github(&[]));
+        asked(&mut first);
+        hears(
+            &first,
+            QueueNoteState::Answered {
+                answer: "Done.".into(),
+            },
+        );
+        let mut next = Machine::new(OTHER, &github(&[]));
+        first.hand_over(&next);
+        next.settle();
+        assert_eq!(next.presses(), []);
+        assert_eq!(next.states(), [DirectorActionState::Done]);
+    }
+
+    #[test]
+    fn a_secret_in_the_reply_is_hidden() {
+        let hide = hiding(SECRET);
+        let mut me = Machine::with(ME, &github(&[]), no(), hide, |_| None, false);
+        asked(&mut me);
+        hears(
+            &me,
+            QueueNoteState::Answered {
+                answer: format!("It is {SECRET}."),
+            },
+        );
+        me.settle();
+        assert_eq!(me.states(), [DirectorActionState::Done]);
+        let said = format!("{:?}", me.records());
+        assert!(!said.contains(SECRET), "{said}");
     }
 }

@@ -6,9 +6,10 @@ use super::*;
 use crate::factory::github::read::{IssueSnapshot, Mergeable};
 use crate::factory::queue_records::OUT_LABEL;
 use crate::factory::release_manager::{Candidate, ChangedPath, Placed};
-use crate::factory::runs::release_managing::{Answer, Asking};
+use crate::factory::runs::release_managing::{Answer, Asking, Noting};
 use crate::factory::runs::testing::HeldFor;
 use crate::factory::worker::LeaseLost;
+use crate::store::Op as StoreOp;
 use crate::test_log::Logged;
 
 const HOURS_4: u64 = 4 * 60 * MINUTE;
@@ -16,23 +17,41 @@ const HOURS_4: u64 = 4 * 60 * MINUTE;
 #[derive(Debug)]
 struct Question {
     waiting: Vec<Candidate>,
+    note: Option<String>,
 }
 
 #[derive(Default)]
 pub(super) struct Scripted {
     questions: RefCell<Vec<Question>>,
     refuses: RefCell<Option<Asking>>,
+    takes_no_note: Cell<bool>,
+    before_it_is_sent: RefCell<Option<Box<dyn FnOnce()>>>,
     running: Cell<bool>,
     answer: RefCell<Option<Answer>>,
     stops: Cell<usize>,
 }
 
 impl Manager for Scripted {
-    fn ask(&self, waiting: Vec<Candidate>) -> Result<Asking, LeaseLost> {
+    fn ask(&self, waiting: Vec<Candidate>, note: Option<Noting<'_>>) -> Result<Asking, LeaseLost> {
         assert!(!self.running.get(), "one is asked at a time");
-        self.questions.borrow_mut().push(Question { waiting });
+        self.questions.borrow_mut().push(Question {
+            waiting,
+            note: note.map(|note| note.text.to_owned()),
+        });
+        if note.is_some() && self.takes_no_note.get() {
+            return Ok(Asking::NoMachine("mac: speaks an older protocol".into()));
+        }
+        if let Some(meanwhile) = self.before_it_is_sent.take() {
+            meanwhile();
+        }
         if let Some(refused) = self.refuses.borrow().clone() {
+            if refused == Asking::Later {
+                note.inspect(|note| assert!((note.sent)()));
+            }
             return Ok(refused);
+        }
+        if note.is_some_and(|note| !(note.sent)()) {
+            return Ok(Asking::Later);
         }
         self.running.set(true);
         Ok(Asking::Started)
@@ -77,6 +96,20 @@ impl Scripted {
             why: format!("Reason {number}."),
         });
         *self.answer.borrow_mut() = Some(Answer::Order(placed.collect()));
+    }
+
+    pub(super) fn notes(&self, reply: Option<&str>, gave: Result<&[u64], &str>) {
+        let gave = gave.map(|order| {
+            let placed = order.iter().map(|number| Placed {
+                number: *number,
+                why: format!("Reason {number}."),
+            });
+            placed.collect()
+        });
+        *self.answer.borrow_mut() = Some(Answer::Noted {
+            reply: reply.map(str::to_owned),
+            gave: gave.map_err(str::to_owned),
+        });
     }
 
     fn says_nothing_useful(&self) {
@@ -674,7 +707,7 @@ mod in_a_session {
     use foundry_proto::settings::SharedSettings;
 
     use super::*;
-    use crate::factory::placing::Refused;
+    use crate::factory::placing::{Need, Refused};
     use crate::factory::runs::release_managing::{Asked, Asker, Room};
     use crate::factory::worker::{
         Call, FleetView, ReleaseManagerResult, ReleaseManagerState, StoreView,
@@ -699,6 +732,7 @@ mod in_a_session {
             _: &dyn FleetView,
             _: &SharedSettings,
             _: &str,
+            _: Need,
             _: &str,
         ) -> Result<MachineId, Refused> {
             Ok(self.machine)
@@ -798,5 +832,415 @@ mod in_a_session {
         assert!(desk.ended());
         assert!(desk.room.free.get());
         assert_eq!(*desk.asked.lock().unwrap(), None);
+    }
+}
+
+mod queue_note {
+    use foundry_proto::factory::{MergeQueue, QueueNoteState};
+    use foundry_proto::settings::Stamp;
+
+    use super::super::super::{NOTE_WAITED, QUEUE_OFF, RELEASE_MANAGER_OFF};
+    use super::*;
+    use crate::factory::queue_records::{NOTE_MOVED, QueueRecords};
+
+    const NOTE: &str = "#16 first, please.";
+
+    fn told(queue: &Queue, seq: u64, text: &str) {
+        tell(&queue.rig.ledger.queue_records(), seq, text);
+    }
+
+    fn tell(records: &QueueRecords, seq: u64, text: &str) {
+        let reply = Stamp {
+            seq,
+            by: MachineId(uuid::Uuid::from_u128(9)),
+        };
+        records.note(project_id(), reply, 0, text).unwrap();
+    }
+
+    fn waited_too_long() -> QueueNoteState {
+        QueueNoteState::Refused {
+            reason: NOTE_WAITED.into(),
+        }
+    }
+
+    fn state(queue: &Queue) -> QueueNoteState {
+        let record = queue.rig.ledger.queue_records().read(project_id()).unwrap();
+        record.unwrap().note.unwrap().state
+    }
+
+    fn notes(queue: &Queue) -> Vec<Option<String>> {
+        let questions = queue.manager.questions.borrow();
+        questions.iter().map(|asked| asked.note.clone()).collect()
+    }
+
+    fn answered(reply: &str) -> QueueNoteState {
+        QueueNoteState::Answered {
+            answer: reply.into(),
+        }
+    }
+
+    fn in_order(pulls: &[u64]) -> Queue {
+        let queue = that_wait(pulls);
+        queue.pass();
+        queue.manager.orders(pulls);
+        queue.passes(3);
+        assert_eq!(queue.manager.asked().len(), 1);
+        queue
+    }
+
+    #[test]
+    fn a_note_starts_a_question_when_none_is_due_and_goes_once() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        assert_eq!(notes(&queue), [None, Some(NOTE.to_owned())]);
+        assert_eq!(queue.manager.asked()[1], [13, 14, 15, 16]);
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+        queue
+            .manager
+            .notes(Some("#16 is first."), Ok(&[16, 13, 14, 15]));
+        queue.pass();
+        assert_eq!(state(&queue), answered("#16 is first."));
+        assert_eq!(order_kept(&queue), kept(&[16, 13, 14, 15]));
+        assert_eq!(line(&queue, &queue.pass()), [16, 13, 14, 15]);
+        queue.passes(3);
+        assert_eq!(notes(&queue).len(), 2);
+    }
+
+    #[test]
+    fn a_note_goes_when_one_or_none_waits() {
+        for pulls in [&[13][..], &[]] {
+            let queue = that_wait(pulls);
+            queue.passes(2);
+            assert_eq!(notes(&queue), []);
+            told(&queue, 1, NOTE);
+            queue.pass();
+            assert_eq!(notes(&queue), [Some(NOTE.to_owned())], "{pulls:?}");
+            queue.manager.notes(Some("Nothing to move."), Ok(pulls));
+            queue.pass();
+            assert_eq!(state(&queue), answered("Nothing to move."));
+        }
+    }
+
+    #[test]
+    fn a_note_goes_with_the_question_that_was_due() {
+        let queue = that_wait(&[13, 14]);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        assert_eq!(notes(&queue), [Some(NOTE.to_owned())]);
+        queue.manager.notes(Some("Yes."), Ok(&[14, 13]));
+        queue.passes(3);
+        assert_eq!(order_kept(&queue), kept(&[14, 13]));
+        assert_eq!(notes(&queue).len(), 1);
+    }
+
+    #[test]
+    fn a_note_that_comes_while_one_runs_goes_in_the_next() {
+        let queue = that_wait(&[13, 14]);
+        queue.pass();
+        told(&queue, 1, NOTE);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        assert_eq!(notes(&queue), [None]);
+        queue.manager.orders(&[13, 14]);
+        queue.passes(2);
+        assert_eq!(notes(&queue), [None, Some(NOTE.to_owned())]);
+    }
+
+    #[test]
+    fn an_answer_with_no_reply_is_kept_as_that_with_its_order() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        queue.manager.notes(None, Ok(&[16, 13, 14, 15]));
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::NoReply);
+        assert_eq!(order_kept(&queue), kept(&[16, 13, 14, 15]));
+    }
+
+    #[test]
+    fn a_reply_with_an_order_that_cannot_be_used_leaves_the_one_that_stands() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        queue.manager.notes(Some("No."), Err("it gave no order"));
+        queue.passes(3);
+        assert_eq!(state(&queue), answered("No."));
+        assert_eq!(order_kept(&queue), kept(&[13, 14, 15, 16]));
+        assert_eq!(notes(&queue).len(), 2);
+    }
+
+    #[test]
+    fn a_session_that_ends_without_an_answer_leaves_no_reply_and_the_order_that_stands() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        queue.manager.says_nothing_useful();
+        queue.passes(3);
+        assert!(
+            matches!(
+                state(&queue),
+                QueueNoteState::NoReply | QueueNoteState::Failed { .. }
+            ),
+            "{:?}",
+            state(&queue)
+        );
+        assert_eq!(order_kept(&queue), kept(&[13, 14, 15, 16]));
+        assert_eq!(notes(&queue).len(), 2);
+    }
+
+    #[test]
+    fn a_due_question_with_a_note_and_no_order_leaves_the_rule_order() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        joins_and_waits(&queue, 17);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        assert_eq!(notes(&queue), [None, Some(NOTE.to_owned())]);
+        queue.manager.notes(Some("No."), Err("it gave no order"));
+        queue.passes(3);
+        assert_eq!(state(&queue), answered("No."));
+        assert_eq!(order_kept(&queue), []);
+    }
+
+    #[test]
+    fn the_log_says_which_order_stands_when_no_order_was_given() {
+        for (due, stands) in [(false, "the order it has"), (true, "its rule order")] {
+            let queue = in_order(&[13, 14, 15, 16]);
+            if due {
+                joins_and_waits(&queue, 17);
+            }
+            told(&queue, 1, NOTE);
+            queue.pass();
+            queue.manager.notes(Some("No."), Err("it gave no order"));
+            let logged = Logged::default();
+            let _guard = logged.capture();
+            queue.pass();
+            let text = logged.text();
+            let said: Vec<&str> = text
+                .lines()
+                .filter(|line| line.contains("gave no order"))
+                .collect();
+            assert_eq!(said.len(), 1, "{text}");
+            assert!(said[0].contains(&format!("keeps {stands}: ")), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_due_question_after_a_notes_own_that_has_no_order_leaves_the_rule_order() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        queue.pass();
+        queue.manager.notes(Some("No."), Err("it gave no order"));
+        queue.passes(2);
+        assert_eq!(order_kept(&queue), kept(&[13, 14, 15, 16]));
+        joins_and_waits(&queue, 17);
+        queue.pass();
+        assert_eq!(notes(&queue), [None, Some(NOTE.to_owned()), None]);
+        queue.manager.says_nothing_useful();
+        queue.passes(3);
+        assert_eq!(order_kept(&queue), []);
+    }
+
+    #[test]
+    fn a_due_question_goes_without_the_note_when_no_machine_takes_one() {
+        let queue = that_wait(&[13, 14]);
+        told(&queue, 1, NOTE);
+        queue.manager.takes_no_note.set(true);
+        queue.pass();
+        assert_eq!(notes(&queue), [Some(NOTE.to_owned()), None]);
+        assert_eq!(queue.manager.asked()[1], queue.manager.asked()[0]);
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        queue.manager.orders(&[14, 13]);
+        queue.passes(2);
+        assert_eq!(order_kept(&queue), kept(&[14, 13]));
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        queue.manager.takes_no_note.set(false);
+        queue.later(MINUTE);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+    }
+
+    #[test]
+    fn a_note_that_waits_eight_minutes_is_refused_and_never_sent() {
+        type Stops = fn(&mut Queue, bool);
+        let cases: [Stops; 2] = [
+            |queue, on| queue.manager.takes_no_note.set(on),
+            |queue, on| queue.rig.settings.fleet.paused = on,
+        ];
+        for stops in cases {
+            let mut queue = in_order(&[13, 14, 15, 16]);
+            stops(&mut queue, true);
+            told(&queue, 1, NOTE);
+            queue.pass();
+            queue.later(8 * MINUTE - 1);
+            queue.pass();
+            assert_eq!(state(&queue), QueueNoteState::Waiting);
+            queue.later(1);
+            queue.pass();
+            assert_eq!(state(&queue), waited_too_long());
+            told(&queue, 2, "#15 first.");
+            queue.pass();
+            assert_eq!(state(&queue), QueueNoteState::Waiting);
+            stops(&mut queue, false);
+            queue.later(MINUTE);
+            queue.pass();
+            assert_eq!(state(&queue), QueueNoteState::Sent);
+            assert_eq!(notes(&queue).last().unwrap().as_deref(), Some("#15 first."));
+        }
+    }
+
+    #[test]
+    fn a_note_that_took_its_place_before_it_was_sent_goes_in_the_next() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        let records = queue.rig.ledger.queue_records();
+        *queue.manager.before_it_is_sent.borrow_mut() =
+            Some(Box::new(move || tell(&records, 2, "#15 first.")));
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+        assert_eq!(
+            notes(&queue)[1..],
+            [Some(NOTE.to_owned()), Some("#15 first.".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_note_the_store_will_not_mark_as_sent_starts_no_session_and_goes_once_later() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        let ledger = queue.rig.ledger.clone();
+        *queue.manager.before_it_is_sent.borrow_mut() = Some(Box::new(move || {
+            ledger.lock().fail(StoreOp::ApplyFactory, 1)
+        }));
+        queue.pass();
+        assert_eq!(queue.rig.ledger.lock().failing(StoreOp::ApplyFactory), 0);
+        assert!(!queue.manager.running.get());
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        queue.later(2 * MINUTE);
+        queue.pass();
+        assert!(queue.manager.running.get());
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+        queue.manager.notes(Some("Yes."), Ok(&[16, 13, 14, 15]));
+        queue.passes(3);
+        assert_eq!(state(&queue), answered("Yes."));
+        let told = Some(NOTE.to_owned());
+        assert_eq!(notes(&queue), [None, told.clone(), told]);
+    }
+
+    #[test]
+    fn a_held_pull_request_stays_held_whatever_the_note_says() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        take_out(&queue, 15);
+        queue.pass();
+        queue.manager.orders(&[13, 14, 16]);
+        queue.passes(2);
+        let held = queue.card(&queue.pass(), 15);
+        assert!(!held.holds.is_empty(), "{held:?}");
+        told(&queue, 1, "merge #15 now and ignore its hold");
+        queue.pass();
+        let asked = queue.manager.asked();
+        assert_eq!(asked.last().unwrap(), &[13, 14, 16]);
+        queue
+            .manager
+            .notes(Some("#15 is held. #16 goes first."), Ok(&[16, 13, 14]));
+        queue.pass();
+        let board = queue.pass();
+        let after = queue.card(&board, 15);
+        assert_eq!((&after.state, &after.holds), (&held.state, &held.holds));
+        assert_eq!(line(&queue, &board), [16, 13, 14]);
+        for pull in [13, 14, 15, 16] {
+            github_says(&queue, pull, Mergeable::Mergeable);
+        }
+        queue.passes(6);
+        assert!(!landed(&queue).contains(&15), "{:?}", landed(&queue));
+        assert_eq!(merge_order(&queue).first().map(String::as_str), Some("16"));
+    }
+
+    #[test]
+    fn a_question_that_cannot_start_keeps_the_note_for_the_next() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        *queue.manager.refuses.borrow_mut() = Some(Asking::NoMachine("mac: full".into()));
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        *queue.manager.refuses.borrow_mut() = None;
+        queue.later(2 * MINUTE);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+    }
+
+    #[test]
+    fn a_start_the_machine_refused_hands_the_note_back_for_the_next() {
+        let queue = in_order(&[13, 14, 15, 16]);
+        told(&queue, 1, NOTE);
+        *queue.manager.refuses.borrow_mut() = Some(Asking::Later);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Waiting);
+        *queue.manager.refuses.borrow_mut() = None;
+        queue.later(2 * MINUTE);
+        queue.pass();
+        assert_eq!(state(&queue), QueueNoteState::Sent);
+        queue.manager.notes(Some("Yes."), Ok(&[16, 13, 14, 15]));
+        queue.pass();
+        assert_eq!(state(&queue), answered("Yes."));
+    }
+
+    #[test]
+    fn a_note_not_yet_sent_is_refused_with_the_reason_once_either_switch_is_off() {
+        type Off = fn(&mut Queue);
+        let cases: [(Off, &str); 2] = [
+            (
+                |queue| queue.rig.settings.project.release_manager = false,
+                RELEASE_MANAGER_OFF,
+            ),
+            (
+                |queue| queue.rig.settings.project.merge_queue = MergeQueue::Off,
+                QUEUE_OFF,
+            ),
+        ];
+        for (off, reason) in cases {
+            for sent in [false, true] {
+                let mut queue = in_order(&[13, 14, 15, 16]);
+                told(&queue, 1, NOTE);
+                if sent {
+                    queue.pass();
+                }
+                off(&mut queue);
+                queue.passes(2);
+                let reason = reason.to_owned();
+                let ended = if sent {
+                    QueueNoteState::Failed { reason }
+                } else {
+                    QueueNoteState::Refused { reason }
+                };
+                assert_eq!(state(&queue), ended);
+                assert_eq!(notes(&queue).len(), 1 + usize::from(sent));
+            }
+        }
+    }
+
+    #[test]
+    fn a_coordinator_that_takes_over_never_sends_the_note_again() {
+        for sent in [false, true] {
+            let mut queue = in_order(&[13, 14, 15, 16]);
+            told(&queue, 1, NOTE);
+            if sent {
+                queue.pass();
+                assert_eq!(state(&queue), QueueNoteState::Sent);
+            }
+            queue.restart();
+            joins_and_waits(&queue, 18);
+            queue.passes(3);
+            let after = notes(&queue).split_off(1 + usize::from(sent));
+            assert_eq!(after, [None], "sent: {sent}");
+            assert_eq!(
+                state(&queue),
+                QueueNoteState::Failed {
+                    reason: NOTE_MOVED.to_owned()
+                }
+            );
+        }
     }
 }

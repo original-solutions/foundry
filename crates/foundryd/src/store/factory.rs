@@ -2693,7 +2693,7 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             at: String::new(),
             act: DirectorAct::Unknown,
             before: None,
-            answer: None,
+            result: None,
             state: DirectorActionState::Later,
             ..action
         }),
@@ -6616,7 +6616,7 @@ mod hand_off {
                 reason: "the secret of an action".into(),
             },
             before: Some("the secret before an action".into()),
-            answer: Some("the secret answer of an action".into()),
+            result: Some("the secret result of an action".into()),
             state,
         })
     }

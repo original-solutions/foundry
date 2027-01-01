@@ -583,7 +583,7 @@ describe("DirectorPage actions", () => {
         said(1, asked, "Ask them."),
         acted({
           actions: [
-            { act: { do: "message", session: live, text: "Which port?", answer: true }, answer: "Port **7000**.\n\nIt is `free`.", state: "done" },
+            { act: { do: "message", session: live, text: "Which port?", answer: true }, result: "Port **7000**.\n\nIt is `free`.", state: "done" },
             { act: { do: "message", session: gone, text: "Go on." }, state: "refused", reason: "No live session has that id." },
           ],
         }),
@@ -598,6 +598,28 @@ describe("DirectorPage actions", () => {
     expect(answer.querySelector("code")?.textContent).toBe("free");
     expect(within(shown[1]).queryByRole("link")).toBeNull();
     expect(within(shown[1]).queryByRole("blockquote")).toBeNull();
+  });
+
+  it("shows a note to the merge queue with its project, its words and the Release Manager's whole reply", async () => {
+    const note = { do: "queue_note" as const, repo: "acme/foundry", note: "#5 first, please." };
+    const reply = `#5 is first now.\n${"It was ready. ".repeat(30)}Done.`;
+    await openPage(
+      threadOf(
+        said(1, asked, "Ask for #5 first."),
+        acted({
+          actions: [
+            { act: note, state: "done", result: reply },
+            { act: note, state: "unknown", reason: "The Release Manager did not reply to the note." },
+          ],
+        }),
+      ),
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual([
+      `Note to the merge queueacme/foundryDone#5 first, please.Release Manager: ${reply}`,
+      "Note to the merge queueacme/foundryNot known: The Release Manager did not reply to the note.#5 first, please.",
+    ]);
+    expect(within(shown[0]).getByText(/^Release Manager:/).className).not.toContain("line-clamp");
   });
 
   it("names an issue with a prefixed key by that key, with no link to GitHub", async () => {

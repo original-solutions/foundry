@@ -253,11 +253,12 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
         <span className={`min-w-0 break-words ${stateLook[line.state]}`}>{stateOf(line)}</span>
       </p>
       {says && <p className="line-clamp-3 whitespace-pre-line break-words text-neutral-400">{says}</p>}
-      {line.answer !== undefined && (
+      {act.do === "message" && line.result !== undefined && (
         <blockquote aria-label="The session's answer" className="border-l-2 border-neutral-700 pl-3">
-          <ReplyText text={line.answer} />
+          <ReplyText text={line.result} />
         </blockquote>
       )}
+      {act.do !== "message" && line.result && <p className="whitespace-pre-line break-words text-neutral-300">{`Release Manager: ${line.result}`}</p>}
     </li>
   );
 }
@@ -285,6 +286,7 @@ function Target({ act, machines }: { act: DirectorAct; machines: Props["machines
       </Link>
     );
   }
+  if (act.do === "queue_note") return <span className="min-w-0 break-all text-neutral-300">{act.repo}</span>;
   if (!("run" in act)) return null;
   const run = parseRun(act.run);
   return (
@@ -294,7 +296,7 @@ function Target({ act, machines }: { act: DirectorAct; machines: Props["machines
   );
 }
 
-const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", message: "Message a session" };
+const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", message: "Message a session", queue_note: "Note to the merge queue" };
 
 function deedOf(act: DirectorAct): string {
   if (act.do === "label") return `Label ${act.label}`;
@@ -306,6 +308,7 @@ function deedOf(act: DirectorAct): string {
 function wordsOf(act: DirectorAct): string | undefined {
   if (act.do === "resume") return act.message;
   if (act.do === "message") return act.text;
+  if (act.do === "queue_note") return act.note;
   if (act.do === "answer") return [act.text, ...(act.answers ?? []).map(({ id, text }) => `${id}: ${text}`)].filter(Boolean).join("\n");
   return undefined;
 }

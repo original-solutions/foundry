@@ -1,6 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use foundry_proto::director_thread::{DirectorAnswer, DirectorMessageId, DirectorWork};
+use foundry_proto::factory::FactoryBody;
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, Session, Terminal, Workspace};
 use foundry_proto::state::{SessionState, TerminalState};
@@ -292,7 +293,7 @@ mod told {
             )]
         );
         assert_eq!(rig.states(), [DirectorActionState::Done]);
-        assert_eq!(rig.records()[0].answer, None);
+        assert_eq!(rig.records()[0].result, None);
         rig.tick();
         assert_eq!(rig.threads.told_to().len(), 1);
     }
@@ -333,7 +334,7 @@ mod told {
         assert_eq!(rig.states(), [DirectorActionState::Asked]);
         rig.hears(answered(&format!("Two tests and {SECRET}.")));
         assert_eq!(rig.states(), [DirectorActionState::Done]);
-        let answer = rig.records()[0].answer.clone().unwrap();
+        let answer = rig.records()[0].result.clone().unwrap();
         assert!(answer.starts_with("Two tests and "), "{answer}");
         assert!(!answer.contains(SECRET), "{answer}");
     }
@@ -347,7 +348,7 @@ mod told {
         rig.hears(read(MessageRead::Sent));
         assert_eq!(rig.states(), [DirectorActionState::Asked]);
         rig.hears(answered("Nothing."));
-        assert_eq!(rig.records()[0].answer.as_deref(), Some("Nothing."));
+        assert_eq!(rig.records()[0].result.as_deref(), Some("Nothing."));
     }
 
     #[test]
@@ -499,6 +500,46 @@ mod told {
         rig.tick();
         assert_eq!(rig.threads.told_to(), []);
         assert_eq!(rig.records(), []);
+    }
+
+    #[test]
+    fn a_message_listed_after_a_note_waits_until_the_note_is_handed_over_not_for_its_reply() {
+        let mut rig = Rig::new();
+        rig.asks(
+            1,
+            &[
+                r##"{"do":"queue_note","repo":"acme/app","note":"#5 first"}"##.into(),
+                item(session(7), "Your pull request goes first.", false),
+            ],
+        );
+        rig.tick();
+        assert_eq!(rig.threads.told_to(), []);
+
+        let reply = rig
+            .store
+            .lock()
+            .unwrap()
+            .director_thread()
+            .unwrap()
+            .into_iter()
+            .find_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => Some(reply),
+                _ => None,
+            })
+            .unwrap();
+        let handed = DirectorAction {
+            message: reply.message,
+            reply: reply.place,
+            index: 0,
+            at: reply.at.clone(),
+            act: reply.actions[0].clone(),
+            before: None,
+            result: None,
+            state: DirectorActionState::Asked,
+        };
+        acts::write(&rig.store, machine(1), handed).unwrap();
+        rig.tick();
+        assert_eq!(rig.threads.told_to().len(), 1);
     }
 }
 
@@ -719,7 +760,7 @@ mod a_result_that_was_not_kept {
         assert_eq!(rig.states(), [DirectorActionState::Asked]);
         rig.hears(answered("Done."));
         assert_eq!(rig.states(), [DirectorActionState::Done]);
-        assert_eq!(rig.records()[0].answer.as_deref(), Some("Done."));
+        assert_eq!(rig.records()[0].result.as_deref(), Some("Done."));
     }
 
     #[test]
@@ -811,7 +852,7 @@ mod a_takeover {
         let before = first.threads.told_to();
         assert!(next.threads.told_to().iter().all(|ask| *ask == before[0]));
         assert_eq!(next.states(), [DirectorActionState::Done]);
-        assert_eq!(next.records()[0].answer.as_deref(), Some("Nothing."));
+        assert_eq!(next.records()[0].result.as_deref(), Some("Nothing."));
     }
 
     #[test]
@@ -827,7 +868,7 @@ mod a_takeover {
         ));
         assert_eq!(next.states(), [DirectorActionState::Asked]);
         next.hears(answered("Nothing."));
-        assert_eq!(next.records()[0].answer.as_deref(), Some("Nothing."));
+        assert_eq!(next.records()[0].result.as_deref(), Some("Nothing."));
     }
 
     #[test]

@@ -676,19 +676,26 @@ fn base_merge_request(workspace: WorkspaceId, base: &str) -> Request {
     }
 }
 
+fn redacted(order: Vec<Placed>) -> Vec<Placed> {
+    let hide = |placed: Placed| Placed {
+        why: redact(&placed.why),
+        ..placed
+    };
+    order.into_iter().map(hide).collect()
+}
+
 fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, WorkerError> {
     let read = decoded::<ReleaseManagerRead>(answer, "a release manager state")?;
     let state = match read.state {
         ReleaseManagerState::Done { result } => ReleaseManagerState::Done {
             result: match result {
                 ReleaseManagerResult::Order { order } => ReleaseManagerResult::Order {
-                    order: order
-                        .into_iter()
-                        .map(|placed| Placed {
-                            why: redact(&placed.why),
-                            ..placed
-                        })
-                        .collect(),
+                    order: redacted(order),
+                },
+                ReleaseManagerResult::Noted { reply, order, why } => ReleaseManagerResult::Noted {
+                    reply: reply.map(|reply| redact(&reply)),
+                    order: redacted(order),
+                    why: redact(&why),
                 },
                 ReleaseManagerResult::NoAnswer { why } => {
                     ReleaseManagerResult::NoAnswer { why: redact(&why) }
@@ -2776,6 +2783,7 @@ mod tests {
                     title: "feat: b".into(),
                     ..Candidate::default()
                 }],
+                note: None,
             };
             let request = release_manager_start_request(WorkspaceId(id), &start);
             assert_eq!(
@@ -2813,6 +2821,42 @@ mod tests {
                 accepted(&answer(404, r#"{"error":"no workspace here"}"#)),
                 Err(WorkerError::Failed("no workspace here".into()))
             );
+        }
+
+        #[test]
+        fn a_secret_anywhere_in_the_answer_to_a_note_is_hidden() {
+            let said = "see https://bot:pw0123secret@github.com/a/b";
+            let body = serde_json::json!({
+                "state": "done",
+                "result": {
+                    "kind": "noted",
+                    "reply": said,
+                    "order": [{"number": 7, "why": said}],
+                    "why": said,
+                },
+                "head": HEAD,
+            })
+            .to_string();
+            let read = release_manager_state_read(&answer(200, &body)).unwrap();
+            let ReleaseManagerState::Done {
+                result: ReleaseManagerResult::Noted { reply, order, why },
+            } = &read.state
+            else {
+                panic!("{read:?}");
+            };
+            let [
+                Placed {
+                    number: 7,
+                    why: placed,
+                },
+            ] = order.as_slice()
+            else {
+                panic!("{order:?}");
+            };
+            for text in [reply.as_ref().unwrap(), placed, why] {
+                assert!(text.starts_with("see "), "{text}");
+                assert!(!text.contains("pw0123secret"), "{text}");
+            }
         }
 
         #[test]

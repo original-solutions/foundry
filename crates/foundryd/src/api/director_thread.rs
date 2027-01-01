@@ -266,11 +266,11 @@ struct DirectorReplyEntry {
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct DirectorActionLine {
     act: DirectorAct,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    answer: Option<String>,
     #[serde(flatten)]
     state: DirectorActionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    result: Option<String>,
 }
 
 fn none_left(left: &u32) -> bool {
@@ -282,7 +282,7 @@ fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionL
         .each(reply)
         .map(|(index, act, state)| DirectorActionLine {
             act: act.clone(),
-            answer: results.answer(reply, index).map(str::to_owned),
+            result: results.said(reply, index).map(str::to_owned),
             state: match state {
                 DirectorActionState::Later => DirectorActionState::Unknown {
                     reason: LATER_STATE.to_owned(),
@@ -1219,7 +1219,7 @@ mod tests {
                         at: AT.into(),
                         act: stop(u64::from(index) + 1),
                         before: None,
-                        answer: (index == 0).then(|| "It has stopped.".into()),
+                        result: (index == 0).then(|| "It has stopped.".into()),
                         state,
                     }));
                 }
@@ -1231,7 +1231,7 @@ mod tests {
                 assert_eq!(
                     reply["actions"],
                     json!([
-                        { "act": act(1), "answer": "It has stopped.", "state": "done" },
+                        { "act": act(1), "result": "It has stopped.", "state": "done" },
                         { "act": act(2), "state": "refused", "reason": "the run is not live" },
                         {
                             "act": act(3),

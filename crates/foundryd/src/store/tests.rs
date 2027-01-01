@@ -5891,7 +5891,7 @@ mod thread_revision {
                     at: AT.into(),
                     act: DirectorAct::Unknown,
                     before: None,
-                    answer: None,
+                    result: None,
                     state: DirectorActionState::Asked,
                 }),
             )

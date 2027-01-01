@@ -7,9 +7,9 @@ use foundry_proto::director_thread::{
 };
 use foundry_proto::factory::{
     AnswerKind, DirectorDecision, DirectorDraft, DirectorState, FactoryBody, GivenAnswer, IssueKey,
-    ResumeAsk, RunId,
+    QueueNoteState, ResumeAsk, RunId,
 };
-use foundry_proto::ids::MachineId;
+use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{SharedSettings, Stamp};
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ use super::{DirectorThreadError, replies_in_order};
 use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::factory::lifecycle::State;
+use crate::factory::release_manager::NOTE_LIMIT;
 use crate::factory::{github_repo, watched};
 use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
@@ -45,6 +46,12 @@ const LABEL_MOVED: &str =
 const ANSWER_UNFINISHED: &str = "Foundry stopped before the answer was known to be posted and the run resumed. The run's card shows what is left.";
 const ANSWERS_POSTED: &str =
     "The answers were posted on the pull request, but the run is not known to have been resumed.";
+const NO_REPLY: &str = "The Release Manager did not reply to the note.";
+const NOTE_LOST: &str = "The note is not known to have reached the merge queue.";
+const NOTE_LATE: &str =
+    "The Release Manager did not reply to the note within 15 minutes. It may still read it.";
+const LOST_AFTER_MS: u64 = 2 * 60_000;
+const LATE_AFTER_MS: u64 = 15 * 60_000;
 const MOVED_ON: &str =
     "The coordinator moved while this was done, and the run changed in a way it cannot check.";
 
@@ -109,7 +116,7 @@ fn act(item: Value) -> DirectorAct {
     let refused = |name: String, reason: String| DirectorAct::NotTaken { name, reason };
     if !matches!(
         name.as_str(),
-        "retry" | "resume" | "answer" | "stop" | "label" | "message"
+        "retry" | "resume" | "answer" | "stop" | "label" | "message" | "queue_note"
     ) {
         return refused(name, NOT_AN_ACTION.to_owned());
     }
@@ -130,6 +137,13 @@ fn act(item: Value) -> DirectorAct {
             name,
             format!("A message holds at most {MESSAGE_LIMIT} characters."),
         ),
+        Ok(DirectorAct::QueueNote { repo, note }) => match said_to_the_queue(&note) {
+            Ok(note) => DirectorAct::QueueNote {
+                repo: github_repo(&repo).unwrap_or(repo),
+                note,
+            },
+            Err(reason) => refused(name, reason),
+        },
         Ok(act) if settles(&act) => refused(name, NEVER_SETTLES.to_owned()),
         Ok(DirectorAct::Answer {
             text: Some(_),
@@ -141,6 +155,17 @@ fn act(item: Value) -> DirectorAct {
     }
 }
 
+fn said_to_the_queue(note: &str) -> Result<String, String> {
+    let note = note.trim();
+    if note.is_empty() {
+        return Err("The note is empty.".to_owned());
+    }
+    if note.chars().count() > NOTE_LIMIT {
+        return Err(format!("A note is at most {NOTE_LIMIT} characters."));
+    }
+    Ok(note.to_owned())
+}
+
 fn prefixed(act: &DirectorAct) -> bool {
     let issue = match act {
         DirectorAct::Retry { run }
@@ -148,7 +173,10 @@ fn prefixed(act: &DirectorAct) -> bool {
         | DirectorAct::Answer { run, .. }
         | DirectorAct::Stop { run } => run.issue(),
         DirectorAct::Label { issue, .. } => *issue,
-        DirectorAct::Message { .. } | DirectorAct::NotTaken { .. } | DirectorAct::Unknown => {
+        DirectorAct::Message { .. }
+        | DirectorAct::QueueNote { .. }
+        | DirectorAct::NotTaken { .. }
+        | DirectorAct::Unknown => {
             return false;
         }
     };
@@ -220,6 +248,10 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
             text: hide(&text),
             answer,
         },
+        DirectorAct::QueueNote { repo, note } => DirectorAct::QueueNote {
+            repo: hide(&repo),
+            note: hide(&note),
+        },
         DirectorAct::NotTaken { name, reason } => DirectorAct::NotTaken {
             name: hide(&name),
             reason: hide(&reason),
@@ -259,6 +291,10 @@ impl Results {
             .map_or(&DirectorActionState::Asked, |action| &action.state)
     }
 
+    pub fn said(&self, reply: &DirectorReply, index: u32) -> Option<&str> {
+        self.held.get(&(reply.place, index))?.result.as_deref()
+    }
+
     pub fn each<'a>(
         &'a self,
         reply: &'a DirectorReply,
@@ -281,10 +317,6 @@ impl Results {
 
     pub(super) fn held(&self, reply: &DirectorReply, index: u32) -> Option<&DirectorAction> {
         self.held.get(&(reply.place, index))
-    }
-
-    pub fn answer(&self, reply: &DirectorReply, index: u32) -> Option<&str> {
-        self.held(reply, index)?.answer.as_deref()
     }
 
     pub(super) fn hold(&mut self, action: DirectorAction) {
@@ -310,7 +342,7 @@ fn beats(one: &DirectorAction, other: &DirectorAction) -> bool {
             DirectorActionState::Done => (4, ""),
         }
     }
-    rank(&one.state) > rank(&other.state)
+    (rank(&one.state), &one.result) > (rank(&other.state), &other.result)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -332,6 +364,11 @@ enum Looked {
     Posted(Option<String>),
 }
 
+struct Quiet {
+    revision: (u64, i64),
+    waiting: Vec<(String, DirectorAction)>,
+}
+
 pub struct Acting {
     me: MachineId,
     store: Arc<Mutex<Store>>,
@@ -339,7 +376,8 @@ pub struct Acting {
     wall: WallClock,
     cards: Arc<dyn Cards>,
     owed: Option<DirectorAction>,
-    quiet: Option<(u64, i64)>,
+    quiet: Option<Quiet>,
+    notes: HashMap<(Stamp, u32), u64>,
 }
 
 impl Part for Acting {
@@ -351,6 +389,7 @@ impl Part for Acting {
 
     fn stop(&mut self, _: &dyn ThreadSessions) {
         self.quiet = None;
+        self.notes.clear();
     }
 }
 
@@ -370,6 +409,7 @@ impl Acting {
             cards,
             owed: None,
             quiet: None,
+            notes: HashMap::new(),
         }
     }
 
@@ -379,37 +419,103 @@ impl Acting {
             self.owed = None;
         }
         let revision = self.lock().thread_revision()?;
-        if self.quiet == Some(revision) {
-            return Ok(());
+        if let Some(quiet) = self.quiet.take_if(|quiet| quiet.revision == revision) {
+            return self.wait(quiet);
         }
         let (thread, actions, settings) = {
             let store = self.lock();
             (
                 store.director_thread()?,
                 store.director_actions()?,
-                store.settings()?,
+                store.settings_shared()?,
             )
         };
         let results = Results::of(actions);
         let replies = replies_in_order(thread);
-        let next = replies.iter().find_map(|reply| {
-            results
-                .each(reply)
-                .find(|(_, act, state)| {
-                    !state.ended() && !matches!(act, DirectorAct::Message { .. })
-                })
-                .map(|(index, act, _)| (reply, index, act.clone()))
-        });
-        let Some((reply, index, act)) = next else {
-            self.quiet = Some(revision);
-            return Ok(());
-        };
-        let begun = results.held.get(&(reply.place, index)).cloned();
-        let ended = self.act(&settings, reply, index, &act, begun, &results)?;
+        let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
+        for reply in &replies {
+            for (index, act, state) in results.each(reply) {
+                if state.ended() || matches!(act, DirectorAct::Message { .. }) {
+                    continue;
+                }
+                let begun = results.held.get(&(reply.place, index));
+                let ended = match (act, begun) {
+                    (DirectorAct::QueueNote { repo, .. }, _)
+                        if waiting
+                            .iter()
+                            .any(|(held, _)| held.eq_ignore_ascii_case(repo)) =>
+                    {
+                        continue;
+                    }
+                    (DirectorAct::QueueNote { repo, .. }, Some(begun)) => {
+                        let Some(ended) = self.heard(&settings, repo, begun)? else {
+                            waiting.push((repo.clone(), begun.clone()));
+                            continue;
+                        };
+                        ended
+                    }
+                    _ => self.act(&settings, reply, index, act, begun.cloned(), &results)?,
+                };
+                return self.end(ended);
+            }
+        }
+        self.quiet = Some(Quiet { revision, waiting });
+        Ok(())
+    }
+
+    fn wait(&mut self, quiet: Quiet) -> Result<(), DirectorThreadError> {
+        if !quiet.waiting.is_empty() {
+            let settings = self.lock().settings_shared()?;
+            for (repo, begun) in &quiet.waiting {
+                if let Some(ended) = self.heard(&settings, repo, begun)? {
+                    return self.end(ended);
+                }
+            }
+        }
+        self.quiet = Some(quiet);
+        Ok(())
+    }
+
+    fn end(&mut self, ended: DirectorAction) -> Result<(), DirectorThreadError> {
         self.owed = Some(ended.clone());
         self.write(ended)?;
         self.owed = None;
         Ok(())
+    }
+
+    fn heard(
+        &mut self,
+        settings: &SharedSettings,
+        repo: &str,
+        begun: &DirectorAction,
+    ) -> Result<Option<DirectorAction>, StoreError> {
+        let key = (begun.reply, begun.index);
+        let now = (self.wall)();
+        let waited = now.saturating_sub(*self.notes.entry(key).or_insert(now));
+        let record = match project_of(settings, repo) {
+            Some(project) => self.lock().queue_record(project)?,
+            None => None,
+        };
+        let note = record
+            .and_then(|held| held.record.note)
+            .filter(|note| note.is(begun.reply, begun.index));
+        let (state, result) = match note.map(|note| note.state) {
+            Some(QueueNoteState::Answered { answer }) => {
+                (DirectorActionState::Done, Some((self.hide)(&answer)))
+            }
+            Some(QueueNoteState::NoReply) => (unknown(NO_REPLY), None),
+            Some(QueueNoteState::Refused { reason }) => (refused(&(self.hide)(&reason)), None),
+            Some(QueueNoteState::Failed { reason }) => (unknown(&(self.hide)(&reason)), None),
+            None if waited >= LOST_AFTER_MS => (unknown(NOTE_LOST), None),
+            Some(_) if waited >= LATE_AFTER_MS => (unknown(NOTE_LATE), None),
+            _ => return Ok(None),
+        };
+        self.notes.remove(&key);
+        Ok(Some(DirectorAction {
+            state,
+            result,
+            ..begun.clone()
+        }))
     }
 
     fn act(
@@ -429,7 +535,7 @@ impl Acting {
             at: format_ts((self.wall)()),
             act: act.clone(),
             before: None,
-            answer: None,
+            result: None,
             state: DirectorActionState::Asked,
         };
         if let Some(begun) = begun {
@@ -448,7 +554,7 @@ impl Acting {
         if let Some(reason) = refusal(settings, reply, results) {
             return Ok(ended(fresh, refused(reason)));
         }
-        let (path, body) = match self.card(settings, act) {
+        let (path, body) = match self.card(settings, act, (reply.place, index)) {
             Ok(card) => card,
             Err(reason) => return Ok(ended(fresh, refused(&(self.hide)(&reason)))),
         };
@@ -457,7 +563,14 @@ impl Acting {
             ..fresh
         };
         self.write(asked.clone())?;
-        let state = match self.cards.press(&path, body.as_ref()) {
+        let pressed = self.cards.press(&path, body.as_ref());
+        let noted = matches!(act, DirectorAct::QueueNote { .. });
+        let state = match pressed {
+            Pressed::Lost(_)
+            | Pressed::Answered {
+                status: 200..=299 | 500 | 502 | 504,
+                ..
+            } if noted => return Ok(asked),
             Pressed::Answered { status, body } => match (status, not_given(&body)) {
                 (200..=299, None) => DirectorActionState::Done,
                 (200..=299, Some(reason)) if posted(&body) => {
@@ -493,6 +606,7 @@ impl Acting {
         &self,
         settings: &SharedSettings,
         act: &DirectorAct,
+        (place, index): (Stamp, u32),
     ) -> Result<(String, Option<Value>), String> {
         Ok(match act {
             DirectorAct::Retry { run } => (format!("/api/attention/run_stuck:{run}/retry"), None),
@@ -512,17 +626,7 @@ impl Acting {
             ),
             DirectorAct::Stop { run } => (format!("/api/factory/runs/{run}/stop"), None),
             DirectorAct::Label { repo, issue, label } => {
-                let project = watched(settings)
-                    .into_iter()
-                    .find(|held| held.repo.eq_ignore_ascii_case(repo))
-                    .map(|held| held.project)
-                    .or_else(|| {
-                        let named = settings.projects.iter().find(|project| {
-                            github_repo(&project.repo)
-                                .is_some_and(|held| held.eq_ignore_ascii_case(repo))
-                        });
-                        named.map(|project| project.id)
-                    })
+                let project = project_of(settings, repo)
                     .ok_or_else(|| format!("No project works {repo}."))?;
                 (
                     format!("/api/projects/{}/issues/{issue}/state-label", project.0),
@@ -530,6 +634,14 @@ impl Acting {
                 )
             }
             DirectorAct::Message { .. } => return Err(NOT_A_PRESS.to_owned()),
+            DirectorAct::QueueNote { repo, note } => {
+                let project = project_of(settings, repo)
+                    .ok_or_else(|| format!("No project works {repo}."))?;
+                (
+                    format!("/api/projects/{}/merge-queue/note", project.0),
+                    Some(json!({ "reply": place, "index": index, "note": note })),
+                )
+            }
             DirectorAct::NotTaken { reason, .. } => return Err(reason.clone()),
             DirectorAct::Unknown => return Err(NEWER_ACT.to_owned()),
         })
@@ -610,9 +722,10 @@ impl Acting {
                 Some(labels) if before == Some(states(&labels).as_str()) => Looked::NotDone,
                 Some(_) => Looked::Unsure(LABEL_MOVED),
             },
-            DirectorAct::Message { .. } | DirectorAct::NotTaken { .. } | DirectorAct::Unknown => {
-                Looked::NotDone
-            }
+            DirectorAct::Message { .. }
+            | DirectorAct::QueueNote { .. }
+            | DirectorAct::NotTaken { .. }
+            | DirectorAct::Unknown => Looked::NotDone,
         })
     }
 
@@ -676,6 +789,19 @@ pub(super) fn refusal(
     } else {
         None
     }
+}
+
+fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
+    let watching = watched(settings)
+        .into_iter()
+        .find(|held| held.repo.eq_ignore_ascii_case(repo))
+        .map(|held| held.project);
+    watching.or_else(|| {
+        let named = settings.projects.iter().find(|project| {
+            github_repo(&project.repo).is_some_and(|held| held.eq_ignore_ascii_case(repo))
+        });
+        named.map(|project| project.id)
+    })
 }
 
 pub fn next_message(thread: &[FactoryBody], results: &Results) -> Option<DirectorMessageId> {

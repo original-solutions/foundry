@@ -155,6 +155,10 @@ pub enum DirectorAct {
         #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<bool>", optional))]
         answer: bool,
     },
+    QueueNote {
+        repo: String,
+        note: String,
+    },
     NotTaken {
         name: String,
         reason: String,
@@ -176,7 +180,7 @@ pub struct DirectorAction {
     pub before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub answer: Option<String>,
+    pub result: Option<String>,
     #[serde(flatten)]
     pub state: DirectorActionState,
 }
@@ -683,7 +687,7 @@ pub(crate) mod director_acts {
             at: "2026-12-31T10:00:00.000Z".into(),
             act: DirectorAct::Retry { run: run() },
             before: None,
-            answer: None,
+            result: None,
             state,
         }
     }
@@ -733,6 +737,13 @@ pub(crate) mod director_acts {
                     label: "factory:ready".into(),
                 },
                 json!({"do": "label", "repo": "original-solutions/foundry", "issue": 12, "label": "factory:ready"}),
+            ),
+            (
+                DirectorAct::QueueNote {
+                    repo: "original-solutions/foundry".into(),
+                    note: "#12 first.".into(),
+                },
+                json!({"do": "queue_note", "repo": "original-solutions/foundry", "note": "#12 first."}),
             ),
             (
                 DirectorAct::NotTaken {
@@ -873,11 +884,11 @@ mod director_message {
         assert_round_trip(&plain);
         let answered = DirectorAction {
             act: message(true),
-            answer: Some("Two tests.".into()),
+            result: Some("Two tests.".into()),
             ..plain
         };
         assert_eq!(
-            serde_json::to_value(&answered).unwrap()["answer"],
+            serde_json::to_value(&answered).unwrap()["result"],
             "Two tests."
         );
         assert_round_trip(&answered);

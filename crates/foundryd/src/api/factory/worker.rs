@@ -727,7 +727,7 @@ async fn director_state(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Resp
     hidden_state(api, read, "the director").await
 }
 
-const RELEASE_MANAGER_FIELDS: &str = "project, effort, head, waiting and testing";
+const RELEASE_MANAGER_FIELDS: &str = "project, effort, head, waiting, testing and note";
 
 async fn release_manager(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
     let ask: ReleaseManagerStart = read_fields(body, RELEASE_MANAGER_FIELDS)?;
@@ -735,7 +735,7 @@ async fn release_manager(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Res
     if !is_commit_id(&ask.head) {
         return Err(unprocessable("head is not a commit sha".to_owned()));
     }
-    if ask.waiting.is_empty() {
+    if ask.waiting.is_empty() && ask.note.is_none() {
         return Err(unprocessable("no pull request is waiting".to_owned()));
     }
     owned_here(api, id).await?;
