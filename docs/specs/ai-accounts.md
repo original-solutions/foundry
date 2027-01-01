@@ -46,6 +46,8 @@ Out:
 
 ## Targets
 
+The AI accounts page and the Add account dialog were redrawn on 2027-01-01. [settings-design.md](settings-design.md), "AI accounts", says how they are built. Until each is built, its row below is what the app and its test follow, and the issue that builds it removes that row, its references and its part of the test.
+
 The designs live in `~/Documents/foundry-ai-accounts.pen` (pen.dev), a copy of `foundry-board.pen` with ten frames added below the board. They are exported into [ai-accounts/](ai-accounts/) so a factory machine can read them. Each frame is 1440 × 1024, in a dark and a light version. The AI accounts page's HTML references are 1440 × 1260, so that the Antigravity and Grok sections are not cut off:
 
 | View | Frame in the .pen | Look (PNG) | Reference for the test (HTML) | Elements the pixel test compares |

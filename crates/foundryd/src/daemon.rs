@@ -886,6 +886,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         director_threads.clone(),
     );
     let council_routes = api::council_settings::router(coordinator.clone(), store.clone());
+    let review_gate_routes = api::review_gate_settings::router(coordinator.clone(), store.clone());
     let away_routes = api::away_settings::router(coordinator.clone(), store.clone());
     let account_routes = api::accounts::router(coordinator.clone(), store.clone());
     let shares = api.shares();
@@ -953,6 +954,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             director: director_routes,
             director_thread: director_thread_routes,
             council: council_routes,
+            review_gate: review_gate_routes,
             away: away_routes,
             accounts: account_routes,
             factory: factory_routes,

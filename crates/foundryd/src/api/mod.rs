@@ -204,6 +204,7 @@ mod placements;
 mod pr;
 pub mod projects;
 mod release_manager;
+pub mod review_gate_settings;
 mod review_round;
 pub mod schedules;
 pub mod search;
@@ -366,6 +367,7 @@ pub(crate) struct AppParts {
     pub director: Router,
     pub director_thread: Router,
     pub council: Router,
+    pub review_gate: Router,
     pub away: Router,
     pub accounts: Router,
     pub factory: Router,
@@ -392,6 +394,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.director)
         .merge(parts.director_thread)
         .merge(parts.council)
+        .merge(parts.review_gate)
         .merge(parts.away)
         .merge(parts.accounts)
         .merge(parts.factory)
