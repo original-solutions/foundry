@@ -64,7 +64,7 @@ afterEach(endTest);
 describe("the drawn Add account dialog", () => {
   it.each([
     ["Claude", "Sign-in", "Sign in to Claude", "Complete sign-in with the provider. Foundry never sees the token.", "The terminal runs claude auth login on name-w5.", "Open terminal"],
-    ["Codex", "Sign-in", "Sign in to Codex", "Complete sign-in with the provider. Foundry never sees the token.", "The terminal runs codex login on name-w5.", "Open terminal"],
+    ["Codex", "Sign-in", "Sign in to Codex", "Complete sign-in with the provider. Foundry never sees the token.", "The terminal runs codex login --device-auth on name-w5. It shows a link and a code.", "Sign in with a device code"],
     ["Grok", undefined, "Sign in to Grok", "Connect an account on the machine where sessions will run.", "Return here after signing in to check the connection.", "Sign in"],
     ["Claude", "API key", "Add account", "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.", "Choose Sign-in or API key. Each machine keeps its own credentials.", "Add account"],
     ["Codex", "API key", "Add account", "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.", "Choose Sign-in, API key or Endpoint. Each machine keeps its own credentials.", "Add account"],
@@ -143,7 +143,7 @@ describe("the drawn Add account dialog", () => {
     pick(provider);
     if (provider !== "Claude") type("Label", "Work");
     pick("name-w5");
-    press(provider === "Grok" ? "Sign in" : "Open terminal");
+    press({ Claude: "Open terminal", Codex: "Sign in with a device code", Grok: "Sign in" }[provider] ?? "");
     fireEvent.click(await screen.findByText("end the terminal"));
     const result = await screen.findByTestId(testId);
     expect(within(result).getByRole("heading").textContent).toBe(`Sign in to ${provider}`);
@@ -199,6 +199,123 @@ describe("a picked machine that goes offline", () => {
     expect(shown()).toContain("name-w5");
     expect(shown()).not.toContain("Offline");
     expect(isOff(accountOption("name-w5"))).toBe(true);
+  });
+});
+
+describe("the Codex sign-in with a device code", () => {
+  const DEVICE = "Sign in with a device code";
+  const BROWSER = "Use this computer's browser";
+  const LOST = "Page did not load? This browser is not on name-w5. Pasting its address here does nothing. Close this and sign in with a device code.";
+  const pending = { "POST /api/machines/:id/accounts/sign-in/:id": () => json(200, { state: "pending" }), "POST /api/machines/:id/accounts/sign-in/:id/cancel": () => json(200, {}) };
+  const buttons = () => within(dialog()).getAllByRole<HTMLButtonElement>("button");
+  const button = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("button", { name });
+  const accents = () => buttons().filter((b) => b.className.split(" ").includes("bg-(--set-accent)")).map((b) => b.textContent);
+  const pressedByEnter = (label: string) => input(label).form?.querySelector<HTMLButtonElement>("button:not([type=button]):not([type=reset])") ?? null;
+  const sent = (fake: Awaited<ReturnType<typeof opened>>) => fake.reads.filter((c) => c.url.endsWith("/accounts/sign-in")).map((c) => c.body);
+
+  async function form(routes: Routes = pending) {
+    const fake = await opened(routes);
+    pick("Codex");
+    type("Label", "Work");
+    pick("name-w5");
+    return fake;
+  }
+
+  it("makes the device code the accent button, last in the form", async () => {
+    await form();
+    expect(accents()).toEqual([DEVICE]);
+    expect(buttons().at(-1)?.textContent).toBe(DEVICE);
+    expect(within(dialog()).queryByRole("button", { name: "Open terminal" })).toBeNull();
+  });
+
+  it.each([
+    [DEVICE, { provider: "codex", label: "Work", device_auth: true }],
+    [BROWSER, { provider: "codex", label: "Work" }],
+  ])("sends one request from %s", async (name, request) => {
+    const fake = await form();
+    press(name);
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(sent(fake)).toEqual([request]);
+  });
+
+  it.each([DEVICE, BROWSER])("sends nothing more while the request from %s is not answered", async (name) => {
+    let answer: (response: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const fake = await form({ ...pending, "POST /api/machines/:id/accounts/sign-in": () => held });
+    press(name);
+    await waitFor(() => expect([button(DEVICE).disabled, button(BROWSER).disabled]).toEqual([true, true]));
+    expect(pressedByEnter("Label")?.disabled).toBe(true);
+    press(DEVICE);
+    press(BROWSER);
+    await act(async () => answer(json(200, { sign_in: "s1", terminal: "t1" })));
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(sent(fake)).toHaveLength(1);
+  });
+
+  it("presses the device code on Enter, and nothing while the form is not ready", async () => {
+    const fake = await form();
+    type("Label", "");
+    expect(pressedByEnter("Label")?.disabled).toBe(true);
+    fireEvent.submit(input("Label"));
+    expect(sent(fake)).toEqual([]);
+    type("Label", "Work");
+    expect(pressedByEnter("Label")?.textContent).toBe(DEVICE);
+    fireEvent.click(pressedByEnter("Label")!);
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(sent(fake)).toEqual([{ provider: "codex", label: "Work", device_auth: true }]);
+  });
+
+  it("names the picked machine beside the other way", async () => {
+    await opened();
+    pick("Codex");
+    const words = (name: string) => within(dialog()).queryByText(`Only works when this browser runs on ${name}. OpenAI sends the sign-in back to that computer.`);
+    expect(words("the machine you pick")).not.toBeNull();
+    pick("name-w4");
+    expect(words("name-w4")).not.toBeNull();
+    pick("name-mac");
+    expect([words("name-w4"), words("name-mac")?.tagName]).toEqual([null, "P"]);
+  });
+
+  it("says what ChatGPT may ask for, and that the terminal shows a link and a code", async () => {
+    await form();
+    expect(within(dialog()).getByText("ChatGPT may ask you to turn on device code sign-in in its security settings first.")).toBeDefined();
+    expect(dialog().textContent).toContain("running codex login --device-auth. It shows a link and a code.");
+    expect(dialog().textContent).not.toMatch(/codex login(?! --device-auth)/);
+  });
+
+  it("says what to do about a page that did not load, for the other way only and while it is open", async () => {
+    await form();
+    press(BROWSER);
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(within(dialog()).getByText(LOST)).toBeDefined();
+    fireEvent.click(screen.getByText("end the terminal"));
+    expect(within(dialog()).queryByText(LOST)).toBeNull();
+  });
+
+  it("says nothing about a page after a device code", async () => {
+    await form();
+    press(DEVICE);
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(dialog().textContent).not.toContain("Page did not load?");
+  });
+
+  it.each([
+    ["Claude", "Open terminal"],
+    ["Grok", "Sign in"],
+  ])("leaves the %s form and its terminal as they were", async (provider, action) => {
+    await opened(pending);
+    pick(provider);
+    if (provider === "Grok") type("Label", "Work");
+    pick("name-w5");
+    expect(accents()).toEqual([action]);
+    expect(within(dialog()).queryByRole("button", { name: BROWSER })).toBeNull();
+    expect(dialog().querySelector("form")).toBeNull();
+    expect(dialog().textContent).not.toMatch(/ChatGPT|Only works when/);
+    fireEvent.click(button(action));
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(dialog().textContent).not.toContain("Page did not load?");
   });
 });
 
