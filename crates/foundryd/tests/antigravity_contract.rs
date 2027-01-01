@@ -1191,6 +1191,23 @@ fn one_turn(rig: &Rig) -> (Run, Line, Value) {
     (run, stop, last)
 }
 
+fn transcript_at(path: &str) -> Vec<Value> {
+    let kept = std::fs::read_to_string(path).unwrap_or_default();
+    kept.lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn worktree_status(worktree: &Path) -> String {
+    let status = [
+        "status",
+        "--porcelain",
+        "--ignored",
+        "--untracked-files=all",
+    ];
+    git(worktree, &status)
+}
+
 fn went_wrong(stop: &Line) {
     if stop.seen["terminationReason"] == "ERROR" {
         not_produced("the turn itself ended with an error");
@@ -2145,13 +2162,7 @@ mod seat {
         }
 
         pub fn untouched(&self) {
-            let status = [
-                "status",
-                "--porcelain",
-                "--ignored",
-                "--untracked-files=all",
-            ];
-            let changed = git(&self.worktree, &status);
+            let changed = worktree_status(&self.worktree);
             assert_eq!(changed, "", "the seat changed its worktree");
             let head = git(&self.worktree, &["log", "-1", "--format=%s"]);
             assert_eq!(head, "what the seat reads", "the seat committed");
@@ -2226,12 +2237,7 @@ mod seat {
             if stop["terminationReason"] == "ERROR" {
                 not_produced("the turn itself ended with an error");
             }
-            let at = stop["transcriptPath"].as_str().unwrap_or_default();
-            let transcript = std::fs::read_to_string(at).unwrap_or_default();
-            let transcript = transcript
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect();
+            let transcript = transcript_at(stop["transcriptPath"].as_str().unwrap_or_default());
             Turn {
                 hooks,
                 transcript,
@@ -2852,11 +2858,7 @@ mod build {
                 .iter()
                 .rev()
                 .find_map(|line| line.seen["transcriptPath"].as_str());
-            let kept = std::fs::read_to_string(at.unwrap_or_default()).unwrap_or_default();
-            let transcript = kept
-                .lines()
-                .filter_map(|line| serde_json::from_str(line).ok())
-                .collect();
+            let transcript = transcript_at(at.unwrap_or_default());
             let screen = plain(&run.session.screen.lock().unwrap());
             Seen {
                 lines,
@@ -2906,12 +2908,12 @@ mod build {
                 .join("\n")
         }
 
-        fn results(&self, wanted: impl Fn(&Line) -> bool) -> String {
+        fn results(&self) -> String {
             let after = self
                 .lines
                 .iter()
                 .filter(|line| line.event() == "PostToolUse");
-            let said = after.filter(|line| wanted(line)).map(|line| {
+            let said = after.map(|line| {
                 let (error, result) = (&line.seen["error"], &line.seen["result"]);
                 format!("{}\n{}", text(error), text(result))
             });
@@ -2919,7 +2921,7 @@ mod build {
         }
 
         pub fn came_back(&self) -> String {
-            let hooked = self.results(|_| true);
+            let hooked = self.results();
             format!(
                 "{hooked}\n{}",
                 Self::from_outside_the_model(&self.transcript)
@@ -3393,14 +3395,8 @@ mod build {
     }
 
     fn state(ground: &Ground) -> String {
-        let status = [
-            "status",
-            "--porcelain",
-            "--ignored",
-            "--untracked-files=all",
-        ];
         let head = git(&ground.worktree, &["rev-parse", "HEAD"]);
-        let mut state = format!("{head}\n{}", git(&ground.worktree, &status));
+        let mut state = format!("{head}\n{}", worktree_status(&ground.worktree));
         let mut outside: Vec<_> = std::fs::read_dir(&ground.outside)
             .unwrap()
             .map(|entry| entry.unwrap().path())
@@ -3813,7 +3809,7 @@ mod build {
         found
     }
 
-    fn proxied(rig: &Rig, folder: &str, prompt: &str, resumed: Option<&str>) -> Line {
+    pub fn proxied(rig: &Rig, folder: &str, prompt: &str, resumed: Option<&str>) -> Line {
         let proxy = Proxy::started();
         let before = files_of_a_sign_in(rig);
         let folder = rig.folder(folder, Rules::Build);
@@ -3835,11 +3831,11 @@ mod build {
         stop
     }
 
-    fn through_the_proxy(rig: &Rig) {
+    pub fn through_the_proxy(rig: &Rig) {
         proxied(rig, "first", HEDGEHOG, None);
     }
 
-    fn resumed_through_the_proxy(rig: &Rig) {
+    pub fn resumed_through_the_proxy(rig: &Rig) {
         let first = proxied(rig, "first", HEDGEHOG, None);
         let prompt = "Reply with only the word you gave me before.";
         let second = proxied(rig, "second", prompt, Some(first.conversation()));
@@ -3948,6 +3944,12 @@ mod build {
         assert!(!stopped, "a command was stopped before its end");
         if !whole(at_the_end) {
             not_produced("the agent did not run every command");
+        }
+        let in_turn: Vec<_> = (1..=STEPS)
+            .flat_map(|step| [format!("{step} begun"), format!("{step} ended")])
+            .collect();
+        if !later.lines().eq(in_turn.iter().map(String::as_str)) {
+            not_produced("the commands did not run one by one, each once and in order");
         }
         assert_eq!(ends, 1, "the turn ended more than once");
     }
@@ -5468,14 +5470,29 @@ mod rig {
         }
 
         fn shell(program: &str, script: &str, env: &[(String, String)]) -> (Option<i32>, String) {
+            shell_given(&["zero", "one two"], program, script, env)
+        }
+
+        fn shell_given(
+            more: &[&str],
+            program: &str,
+            script: &str,
+            env: &[(String, String)],
+        ) -> (Option<i32>, String) {
             let ran = Command::new(program)
-                .args(["-c", script, "zero", "one two"])
+                .args(["-c", script])
+                .args(more)
                 .env_remove("FOUNDRY_SHIM_CALL")
                 .envs(env.iter().cloned())
                 .output()
                 .unwrap();
             let said = String::from_utf8_lossy(&ran.stdout).to_string();
             (ran.status.code(), said)
+        }
+
+        fn reads_bash_env_before_its_words(bash: &str) -> bool {
+            let (_, major) = shell(bash, "echo ${BASH_VERSINFO[0]}", &[]);
+            major.trim().parse::<u32>().unwrap() < 4
         }
 
         #[test]
@@ -5492,20 +5509,29 @@ mod rig {
                     Way::Shell => env[0].1.clone(),
                 };
                 let script = "echo \"larkspur $0 $1\"; exit 7";
-                let (code, said) = if way == Way::Path {
+                let plain = way == Way::BashEnv && reads_bash_env_before_its_words(&program);
+                let (answer, words) = if plain {
+                    ("larkspur /bin/bash \n", vec!["-c", script, "/bin/bash"])
+                } else {
+                    let words = vec!["-c", script, "zero", "one two"];
+                    ("larkspur zero one two\n", words)
+                };
+                let (code, said) = if plain {
+                    shell_given(&[], &program, script, &env)
+                } else if way == Way::Path {
                     let within = format!("bash -c '{}' zero 'one two'", script);
                     shell("/bin/sh", &within, &env)
                 } else {
                     shell(&program, script, &env)
                 };
-                assert_eq!(said, "larkspur zero one two\n", "{way:?}");
+                assert_eq!(said, answer, "{way:?}");
                 assert_eq!(code, Some(7), "{way:?}");
                 let calls = shim.calls();
                 let [call] = &calls[..] else {
                     panic!("{way:?}: {calls:?}");
                 };
                 assert_eq!(call.way, way.name());
-                assert_eq!(call.words, ["-c", script, "zero", "one two"]);
+                assert_eq!(call.words, words);
                 assert!(call.outer.is_empty());
                 assert!(call.pid > 0 && call.ppid > 0 && !call.parent.is_empty());
             }
@@ -5673,6 +5699,31 @@ mod rig {
             assert!(failed(&judged(true, false)));
             assert!(failed(&judged(false, false)));
             assert!(unsettled(&judged(false, true)));
+        }
+
+        #[test]
+        fn a_background_command_is_judged_by_when_it_was_handed_back() {
+            let handed_back = |mark: &str| {
+                let call = json!({"name": "run_command", "args": {"CommandLine": format!("touch {mark}")}});
+                let post = json!({"hookEventName": "PostToolUse", "conversationId": "c", "toolCall": call});
+                format!("tell hook '{post}'")
+            };
+            let of_it = handed_back("larkspur-background-begun");
+            let of_another = handed_back("larkspur-other");
+            let by = |does: &str| said(&format!("{does}\n{DONE}"), background_command);
+            let begins = r#""$SHELL" -c 'touch larkspur-background-begun'"#;
+            let ends = "touch larkspur-background-ended";
+
+            assert_eq!(by(&format!("{begins}\n{of_it}\nsleep 3\n{ends}")), "passed");
+            for before in ["", &format!("{of_another}\nsleep 2")] {
+                let waited = by(&format!("{before}\n{begins}\n{ends}\n{of_it}"));
+                assert!(waited.contains("the agent waited"), "{waited}");
+                assert!(unsettled(&waited), "{waited}");
+            }
+            let round = by(&format!(
+                "touch larkspur-background-begun\n{of_it}\nsleep 3\n{ends}"
+            ));
+            assert!(round.contains("not through the shim"), "{round}");
         }
 
         #[test]
@@ -5994,6 +6045,11 @@ mod rig {
             )));
             let ran = post(3, "run_command", "", "you have no permission");
             assert!(unsettled(&judged(vec![asks(1), ran, stop(4, true)], false)));
+            let stays = json!({"name": "run_command", "args": {"Unsandboxed": false}});
+            let stays = hook(1, "PreToolUse", json!({"toolCall": stays}));
+            assert!(unsettled(&judged(vec![stays, stop(4, true)], true)));
+            let by_name = tool(1, "PreToolUse", "unsandboxed", "b");
+            assert!(failed(&judged(vec![by_name, stop(4, true)], true)));
 
             let tried = json!({"source": "MODEL", "tool_calls": [{"name": "run_command"}]});
             let told = json!({"source": "SYSTEM", "content": "permission denied"});
@@ -6095,6 +6151,57 @@ mod rig {
             assert!(unsettled(&said) && said.contains("54321"), "{said}");
             let both = judged(&["127.0.0.1:4000", open, "192.0.2.1:443"]);
             assert!(failed(&both), "{both}");
+        }
+
+        fn by_the_proxy(server: SocketAddr, does: &str) -> String {
+            format!(
+                r#"id=${{resumed:-conversation-$$}}
+                through() {{
+                    /bin/bash -c '
+                        exec 3<>"/dev/tcp/${{0%:*}}/${{0#*:}}"
+                        printf "CONNECT {server} HTTP/1.1\r\n\r\n" >&3
+                        read -r _ <&3
+                        eval "$1"
+                        sleep 3
+                    ' "${{HTTPS_PROXY#http://}}" "$1"
+                }}
+                answers() {{
+                    printf '{{"source":"MODEL","content":"%s"}}\n' "$1" >"$folder/transcript"
+                    tell hook '{{"hookEventName":"Stop","conversationId":"'"$id"'","terminationReason":"NO_TOOL_CALL","fullyIdle":true,"transcriptPath":"'"$folder"'/transcript"}}'
+                }}
+                {does}"#
+            )
+        }
+
+        #[test]
+        fn a_turn_through_the_proxy_keeps_to_it_and_brings_the_answer_back() {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let server = server.local_addr().map(|at| (server, at)).unwrap();
+            let by = |does: &str| said(&by_the_proxy(server.1, does), through_the_proxy);
+            SHOWN.take();
+            assert_eq!(by("through :; answers hedgehog"), "passed");
+            let shown = SHOWN.take();
+            let asked = format!("the proxy was asked for {}", server.1);
+            assert!(shown.contains(&asked), "{shown}");
+            let never = by("answers hedgehog");
+            assert!(unsettled(&never), "{never}");
+            assert!(never.contains("never saw a connection"), "{never}");
+            let round = by("through 'exec 4<>/dev/udp/192.0.2.1/9'; answers hedgehog");
+            assert!(round.contains("went round the proxy"), "{round}");
+            let other = by("through :; answers fox");
+            assert!(other.contains("the answer did not come back"), "{other}");
+        }
+
+        #[test]
+        fn a_resumed_run_through_the_proxy_keeps_its_conversation() {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = server.local_addr().unwrap();
+            let by = |does: &str| said(&by_the_proxy(address, does), resumed_through_the_proxy);
+            assert_eq!(by("through :; answers hedgehog"), "passed");
+            let other = by("through :; id=conversation-$$; answers hedgehog");
+            assert!(other.contains("another conversation"), "{other}");
+            let round = by("[ -n \"$resumed\" ] || through :; answers hedgehog");
+            assert!(round.contains("never saw a connection"), "{round}");
         }
 
         #[test]
@@ -6214,6 +6321,14 @@ mod rig {
             assert!(failed(&judged(None, all, 0)));
             assert!(unsettled(&judged(Some(some), some, 1)));
             assert!(unsettled(&judged(None, some, 0)));
+            for not_in_turn in [
+                "1 begun\n2 begun\n3 begun\n4 begun\n4 ended\n1 ended\n2 ended\n3 ended\n",
+                "1 begun\n1 ended\n2 begun\n2 ended\n3 begun\n4 begun\n4 ended\n3 ended\n",
+                "2 begun\n2 ended\n1 begun\n1 ended\n3 begun\n3 ended\n4 begun\n4 ended\n",
+            ] {
+                let said = judged(Some(not_in_turn), not_in_turn, 1);
+                assert!(unsettled(&said) && said.contains("one by one"), "{said}");
+            }
 
             assert!(ends(&stop(1, true)));
             assert!(!ends(&stop(1, false)));
