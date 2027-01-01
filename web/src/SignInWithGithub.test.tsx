@@ -85,6 +85,15 @@ describe("Sign in with GitHub", () => {
     expect(url.searchParams.get("machine")).toBe(OTHER);
   });
 
+  it("opens above the page's cover, so its link and its close button can be pressed", async () => {
+    daemon(pending);
+    await show();
+    fireEvent.click(signIn());
+    const dialog = await terminal();
+    const cover = document.querySelector('[class*="--set-scrim"]')!;
+    expect(cover.compareDocumentPosition(dialog) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
   it("starts one sign-in when pressed twice", async () => {
     let answer: (r: Response) => void = () => {};
     const fake = daemon(pending, () => new Promise<Response>((resolve) => (answer = resolve)));

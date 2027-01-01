@@ -1043,9 +1043,7 @@ mod tests {
         fn it_is_silent_when_nothing_listens() {
             let (_kept, home) = folder();
             write_hooks(&home).unwrap();
-            let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-            let url = format!("http://{}/hook", closed.local_addr().unwrap());
-            drop(closed);
+            let url = format!("http://127.0.0.1:{}/hook", crate::test_ports::free_port());
             let config = home.join("one.curl");
             write_curl_config(&config, &url, "token-one").unwrap();
             is_silent(&run(&home, Some(&config), "{}"));
@@ -1633,9 +1631,7 @@ mod tests {
 
             #[test]
             fn no_daemon_is_a_refusal_it_notes_before_the_entry_runs_out() {
-                let closed = TcpListener::bind("127.0.0.1:0").unwrap();
-                let url = format!("http://{}/hook", closed.local_addr().unwrap());
-                drop(closed);
+                let url = format!("http://127.0.0.1:{}/hook", crate::test_ports::free_port());
                 let started = Instant::now();
                 Seat::on(&url).is_refused_unchecked();
                 assert!(started.elapsed() < Duration::from_secs(SEAT_ENTRY_SECONDS.into()));
