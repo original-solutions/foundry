@@ -1,6 +1,6 @@
 # 113. One ref in the project's repo says which coordinator runs its factory
 
-Status: accepted, 2026-12-17. Amended by [ADR 0191](0191-a-factory-lease-can-be-one-of-several-on-a-repo.md): a project on a tracker has its lease at a ref of its own, and `refs/factory/issues` says where a repo's issues come from.
+Status: accepted, 2026-12-17
 
 ## Context
 

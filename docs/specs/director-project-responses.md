@@ -38,7 +38,6 @@ Done when, with the default at `Off` and one project at `Send`:
 
 - **Ask Council before answering.** The setting, its panel and what the council does are [council-decisions.md](council-decisions.md) CD3 and #2790. This spec says only what `send` does with it on and off.
 - **A project's own `answers_per_issue`, Pause, Director login or limits.** They stay fleet settings.
-- **Tickets of a tracker other than GitHub.** The Director drafts no answer and no retry for one ([plugins.md](plugins.md)), so `Send` does nothing there.
 - **New powers.** What the Director may answer (D5, D6) and the stops it never takes (D2) do not change.
 - **Flow.** See [What this leaves out of the drawing](#what-this-leaves-out-of-the-drawing).
 
@@ -229,7 +228,7 @@ Settings search finds the three pages by their names, by `project override` and 
 | `Example from issue #2384`, `Preview only` and its three steps | Left out. It is a sample, not a setting. Its line `Director sends without approval` is kept, beside `Send` |
 | `Posted as foundry-director` | Left out, because it is wrong: an answer is posted through the project's own GitHub connection (D10) |
 | The switch's word `On` | `Running`, as D15 has it. One switch does not get two sets of words |
-| The menu with Director under **Plugins**, and its `2 drafts` badge | Issue N of [plugins.md](plugins.md) (#2800) owns the menu. Only the caption's count of overrides is here |
+| The menu with Director under **Plugins**, and its `2 drafts` badge | [P3-settings.md](P3-settings.md) owns the menu, which has Director under Intelligence. Only the caption's count of overrides is here |
 | `All projects` with `Off`, `Draft` and `Send` alike | `Send` is not offered as the default for missing information (DP4) |
 | No save bar on either page | The review bar, as on every settings page that holds shared settings |
 | The filter icon at the top right of the phone | Left out. The select already picks a project |

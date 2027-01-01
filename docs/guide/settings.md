@@ -23,14 +23,14 @@ The list on the left is grouped by what you come to do:
 
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
-- **Integrations**: **Credentials**, **Plugins** and **Vims**.
+- **Integrations**: **Credentials** and **Vims**.
 - **Personal**: **This browser** and **Labs**.
 
 Each group has its own icon and colour, and the category you have open is marked in its group's colour.
 
 A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, and **This browser** reads `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Credentials** always reads `Services and tokens`, and **Labs** always reads `Experimental features`. **Plugins** has no line of its own.
+Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, and **This browser** reads `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Credentials** always reads `Services and tokens`, and **Labs** always reads `Experimental features`.
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
@@ -551,16 +551,6 @@ Each machine stores its own copy, one after another in the order shown. One mach
 A spelling that was held back was never sent, so its row keeps the status of the save that failed, `Save failed` if it was refused or `Not confirmed` if no answer came, through every report until the machine shows that spelling or you send the token again.
 
 Leaving or reloading the page stops the machines not yet reached. A machine that joins the fleet later needs the token entered again.
-
-## Plugins
-
-**Settings → Plugins** lists what the factory can use. **Built in** holds the three plugins that are part of Foundry: **Director**, **Council** and **Vims**. They cannot be installed or removed. Each row says what the plugin does, whether it is turned on for the fleet or for each project, the projects that use it, or `No projects`, and its status:
-
-- **Director** reads `Running` or `Paused`, with a count such as `2 drafts to review` while some wait for you. A project whose factory you switched off still counts, since you can still decide its drafts. One whose factory has never been on, with **Overflow to Vims** off too, does not.
-- **Council** reads `Ready`, with how many voting members it has. It lists the projects where the council advises on reviews or decides them. While Foundry has no word from the machine that runs a project's factory, or that machine has not been able to read the project's config, it reads `not known yet for <project>`, or `Not known yet` when no other project uses it.
-- **Vims** reads `On` once a project has **Overflow to Vims** on, else `Off`, with the vCPU in use, such as `0 of 8 vCPU in use`. It adds `some not counted` when a part of the count is missing or not yet known, and `may be out of date` when Vims cannot be reached. [Machines](machines.md#vims-pool) says which part.
-
-Click a row to change that plugin's settings. Each also has an entry of its own in the list on the left. On a narrow screen a row shows only the name and one line of values.
 
 ## Vims
 

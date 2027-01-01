@@ -48,7 +48,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
 - [settings-accounts](settings-accounts.md): the model and effort new sessions start with, signing Claude, Codex and Grok accounts in on a machine, a machine's Antigravity sign-in, and a machine's model gateway switch.
 - [settings-credentials](settings-credentials.md): each GitHub account, the machines that hold its token, and one token given to many machines.
-- [settings-integrations](settings-integrations.md): the Plugins page with Director, Council and Vims as built in, and Vims's login, vCPU limit and relay.
+- [settings-integrations](settings-integrations.md): Vims's login, vCPU limit and relay.
 - [settings-browser](settings-browser.md): this browser's notification switches, theme and keyboard list, the page When nobody is watching, and Labs experiments.
 
 ### Commands
@@ -56,6 +56,4 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [cli-daemon](cli-daemon.md): `foundryd run`, `status`, `dashboard`, `install` and `uninstall`.
 - [cli-join](cli-join.md): `foundryd join <address> <code>` adds this machine to a fleet.
 - [cli-secrets](cli-secrets.md): `foundryd secret set`, `foundryd secret clear` and `foundryd github default` keep keys and GitHub logins on this machine, and `foundryd keys show` prints its identity line for the gateway's issuer.
-- [cli-plugins](cli-plugins.md): `foundryd plugin add`, `list` and `remove` keep the checks and scripts a person allows on this machine, `foundryd plugin new` and `foundryd plugin try` write a script and run it once, and `foundryd secret set plugin:<name>:<SECRET>` gives one its secret.
 - [cli-factory](cli-factory.md): `foundryd factory export` writes this machine's runs to a folder, `foundryd factory init` prints a starter `.dw/config.yml` and `foundryd factory check` checks one loads; the hidden `foundryd review-round` runs one review round.
-- [cli-tracker](cli-tracker.md): `foundryd tracker check <address>` checks that a ticket tracker keeps the seven promises of Foundry's tracker contract.

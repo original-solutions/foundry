@@ -4,7 +4,7 @@ Status: accepted, 2026-12-31
 
 ## Context
 
-A build that reads settings with a field it does not know drops the field and carries on. For most fields that is harmless. For a project's build workflow it is not: an older machine that coordinates would build the project with `factory-build`, which is not what the project asked for. A saved check list and a tracker, which [plugins.md](../specs/plugins.md) also plans, have the same problem. No change to today's build can alter what an older one does with a field it has never heard of, so the stored form has to say it in fields the older one reads.
+A build that reads settings with a field it does not know drops the field and carries on. For most fields that is harmless. For a project's build workflow it is not: an older machine that coordinates would build the project with `factory-build`, which is not what the project asked for. No change to today's build can alter what an older one does with a field it has never heard of, so the stored form has to say it in fields the older one reads.
 
 ## Decision
 
