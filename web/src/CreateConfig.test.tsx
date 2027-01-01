@@ -113,7 +113,7 @@ describe("a project idle for want of a factory config", () => {
     let answer: (response: Response) => void = () => {};
     const { card, asked, onNewTask } = await show({ answers: { [ME]: () => new Promise((resolve) => (answer = resolve)) } });
     press(card);
-    const button = within(card).getByRole<HTMLButtonElement>("button", { name: "Checking…" });
+    const button = await within(card).findByRole<HTMLButtonElement>("button", { name: "Checking…" });
     expect(button.disabled).toBe(true);
     fireEvent.click(button);
     await waitFor(() => expect(asked()).toHaveLength(1));
@@ -183,6 +183,42 @@ describe("a project idle for want of a factory config", () => {
       [path(ATTIC), "bot"],
       [path(ME), "second"],
     ]);
+  });
+
+  const onVims = (login: string) => settings({ projects: repos.projects, project_host: { p1: { kind: "vims", on: true, paused: false, login, template: "t", gate_template: "" } } });
+
+  it.each([
+    ["the host's login when the factory runs on Vims alone", { ...ON, on: false, logins: ["second"], login: "second" }, "bot"],
+    ["the host's login when the project names none of its own", { ...ON, on: false, logins: [], login: "" }, "bot"],
+    ["the project's own logins when its own switch is on too", { ...ON, logins: ["second"], login: "second" }, "second"],
+  ] satisfies [string, ProjectFactory, string][])("asks with %s", async (_, factory, login) => {
+    const { card, asked, onNewTask } = await show({ factory, shared: onVims("bot"), held: { [ME]: holding("bot", "second") }, answers: { [ME]: absent } });
+    press(card);
+    await waitFor(() => expect(onNewTask).toHaveBeenCalledTimes(1));
+    expect(asked().map(({ body }) => (body as { login: string }).login)).toEqual([login]);
+  });
+
+  it.each(["present", "unknown"])("gives the button back the focus it lost while it was checking, when the answer is %s", async (state) => {
+    let answer: (response: Response) => void = () => {};
+    const { card, asked } = await show({ answers: { [ME]: () => new Promise((resolve) => (answer = resolve)) } });
+    press(card);
+    await waitFor(() => expect(asked()).toHaveLength(1));
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    await act(async () => answer(json(200, { state, default_branch: "main" })));
+    await waitFor(() => expect(document.activeElement).toBe(within(card).getByRole("button", { name: state === "unknown" ? "Try again" : "Create the config" })));
+  });
+
+  it("leaves the focus where the person moved it while it was checking", async () => {
+    let answer: (response: Response) => void = () => {};
+    const { card, asked } = await show({ answers: { [ME]: () => new Promise((resolve) => (answer = resolve)) } });
+    press(card);
+    await waitFor(() => expect(asked()).toHaveLength(1));
+    const other = within(card).getAllByRole("button").find((found) => found.textContent !== "Checking…")!;
+    other.focus();
+    await act(async () => answer(json(200, { state: "present", default_branch: "main" })));
+    await within(card).findByText(HAS_CONFIG);
+    expect(document.activeElement).toBe(other);
   });
 
   it("goes on past a machine that cannot be reached", async () => {

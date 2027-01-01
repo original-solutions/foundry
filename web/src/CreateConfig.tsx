@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
 import { post } from "./api";
 import type { Shown } from "./factoryReadout";
 import type { FleetState, MachineView } from "./fleet";
 import { holds, targetsOf } from "./githubAccounts";
 import { githubRepo } from "./integrations";
-import { compactButton } from "./Modal";
+import { compactButton, lostFocus } from "./Modal";
 import { useTerminalActions } from "./TerminalMenu";
 
 export interface Fleet {
@@ -19,7 +20,6 @@ interface Ask {
 }
 
 type Answer = { kind: "absent"; task: string } | { kind: "present" } | { kind: "empty" };
-type Outcome = { kind: "said" | "failed"; text: string };
 
 const UNCHECKED = "The config could not be checked.";
 
@@ -39,47 +39,61 @@ async function answerOf({ machine, login }: Ask, repo: { owner: string; repo: st
   }
 }
 
-async function firstAnswer(asks: Ask[], repo: { owner: string; repo: string }, signal: AbortSignal): Promise<Answer | undefined> {
+async function check(logins: string[], fleet: Fleet, project: string, signal: AbortSignal): Promise<{ answer: Answer; repo: string }> {
+  const repo = githubRepo(fleet.state.settings.projects.find(({ id }) => id === project)?.repo ?? "");
+  if (!repo) throw new Error(`${UNCHECKED} The project has no GitHub repo.`);
+  const asks = asksFor(logins, fleet);
+  if (asks.length === 0) throw new Error(`${UNCHECKED} No online machine holds a token for one of the project's logins.`);
   for (const ask of asks) {
     const answer = await answerOf(ask, repo, signal);
-    if (answer || signal.aborted) return answer;
+    signal.throwIfAborted();
+    if (answer) return { answer, repo: `${repo.owner}/${repo.repo}` };
   }
-  return undefined;
+  throw new Error(UNCHECKED);
+}
+
+function said({ answer, repo }: { answer: Answer; repo: string }): string | undefined {
+  if (answer.kind === "present") return "The repo has a config now. The factory reads it within a few minutes.";
+  return answer.kind === "empty" ? `${repo} has no commits yet.` : undefined;
 }
 
 export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
   const { entry, factory } = shown;
   const actions = useTerminalActions();
-  const [asking, setAsking] = useState(false);
-  const [outcome, setOutcome] = useState<Outcome>();
-  const request = useRef<AbortController>(undefined);
-  useEffect(() => () => request.current?.abort(), []);
+  const asking = useRef<AbortController>(undefined);
+  useEffect(() => () => asking.current?.abort(), []);
+  const look = useMutation({
+    mutationFn: (signal: AbortSignal) => check(factory.logins, fleet, entry.id, signal),
+    onSuccess: ({ answer }) => {
+      if (answer.kind === "absent") actions?.onNewTask?.({ project: entry.id, task: answer.task, name: "" });
+    },
+  });
+  const pressed = useRef<HTMLButtonElement>(null);
+  const answered = look.isSuccess || look.isError;
+  useEffect(() => {
+    if (answered && lostFocus()) pressed.current?.focus();
+  }, [answered]);
 
-  const ask = async () => {
-    const repo = githubRepo(fleet.state.settings.projects.find((project) => project.id === entry.id)?.repo ?? "");
-    const asks = asksFor(factory.logins, fleet);
-    if (!repo) return setOutcome({ kind: "failed", text: `${UNCHECKED} The project has no GitHub repo.` });
-    if (asks.length === 0) return setOutcome({ kind: "failed", text: `${UNCHECKED} No online machine holds a token for one of the project's logins.` });
-    const { signal } = (request.current = new AbortController());
-    setAsking(true);
-    setOutcome(undefined);
-    const answer = await firstAnswer(asks, repo, signal);
-    if (signal.aborted) return;
-    setAsking(false);
-    if (!answer) return setOutcome({ kind: "failed", text: UNCHECKED });
-    if (answer.kind === "absent") return actions?.onNewTask?.({ project: entry.id, task: answer.task, name: "" });
-    setOutcome({ kind: "said", text: answer.kind === "present" ? "The repo has a config now. The factory reads it within a few minutes." : `${repo.owner}/${repo.repo} has no commits yet.` });
+  const ask = () => {
+    asking.current = new AbortController();
+    look.mutate(asking.current.signal);
   };
 
-  const label = outcome?.kind === "failed" ? "Try again" : "Create the config";
+  const label = look.isError ? "Try again" : "Create the config";
+  const words = look.data && said(look.data);
   return (
     <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-3.5 text-[0.8125rem]">
-      <button type="button" disabled={asking} className={compactButton} onClick={() => void ask()}>
-        {asking ? "Checking…" : label}
+      <button ref={pressed} type="button" disabled={look.isPending} className={compactButton} onClick={ask}>
+        {look.isPending ? "Checking…" : label}
       </button>
-      {outcome && (
-        <p role={outcome.kind === "failed" ? "alert" : "status"} className={outcome.kind === "failed" ? "text-(--set-err)" : "text-(--set-muted)"}>
-          {outcome.text}
+      {look.isError && (
+        <p role="alert" className="text-(--set-err)">
+          {look.error.message}
+        </p>
+      )}
+      {words && (
+        <p role="status" className="text-(--set-muted)">
+          {words}
         </p>
       )}
     </div>

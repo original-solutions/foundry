@@ -47,7 +47,9 @@ export function claimsPaused(settings: SharedSettings, id: string, own: { on: bo
 }
 
 export function effectiveFactory(entry: FactoryOverview["projects"][number], settings: SharedSettings) {
-  return { ...entry.factory, on: entry.factory.on || hostOn(settings, entry.id), paused: claimsPaused(settings, entry.id, entry.factory) };
+  const host = settings.project_host?.[entry.id];
+  const logins = !entry.factory.on && host?.on ? [host.login] : entry.factory.logins;
+  return { ...entry.factory, logins, on: entry.factory.on || hostOn(settings, entry.id), paused: claimsPaused(settings, entry.id, entry.factory) };
 }
 
 export type Entry = FactoryOverview["projects"][number];
