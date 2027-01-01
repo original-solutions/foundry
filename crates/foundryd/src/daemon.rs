@@ -3601,7 +3601,7 @@ chmod 755 "$bin/grok"
                 "sh".to_owned(),
                 "-c".to_owned(),
                 format!(
-                    "printf %s \"$FOUNDRY_BIN\" > {0}.tmp; mv {0}.tmp {0}; exec sleep 600",
+                    "if [ \"$0\" = auth ]; then printf '{{\"loggedIn\": true}}'; exit 0; fi; printf %s \"$FOUNDRY_BIN\" > {0}.tmp; mv {0}.tmp {0}; exec sleep 600",
                     seen.display()
                 ),
             ];

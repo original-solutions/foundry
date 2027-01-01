@@ -1255,7 +1255,7 @@ fn a_sessions_foundry_bin_writes_a_factory_config_that_it_accepts() {
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\n{ANSWERS_VERSION}{{ \"$FOUNDRY_BIN\" factory init --login a --gate true > {config} && \"$FOUNDRY_BIN\" factory check {config}; }} > /dev/null 2>&1\nprintf '%s\\n%s\\n' \"$FOUNDRY_BIN\" \"$?\" > {seen}\nexec sleep {SLEEP_CLAUDE}\n",
+            "#!/bin/sh\n{ANSWERS_VERSION}if [ \"$*\" = 'auth status --json' ]; then printf '{{\"loggedIn\": true}}'; exit 0; fi\n{{ \"$FOUNDRY_BIN\" factory init --login a --gate true > {config} && \"$FOUNDRY_BIN\" factory check {config}; }} > /dev/null 2>&1\nprintf '%s\\n%s\\n' \"$FOUNDRY_BIN\" \"$?\" > {seen}\nexec sleep {SLEEP_CLAUDE}\n",
             config = config.display(),
             seen = seen.display()
         ),

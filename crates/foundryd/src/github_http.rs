@@ -107,17 +107,22 @@ impl Http for UreqHttp {
         };
         let mut response = answer.map_err(why)?;
         let status = response.status().as_u16();
+        let more = names_a_next_page(response.headers());
         let body = response.body_mut().read_to_string().map_err(why)?;
-        Ok(Reply {
-            status,
-            body,
-            more: false,
-        })
+        Ok(Reply { status, body, more })
     }
 
     fn api(&self) -> &str {
         &self.base
     }
+}
+
+fn names_a_next_page(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get_all("link")
+        .iter()
+        .filter_map(|link| link.to_str().ok())
+        .any(|link| link.contains(r#"rel="next""#))
 }
 
 fn with_headers<B>(request: ureq::RequestBuilder<B>, bearer: &str) -> ureq::RequestBuilder<B> {

@@ -2359,7 +2359,11 @@ impl Inner {
             .await?;
         let (folder, argv, env) = match agent {
             Agent::Claude(launch) => {
-                let (argv, env) = launch.command(&self.config.claude, model, factory);
+                let (argv, mut env) = launch.command(&self.config.claude, model, factory);
+                if factory.is_none() {
+                    let foundryd = self.config.foundryd.to_string_lossy().into_owned();
+                    env.push((FOUNDRY_BIN.to_owned(), foundryd));
+                }
                 (worktree, argv, env)
             }
             Agent::Codex(launch) => {
@@ -3581,6 +3585,8 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
         dir.join(format!("{id}{GIVEN}")),
     )
 }
+
+const FOUNDRY_BIN: &str = "FOUNDRY_BIN";
 
 const GIVEN: &str = ".given";
 
