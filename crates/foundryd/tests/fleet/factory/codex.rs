@@ -158,12 +158,16 @@ async fn puts_builds_on_codex_with(options: Options) -> Harness {
 }
 
 fn on_codex_on_the_worker(h: &Harness, name: &str, session: &Record<Session>) {
+    on_codex_paid_by(h, name, session, &identity());
+}
+
+fn on_codex_paid_by(h: &Harness, name: &str, session: &Record<Session>, payer: &IdentityKey) {
     assert_eq!(session.owner, h.fleet.daemons[1].id, "{name}");
     assert_eq!(session.body.provider, Provider::Codex, "{name}");
     assert_eq!(session.body.model, MODEL, "{name}");
     assert_eq!(
         session.body.account.as_ref().map(|held| &held.identity),
-        Some(&identity()),
+        Some(payer),
         "{name}"
     );
 }
@@ -274,6 +278,10 @@ mod a_chatgpt_plan_pays {
     const AT_ITS_LIMIT: &str =
         "You've hit your usage limit. Upgrade to Pro, or try again at 5:04 PM.";
 
+    fn plan_identity() -> IdentityKey {
+        IdentityKey::new("chatgpt", LABEL)
+    }
+
     fn account(h: &Harness) -> AccountRecord {
         let worker = &h.fleet.daemons[1];
         lock(&worker.store)
@@ -287,6 +295,7 @@ mod a_chatgpt_plan_pays {
     fn becomes_a_plan(h: &Harness) {
         let plan = AccountRecord {
             kind: AccountKind::Subscription,
+            identity: plan_identity(),
             ..account(h)
         };
         let worker = &h.fleet.daemons[1];
@@ -322,7 +331,7 @@ mod a_chatgpt_plan_pays {
                 h.reaches(12, "factory:stuck").await;
 
                 let paid = only_session(&h, "fac/12-1");
-                on_codex_on_the_worker(&h, "the plan's session", &paid);
+                on_codex_paid_by(&h, "the plan's session", &paid, &plan_identity());
                 assert_eq!(account(&h).status, AccountStatus::Failed);
                 until(WAIT, "the second issue waits on the failed plan", || {
                     h.waiting_in_fleet(13)
