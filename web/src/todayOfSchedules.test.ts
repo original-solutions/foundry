@@ -49,6 +49,16 @@ describe("todayOf", () => {
     expect(marks([schedule({ armed: at(10, 9) })])).toEqual([]);
   });
 
+  it("keeps a time due for the minute the daemon has to start its run, then says it was not fired", () => {
+    expect(marks([schedule({ fired: at(9, 8) })], at(10, 8) + 5_000)).toEqual(["08:00 due"]);
+    expect(marks([schedule({ fired: at(9, 8) })], at(10, 8, 1))).toEqual(["08:00 missed"]);
+  });
+
+  it("stands a time as not fired when only one of the schedules that share it fired", () => {
+    const shown = today([schedule({ id: "a", fired: at(10, 8) }), schedule({ id: "b", project: "p2", fired: at(9, 8) })]);
+    expect(shown.marks.map((m) => [m.state, m.label])).toEqual([["missed", "08:00 foundry, fired; mypick, not fired"]]);
+  });
+
   it("has no mark later today for a paused schedule, and keeps the one that fired", () => {
     const later = { every: "day", hour: 18, minute: 0 } as const;
     expect(marks([schedule({ paused: true, next: null, when: later })])).toEqual([]);

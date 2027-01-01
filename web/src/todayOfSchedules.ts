@@ -102,7 +102,8 @@ function untilText(ms: number): string {
 }
 
 const stateWords: Record<MarkState, string> = { fired: "fired", missed: "not fired", due: "due" };
-const standing: MarkState[] = ["fired", "due", "missed"];
+const FIRING = MINUTE;
+const standing: MarkState[] = ["missed", "fired", "due"];
 
 export function todayOf(schedules: ListedSchedule[], projects: { id: string; name: string }[], now: number, zone: string): Today {
   const listed = schedules.flatMap((s) => {
@@ -118,7 +119,7 @@ export function todayOf(schedules: ListedSchedule[], projects: { id: string; nam
     if (s.fired !== null && s.fired >= from && s.fired < to) runs.push({ at: s.fired, id: s.id, project, state: "fired" });
     if (s.paused || s.next === null) continue;
     for (const at of slotsBetween(s, from, to)) {
-      if (at > s.armed && at > (s.fired ?? 0)) runs.push({ at, id: s.id, project, state: at > now ? "due" : "missed" });
+      if (at > s.armed && at > (s.fired ?? 0)) runs.push({ at, id: s.id, project, state: at + FIRING > now ? "due" : "missed" });
     }
   }
   const byTime = new Map<number, typeof runs>();
