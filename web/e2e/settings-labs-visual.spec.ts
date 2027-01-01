@@ -104,12 +104,13 @@ for (const theme of themes) {
   });
 }
 
-for (const width of [320, 720, 860, 1024, 1200, 1920]) {
-  test(`the sample's words stay inside their boxes and the page does not scroll sideways at ${width} wide`, async ({ page, guard }) => {
-    const pane = await openSettings(page, guard, "light", "/settings/labs");
+test("the sample's words stay inside their boxes and the page does not scroll sideways at any width", async ({ page, guard }) => {
+  const pane = await openSettings(page, guard, "light", "/settings/labs");
+  for (const width of [320, 720, 860, 1024, 1200, 1920]) {
     await page.setViewportSize({ width, height: 1024 });
     await expect(toggle(pane)).toBeVisible();
     for (const issue of ["#2411", "#2424", "#2427"]) {
+      const at = `${issue} at ${width} wide`;
       const spill = await pane.locator(`[data-sample="${issue}"]`).evaluate((one) => {
         const words = document.createRange();
         words.selectNodeContents(one);
@@ -117,10 +118,10 @@ for (const width of [320, 720, 860, 1024, 1200, 1920]) {
         const outer = one.getBoundingClientRect();
         return { sideways: Math.max(outer.left - inner.left, inner.right - outer.right), down: inner.bottom - outer.bottom, width: outer.width };
       });
-      expect(spill.sideways, issue).toBeLessThanOrEqual(0);
-      expect(spill.down, issue).toBeLessThanOrEqual(0);
-      expect(spill.width, issue).toBeGreaterThan(170);
+      expect(spill.sideways, at).toBeLessThanOrEqual(0);
+      expect(spill.down, at).toBeLessThanOrEqual(0);
+      expect(spill.width, at).toBeGreaterThan(170);
     }
-    expect(await pane.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
-  });
-}
+    expect(await pane.evaluate((one) => one.scrollWidth - one.clientWidth), `at ${width} wide`).toBe(0);
+  }
+});
