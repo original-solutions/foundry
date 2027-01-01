@@ -881,7 +881,7 @@ impl Driver<'_, '_> {
             .ctx
             .view
             .accounts()
-            .into_iter()
+            .iter()
             .map(|account| account.email.to_lowercase());
         Ok(of_seats
             .chain(of_fleet)
