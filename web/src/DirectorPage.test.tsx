@@ -729,7 +729,7 @@ describe("DirectorPage council", () => {
     do: "council" as const,
     question: "Is #12 still wanted?",
     choices: ["Close it", "Keep it"],
-    leaning: "Close it",
+    leaning: 1,
     why: "The page is gone.",
     issues: [{ repo: "acme/foundry", issue: 12 }],
     runs: ["acme__foundry__13__2"],

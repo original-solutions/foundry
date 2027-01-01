@@ -7,20 +7,24 @@ import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, out
 import { get } from "./api";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
 import { saveCouncil } from "./councilSave";
-import type { CouncilMembers as Checked } from "./generated/rest";
+import { choiceOf, voterOf } from "./councilVote";
+import type { CouncilMembers as Checked, CouncilQuestion } from "./generated/rest";
 import type { CouncilGate, CouncilSeat, CouncilSettings } from "./generated/wire";
+import { issueShown } from "./factory";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
 import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, readinessFacts, withAgent, withModel, type MemberTexts } from "./memberFields";
 import { useReturnFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
+import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 import type { Access } from "./settingAccess";
 import { SettingEffort, SettingInput, SettingPick, SettingSelect, type MemberLook } from "./SettingSelect";
 import { CHOOSE_MODEL, LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
-const WAITING = "Members saved. Foundry cannot ask them yet.";
+const QUESTIONS = "Ready for questions";
+const VOTES = "Council can already vote on questions.";
 const QUESTION = "Should the demo seed keep the original bill amounts?";
 const DECISION = "Keep the bill amounts";
 const REASON = "Raise the seeded funding to cover them.";
@@ -313,11 +317,52 @@ function NarrowExample() {
   );
 }
 
+function outcomeOf(asked: CouncilQuestion): { decision: string; detail: string } {
+  const { choices, votes, decided } = asked;
+  if (decided !== undefined) return { decision: choices[decided - 1] ?? choiceOf(choices, decided), detail: `All ${votes.length} members chose it.` };
+  if (asked.state === "asked") return { decision: "No decision yet", detail: "The members are voting." };
+  return { decision: "No decision", detail: asked.state === "refused" || asked.state === "unknown" ? asked.reason : "A newer Foundry wrote the result." };
+}
+
+function Newest({ asked, narrow = false }: { asked: CouncilQuestion; narrow?: boolean }) {
+  const { question, choices, votes, project_name, issue } = asked;
+  const { decision, detail } = outcomeOf(asked);
+  const label = "text-[13px] leading-4 font-semibold text-(--set-muted)";
+  return (
+    <section aria-label="Newest decision" data-testid="newest-decision" className={`${narrow ? "mt-6 rounded-xl" : "mt-8 grid grid-cols-[minmax(0,666fr)_minmax(0,434fr)] rounded-[10px]"} ${card}`}>
+      <div className={narrow ? "px-4 pt-3.5 pb-4" : "min-w-0 px-[22px] pt-[18px] pb-6"}>
+        <p className={label}>Newest decision</p>
+        <p className={`mt-4 font-semibold break-words text-(--set-text) ${narrow ? "text-[15px] leading-[20px]" : "text-[18px] leading-[22px]"}`}>{question}</p>
+        <p className={`mt-3 leading-4 break-words ${small}`}>{["Director", project_name, issue !== undefined && issueShown(issue)].filter(Boolean).join(" · ")}</p>
+        {votes.length > 0 && (
+          <ul aria-label="Votes" className="mt-5 flex flex-col gap-2">
+            {votes.map((vote) => (
+              <li key={vote.member} className="rounded-[7px] bg-(--set-raised) px-3 py-2.5">
+                <p className="flex flex-wrap gap-x-3 gap-y-1">
+                  <span className={small}>{vote.member}</span>
+                  <span className={`min-w-0 break-words ${small}`}>{voterOf(vote)}</span>
+                  <span className="min-w-0 text-[13px] font-semibold break-words text-(--set-accent-text)">{choiceOf(choices, vote.choice)}</span>
+                </p>
+                <p className={`mt-1 break-words ${small}`}>{vote.why}</p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+      <div className={narrow ? "mx-4 border-t border-(--set-border) py-4" : "my-5 min-w-0 border-l border-(--set-border) pr-[22px] pl-[33px]"}>
+        <p className={label}>Council decision</p>
+        <p className={`mt-3 font-semibold break-words text-(--set-text) ${narrow ? "text-[15px] leading-[20px]" : "text-[19px] leading-[23px]"}`}>{decision}</p>
+        <p className={`mt-[11px] break-words ${small}`}>{detail}</p>
+      </div>
+    </section>
+  );
+}
+
 function Notice({ name, className }: { name: string; className: string }) {
   return (
     <div role="status" data-testid="member-saved" className={`flex min-h-[74px] items-center gap-[15px] rounded-[10px] px-[22px] py-4 ${card} ${className}`}>
       <CheckCircleIcon size={19} className="shrink-0 text-(--set-ok)" />
-      <p className="min-w-0 text-[14px] font-medium break-words text-(--set-text)">{name} is saved.</p>
+      <p className="min-w-0 text-[14px] font-medium break-words text-(--set-text)">{name} will vote on the next question sent to Council.</p>
     </div>
   );
 }
@@ -347,10 +392,12 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
     queryFn: async () => (await get("/api/council/members")) as Checked,
     retry: false,
     placeholderData: (previous) => previous,
+    refetchInterval: pollEvery(BOARD_BUSY_EVERY, true),
   });
+  const newest = checked.data?.newest;
   const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
-  const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? WAITING) : "Checking the members…";
+  const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? QUESTIONS) : "Checking the members…";
   const providers = [...new Set(members.map((m) => memberTexts(m).provider))];
   const held = members.map((member, at) => {
     const draft = drafts[at];
@@ -469,7 +516,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         {members.length === 0 && empty}
       </div>
       {locking}
-      {notice ? <Notice name={notice} className="mt-7" /> : <Example />}
+      {notice ? <Notice name={notice} className="mt-7" /> : newest ? <Newest asked={newest} /> : <Example />}
       <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) px-5 pt-[18px] pb-5 ${outlined}`}>
         <ShieldIcon className="mt-3.5 shrink-0 text-(--set-muted)" />
         <div className="min-w-0">
@@ -477,7 +524,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
             Council Review Gate {gateWords(fleetGate)}
             {byDefault}
           </p>
-          <p className={`mt-2.5 leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
+          <p className={`mt-2.5 leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && VOTES].filter(Boolean).join(" ")}</p>
         </div>
       </section>
     </>
@@ -520,7 +567,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         Add member
       </button>
       {locking}
-      {notice ? <Notice name={notice} className="mt-7" /> : <NarrowExample />}
+      {notice ? <Notice name={notice} className="mt-7" /> : newest ? <Newest asked={newest} narrow /> : <NarrowExample />}
       <section aria-label="Council Review Gate" className="mt-[26px]">
         <h2 className={narrowHeading}>Shadow review</h2>
         <div className={`mt-[13px] flex gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>
