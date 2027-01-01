@@ -167,6 +167,14 @@ describe("the chosen account", () => {
     expect(screen.getByText("Last reported status")).toBeTruthy();
   });
 
+  it("draws a lock only beside a machine that cannot take a token", async () => {
+    await show();
+    const icons = (name: string) => row(name).querySelectorAll("svg").length;
+    expect(icons("attic")).toBe(2);
+    expect(icons("old")).toBe(2);
+    expect(icons("laptop")).toBe(0);
+  });
+
   it("reads Offline for a machine whose capabilities are still kept", async () => {
     await show({ machines: [studio, machine(OTHER, "laptop", 1, "offline")], held: { [OTHER]: holding(["octo"]) } });
     expect(within(row("laptop")).getByText("Offline")).toBeTruthy();
@@ -352,6 +360,11 @@ describe("the page on a phone", () => {
     await show({ held: {}, fallback: "" });
     expect(screen.getByRole("heading", { name: "Share a token" })).toBeTruthy();
     expect(back()).toBeNull();
+  });
+
+  it("counts one machine that needs a token as one", async () => {
+    await show({ machines: [studio, laptop] });
+    expect(screen.getByText("1 machine needs a token")).toBeTruthy();
   });
 
   it("says what the phone design says, and keeps every link", async () => {
@@ -549,6 +562,14 @@ describe("sending", () => {
     await send();
     expect(calls).toHaveLength(5);
     expect(screen.getByText("1 saved · 1 failed")).toBeTruthy();
+  });
+
+  it("checks one machine alone from its own Retry when several failed", async () => {
+    await show({ machines: three, capabilities: allSpeaking, held: {}, answers: [stored(), refusal("no"), refusal("no")] });
+    press("Add token");
+    await send();
+    fireEvent.click(within(row("tower")).getByRole("button", { name: "Retry tower" }));
+    expect(ticked()).toEqual(["tower"]);
   });
 
   it("drops each old refusal as the retry starts", async () => {
