@@ -540,7 +540,7 @@ impl Gate<'_, '_> {
         if !free {
             self.moved(attempt, &head, &log, kind)?;
         }
-        self.after_moved(attempt, &log, kind)
+        self.after_moved(attempt, kind)
     }
 
     pub(super) fn ci_reread(
