@@ -420,6 +420,18 @@ describe("unattended work", () => {
     expect(nav().textContent).not.toContain("digest");
   });
 
+  it("keeps the way to When nobody is watching and its line on a phone, between Notifications and Theme", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
+    await open("/settings/browser", saved);
+    const page = within(screen.getByRole("region", { name: "This browser" }));
+    const link = page.getByRole("link", { name: "When nobody is watching" });
+    expect(link.getAttribute("href")).toBe("/settings/watching");
+    expect(link.nextElementSibling?.textContent).toBe(line);
+    const follows = (one: Element, other: Element) => Boolean(one.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(follows(page.getByRole("heading", { name: "Notifications" }), link)).toBe(true);
+    expect(follows(link, page.getByRole("heading", { name: "Theme" }))).toBe(true);
+  });
+
   it("gives This browser's entry a badge while it is set up and no machine holds the webhook", async () => {
     await open("/settings/browser", saved, null);
     expect(within(nav()).getByRole("link", { name: /^This browser/ }).textContent).toContain("no webhook");
