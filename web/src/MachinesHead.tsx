@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import { usePhone } from "./AccountDialog";
-import { AddMachine } from "./AddMachine";
+import { AddMachine, AddMachineButton, type Adding } from "./AddMachine";
 import type { MachineView } from "./fleet";
 import { ArrowUpRightIcon } from "./machineIcons";
 import { Page } from "./SettingsRow";
@@ -37,19 +37,20 @@ const buttonShape = "inline-flex h-[30px] shrink-0 items-center justify-between 
 export const machineButton = `${buttonShape} bg-(--set-card) text-(--set-text) outline-(--set-border) enabled:hover:bg-(--set-raised)`;
 export const machineDanger = `${buttonShape} gap-1.5 leading-[15px]! text-(--set-err) outline-(--set-err-line) enabled:hover:bg-(--set-raised)`;
 
-export function MachinesPage({ machines, name, children }: { machines: MachineView[]; name?: string; children: ReactNode }) {
+export function MachinesPage({ machines, name, adding, children }: { machines: MachineView[]; name?: string; adding: Adding; children: ReactNode }) {
   const phone = usePhone();
-  if (phone)
-    return (
-      <div className="pt-px [&_section>header_h3]:text-[17px] [&_section>header_h3]:leading-5 [&_section>header_h3]:font-normal [&_h2]:pl-px [&_h2]:text-[26px] [&_h2]:leading-[30px] [&_h2]:font-normal [&>section>div]:mt-4">
-        <Page title={name ?? "Machines"}>{children}</Page>
-      </div>
-    );
+  const look = phone
+    ? "pt-px [&_section>header_h3]:text-[17px] [&_section>header_h3]:leading-5 [&_section>header_h3]:font-normal [&_h2]:pl-px [&_h2]:text-[26px] [&_h2]:leading-[30px] [&_h2]:font-normal [&>section>div]:mt-4"
+    : "md:-mt-px";
+  const head = phone
+    ? { title: name ?? "Machines" }
+    : { title: "Machines", intro: "Set placement limits for the fleet. Select a machine to override limits or manage its sign-ins.", action: <AddMachineButton adding={adding} /> };
   return (
-    <div className="md:-mt-px">
-      <Page title="Machines" intro="Set placement limits for the fleet. Select a machine to override limits or manage its sign-ins." action={<AddMachine machines={machines} />}>
-        {children}
-      </Page>
-    </div>
+    <>
+      <div className={look}>
+        <Page {...head}>{children}</Page>
+      </div>
+      <AddMachine machines={machines} adding={adding} />
+    </>
   );
 }

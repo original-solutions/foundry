@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useRef, useState, type FC } from "react";
 import { CheckIcon } from "./accountIcons";
 import { usePhone } from "./AccountDialog";
-import { AddMachine } from "./AddMachine";
+import { AddMachineButton, useAdding, type Adding } from "./AddMachine";
 import { refusedField } from "./api";
 import { CliUpdates, useCliRows } from "./CliUpdates";
 import { waitingReleases, type MachineView } from "./fleet";
@@ -36,9 +36,10 @@ const defs: Field<Texts>[] = limitFields.map((f) => ({ key: f.key, label: f.labe
 
 export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => {
   const phone = usePhone();
+  const adding = useAdding();
   return (
-  <MachinesPage machines={machines}>
-    <Fleet state={state} machines={machines} here={here} />
+  <MachinesPage machines={machines} adding={adding}>
+    <Fleet state={state} machines={machines} here={here} adding={adding} />
     <div className="mt-[33px] flex flex-col gap-3">
       <Release state={state} machines={machines} here={here} />
       {!phone && <OtherHosts host={state.settings.host} />}
@@ -54,7 +55,7 @@ export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => {
   );
 };
 
-function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
+function Fleet({ state, machines, here, adding }: Pick<PageProps, "state" | "machines" | "here"> & { adding: Adding }) {
   const { listed, count, reorder, error } = useMachineOrder(machines);
   const sampleOf = useSamples(machines, state.records);
   const { now, sentOut } = useSentOut(limitTexts(state.settings.fleet_limits));
@@ -133,7 +134,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
       <>
         <FleetSummary machines={machines} />
         <div ref={root}>
-          <PhoneHeading action={<AddMachine machines={machines} plain={phoneLink} />}>All machines</PhoneHeading>
+          <PhoneHeading action={<AddMachineButton adding={adding} plain={phoneLink} />}>All machines</PhoneHeading>
           <div className={phoneCard}>
             {limits.map(({ field, mark, stepper }) => (
               <PhoneLimit key={field.key} field={field} value={shownLimit(field.key, draft.values[field.key])} mark={mark}>

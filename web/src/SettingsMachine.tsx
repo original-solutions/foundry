@@ -2,6 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { usePhone } from "./AccountDialog";
+import { useAdding } from "./AddMachine";
 import { PencilIcon } from "./accountIcons";
 import { refusedField, type MachineHeld, type MachineSample } from "./api";
 import { MachineCliUpdates, useCliRows } from "./CliUpdates";
@@ -41,10 +42,11 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   const spot = useLanding(root, machineId, (hash) => readSpot(hash) ?? spotOn("machine")(hash));
   const sampleOf = useSamples(machines, state.records);
   const phone = usePhone();
+  const adding = useAdding();
   const pausing = usePause(machineId, state.settings.seq);
   if (!machine)
     return (
-      <MachinesPage machines={machines}>
+      <MachinesPage machines={machines} adding={adding}>
         {!phone && <Crumbs name={machineId} />}
         <p className="mt-5 text-[13px] text-(--set-muted)">{`No machine ${machineId} in this fleet`}</p>
       </MachinesPage>
@@ -62,7 +64,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
     </div>
   );
   return (
-    <MachinesPage machines={machines} name={phone ? machine.name : undefined}>
+    <MachinesPage machines={machines} adding={adding} name={phone ? machine.name : undefined}>
       {!phone && <Crumbs name={machine.name} />}
       <div ref={root} className={phone ? "@container" : "@container mt-[25px]"}>
         <div className={phone ? undefined : `grid ${split}`}>

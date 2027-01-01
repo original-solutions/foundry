@@ -8,8 +8,27 @@ import { button, field, Modal, primaryButton } from "./Modal";
 import { pageAction } from "./SettingsRow";
 import { useCopyCommand } from "./useCopyCommand";
 
-export function AddMachine({ machines, plain }: { machines: MachineView[]; plain?: string }) {
+export interface Adding {
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}
+
+export function useAdding(): Adding {
   const [open, setOpen] = useState(false);
+  return { open, setOpen };
+}
+
+export function AddMachineButton({ adding, plain }: { adding: Adding; plain?: string }) {
+  return (
+    <button type="button" aria-haspopup="dialog" aria-expanded={adding.open} onClick={() => adding.setOpen(true)} className={plain ?? `${pageAction} leading-[15px]`}>
+      {plain === undefined && <PlusIcon />}
+      Add machine
+      {plain !== undefined && <span aria-hidden>{"  +"}</span>}
+    </button>
+  );
+}
+
+export function AddMachine({ machines, adding: { open, setOpen } }: { machines: MachineView[]; adding: Adding }) {
   const [name, setName] = useState("");
   const { copied, command, copy, forget } = useCopyCommand();
   const add = useMutation({ mutationFn: addMachine });
@@ -29,18 +48,6 @@ export function AddMachine({ machines, plain }: { machines: MachineView[]; plain
     <Modal
       open={open}
       onOpenChange={change}
-      trigger={
-        plain === undefined ? (
-          <button type="button" className={`${pageAction} leading-[15px]`}>
-            <PlusIcon />
-            Add machine
-          </button>
-        ) : (
-          <button type="button" className={plain}>
-            Add machine<span aria-hidden>{"  +"}</span>
-          </button>
-        )
-      }
       title="Add machine"
       description={added ? `Run this on ${added.name}, where foundryd is installed.` : "Type the new machine's Tailscale name to get the command to run on it."}
     >
