@@ -150,7 +150,7 @@ A gate that is on stays on when something it needs goes missing. The page then s
 - `Council cannot answer questions. This gate stays on until you turn it off.`
 - `No machine can run these seats, so no review can start.`
 
-The switch sets the default. It reaches each project that reviews its pull requests with `review_gate: true`. Where a project has its own value, the page names it, such as `On shop it is off.`, and **Projects** beside it opens that project. To give one project its own value, use **Council review** in [Projects](#override-a-default-for-one-project).
+The switch sets the default. It reaches each project that reviews its pull requests with `review_gate: true`. Where a project's own value differs from the default, the page names the project, such as `On shop it is off.`, and **Projects** beside it opens **Settings → Projects**, where you open that project. To give one project its own value, use **Council review** in [Projects](#override-a-default-for-one-project).
 
 ### Lenses
 
@@ -172,7 +172,7 @@ What you change waits in a panel on the page, which lists each change and holds 
 
 Each seat you add costs its own model calls on every review. There is no upper limit.
 
-Keep a seat on each built-in lens if the factory [merges on its own](factory.md#let-the-factory-merge) where the council decides. Without one, its pull request waits for you. For a project the council decides for, whose merge queue is on `auto`, the page names a built-in lens with no seat: `No seat checks Intent. shop can merge without it.`
+Keep a seat on each built-in lens if the factory [merges on its own](factory.md#let-the-factory-merge) where the council decides. Without one, its pull request waits for you. For a project the council decides for, whose merge queue is on `auto`, the page names a built-in lens with no seat: `No seat checks intent. shop can merge without it.`
 
 **Agent & account** sets what a seat runs on. A seat on **Claude**, **Codex** or **Grok** with no account named uses whichever account Foundry finds on the machine. A seat on a named account runs only where that account is signed in. Changing a seat's agent clears its account, its model and its effort.
 
