@@ -182,6 +182,7 @@ fn read_with(
         system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
     }
     let load = System::load_average().map_err(MachineError::Load)?;
+    let waiting = crate::capacity::waiting(data_dir);
     Ok(MachineSample {
         load_per_core: load_per_core(&load, system.cpus().len()),
         free_memory: Bytes(system.available_memory()),
@@ -192,8 +193,8 @@ fn read_with(
         update_ready: None,
         archive_refused: Vec::new(),
         cleanup_failed: 0,
-        compiles_waiting: 0,
-        longest_wait_secs: 0,
+        compiles_waiting: waiting.compiles,
+        longest_wait_secs: waiting.longest_secs,
     })
 }
 

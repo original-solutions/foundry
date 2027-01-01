@@ -247,7 +247,7 @@ fn human_inline_comment_quoting_review_gate_finding_marker_mid_body_still_starts
     world.set_feedback(vec![review_gate_inline(
         604,
         &at_ms(t3 + 10_000),
-        &format!("Do not ignore {} comments.", REVIEW_GATE_FINDING_MARKER),
+        &format!("Do not ignore {} comments.", FINDING_MARKER),
     )]);
     assert!(matches!(world.go(), FeedbackStep::Decided { items: 1, .. }));
     assert_eq!(world.decisions()[0]["items"], json!(["review:604"]));

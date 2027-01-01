@@ -416,8 +416,27 @@ fn foundrys_home_is_closed_to_reads_but_for_what_the_session_works_with() {
         "clones/p.git/config",
         "cache/cargo/a",
         "git-askpass",
+        "bin/foundry-hold",
     ] {
         assert!(may_read(&settings, &m.data.join(open)), "{open}");
+    }
+}
+
+mod compile_queue {
+    use super::*;
+
+    #[test]
+    fn a_session_queues_a_compile_and_does_not_change_what_it_waits_behind() {
+        let m = machinery();
+        let settings = m.settings();
+        for queue in ["cache/capacity/v1/lock", "cache/capacity/peaks"] {
+            assert!(may_write(&settings, &m.data.join(queue)), "{queue}");
+            assert!(may_read(&settings, &m.data.join(queue)), "{queue}");
+        }
+        for copy in ["bin", "bin/foundry-hold", "bin/foundry-hold.new"] {
+            assert!(!may_write(&settings, &m.data.join(copy)), "{copy}");
+            assert!(may_read(&settings, &m.data.join(copy)), "{copy}");
+        }
     }
 }
 
@@ -915,6 +934,7 @@ fn foundrys_own_files_are_denied_to_the_file_tools_by_both_spellings() {
         "versions/**",
         "git-askpass",
         "git-askpass-service",
+        "bin/**",
     ];
     let mut wanted: Vec<String> = [&link, &m.data]
         .iter()

@@ -1,0 +1,34 @@
+[
+ {
+  "id": 5104117183,
+  "user": {
+   "login": "foundry-by-original-solutions[bot]"
+  },
+  "body": "<!-- review-gate-v2:finding 67977334e002f7551124d41d2b4837b93f4143fe f1 -->\n\n**Factory's own archive of a local workspace never calls stop_jobs, so its jobs keep running** · action\n\nScenario: The factory driver and the workspace are on the same machine, and a gate workspace has a review round or council job at work. `archive_gate` (non-session branch), or the orphan sweep in pass.rs, archives it without calling end_sessions first. `FleetWorker::archive` takes the `ArchiveAt::Here` branch, which calls `workspaces.archive(workspace, true)` directly. The worktree is removed, but the job task is not aborted and its stop flag is never set. It runs on until it notices by itself, and a finished job's entry stays in the Api's maps. The same archive of a workspace owned by another machine goes through the HTTP route and does stop all five kinds of job.\n\nFix: \n\nsettled: @foundry-arbiter: The gap is real, but issue #2663 lists \"the factory's own archive on its own machine\" as out of scope and this pull request changes nothing under `crates/foundryd/src/factory/`; the in-scope work is in place, with `Api::stop_jobs` called from `factory/end` and from the archive route after the archive succeeds. Follow-up: file an issue to stop a workspace's jobs after the `ArchiveAt::Here` archive in `factory/fleet.rs`, with a test for that branch.\n\nAlso: [crates/foundryd/src/factory/fleet.rs:1098](https://github.com/original-solutions/foundry/blob/06ff416602ad0f243ce3021b649ee53e752d0718/crates/foundryd/src/factory/fleet.rs#L1098)",
+  "created_at": "2026-12-30T23:23:05Z"
+ },
+ {
+  "id": 5104117286,
+  "user": {
+   "login": "foundry-by-original-solutions[bot]"
+  },
+  "body": "<!-- review-gate-v2:finding 67977334e002f7551124d41d2b4837b93f4143fe f2 -->\n\n**No test checks that `factory/end` stops the jobs before it ends the sessions** · action\n\nScenario: A later edit moves `api.stop_jobs(id)` below `api.sessions.end_factory(id).await?` in `end`. A director is at work and closing its terminal returns an error: the `?` returns early, so the director is never stopped. If the close is only slow, the director can see its session gone and write a failed result before it is stopped. Every existing end test still passes, because each checks only a 204 answer and `has` being false after the whole call.\n\nFix: \n\nfixed in 06ff416",
+  "created_at": "2026-12-30T23:23:06Z"
+ },
+ {
+  "id": 5104342588,
+  "user": {
+   "login": "foundry-by-original-solutions[bot]"
+  },
+  "body": "<!-- review-gate-v2:finding 67977334e002f7551124d41d2b4837b93f4143fe f3 -->\n\n**New order test hangs on a one-CPU machine: its only worker blocks on the held lock** · nit\n\nScenario: The test runs where one CPU is available (a container or cgroup limited to 1 CPU, or TOKIO_WORKER_THREADS=1), so `multi_thread` with no count makes one worker. The spawned `end` stops the director, then blocks that worker on the std mutex the test holds. If the test body is in `tokio::time::sleep` at that point, no worker is left to drive the timer, so the sleep never fires, `held` is never dropped, and the test hangs instead of passing or failing.\n\nFix: Use `#[tokio::test(flavor = \"multi_thread\", worker_threads = 2)]`, as the tests in api/carry.rs and api/events.rs do, so a second worker can drive the timer.",
+  "created_at": "2026-12-30T23:56:28Z"
+ },
+ {
+  "id": 5104342790,
+  "user": {
+   "login": "foundry-by-original-solutions[bot]"
+  },
+  "body": "<!-- review-gate-v2:finding 67977334e002f7551124d41d2b4837b93f4143fe f4 -->\n\n**Test helper is added to sessions/factory.rs, a file the issue does not name** · nit\n\nScenario: Issue #2663 lists api/factory.rs, api/actions.rs, api/mod.rs and api/director.rs. Another build working on sessions/factory.rs at the same time does not expect this PR to touch `impl Sessions` there, so it can hit a merge conflict that the file-ownership rule exists to prevent.\n\nFix: Have the issue amended to name crates/foundryd/src/sessions/factory.rs for this test-only helper before merge. The PR already discloses the edit, so no code change is needed if the owner accepts it.",
+  "created_at": "2026-12-30T23:56:30Z"
+ }
+]

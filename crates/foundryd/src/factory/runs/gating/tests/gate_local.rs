@@ -1644,6 +1644,27 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         let (mut rig, run, hub) = built();
         rig.config.limits.gate_retries = 1;
         hub.set_mergeable("CONFLICTING");
+        for attempt in 1..=2 {
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt });
+            reported_again(&mut rig, &run, &hub, u64::from(attempt) + 1);
+        }
+        let step = go(&rig, &run);
+        assert_stuck(
+            &rig,
+            &run,
+            &step,
+            "gate-retries-used-up",
+            "the gate failed after 3 attempts: the branch conflicts with the base branch main",
+        );
+        assert_eq!(sends(&rig).len(), 2);
+    }
+
+    #[test]
+    fn a_conflict_on_the_last_attempt_is_stuck_with_a_fixed_public_line_and_the_paths_in_the_ledger()
+     {
+        let (mut rig, run, hub) = built();
+        rig.config.limits.gate_retries = 0;
+        hub.set_mergeable("CONFLICTING");
         assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
         reported_again(&mut rig, &run, &hub, 2);
         let step = go(&rig, &run);
@@ -1654,30 +1675,13 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
             "gate-retries-used-up",
             "the gate failed after 2 attempts: the branch conflicts with the base branch main",
         );
-        assert_eq!(sends(&rig).len(), 1);
-    }
-
-    #[test]
-    fn a_conflict_on_the_last_attempt_is_stuck_with_a_fixed_public_line_and_the_paths_in_the_ledger()
-     {
-        let (mut rig, run, hub) = built();
-        rig.config.limits.gate_retries = 0;
-        hub.set_mergeable("CONFLICTING");
-        let step = go(&rig, &run);
-        assert_stuck(
-            &rig,
-            &run,
-            &step,
-            "gate-retries-used-up",
-            "the gate failed after 1 attempt: the branch conflicts with the base branch main",
-        );
         let GateStep::Stuck { reason } = step else {
             unreachable!()
         };
         assert_eq!(
             reason,
             format!(
-                "the gate failed after 1 attempt\n\n{}",
+                "the gate failed after 2 attempts\n\n{}",
                 messages::prepare_output_tail(&messages::merge_conflict_text("main", &[]))
             )
         );
