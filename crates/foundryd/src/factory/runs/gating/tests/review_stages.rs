@@ -2438,7 +2438,9 @@ mod conflict_during_gating {
     use super::gate_session_retries_writes_and_waits::stuck_code;
     use super::gate_session_review::done_again;
     use super::local_gate_session as local;
-    use super::parallel_review_with_ci::{last_send_body, pending, started_while_ci_pending};
+    use super::parallel_review_with_ci::{
+        last_send_body, pending, started_while_ci_pending, started_while_ci_pending_on,
+    };
     use super::review_session::{Flow, result};
     use super::*;
     use crate::factory::ledger::events::CheckRead;
@@ -2482,7 +2484,7 @@ mod conflict_during_gating {
         let events = rig.events(run);
         assert!(!gate_holds_slot(&events));
         let tally = Log::read(&events).tally(2);
-        assert_eq!(tally.gate_retries, 1);
+        assert_eq!(tally.gate_retries, 0);
         assert_eq!(tally.review_rounds, 0);
     }
 
@@ -2614,8 +2616,30 @@ mod conflict_during_gating {
         assert!(!has_step(&rig, &run, "gate-failing"));
     }
 
+    fn after_a_conflict((rig, run, hub): (Rig, RunId, Arc<Hub>)) -> (Rig, RunId, Arc<Hub>) {
+        rig.step(&run, "gate-failing 1 conflict");
+        rig.write(
+            &run,
+            Event::GateSentBack {
+                attempt: 1,
+                run_ordinal: 1,
+            },
+        );
+        rig.write(
+            &run,
+            Event::PrOpened {
+                pr: 12,
+                url: URL12.into(),
+            },
+        );
+        (rig, run, hub)
+    }
+
     fn started_after_the_pass() -> Flow {
-        let mut flow = Flow::ci();
+        started_after_the_pass_on(Flow::ci())
+    }
+
+    fn started_after_the_pass_on(mut flow: Flow) -> Flow {
         flow.started();
         assert!(has_step(&flow.rig, &flow.run, "gate-passed "));
         flow
@@ -2852,7 +2876,11 @@ mod conflict_during_gating {
     }
 
     fn reviewed_with_the_checks_read_again() -> Flow {
-        let mut flow = started_while_ci_pending();
+        reviewed_with_the_checks_read_again_on(Flow::ci(), 1)
+    }
+
+    fn reviewed_with_the_checks_read_again_on(flow: Flow, attempt: u32) -> Flow {
+        let mut flow = started_while_ci_pending_on(flow, attempt);
         green(&flow.hub);
         flow.rig.worker.on_review_state(Ok(ReviewState::Running));
         assert_eq!(flow.go(), GateStep::Running);
@@ -2862,7 +2890,11 @@ mod conflict_during_gating {
             flow.finishes(ReviewState::Done, Some(result(0, "done", 1, (0, 0)))),
             GateStep::ChecksPending
         );
-        assert!(has_step(&flow.rig, &flow.run, "checks-rereading 1 "));
+        assert!(has_step(
+            &flow.rig,
+            &flow.run,
+            &format!("checks-rereading {attempt} ")
+        ));
         flow
     }
 
@@ -3071,19 +3103,20 @@ mod conflict_during_gating {
 
     #[test]
     fn a_conflict_with_no_gate_retries_left_is_stuck_and_owes_no_message() {
-        let mut flow = started_after_the_pass();
+        let mut flow = started_after_the_pass_on(Flow::ci_on(after_a_conflict(on())));
         flow.rig.config.limits.gate_retries = 0;
         flow.hub.set_mergeable("CONFLICTING");
         let step = flow.go();
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
-        assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+        assert!(!has_step(&flow.rig, &flow.run, "gate-failing 2"));
         assert_eq!(sends(&flow.rig), vec![]);
     }
 
     fn stuck_on_the_conflict(rig: &Rig, run: &RunId, hub: &Hub, step: &GateStep) {
         assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
         assert_eq!(stuck_code(rig, run), "gate-retries-used-up");
-        assert!(!has_step(rig, run, "gate-failing"));
+        assert_eq!(step_count(rig, run, "gate-failing 1 conflict"), 1);
+        assert_eq!(step_count(rig, run, "gate-failing "), 1);
         assert!(!has_step(rig, run, "gate-ready-marked"));
         assert_eq!(sends(rig), vec![]);
         assert!(draft(hub));
@@ -3092,11 +3125,11 @@ mod conflict_during_gating {
     #[test]
     fn a_conflict_with_no_gate_retries_left_is_stuck_after_a_wait_in_which_github_forgets_it() {
         for start in [
-            started_after_the_pass,
-            started_while_ci_pending,
-            reviewed_with_the_checks_read_again,
+            started_after_the_pass_on,
+            |flow| started_while_ci_pending_on(flow, 2),
+            |flow| reviewed_with_the_checks_read_again_on(flow, 2),
         ] {
-            let mut flow = start();
+            let mut flow = start(Flow::ci_on(after_a_conflict(on())));
             flow.rig.config.limits.gate_retries = 0;
             flow.rig
                 .worker
@@ -3113,7 +3146,7 @@ mod conflict_during_gating {
 
     #[test]
     fn a_conflict_with_no_gate_retries_left_is_stuck_after_a_read_that_failed() {
-        let (mut rig, run, hub) = built();
+        let (mut rig, run, hub) = after_a_conflict(built());
         place(&mut rig, &run, 1, 1);
         rig.sim.fail("pr ready", 1);
         show(&mut rig, &run, SessionState::Idle, 1, &[exited(1, 0)]);
@@ -3347,8 +3380,10 @@ mod conflict_during_gating {
             rig.worker
                 .on_archive(Err(WorkerError::Unreachable("a blip".into())));
         };
-        for start in [started_after_the_pass, started_while_ci_pending] {
-            let mut flow = start();
+        for start in [started_after_the_pass_on, |flow| {
+            started_while_ci_pending_on(flow, 2)
+        }] {
+            let mut flow = start(Flow::ci_on(after_a_conflict(on())));
             flow.rig.config.limits.gate_retries = 0;
             blip(&flow.rig);
             flow.hub.set_mergeable("CONFLICTING");
@@ -3362,12 +3397,12 @@ mod conflict_during_gating {
         }
 
         let in_ci = || {
-            let (mut rig, run, hub) = on();
+            let (mut rig, run, hub) = after_a_conflict(on());
             placed(&mut rig, &run, 1);
             (rig, run, hub)
         };
         let locally = || {
-            let (mut rig, run, hub) = local::on();
+            let (mut rig, run, hub) = after_a_conflict(local::on());
             local::passed_setup(&mut rig, &run, PASS_TAIL);
             (rig, run, hub)
         };

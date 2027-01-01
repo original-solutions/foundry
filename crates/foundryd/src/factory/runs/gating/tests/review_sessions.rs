@@ -284,7 +284,9 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             Flow::ci_on(super::gate_session_in_ci::on())
         }
 
-        pub(super) fn ci_on((mut rig, run, hub): (Rig, RunId, Arc<Hub>)) -> Flow {
+        pub(in crate::factory::runs::gating::tests) fn ci_on(
+            (mut rig, run, hub): (Rig, RunId, Arc<Hub>),
+        ) -> Flow {
             posting(&mut rig, &hub);
             Flow {
                 rig,
@@ -333,6 +335,11 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
         }
 
         pub(super) fn again(&mut self) {
+            self.reported();
+            self.accepted();
+        }
+
+        pub(in crate::factory::runs::gating::tests) fn reported(&mut self) {
             self.turn += 1;
             self.head = pushed(&self.hub, u32::try_from(self.turn).unwrap());
             reported_again(&mut self.rig, &self.run, &self.hub, self.turn);
@@ -355,14 +362,13 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     .count(),
             )
             .unwrap();
-            self.accepted();
         }
 
         pub(in crate::factory::runs::gating::tests) fn go(&self) -> GateStep {
             go(&self.rig, &self.run)
         }
 
-        fn accepted(&mut self) {
+        pub(in crate::factory::runs::gating::tests) fn accepted(&mut self) {
             self.accepted_with(PASSING);
         }
 
@@ -378,21 +384,28 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         ("test", "completed", Some("success"), ACTIONS_APP_ID),
                     ],
                 );
-                self.rig.worker.on_create(Ok(gate_ws(self.gate)));
-                self.rig.worker.on_start_session(Ok(gsession(self.gate)));
-                assert_eq!(self.go(), GateStep::Running);
-                self.show(SessionState::Working);
-                self.show(SessionState::Idle);
-                self.rig
-                    .worker
-                    .on_factory_file(Ok(receipt_on(text, &self.head)));
-                self.go();
+                self.ci_receipt(text);
             }
             assert!(has_step(
                 &self.rig,
                 &self.run,
                 &format!("gate-receipt-passed {}", self.gate)
             ));
+        }
+
+        pub(in crate::factory::runs::gating::tests) fn ci_receipt(
+            &mut self,
+            text: &str,
+        ) -> GateStep {
+            self.rig.worker.on_create(Ok(gate_ws(self.gate)));
+            self.rig.worker.on_start_session(Ok(gsession(self.gate)));
+            assert_eq!(self.go(), GateStep::Running);
+            self.show(SessionState::Working);
+            self.show(SessionState::Idle);
+            self.rig
+                .worker
+                .on_factory_file(Ok(receipt_on(text, &self.head)));
+            self.go()
         }
 
         pub(in crate::factory::runs::gating::tests) fn started(&mut self) {

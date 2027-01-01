@@ -1644,8 +1644,10 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         let (mut rig, run, hub) = built();
         rig.config.limits.gate_retries = 1;
         hub.set_mergeable("CONFLICTING");
-        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
-        reported_again(&mut rig, &run, &hub, 2);
+        for attempt in 1..=2 {
+            assert_eq!(go(&rig, &run), GateStep::SentBack { attempt });
+            reported_again(&mut rig, &run, &hub, u64::from(attempt) + 1);
+        }
         let step = go(&rig, &run);
         assert_stuck(
             &rig,
@@ -1654,7 +1656,7 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
             "gate-retries-used-up",
             "the gate failed after 2 attempts: the branch conflicts with the base branch main",
         );
-        assert_eq!(sends(&rig).len(), 1);
+        assert_eq!(sends(&rig).len(), 2);
     }
 
     #[test]
@@ -1663,6 +1665,8 @@ mod gate_github_says_the_pull_request_conflicts_with_its_base {
         let (mut rig, run, hub) = built();
         rig.config.limits.gate_retries = 0;
         hub.set_mergeable("CONFLICTING");
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        reported_again(&mut rig, &run, &hub, 2);
         let step = go(&rig, &run);
         assert_stuck(
             &rig,
