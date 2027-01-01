@@ -326,6 +326,14 @@ describe("the form", () => {
   });
 });
 
+describe("the page on a desktop", () => {
+  it("gives every account an arrow, the chosen one too", async () => {
+    await show();
+    const arrows = [/^octo/, /^Work-Bot/].map((name) => account(name).querySelector("svg")!.getAttribute("viewBox"));
+    expect(arrows).toEqual(["0 0 16 16", "0 0 16 16"]);
+  });
+});
+
 describe("the page on a phone", () => {
   beforeEach(() => {
     phone = true;
@@ -412,6 +420,16 @@ describe("the page on a phone", () => {
     expect(within(account(/^octo/)).getByText("Default")).toBeTruthy();
     expect(within(account(/^octo/)).queryByText("Project default")).toBeNull();
     expect(within(account(/^Work-Bot/)).getByText("Available for project overrides").classList.contains("sr-only")).toBe(true);
+  });
+
+  it("ticks the chosen account and gives the others an arrow", async () => {
+    await show();
+    const icon = (name: RegExp) => account(name).querySelector("svg")!.getAttribute("viewBox");
+    const tick = "0 0 14 14";
+    const arrow = "0 0 16 16";
+    expect([icon(/^octo/), icon(/^Work-Bot/)]).toEqual([tick, arrow]);
+    fireEvent.click(account(/^Work-Bot/));
+    expect([icon(/^octo/), icon(/^Work-Bot/)]).toEqual([arrow, tick]);
   });
 
   it("leaves the word Selected off a checked machine", async () => {
