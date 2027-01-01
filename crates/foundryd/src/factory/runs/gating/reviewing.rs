@@ -37,6 +37,7 @@ use crate::factory::worker::{
     CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
 use crate::review_gate::prompts::Prompts;
+use crate::secrets::Hider;
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::review_result::ReviewExit;
 use crate::workspaces::{BuiltInReview, ReviewSettle, ReviewSetup};
@@ -1377,6 +1378,7 @@ impl Gate<'_, '_> {
         };
         self.settles_sent(req, log, &review.settles)?;
         let built_in = review.built_in.is_some();
+        let token = Hider::from_values(std::slice::from_ref(&review.token));
         if let Some(sent) = &review.built_in {
             self.prompts_sent(req, log, &sent.prompts)?;
         }
@@ -1398,7 +1400,7 @@ impl Gate<'_, '_> {
             }
             Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
             Err(error) => {
-                let said = built_in.then(|| ctx.hide(&error.into_reason()));
+                let said = built_in.then(|| ctx.hide(&token.hide(&error.into_reason())));
                 let reason = saying("the review session could not be started", said.as_deref());
                 self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
             }
