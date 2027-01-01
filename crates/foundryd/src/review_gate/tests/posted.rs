@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use super::super::finding::{Severity, State};
 use super::super::posted::{Failure, Posted, PullRequest};
 use super::super::prompts::Prompts;
+use super::super::rules::Held as Raised;
 use super::super::run::Reviewed;
 use super::super::state::Past;
 use super::is_closed;
@@ -181,6 +182,8 @@ fn write(held: &mut Held, args: &[String]) -> Result<String, TrackerError> {
     }
     let mut thread = row(id, POSTER, &body);
     thread["at"] = json!(at);
+    thread["path"] = json!(field(args, "path"));
+    thread["line"] = json!(field(args, "line").parse::<u32>().unwrap());
     thread["commit_id"] = json!(field(args, "commit_id"));
     held.threads.push(thread);
     Ok(format!("{id}\n"))
@@ -329,7 +332,8 @@ fn a_real_pull_request_goes_on_with_its_ids_and_threads() {
     let gh = FakeGh::of_2735();
     let past = read(&gh);
     assert_eq!(past.round, 3);
-    let found = on(&gh, &poster()).threads(&past.epoch).unwrap();
+    let found = on(&gh, &poster()).threads().unwrap();
+    assert!(found.iter().all(|one| one.epoch == past.epoch));
     let of: Vec<(u64, &str)> = found
         .iter()
         .map(|one| (one.id, one.finding.as_str()))
@@ -343,7 +347,6 @@ fn a_real_pull_request_goes_on_with_its_ids_and_threads() {
             (5_104_342_790, "f4")
         ]
     );
-    assert!(on(&gh, &poster()).threads(FIRST).unwrap().is_empty());
 
     let mut reviewed = review(&past);
     let gone = reviewed.open.remove(0);
@@ -575,6 +578,113 @@ fn a_thread_of_a_lost_post_that_the_next_review_does_not_raise_is_closed() {
     assert_eq!(threads.len(), 2);
     assert!(!is_closed(&threads[0].body), "{}", threads[0].body);
     assert!(is_closed(&threads[1].body), "{}", threads[1].body);
+}
+
+fn at(gh: &FakeGh) -> Vec<(String, bool, bool)> {
+    let held = gh.0.lock().unwrap();
+    held.threads
+        .iter()
+        .map(|one| {
+            let body = one["body"].as_str().unwrap();
+            (
+                one["at"].as_str().unwrap().to_owned(),
+                body.contains("another problem"),
+                is_closed(body),
+            )
+        })
+        .collect()
+}
+
+fn another(id: &str, site: &str) -> Raised {
+    let mut other = held(id, Severity::Action, &[site]);
+    other.finding.title = "another problem".to_owned();
+    other
+}
+
+#[test]
+fn a_finding_does_not_take_over_the_thread_a_lost_post_left_for_another() {
+    let gh = FakeGh::at(FIRST);
+    gh.0.lock().unwrap().lose_after = Some(1);
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap_err();
+    let mut again = two_findings();
+    again.open = vec![another("f1", "src/z.rs:90")];
+
+    post(&gh, FIRST, &again, &read(&gh)).unwrap();
+
+    let expected = [
+        ("src/a.rs:4".to_owned(), false, true),
+        ("src/z.rs:90".to_owned(), true, false),
+    ];
+    assert_eq!(at(&gh), expected);
+
+    gh.head(SECOND);
+    let past = read(&gh);
+    let mut later = review(&past);
+    later.fixed = std::mem::take(&mut later.open);
+    let before = gh.threads()[0].clone();
+    post(&gh, SECOND, &later, &past).unwrap();
+    assert_eq!(gh.threads().len(), 2);
+    assert_eq!(gh.threads()[0], before);
+    assert!(gh.threads()[1].body.ends_with("\n\nfixed in 2222222"));
+}
+
+#[test]
+fn a_later_rounds_new_finding_does_not_take_over_a_lost_posts_thread() {
+    let gh = FakeGh::at(FIRST);
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap();
+    let past = read(&gh);
+    let mut second = review(&past);
+    second
+        .open
+        .push(held("f3", Severity::Action, &["src/c.rs:5"]));
+    let writes = gh.writes();
+    gh.0.lock().unwrap().lose_after = Some(writes + 1);
+    post(&gh, FIRST, &second, &past).unwrap_err();
+    assert_eq!(gh.threads().len(), 3);
+
+    second.open[2] = another("f3", "src/c.rs:50");
+    post(&gh, FIRST, &second, &past).unwrap();
+
+    let expected = [
+        ("src/a.rs:4".to_owned(), false, false),
+        ("src/b.rs:9".to_owned(), false, false),
+        ("src/c.rs:5".to_owned(), false, true),
+        ("src/c.rs:50".to_owned(), true, false),
+    ];
+    assert_eq!(at(&gh), expected);
+}
+
+#[test]
+fn a_posted_finding_keeps_its_thread_when_its_line_moves() {
+    let gh = FakeGh::at(FIRST);
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap();
+    gh.0.lock().unwrap().threads[0]["line"] = Value::Null;
+    gh.head(SECOND);
+    let past = read(&gh);
+    let mut second = review(&past);
+    second.open[0].finding.sites = vec![super::site("src/a.rs:40")];
+
+    post(&gh, SECOND, &second, &past).unwrap();
+
+    assert_eq!(gh.threads().len(), 2);
+    assert!(at(&gh).iter().all(|one| !one.2));
+}
+
+#[test]
+fn a_finding_keeps_one_open_thread_when_lost_posts_left_two() {
+    let gh = FakeGh::at(FIRST);
+    gh.0.lock().unwrap().lose_after = Some(1);
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap_err();
+    let mut again = two_findings();
+    again.open = vec![another("f1", "src/z.rs:90")];
+    gh.0.lock().unwrap().lose_after = Some(2);
+    post(&gh, FIRST, &again, &read(&gh)).unwrap_err();
+    again.open[0].finding.sites.push(super::site("src/a.rs:4"));
+
+    post(&gh, FIRST, &again, &read(&gh)).unwrap();
+
+    assert_eq!(gh.threads().len(), 2);
+    assert_eq!(at(&gh).iter().filter(|one| !one.2).count(), 1);
 }
 
 #[test]
@@ -1004,10 +1114,7 @@ fn an_error_from_github_never_holds_the_token() {
     let poster = poster();
     let pull = on(&Broken, &poster);
 
-    for error in [
-        pull.read(&[]).unwrap_err(),
-        pull.threads(FIRST).unwrap_err(),
-    ] {
+    for error in [pull.read(&[]).unwrap_err(), pull.threads().unwrap_err()] {
         assert!(error.to_string().contains("bad credentials ***"), "{error}");
         assert!(!format!("{error:?}{error}").contains(TOKEN));
     }

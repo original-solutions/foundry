@@ -79,6 +79,25 @@ pub struct Thread {
     pub finding: String,
     pub body: String,
     pub closed: bool,
+    path: String,
+    line: Option<u32>,
+}
+
+impl Thread {
+    fn is_of(&self, one: &Kept, now: &Past, past: &Past) -> bool {
+        let id = &one.earlier.id;
+        self.epoch == now.epoch
+            && self.finding == *id
+            && !self.body.ends_with(NOT_THIS_REVIEW)
+            && (past.findings.iter().any(|known| known.earlier.id == *id) || self.is_at(one))
+    }
+
+    fn is_at(&self, one: &Kept) -> bool {
+        let sites = &one.earlier.finding.sites;
+        sites
+            .iter()
+            .any(|site| site.path == self.path && Some(site.first) == self.line)
+    }
 }
 
 #[derive(Deserialize)]
@@ -88,6 +107,10 @@ struct Row {
     body: String,
     #[serde(default)]
     in_reply_to_id: Option<u64>,
+    #[serde(default)]
+    path: String,
+    #[serde(default)]
+    line: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -116,13 +139,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         Ok(past)
     }
 
-    pub fn threads(&self, epoch: &str) -> Result<Vec<Thread>, Failure> {
-        let mut threads = self.all_threads()?;
-        threads.retain(|thread| thread.epoch == epoch);
-        Ok(threads)
-    }
-
-    fn all_threads(&self) -> Result<Vec<Thread>, Failure> {
+    pub fn threads(&self) -> Result<Vec<Thread>, Failure> {
         let args = args([
             "api",
             &format!(
@@ -147,6 +164,8 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
                     finding: id,
                     body: as_posted_body(&row.body),
                     closed: ended,
+                    path: row.path,
+                    line: row.line,
                 })
             })
             .collect())
@@ -179,7 +198,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         if !self.head()?.eq_ignore_ascii_case(head) {
             return Err(Failure::Moved);
         }
-        let unthreaded = self.write_threads(&now, head, reviewed)?;
+        let unthreaded = self.write_threads(&now, past, head, reviewed)?;
         let body = self.body(&sheet, &unthreaded, &state)?;
         let id = self.write_comment(own.map(|own| own.id), body.as_deref())?;
         match body {
@@ -285,24 +304,21 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
     fn write_threads(
         &self,
         now: &Past,
+        past: &Past,
         head: &str,
         reviewed: &Reviewed,
     ) -> Result<Vec<String>, Failure> {
-        let (threads, others): (Vec<Thread>, Vec<Thread>) =
-            self.all_threads()?.into_iter().partition(|thread| {
-                thread.epoch == now.epoch
-                    && now
-                        .findings
-                        .iter()
-                        .any(|one| one.earlier.id == thread.finding)
-            });
+        let mut left = self.threads()?;
         let mut without = Vec::new();
         for one in &now.findings {
             let id = &one.earlier.id;
-            let there = threads.iter().find(|thread| thread.finding == *id);
+            let there = left
+                .iter()
+                .position(|thread| thread.is_of(one, now, past))
+                .map(|at| left.remove(at));
             if let Some(end) = closing(one, head, joined_to(reviewed, id)) {
                 if let Some(there) = there {
-                    self.close_thread(there, &end)?;
+                    self.close_thread(&there, &end)?;
                 }
                 continue;
             }
@@ -324,8 +340,8 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
                 }
             }
         }
-        for left in &others {
-            self.close_thread(left, NOT_THIS_REVIEW)?;
+        for other in &left {
+            self.close_thread(other, NOT_THIS_REVIEW)?;
         }
         Ok(without)
     }
