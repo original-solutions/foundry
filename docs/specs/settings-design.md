@@ -14,7 +14,7 @@ The frames are in `~/Documents/foundry-board.pen`. Each is exported to [settings
 
 | Page | Frames |
 |------|--------|
-| The menu, the top bar and the page frame | every desktop frame |
+| The menu and the page frame | every desktop frame |
 | Factory | `factory`, `factory-off` |
 | Projects | `projects`, `project` |
 | Schedules | `schedules` |
@@ -26,7 +26,7 @@ The frames are in `~/Documents/foundry-board.pen`. Each is exported to [settings
 | This browser, and When nobody is watching | `browser`, `away` |
 | Labs | `labs`, `labs-on` |
 
-Council, Council Review Gate and Review Gate are drawn in [council-decisions/](council-decisions/), and their rules are in [council-decisions.md](council-decisions.md). AI accounts keeps its own design and pixel test ([ai-accounts.md](ai-accounts.md)). Its frame on the board was redrawn as a matrix of accounts and machines. That is not approved here, and it is not exported.
+Council, Council Review Gate and Review Gate are drawn in [council-decisions/](council-decisions/), and their rules are in [council-decisions.md](council-decisions.md). AI accounts keeps its own design and pixel test ([ai-accounts.md](ai-accounts.md)). Its frame on the board was redrawn as a matrix of accounts and machines. That is not approved here, and it is not exported. The top bar belongs to the whole app and [flow-board.md](flow-board.md), so it stays as it is and no test here compares it.
 
 A frame named `mobile-<name>` is the same page at 390 wide. As in council-decisions.md, phone frames are looks only and have no pixel test: the page follows the frame's order, sizes and grouping, and the pull request shows a picture of it beside the frame.
 
