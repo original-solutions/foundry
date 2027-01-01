@@ -2760,6 +2760,26 @@ factory:
             }
         }
 
+        #[test]
+        fn every_gate_test_run_is_built_by_the_command_before_it() {
+            let gate = parse(CONFIG).unwrap().gate;
+            let test_runs: Vec<usize> = (0..gate.len())
+                .filter(|&at| {
+                    gate[at].starts_with("cargo nextest run ") && !gate[at].ends_with(" --no-run")
+                })
+                .collect();
+            assert!(!test_runs.is_empty(), "no gate command runs the tests");
+            for at in test_runs {
+                let build = format!("{} --no-run", gate[at]);
+                assert_eq!(
+                    at.checked_sub(1).map(|before| gate[before].as_str()),
+                    Some(build.as_str()),
+                    "the gate command before {}",
+                    gate[at]
+                );
+            }
+        }
+
         fn runs_the_gate_command(runs: &[String], command: &str) -> bool {
             let partitioned = format!("{command} --partition ");
             if runs
@@ -2771,6 +2791,10 @@ factory:
             let Some(selection) = command.strip_prefix("cargo nextest run ") else {
                 return false;
             };
+            if let Some(built) = selection.strip_suffix(" --no-run") {
+                let build = format!("cargo nextest archive {built} --archive-file ");
+                return runs.iter().any(|run| run.starts_with(&build));
+            }
             let build = format!("cargo nextest archive {selection} --archive-file ");
             runs.iter()
                 .filter_map(|run| run.strip_prefix(&build))
@@ -2859,6 +2883,26 @@ factory:
                     &runs,
                     "cargo test --workspace --doc --locked"
                 ));
+            }
+
+            #[test]
+            fn a_gate_command_that_only_builds_counts_as_run_by_the_archive_of_the_same_tests() {
+                let command = format!("{COMMAND} --no-run");
+                for runs in [&[BUILD][..], &[BUILD, RUN][..]] {
+                    let runs: Vec<String> = runs.iter().map(ToString::to_string).collect();
+                    assert!(runs_the_gate_command(&runs, &command), "{runs:?}");
+                }
+            }
+
+            #[test]
+            fn a_gate_command_that_only_builds_is_missing_without_an_archive_of_the_same_tests() {
+                let command = format!("{COMMAND} --no-run");
+                let one_crate =
+                    "cargo nextest archive -p foundryd --locked --archive-file nextest.tar.zst";
+                for runs in [&[][..], &[one_crate][..], &[RUN][..], &[one_crate, RUN][..]] {
+                    let runs: Vec<String> = runs.iter().map(ToString::to_string).collect();
+                    assert!(!runs_the_gate_command(&runs, &command), "{runs:?}");
+                }
             }
 
             #[test]
