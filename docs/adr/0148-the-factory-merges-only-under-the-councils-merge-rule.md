@@ -1,6 +1,6 @@
 # 148. The factory merges a pull request only under the council's merge rule
 
-Status: accepted, 2026-12-23. Amended by [ADR 0165](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md): a project whose merge queue is on `auto` merges on the queue's own evidence. Amended by [ADR 0181](0181-a-merge-queue-on-automatic-asks-nobody.md): the rule on an instructor's words is for `autonomy: merge` only, and no merge queue reads them. Amended by [ADR 0208](0208-the-factory-follows-the-council-s-gate.md): the council's gate in Settings can make the council the reviewer, and still only `review: council` in the file gives the right to merge.
+Status: accepted, 2026-12-23. Amended by [ADR 0165](0165-a-merge-queue-on-auto-merges-without-the-councils-evidence.md): a project whose merge queue is on `auto` merges on the queue's own evidence. Amended by [ADR 0181](0181-a-merge-queue-on-automatic-asks-nobody.md): the rule on an instructor's words is for `autonomy: merge` only, and no merge queue reads them. Amended by [ADR 0209](0209-the-factory-follows-the-council-s-gate.md): the council's gate in Settings can make the council the reviewer, and still only `review: council` in the file gives the right to merge.
 
 ## Context
 

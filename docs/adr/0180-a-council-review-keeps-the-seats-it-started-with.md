@@ -1,6 +1,6 @@
 # 180. A council review keeps the seats it started with
 
-Status: accepted, 2026-12-30. Amended by [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md): a save whose seats leave out a stored account is refused, and a lens a person adds is named by its id. Amended by [ADR 0208](0208-the-factory-follows-the-council-s-gate.md): the kept seats hold each added lens's id, name and question, and seats that are not ready are a could-not-run, not a wait
+Status: accepted, 2026-12-30. Amended by [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md): a save whose seats leave out a stored account is refused, and a lens a person adds is named by its id. Amended by [ADR 0209](0209-the-factory-follows-the-council-s-gate.md): the kept seats hold each added lens's id, name and question, and seats that are not ready are a could-not-run, not a wait
 
 ## Context
 

@@ -1,6 +1,6 @@
 # 195. The council's members, lenses and gate are stored before they work
 
-Status: accepted, 2026-12-31. Amended by [ADR 0208](0208-the-factory-follows-the-council-s-gate.md): the factory obeys the gate, the added lenses and the accounts, and only `decides` is still refused at the route.
+Status: accepted, 2026-12-31. Amended by [ADR 0209](0209-the-factory-follows-the-council-s-gate.md): the factory obeys the gate, the added lenses and the accounts, and only `decides` is still refused at the route.
 
 Amends [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and [ADR 0096](0096-a-settings-merge-keeps-every-copy-in-step.md).
 
