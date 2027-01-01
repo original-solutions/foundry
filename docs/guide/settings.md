@@ -601,13 +601,19 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 
 **Settings → Vims** holds the settings of the one host runs can build on besides the fleet's machines. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
 
-![Settings → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
+![Settings → Vims with the pool's use, its settings and each machine's token](images/settings-integrations.png)
+
+**Pool capacity** shows how much of the vCPU limit is in use now. The bar has one part for each workspace running on Vims, with its issue and size below, and what is still available. After you lower the limit, the use can be above it: the card shows the true number and a full bar. When Foundry cannot tell the use, for example because Vims cannot be reached, the card says why and shows no number.
+
+**Project overflow** opens **Settings → Projects**, where you choose which projects run on Vims when the fleet is full.
+
+**Host settings** holds three settings:
 
 - **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it. A project already on Vims then makes no new claims on Vims until the login is set back, as after any change of the login.
-- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
+- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) lists the same workspaces with what waits for room.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
-These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Token** lists each machine with `Set`, `Not set` or `unknown`; click a machine to land on its **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
+These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Tokens by machine** lists each machine with `Token set`, `No token stored` or `unknown`. Click **Set token** or **Manage** to land on that machine's **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
 
 ## This browser
 
