@@ -409,6 +409,11 @@ fn place(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, Updat
     // Runs under the update lock, before `current` moves, so `current` still names the
     // version this install replaces.
     let record = || {
+        update::put_hold_copy(home, exe).map_err(|error| {
+            io::Error::other(format!(
+                "cannot put the copy that Rust compiles wait behind: {error}"
+            ))
+        })?;
         let before = update::current_version(home);
         refused = update::placed_by_hand(home, version, before.as_deref())?;
         Ok(())
@@ -451,11 +456,7 @@ fn placed_note(home: &Path, version: &str, refused: Option<&str>) -> String {
 /// then places this version. Returns the tag a go-back left refused.
 fn stage(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, ServiceError> {
     make_home(home).map_err(|error| ServiceError::Home(error.to_string()))?;
-    let refused = place(home, exe, version)?;
-    update::put_hold_copy(home, &home.join("versions").join(version).join("foundryd")).map_err(
-        update::io_error("cannot put the copy that Rust compiles wait behind"),
-    )?;
-    Ok(refused)
+    Ok(place(home, exe, version)?)
 }
 
 fn prepare(
@@ -1709,6 +1710,25 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
             let error = stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap_err();
 
             assert!(error.to_string().contains("Rust compiles"), "{error}");
+        }
+
+        #[test]
+        fn an_install_that_cannot_put_the_copy_leaves_the_installed_version_in_place() {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            binaries(one.path(), "one");
+            binaries(two.path(), "two");
+            stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap();
+            fs::remove_dir_all(home.path().join(crate::home::BIN)).unwrap();
+            fs::write(home.path().join(crate::home::BIN), "in the way").unwrap();
+
+            stage(home.path(), &two.path().join("foundryd"), "0.2.0").unwrap_err();
+
+            assert_eq!(
+                fs::read_to_string(home.path().join("current").join("foundryd")).unwrap(),
+                "one"
+            );
         }
     }
 
