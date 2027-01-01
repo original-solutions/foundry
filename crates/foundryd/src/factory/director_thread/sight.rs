@@ -684,7 +684,7 @@ impl Eyes {
                 if let Some(record) = store.session(session)? {
                     return Ok(Some((record.owner, session)));
                 }
-                if let Some(Target::Machine(machine)) = held.and_then(|held| held.machine.clone()) {
+                if let Some(Target::Machine(machine)) = held.and_then(|held| held.machine) {
                     return Ok(Some((machine, session)));
                 }
             }
