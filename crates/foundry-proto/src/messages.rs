@@ -2566,8 +2566,8 @@ mod project_login {
     use super::*;
 
     #[test]
-    fn a_projects_github_login_is_the_newest_thing_this_build_speaks() {
+    fn a_projects_github_login_follows_the_director_responses() {
         assert_eq!(PROJECT_LOGIN_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
-        assert_eq!(PROTOCOL, PROJECT_LOGIN_SINCE);
+        const { assert!(PROTOCOL >= PROJECT_LOGIN_SINCE) };
     }
 }
