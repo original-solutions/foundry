@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = QUEUE_NOTE_SINCE;
+pub const PROTOCOL: u16 = DIRECTOR_COMMENTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -135,6 +135,7 @@ pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 pub const DIRECTOR_ACTS_SINCE: u16 = 88;
 pub const ISSUE_KEYS_SINCE: u16 = 89;
 pub const QUEUE_NOTE_SINCE: u16 = 90;
+pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2499,6 +2500,12 @@ mod director_acts {
         assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
         const { assert!(PROTOCOL >= DIRECTOR_ACTS_SINCE) };
     }
+
+    #[test]
+    fn the_directors_comments_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE + 1);
+        assert_eq!(PROTOCOL, DIRECTOR_COMMENTS_SINCE);
+    }
 }
 
 #[cfg(test)]
@@ -2506,8 +2513,8 @@ mod queue_note {
     use super::*;
 
     #[test]
-    fn a_note_to_the_merge_queue_is_the_newest_thing_this_build_speaks() {
+    fn a_note_to_the_merge_queue_follows_the_issue_keys() {
         assert_eq!(QUEUE_NOTE_SINCE, ISSUE_KEYS_SINCE + 1);
-        assert_eq!(PROTOCOL, QUEUE_NOTE_SINCE);
+        const { assert!(PROTOCOL >= QUEUE_NOTE_SINCE) };
     }
 }

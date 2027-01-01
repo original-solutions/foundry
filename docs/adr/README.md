@@ -204,4 +204,5 @@
 - [202. An issue is named by a key that can carry a prefix](0202-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)
 - [203. A note to the merge queue is held on its record](0203-a-note-to-the-merge-queue-is-held-on-its-record.md)
 - [204. The Credentials page sends the project default's spelling first](0204-the-credentials-page-sends-the-project-defaults-spelling-first.md)
+- [206. A Director's comment counts by its record, and closing says why first](0206-a-directors-comment-counts-by-its-record.md)
 - [207. Foundry has no plugins in v1](0207-foundry-has-no-plugins-in-v1.md)

@@ -35,6 +35,7 @@
 
 use super::building::open_machine_wait;
 use super::directing::{self, stop_label};
+use super::director_says;
 use super::progress::{
     Seen, build_name, kept_workspace, read_progress, resumed_in_place, step_text,
 };
@@ -1475,6 +1476,7 @@ pub(super) fn paragraphs(
     let told: Vec<String> = director_paragraph(ctx, events)?
         .into_iter()
         .chain(question::answered_paragraph(ctx, run)?)
+        .chain(director_says::paragraph(ctx, run, events)?)
         .collect();
     Ok((!told.is_empty()).then(|| told.join("\n\n")))
 }
@@ -2264,6 +2266,7 @@ fn start_session(
     let issue = run.issue();
     let workspace = record.body.id;
     let login = ctx.acting_login(&at.seen);
+    director_says::give_at_launch(ctx, run)?;
     let message = launch_message(ctx, run, base, resumed, login)?;
     // Written once per run before the first call, so a start that fails on our side is known to
     // have been sent.

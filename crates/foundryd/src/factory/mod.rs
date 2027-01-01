@@ -61,6 +61,7 @@ mod credential;
 pub mod cutoff;
 pub mod decision;
 pub mod director;
+pub mod director_comments;
 pub mod director_records;
 pub mod director_thread;
 pub mod file_read;
@@ -226,6 +227,14 @@ pub fn github_repo(url: &str) -> Option<String> {
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
     };
     (plain(owner) && plain(name)).then(|| format!("{owner}/{name}"))
+}
+
+pub(crate) fn named_repo(name: &str) -> Option<String> {
+    github_repo(&format!("{GITHUB_WEB}{name}"))
+}
+
+pub(crate) fn github_path(url: &str) -> Option<&str> {
+    url.strip_prefix(GITHUB_WEB)
 }
 
 pub(crate) fn repo_owner(repo: &str) -> &str {

@@ -183,6 +183,14 @@ const MIGRATIONS: &[&str] = &[
              AND substr(json_extract(record, '$.body.data.step'), 1, 13) = 'queue-joined '
          END;",
     "CREATE INDEX cleanups_open ON cleanups (id) WHERE state <> 'done';",
+    "CREATE INDEX factory_records_director_act_issue
+         ON factory_records (
+             CASE WHEN json_valid(record) THEN
+                 lower(json_extract(record, '$.body.act.repo')) END,
+             CASE WHEN json_valid(record) THEN
+                 CAST(json_extract(record, '$.body.act.issue') AS TEXT) END
+         )
+         WHERE kind = 'director_action';",
 ];
 
 /// The session row with an id, by the records table's key.

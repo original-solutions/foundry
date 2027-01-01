@@ -5192,6 +5192,17 @@ mod perf_indexes {
     }
 
     #[test]
+    fn the_directors_actions_on_an_issue_are_found_by_seeking_their_index() {
+        let (_dir, store) = open();
+        let plan = plan(&store, factory::DIRECTOR_ACTIONS_ON);
+        assert!(
+            plan.contains("SEARCH")
+                && plan.contains("factory_records_director_act_issue (<expr>=? AND <expr>=?)"),
+            "DIRECTOR_ACTIONS_ON plan: {plan}"
+        );
+    }
+
+    #[test]
     fn the_changed_runs_are_found_by_seeking_their_index() {
         let (_dir, store) = open();
         let plan = plan(&store, factory::RUNS_CHANGED);
@@ -5889,6 +5900,7 @@ mod thread_revision {
                     at: AT.into(),
                     act: DirectorAct::Unknown,
                     before: None,
+                    releases: Vec::new(),
                     result: None,
                     state: DirectorActionState::Asked,
                 }),
