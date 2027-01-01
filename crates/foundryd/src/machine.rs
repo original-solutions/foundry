@@ -192,6 +192,8 @@ fn read_with(
         update_ready: None,
         archive_refused: Vec::new(),
         cleanup_failed: 0,
+        compiles_waiting: 0,
+        longest_wait_secs: 0,
     })
 }
 

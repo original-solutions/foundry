@@ -505,6 +505,7 @@ mod tests {
             &online,
             &BTreeSet::new(),
             None,
+            crate::placement::Work::Other,
         );
         assert_eq!(placed, Ok(other));
     }
@@ -774,6 +775,7 @@ mod tests {
             &online,
             &BTreeSet::new(),
             None,
+            crate::placement::Work::Other,
         );
         assert_eq!(placed, Ok(other));
     }
@@ -858,6 +860,7 @@ mod tests {
             &online,
             &BTreeSet::new(),
             None,
+            crate::placement::Work::Other,
         );
 
         assert_eq!(placed, Ok(other));
@@ -879,6 +882,7 @@ mod tests {
             &online,
             &BTreeSet::new(),
             None,
+            crate::placement::Work::Other,
         );
 
         assert_eq!(placed, Ok(served.me));
@@ -923,6 +927,7 @@ mod tests {
             &online,
             &BTreeSet::new(),
             None,
+            crate::placement::Work::Other,
         ) else {
             panic!("a machine at its limit was placed");
         };
