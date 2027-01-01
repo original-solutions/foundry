@@ -96,7 +96,7 @@ While the kept answer is "not logged in" or "could not be checked", the machine 
 
 ## Changes to other documents
 
-This list is what this spec changed when it landed, quoted as it was then. [ai-accounts.md](ai-accounts.md) has since reworded the `AGENTS.md` invariant, D9, the `P3-settings.md` line and the install line: where they said the machine's own login, they now say the account the start chose (A6).
+This list is what this spec changed when it landed, quoted as it was then. [ai-accounts.md](ai-accounts.md) has since reworded the `AGENTS.md` invariant, D9, the `P3-settings.md` line and the install line: where they said the machine's own login, they now say the account the start chose (A6). The line this spec added to the ADR folder's list is left out below, because that list no longer exists.
 
 - `AGENTS.md`, Invariants: "every model call it makes goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session" becomes "every model call it makes goes through the gateway when the machine has one (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and through that machine's own Claude Code login when it has none".
 - `P1-core.md`:
