@@ -4780,6 +4780,7 @@ mod sandbox {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -4968,6 +4969,7 @@ mod credential_links {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -5136,6 +5138,7 @@ mod gate_session {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -5369,6 +5372,7 @@ mod arbiter {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -6524,6 +6528,7 @@ mod whole_suite_elsewhere {
             project: ProjectId::random(),
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         };
         let id = f
             .sessions
@@ -6652,6 +6657,7 @@ mod factory_session_tools {
                     project: ProjectId::random(),
                     model: MODEL.into(),
                     effort: EFFORT.into(),
+                    run: None,
                 },
                 f.line(),
             )

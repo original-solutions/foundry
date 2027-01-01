@@ -2,6 +2,8 @@ use foundry_proto::factory::RunEvent;
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+const NAMED: &str = "[build]\nrustc-wrapper = \"sccache\"\n";
 const TELL: &str = "echo \"<$FOUNDRY_PLACE $FOUNDRY_PLACE_SINCE $FOUNDRY_PROJECT>\"";
 
 async fn told(setup: &Setup, remote: &Remote, provision: Provision, run: Option<&str>) -> String {
@@ -88,4 +90,103 @@ async fn the_setup_of_a_workspace_made_for_a_scheduled_session_waits_as_other_wo
     let said = says(&screen);
     assert_eq!(said[0], "other", "{screen}");
     assert_eq!(said[2], remote.project.to_string(), "{screen}");
+}
+
+async fn with_no_setup(setup: &Setup, remote: &Remote) -> (WorkspaceId, PathBuf) {
+    let id = setup
+        .make(
+            remote,
+            "plain",
+            new_branch("main", "plain"),
+            Provision::Own,
+            None,
+        )
+        .await
+        .unwrap();
+    (id, setup.workspaces.worktree(id).await.unwrap())
+}
+
+#[tokio::test]
+async fn a_shell_opens_when_its_workspaces_record_cannot_be_read() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let (id, folder) = with_no_setup(&setup, &remote).await;
+    let damaged = rusqlite::Connection::open(setup.data.path().join("foundry.db"))
+        .unwrap()
+        .execute(
+            "UPDATE records SET record = '{}' WHERE kind = 'workspace'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(damaged, 1);
+
+    let env: HashMap<_, _> = setup
+        .workspaces
+        .shell_env(id, &folder)
+        .await
+        .into_iter()
+        .collect();
+
+    assert_eq!(env["FOUNDRY_PLACE"], "person");
+    assert_eq!(env.get("FOUNDRY_PROJECT"), None);
+}
+
+#[cfg(target_os = "linux")]
+mod wrapper {
+    use super::*;
+
+    const WHICH: &str = "echo \"<${RUSTC_WRAPPER##*/}>\"";
+
+    fn with_the_copy() -> (Setup, TempDir) {
+        let (setup, user) = (Setup::new(), TempDir::new().unwrap());
+        setup
+            .workspaces
+            .set_inherited(&[("HOME", user.path().to_str().unwrap())]);
+        let copy = crate::home::hold_copy(setup.data.path());
+        std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        std::fs::write(copy, "").unwrap();
+        (setup, user)
+    }
+
+    async fn of_a_shell(setup: &Setup, remote: &Remote) -> Option<PathBuf> {
+        let (id, folder) = with_no_setup(setup, remote).await;
+        let env = setup.workspaces.shell_env(id, &folder).await;
+        env.into_iter()
+            .find(|(name, _)| name == "RUSTC_WRAPPER")
+            .map(|(_, value)| value.into())
+    }
+
+    #[tokio::test]
+    async fn a_shell_compiles_through_foundrys_copy() {
+        let (setup, _user) = with_the_copy();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let copy = crate::home::hold_copy(setup.data.path());
+        assert_eq!(of_a_shell(&setup, &remote).await, Some(copy));
+    }
+
+    #[tokio::test]
+    async fn a_shell_keeps_the_wrapper_its_project_or_its_person_named() {
+        let (setup, _user) = with_the_copy();
+        let remote = setup.project(&[(".cargo/config.toml", NAMED)]);
+        assert_eq!(of_a_shell(&setup, &remote).await, None, "the project");
+
+        let (setup, user) = with_the_copy();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        std::fs::create_dir_all(user.path().join(".cargo")).unwrap();
+        std::fs::write(user.path().join(".cargo/config.toml"), NAMED).unwrap();
+        assert_eq!(of_a_shell(&setup, &remote).await, None, "the person");
+    }
+
+    #[tokio::test]
+    async fn a_gates_commands_compile_through_foundrys_copy_unless_one_is_named() {
+        for (path, text, which) in [
+            ("README.md", "hello\n", "foundry-hold"),
+            (".cargo/config.toml", NAMED, ""),
+        ] {
+            let (setup, _user) = with_the_copy();
+            let remote = setup.project(&[(path, text)]);
+            let screen = told(&setup, &remote, commands(&[WHICH], 30), None).await;
+            assert_eq!(says(&screen), [which], "{screen}");
+        }
+    }
 }

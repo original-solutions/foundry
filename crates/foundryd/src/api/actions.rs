@@ -935,7 +935,7 @@ pub(super) async fn start_shell(
     let terminal = api
         .workspaces
         .start_in(id, move |worktree| async move {
-            let env = workspaces.shell_env(id, &worktree).await?;
+            let env = workspaces.shell_env(id, &worktree).await;
             Ok::<_, ApiError>(terminals.start(id, &worktree, &shell(), &env).await?)
         })
         .await?;

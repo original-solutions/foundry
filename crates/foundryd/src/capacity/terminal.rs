@@ -1,3 +1,4 @@
+use std::fmt::Display;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -6,7 +7,8 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 
 use super::request::{PLACE, PLACE_SINCE, PROJECT};
 use super::rules::Place;
-use crate::store::{Store, StoreError};
+use crate::plain_file::read_through_links;
+use crate::store::Store;
 
 const WRAPPER: &str = "RUSTC_WRAPPER";
 const WRAPPERS: [&str; 2] = [WRAPPER, "CARGO_BUILD_RUSTC_WRAPPER"];
@@ -27,16 +29,27 @@ impl Turn {
         place: Place,
         workspace: WorkspaceId,
         run: Option<&RunId>,
-    ) -> Result<Self, StoreError> {
-        let began = match run {
-            Some(run) => store.run_events(run)?.first().map(|event| event.ms),
-            None => None,
-        };
-        Ok(Self {
+    ) -> Self {
+        let now = Self::now(place);
+        let began = run.and_then(|run| found("its run's start", store.first_run_event(run)));
+        let held = found("its workspace", store.workspace(workspace));
+        Self {
+            since: began.map_or(now.since, |event| event.ms),
+            project: held.map(|held| held.body.project),
+            ..now
+        }
+    }
+
+    fn now(place: Place) -> Self {
+        Self {
             place,
-            since: began.unwrap_or_else(crate::wall::system_ms),
-            project: store.workspace(workspace)?.map(|held| held.body.project),
-        })
+            since: crate::wall::system_ms(),
+            project: None,
+        }
+    }
+
+    pub(crate) fn or_now(place: Place, read: Result<Self, impl Display>) -> Self {
+        found("the store", read.map(Some)).unwrap_or_else(|| Self::now(place))
     }
 
     pub(crate) fn of_project(mut self, project: Option<ProjectId>) -> Self {
@@ -57,6 +70,13 @@ impl Turn {
     }
 }
 
+fn found<T>(what: &str, read: Result<Option<T>, impl Display>) -> Option<T> {
+    read.unwrap_or_else(|error| {
+        tracing::warn!("cannot read {what} for a terminal's place in the compile queue: {error}");
+        None
+    })
+}
+
 pub(crate) struct Terminal {
     pub(crate) home: PathBuf,
     pub(crate) folder: PathBuf,
@@ -72,10 +92,6 @@ pub(crate) fn inherited(read: impl Fn(&str) -> Option<String>) -> Vec<(String, S
         .chain([CARGO_HOME, HOME])
         .filter_map(|name| Some((name.to_owned(), read(name)?)))
         .collect()
-}
-
-pub(crate) fn inherited_here() -> Vec<(String, String)> {
-    inherited(|name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned()))
 }
 
 impl Terminal {
@@ -136,7 +152,7 @@ fn wrapper(
 }
 
 fn names_a_wrapper(config: &Path) -> bool {
-    let text = match std::fs::read_to_string(config) {
+    let text = match read_through_links(config) {
         Ok(text) => text,
         Err(error) => {
             return !matches!(
@@ -313,6 +329,47 @@ mod tests {
         assert!(!held.ours().await, "not a file");
     }
 
+    #[tokio::test]
+    async fn a_configuration_that_is_no_file_to_read_through_neither_blocks_nor_fills_memory() {
+        let held = Held::new();
+        std::fs::create_dir_all(held.at("work/.cargo")).unwrap();
+        nix::unistd::mkfifo(
+            &held.at("work/.cargo/config.toml"),
+            nix::sys::stat::Mode::S_IRWXU,
+        )
+        .unwrap();
+        assert!(!held.ours().await, "a pipe");
+
+        let held = Held::new();
+        std::fs::create_dir_all(held.at("work/.cargo")).unwrap();
+        std::os::unix::fs::symlink("/dev/zero", held.at("work/.cargo/config.toml")).unwrap();
+        assert!(!held.ours().await, "a device");
+    }
+
+    #[tokio::test]
+    async fn a_configuration_too_large_to_be_one_keeps_ours_out() {
+        let held = Held::new();
+        let most = usize::try_from(crate::plain_file::MOST_READ).unwrap();
+        held.put("work/.cargo/config.toml", &"#".repeat(most + 1));
+        assert!(!held.ours().await);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_configuration_behind_a_link_is_read_as_cargo_reads_it() {
+        for (text, ours) in [("[build]\njobs = 4\n", true), (NAMED, false)] {
+            let held = Held::new();
+            held.put("dotfiles/cargo.toml", text);
+            std::fs::create_dir_all(held.at("user/.cargo")).unwrap();
+            std::os::unix::fs::symlink(
+                held.at("dotfiles/cargo.toml"),
+                held.at("user/.cargo/config.toml"),
+            )
+            .unwrap();
+            assert_eq!(held.ours().await, ours, "{text}");
+        }
+    }
+
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_cargo_home_the_terminal_is_given_is_the_one_that_counts() {
@@ -403,7 +460,7 @@ mod tests {
             });
             store.write_own_run_events(me, events.into()).unwrap();
 
-            let turn = Turn::read(&store, Place::Other, body.id, Some(&run)).unwrap();
+            let turn = Turn::read(&store, Place::Other, body.id, Some(&run));
             assert_eq!(
                 turn,
                 Turn {
@@ -425,7 +482,7 @@ mod tests {
             let run = run();
             let before = crate::wall::system_ms();
             for run in [None, Some(&run)] {
-                let turn = Turn::read(&store, Place::Person, WorkspaceId::random(), run).unwrap();
+                let turn = Turn::read(&store, Place::Person, WorkspaceId::random(), run);
                 assert!(turn.since >= before && turn.since <= crate::wall::system_ms());
                 assert_eq!(turn.project, None);
             }

@@ -301,8 +301,8 @@ const SETUP: &str = r#"for command do
 done
 printf 'setup passed\n'"#;
 
-/// Runs each command given after the limit in seconds in turn, each stopped when it runs past
-/// the limit, says which one failed and exits with its code, or 124 for one that was stopped.
+/// Runs each command given after the limit in seconds in turn, each stopped past the limit, less
+/// its wait for memory, or past twice it, says which failed and exits with its code, or 124.
 /// Plain POSIX `sh`, `ps` and `awk`, since the fleet runs on macOS, which has no `timeout`, and on
 /// Linux. A command runs in the background with a watcher beside it; the watcher waits out the
 /// limit and then stops the command's whole tree: it freezes every process of the tree, lists it
@@ -630,9 +630,9 @@ pub enum Checkout {
 pub enum Setup {
     /// The `factory.provision` list of the worktree's own `.dw/config.yml`, if it has one.
     Own,
-    /// These commands, one by one, each stopped when it runs `limit_secs` seconds, and no more
-    /// after the first that fails. The terminal exits with the failing command's code, or 124
-    /// for one that was stopped. An empty list is no setup, and no terminal.
+    /// These commands in turn, each stopped after `limit_secs`, less its wait for memory, or twice
+    /// that, and none after the first that fails. The terminal exits with the failing command's
+    /// code, or 124 for one that was stopped. An empty list is no setup, and no terminal.
     Commands {
         commands: Vec<String>,
         limit_secs: u64,
@@ -923,6 +923,8 @@ struct Inner {
     review_link: Option<PathBuf>,
     review_program: PathBuf,
     clock: Arc<dyn Clock>,
+    #[cfg(test)]
+    inherited: OnceLock<Vec<(String, String)>>,
     fetched: Mutex<HashMap<ProjectId, Fetched>>,
     downloads: Mutex<HashMap<ProjectId, download::Downloading>>,
     failing: Mutex<HashSet<ProjectId>>,
@@ -993,6 +995,8 @@ impl Workspaces {
                 review_link: None,
                 review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
                 clock: crate::clock::system(),
+                #[cfg(test)]
+                inherited: OnceLock::new(),
                 fetched: Mutex::default(),
                 downloads: Mutex::default(),
                 failing: Mutex::default(),
@@ -1393,11 +1397,16 @@ impl Workspaces {
         .await
     }
 
-    pub(crate) async fn shell_env(
-        &self,
-        id: WorkspaceId,
-        folder: &Path,
-    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+    #[cfg(test)]
+    fn set_inherited(&self, vars: &[(&str, &str)]) {
+        let vars = vars
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect();
+        let _ = self.inner.inherited.set(vars);
+    }
+
+    pub(crate) async fn shell_env(&self, id: WorkspaceId, folder: &Path) -> Vec<(String, String)> {
         self.inner
             .in_the_queue(id, folder, (Place::Person, None), Vec::new())
             .await
@@ -2009,26 +2018,37 @@ impl Inner {
         .await
     }
 
+    fn inherited(&self, name: &str) -> Option<String> {
+        #[cfg(test)]
+        if let Some(vars) = self.inherited.get() {
+            return vars
+                .iter()
+                .find(|(var, _)| var == name)
+                .map(|(_, value)| value.clone());
+        }
+        std::env::var_os(name).map(|value| value.to_string_lossy().into_owned())
+    }
+
     async fn in_the_queue(
         &self,
         id: WorkspaceId,
         folder: &Path,
         (place, run): (Place, Option<RunId>),
         env: Vec<(String, String)>,
-    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+    ) -> Vec<(String, String)> {
         let turn = self
-            .with_store(move |store| Turn::read(store, place, id, run.as_ref()))
-            .await?;
-        Ok(Terminal {
+            .with_store(move |store| Ok(Turn::read(store, place, id, run.as_ref())))
+            .await;
+        Terminal {
             home: self.data.clone(),
             folder: folder.to_path_buf(),
-            turn,
+            turn: Turn::or_now(place, turn),
             env,
             may_wrap: true,
-            inherited: terminal::inherited_here(),
+            inherited: terminal::inherited(|name| self.inherited(name)),
         }
         .environment()
-        .await)
+        .await
     }
 
     async fn with_store<T: Send + 'static>(

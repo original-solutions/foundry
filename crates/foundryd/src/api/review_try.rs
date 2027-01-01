@@ -245,6 +245,7 @@ impl SeatHost for LiveReview {
             project: self.project,
             model: MODEL.to_owned(),
             effort: EFFORT.to_owned(),
+            run: None,
         };
         let name: String = name.chars().take(NAME_CHARS).collect();
         Box::pin(async move {

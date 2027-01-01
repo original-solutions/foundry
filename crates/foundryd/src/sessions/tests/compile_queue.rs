@@ -16,6 +16,7 @@ fn put(path: &Path, text: &str) {
 
 fn launch(args: FactoryArgs) -> FactoryLaunch {
     FactoryLaunch {
+        checks: None,
         builder: String::new(),
         provider: Provider::Claude,
         id: SessionId::random(),
@@ -104,7 +105,6 @@ impl Queue {
                 env.to_vec(),
             )
             .await
-            .unwrap()
             .into_iter()
             .collect()
     }
@@ -134,9 +134,7 @@ async fn who_started_a_session_says_its_place() {
     }
 }
 
-#[tokio::test]
-async fn a_resumed_run_keeps_the_time_its_run_started() {
-    let q = Queue::new().await;
+fn begin_a_run(q: &Queue) -> RunId {
     let run: RunId = "owner__repo__7__1".parse().unwrap();
     let started = RunEvent {
         run: run.clone(),
@@ -152,6 +150,50 @@ async fn a_resumed_run_keeps_the_time_its_run_started() {
         .unwrap()
         .write_own_run_events(q.f.me, vec![started])
         .unwrap();
+    run
+}
+
+#[tokio::test]
+async fn a_gate_session_waits_from_the_time_its_run_started() {
+    let q = Queue::new().await;
+    let start = super::super::factory::GateStart {
+        project: ProjectId::random(),
+        model: MODEL.into(),
+        effort: "high".into(),
+        run: Some(begin_a_run(&q)),
+    };
+    let launch = super::super::factory::gate_launch(start);
+    assert_eq!(launch.run, None, "its record would call it a build");
+    let env = q.given(Provider::Claude, Kind::Gate(&launch), &[]).await;
+    assert_eq!(env["FOUNDRY_PLACE"], "gate");
+    assert_eq!(env["FOUNDRY_PLACE_SINCE"], "1234");
+}
+
+#[tokio::test]
+async fn a_session_starts_when_its_runs_first_event_cannot_be_read() {
+    let q = Queue::new().await;
+    let mut factory = launch(FactoryArgs::Local);
+    factory.run = Some(begin_a_run(&q));
+    let damaged = rusqlite::Connection::open(q.f.data.path().join("foundry.db"))
+        .unwrap()
+        .execute(
+            "UPDATE factory_records SET record = '{}' WHERE kind = 'run_event'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(damaged, 1);
+    let before = crate::wall::system_ms();
+    let env = q
+        .given(Provider::Claude, Kind::Factory(&factory), &[])
+        .await;
+    assert_eq!(env["FOUNDRY_PLACE"], "other");
+    assert!(env["FOUNDRY_PLACE_SINCE"].parse::<u64>().unwrap() >= before);
+}
+
+#[tokio::test]
+async fn a_resumed_run_keeps_the_time_its_run_started() {
+    let q = Queue::new().await;
+    let run = begin_a_run(&q);
     let mut factory = launch(FactoryArgs::Local);
     factory.run = Some(run);
     let resume = resume();

@@ -2442,6 +2442,7 @@ async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_a
         project: ProjectId::random(),
         model: MODEL.into(),
         effort: "high".into(),
+        run: None,
     };
     let first = crate::factory::messages::Message {
         line: "Review the pull request.".into(),
@@ -6445,6 +6446,7 @@ mod review_session_nudges {
             project,
             model: MODEL.into(),
             effort: "high".into(),
+            run: None,
         };
         let report = ".factory/review-out/report.md";
         let first = crate::factory::messages::review_session_first(report);

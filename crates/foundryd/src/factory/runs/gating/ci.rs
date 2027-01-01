@@ -934,6 +934,7 @@ impl Gate<'_, '_> {
                 project: ctx.project.id,
                 model: ctx.settings.fleet.model.clone(),
                 effort: ctx.settings.fleet.effort.clone(),
+                run: Some(self.run.clone()),
             };
             match ctx.worker()?.start_gate_session(
                 workspace,

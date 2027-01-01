@@ -2439,7 +2439,7 @@ impl Inner {
         };
         let env = self
             .in_the_queue(workspace, folder, agent.provider(), parts, env)
-            .await?;
+            .await;
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
     }
@@ -2451,7 +2451,7 @@ impl Inner {
         provider: Provider,
         parts: Parts<'_>,
         env: Vec<(String, String)>,
-    ) -> Result<Vec<(String, String)>, SessionError> {
+    ) -> Vec<(String, String)> {
         let factory = parts.factory;
         let place = if parts.gate {
             Place::Gate
@@ -2460,23 +2460,23 @@ impl Inner {
         } else {
             Place::Person
         };
-        let run = factory.and_then(|factory| factory.run.clone());
+        let run =
+            factory.and_then(|factory| factory.run.clone().or_else(|| factory.checks.clone()));
         let project = factory.and_then(|factory| factory.mark.project());
         let turn = self
-            .on_store(move |store| Turn::read(store, place, workspace, run.as_ref()))
-            .await?
-            .of_project(project);
-        Ok(terminal::Terminal {
+            .on_store(move |store| Ok(Turn::read(store, place, workspace, run.as_ref())))
+            .await;
+        terminal::Terminal {
             home: self.data.clone(),
             folder: folder.to_path_buf(),
-            turn,
+            turn: Turn::or_now(place, turn).of_project(project),
             env,
             may_wrap: provider != Provider::Codex
                 && factory.is_none_or(|factory| factory.args == FactoryArgs::Local),
             inherited: terminal::inherited(|name| self.inherited(name)),
         }
         .environment()
-        .await)
+        .await
     }
 
     fn hub_home(&self) -> Option<std::ffi::OsString> {
@@ -3966,6 +3966,7 @@ mod names_an_update_drops {
             git: Vec::new(),
         };
         let build = FactoryLaunch {
+            checks: None,
             builder: String::new(),
             provider: Provider::Claude,
             id: SessionId::random(),

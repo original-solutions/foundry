@@ -48,6 +48,7 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
         project,
         model: MODEL.into(),
         effort: EFFORT.into(),
+        run: None,
     };
     let arbiter = || ArbiterStart {
         project,

@@ -403,7 +403,7 @@ impl Inner {
     ) -> Result<WorkspaceId, WorkspaceError> {
         let id = body.id;
         if let Some(argv) = argv {
-            let env = self.in_the_queue(id, folder, turn, env).await?;
+            let env = self.in_the_queue(id, folder, turn, env).await;
             let terminal = self
                 .terminals
                 .start(id, folder, &argv, &env)
