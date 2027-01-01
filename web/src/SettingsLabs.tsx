@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { type FC, type ReactNode, useId, useRef } from "react";
 import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments } from "./experiments";
 import { lookAtColumn } from "./flow/columnInView";
-import { FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
+import { ArrowRightIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
 import { useLanding } from "./landing";
 import { filledLinkButton, linkButton } from "./Modal";
 import { spotOn } from "./settingSpots";
@@ -10,17 +10,31 @@ import { Page, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
 const PERSONAL = "text-(--set-personal)";
-const LINES = "absolute bg-current";
-const DOT = "absolute size-[7px] rounded-full bg-current";
+const HEAD = "[&_header]:-mt-px [&_header]:items-start [&_header>div:first-child]:gap-2.5 [&_header+div]:mt-0 [&_h2]:text-[26px] [&_h2]:font-bold [&_h2+p]:text-[15px] [&_h2+p]:leading-[normal] max-[719px]:[&_h2+p]:text-[14px]";
+const LINE = "absolute rounded-[1px] bg-current";
+const JUNCTION = "absolute size-2 rounded-full bg-current";
+const DOTS = "absolute inset-0 bg-size-[17px_17px] bg-position-[0_0] @min-[700px]:bg-position-[0_6px]";
+
+function DotGrid() {
+  return (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-25">
+      <div className={`${DOTS} bg-[radial-gradient(circle_at_9.5px_50%,var(--set-muted)_0.6px,transparent_0.6px)] mask-[radial-gradient(circle_190px,black_100%,transparent)] @min-[700px]:mask-[radial-gradient(circle_384px,black_100%,transparent)]`} />
+      <div className={`${DOTS} bg-[radial-gradient(circle_at_8.5px_50%,var(--set-muted)_0.6px,transparent_0.6px)] mask-[radial-gradient(circle_82px,black_100%,transparent)] @min-[700px]:mask-[radial-gradient(circle_165px,black_100%,transparent)]`} />
+    </div>
+  );
+}
 
 function SampleBox({ issue, title, mark, tone }: { issue: string; title: string; mark: ReactNode; tone: string }) {
   return (
-    <div className="flex min-w-0 flex-col justify-center gap-1 rounded-[10px] border border-(--set-border) bg-(--set-card) px-3 py-2.5">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px] leading-4">
-        <span className="font-flow-mono text-(--set-muted)">{issue}</span>
-        <span className={`font-semibold ${tone}`}>{mark}</span>
+    <div
+      data-sample={issue}
+      className="min-h-[78px] min-w-0 rounded-[10px] border border-(--set-border) bg-(--set-card) px-[11px] pt-[9px] pb-2 leading-[normal] @min-[700px]:min-h-[99px] @min-[700px]:px-4 @min-[700px]:pt-[14px]"
+    >
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-flow-mono text-[12px] text-(--set-muted) @min-[700px]:text-[14px]">{issue}</span>
+        <span className={`min-w-20 text-[11px] font-semibold @min-[700px]:min-w-0 @min-[700px]:text-[13px] @min-[1000px]:w-[105px] ${tone}`}>{mark}</span>
       </div>
-      <p className="text-[13px] leading-[18px] break-words text-(--set-text)">{title}</p>
+      <p className="mt-3 text-[13px] font-semibold break-words text-(--set-text) @min-[700px]:mt-[19px] @min-[700px]:text-[16px]">{title}</p>
     </div>
   );
 }
@@ -28,44 +42,43 @@ function SampleBox({ issue, title, mark, tone }: { issue: string; title: string;
 function UnlocksDrawing({ tone }: { tone: string }) {
   const ready = (
     <>
-      <span className="max-[719px]:hidden">Ready next</span>
-      <span className="min-[720px]:hidden">Ready</span>
+      <span className="@max-[700px]:hidden">Ready next</span>
+      <span className="@min-[700px]:hidden">Ready</span>
     </>
   );
   return (
     <>
       <p className="sr-only">Sample: when #2411 API reference access rules finishes, #2424 Publish the API reference and #2427 Test guest access are ready next.</p>
-      <div data-drawing aria-hidden="true" className="flex max-[719px]:flex-col min-[720px]:items-center">
-        <div className="min-w-0 min-[720px]:flex-1">
+      <div data-drawing aria-hidden="true" className="relative flex flex-col leading-[normal] @min-[700px]:flex-row @min-[700px]:items-center">
+        <div className="min-w-0 @min-[700px]:-mt-px @min-[700px]:flex-[335]">
           <SampleBox issue="#2411" title="API reference access rules" mark="Up next" tone={PERSONAL} />
         </div>
-        <div data-drawing-lines className={`relative shrink-0 min-[720px]:w-[128px] min-[720px]:self-stretch ${tone}`}>
-          <div className="absolute inset-0 max-[719px]:hidden">
-            <span className="absolute right-9 bottom-1/2 left-2 mb-2 text-center text-[11px] leading-4 font-semibold">After #2411</span>
-            <span className={`${LINES} top-1/2 right-7 left-0 h-px`} />
-            <span className={`${DOT} top-[calc(50%-3px)] right-[25px]`} />
-            <span className={`${LINES} top-[calc(25%-3px)] right-7 bottom-[calc(25%-3px)] w-px`} />
-            <span className={`${LINES} top-[calc(25%-3px)] right-0 h-px w-7`} />
-            <span className={`${LINES} right-0 bottom-[calc(25%-3px)] h-px w-7`} />
-            <span className={`${DOT} top-[calc(25%-6px)] right-0`} />
-            <span className={`${DOT} right-0 bottom-[calc(25%-6px)]`} />
+        <div data-drawing-lines className={`relative shrink-0 [--bend:28px] @min-[700px]:w-[128px] @min-[700px]:self-stretch @min-[1000px]:w-[237px] @min-[1000px]:[--bend:112px] ${tone}`}>
+          <div className="absolute inset-0 @max-[700px]:hidden">
+            <span className="absolute bottom-1/2 left-[13px] mb-[17px] text-[13px] whitespace-nowrap text-(--set-muted)">After #2411</span>
+            <span className={`${LINE} top-[calc(50%-1px)] right-(--bend) left-0 h-0.5`} />
+            <span className={`${LINE} top-[calc(25%-9px)] right-(--bend) bottom-[calc(25%-9px)] w-0.5`} />
+            <span className={`${LINE} top-[calc(25%-9px)] right-0 left-[calc(100%-var(--bend)-1px)] h-0.5`} />
+            <span className={`${LINE} right-0 bottom-[calc(25%-10px)] left-[calc(100%-var(--bend)-1px)] h-0.5`} />
+            <span className={`${JUNCTION} top-[calc(50%-4px)] right-[calc(var(--bend)-3px)]`} />
+            <span className={`${JUNCTION} top-[calc(25%-12px)] -right-[3px]`} />
+            <span className={`${JUNCTION} -right-[3px] bottom-[calc(25%-13px)]`} />
           </div>
-          <div className="relative flex h-11 items-center pl-7 min-[720px]:hidden">
-            <span className={`${LINES} top-0 bottom-0 left-3 w-px`} />
-            <span className={`${DOT} top-[calc(50%-3px)] left-[9px]`} />
-            <span className="text-[12px] leading-4 font-semibold">When #2411 finishes</span>
+          <div className="relative h-[68px] @min-[700px]:hidden">
+            <span className={`${LINE} top-0 bottom-0 left-6 w-0.5`} />
+            <span className="absolute top-[22px] left-[42px] text-[13px] whitespace-nowrap text-(--set-muted)">When #2411 finishes</span>
           </div>
         </div>
-        <div className="flex min-w-0 flex-col min-[720px]:flex-1 min-[720px]:gap-3">
+        <div className="flex min-w-0 flex-col @min-[700px]:flex-[352] @min-[700px]:gap-[34px]">
           {[
             { issue: "#2424", title: "Publish the API reference" },
             { issue: "#2427", title: "Test guest access" },
           ].map((box) => (
-            <div key={box.issue} className="group/box relative max-[719px]:pb-3 max-[719px]:pl-7 max-[719px]:last:pb-0">
-              <div className={`min-[720px]:hidden ${tone}`}>
-                <span className={`${LINES} top-0 bottom-0 left-3 w-px group-last/box:bottom-auto group-last/box:h-6`} />
-                <span className={`${LINES} top-6 left-3 h-px w-4`} />
-                <span className={`${DOT} top-[21px] left-[21px]`} />
+            <div key={box.issue} className="group/box relative @max-[700px]:pb-[30px] @max-[700px]:pl-[50px] @max-[700px]:last:pb-0">
+              <div className={`@min-[700px]:hidden ${tone}`}>
+                <span className={`${LINE} top-0 bottom-0 left-6 w-0.5 group-last/box:bottom-auto group-last/box:h-10`} />
+                <span className={`${LINE} top-[39px] left-6 h-0.5 w-7`} />
+                <span className={`${JUNCTION} top-9 left-[21px]`} />
               </div>
               <SampleBox {...box} mark={ready} tone={tone} />
             </div>
@@ -90,9 +103,10 @@ function OpenUpNext({ filled }: { filled: boolean }) {
     <Link
       to="/"
       onClick={() => lookAtColumn("next")}
-      className={`${filled ? filledLinkButton : `${linkButton} text-(--set-text)`} max-[719px]:h-11 max-[719px]:w-full`}
+      className={`${filled ? filledLinkButton : `${linkButton} text-(--set-text)`} h-11! min-w-[182px] gap-2.5! rounded-lg! text-[14px]! max-[719px]:w-full`}
     >
-      Open Up next <span aria-hidden="true">→</span>
+      Open Up next
+      <ArrowRightIcon />
     </Link>
   );
 }
@@ -103,7 +117,7 @@ const faces: Record<ExperimentKey, Face> = {
     place: "UP NEXT",
     Drawing: UnlocksDrawing,
     off: "Turn on to see the issue names below each blocker in Up next.",
-    on: "Open Up next to see the issue names below each blocker.",
+    on: "Open Up next to see the issues under #2411.",
     Open: OpenUpNext,
   },
 };
@@ -112,35 +126,41 @@ function ExperimentCard({ experiment: { key, title, help }, on }: { experiment: 
   const id = useId();
   const face = faces[key];
   return (
-    <section aria-labelledby={id} data-land={key} data-row="" className="flex flex-col gap-4 rounded-[14px] border border-(--set-border) bg-(--set-card) p-6 max-[719px]:p-4">
-      <p className={`flex items-center gap-2 text-[11px] leading-4 font-bold tracking-[1px] ${PERSONAL}`}>
-        <face.Icon />
+    <section aria-labelledby={id} data-land={key} data-row="" className="rounded-[14px] border border-(--set-border) bg-(--set-card) px-[29px] pt-[27px] pb-12 leading-[normal] max-[719px]:px-[15px] max-[719px]:pt-[17px] max-[719px]:pb-4">
+      <p className={`flex h-[18px] items-center gap-2 font-flow-mono text-[12px] font-bold ${PERSONAL}`}>
+        <face.Icon size="size-[18px]" />
         {face.place}
       </p>
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center gap-4">
-          <h3 id={id} className="min-w-0 flex-1 text-[24px] leading-[30px] font-semibold break-words text-(--set-text)">
-            {title}
-          </h3>
-          <div className="flex shrink-0 items-center gap-2.5">
-            <span aria-hidden="true" className="text-[13px] font-medium text-(--set-muted)">
-              {on ? "On" : "Off"}
-            </span>
-            <Switch label={title} checked={on} onChange={(next) => setExperiment(key, next)} />
-          </div>
+      <div className="mt-[5px] mr-0.5 flex items-start gap-4 max-[719px]:mt-2 max-[719px]:mr-0">
+        <h3 id={id} className="mt-4 min-w-0 flex-1 text-[24px] break-words text-(--set-text) max-[719px]:mt-[9px] max-[719px]:text-[19px]">
+          {title}
+        </h3>
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span aria-hidden="true" className={`mb-0.5 w-6 text-[15px] whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
+            {on ? "On" : "Off"}
+          </span>
+          <Switch label={title} tone="experiment" checked={on} onChange={(next) => setExperiment(key, next)} />
         </div>
-        <p className="text-[14px] leading-5 text-(--set-muted)">{help}</p>
       </div>
-      <div className="flex flex-col gap-3 rounded-[10px] border border-(--set-border) bg-(--set-bg) p-4">
-        <p className="text-[11px] leading-4 font-bold tracking-[1px] text-(--set-muted)">PREVIEW</p>
-        <face.Drawing tone={on ? "text-(--set-ok-text)" : PERSONAL} />
-      </div>
-      <div className="flex items-center gap-4 max-[719px]:flex-col max-[719px]:items-stretch">
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-[13px] leading-[18px]">
-          <p className={`font-semibold ${on ? "text-(--set-ok-text)" : "text-(--set-text)"}`}>{on ? "Preview enabled" : "Off by default"}</p>
-          <p className="text-(--set-muted)">{on ? face.on : face.off}</p>
+      <p className="mt-[15px] text-[15px] text-(--set-muted) max-[719px]:mt-4 max-[719px]:text-[14px]">{help}</p>
+      <div
+        data-testid="labs-preview"
+        className="@container relative mt-[34px] overflow-hidden rounded-[10px] border border-(--set-border) bg-(--set-bg) max-[719px]:mt-[29px]"
+      >
+        <DotGrid />
+        <p className="absolute top-[14px] left-[15px] font-flow-mono text-[12px] font-semibold text-(--set-muted) @min-[700px]:top-[19px] @min-[700px]:left-[23px]">PREVIEW</p>
+        <div className="px-[13px] pt-[49px] pb-[45px] @min-[700px]:pt-11 @min-[700px]:pr-[60px] @min-[700px]:pb-[42px] @min-[700px]:pl-[54px]">
+          <face.Drawing tone={on ? "text-(--set-ok-text)" : PERSONAL} />
         </div>
-        <face.Open filled={on} />
+      </div>
+      <div className="mt-[34px] flex items-start gap-4 max-[719px]:mt-[19px] max-[719px]:flex-col max-[719px]:items-stretch max-[719px]:gap-[13px]">
+        <div className="min-w-0 flex-1">
+          <p className={`text-[15px] ${on ? "text-(--set-ok-text)" : "text-(--set-text)"}`}>{on ? "Preview enabled" : "Off by default"}</p>
+          <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? face.on : face.off}</p>
+        </div>
+        <div className="mt-2 flex max-[719px]:mt-0">
+          <face.Open filled={on} />
+        </div>
       </div>
     </section>
   );
@@ -151,24 +171,26 @@ export const SettingsLabs: FC<PageProps> = () => {
   const enabled = useEnabledExperiments();
   useLanding(root, "labs", spotOn("labs"));
   return (
-    <div ref={root}>
+    <div ref={root} className={HEAD}>
       <Page
         title="Labs"
         intro="Try new features in this browser. Every experiment starts off and can be turned off at any time."
         action={
-          <p className="flex items-center gap-2 text-[13px] text-(--set-muted)">
-            <FlaskConicalIcon />
+          <p className="mt-[7px] flex w-[147px] items-center gap-2.5 text-[14px] leading-[normal] text-(--set-muted)">
+            <span className="mt-0.5 text-(--set-personal)">
+              <FlaskConicalIcon size="size-[17px]" />
+            </span>
             {`${enabled.length} of ${experiments.length} enabled`}
           </p>
         }
       >
-        <div className="flex flex-col gap-4">
+        <div className="mt-[41px] flex flex-col gap-4 max-[719px]:mt-[27px]">
           {experiments.map((experiment) => (
             <ExperimentCard key={experiment.key} experiment={experiment} on={enabled.includes(experiment.key)} />
           ))}
-          <p className="flex items-start gap-2.5 text-[13px] leading-[18px] text-(--set-muted)">
-            <span className="flex h-[18px] shrink-0 items-center">
-              <MonitorIcon />
+          <p className="mt-[18px] flex items-start gap-[11px] pl-px text-[14px] leading-[normal] text-(--set-muted) max-[719px]:mt-0">
+            <span className="shrink-0">
+              <MonitorIcon size="size-[18px]" />
             </span>
             Your choice applies only to this browser. Other people and machines keep their own settings.
           </p>

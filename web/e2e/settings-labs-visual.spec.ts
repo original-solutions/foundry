@@ -117,7 +117,7 @@ for (const width of [320, 720, 860, 1024, 1200, 1920]) {
       });
       expect(spill.sideways, issue).toBeLessThanOrEqual(0);
       expect(spill.down, issue).toBeLessThanOrEqual(0);
-      expect(spill.width, issue).toBeGreaterThan(180);
+      expect(spill.width, issue).toBeGreaterThan(170);
     }
     expect(await pane.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
   });

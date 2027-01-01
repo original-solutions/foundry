@@ -68,6 +68,29 @@ describe("Switch", () => {
   });
 });
 
+describe("the experiment tone", () => {
+  const drawn = (checked: boolean, tone?: "experiment") => {
+    const { container } = render(<SwitchTrack checked={checked} tone={tone} />);
+    return container.querySelector<HTMLElement>("[data-switch-track]")!;
+  };
+
+  it("is green while on and plain while off", () => {
+    const on = drawn(true, "experiment");
+    expect(on.className).toContain("border-(--set-ok-text)");
+    expect(on.firstElementChild!.className).toContain("bg-(--set-ok)");
+    const off = drawn(false, "experiment");
+    expect(off.className).toContain("border-(--set-dim)");
+    expect(off.firstElementChild!.className).toContain("bg-(--set-muted)");
+  });
+
+  it("keeps one size on a phone, where the other tones grow", () => {
+    expect(drawn(true, "experiment").outerHTML).not.toContain("max-sm:");
+    const grows = drawn(true);
+    expect(grows.className).toContain("max-sm:h-8 max-sm:w-14");
+    expect(grows.firstElementChild!.className).toContain("max-sm:translate-x-6");
+  });
+});
+
 describe("SwitchTrack", () => {
   it("draws only the track, hidden from assistive tech, for a caller that is the switch itself", () => {
     const { container } = render(<SwitchTrack checked={false} disabled />);
