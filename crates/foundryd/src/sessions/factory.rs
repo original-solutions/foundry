@@ -1967,11 +1967,38 @@ impl Sessions {
             effort: start.effort,
         };
         let kind = GateKind::council(provider, start.project, account);
+        self.start_named(workspace, worktree, &name, start, first, kind)
+            .await
+    }
+
+    pub async fn start_seat(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        provider: Provider,
+        name: &str,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        let kind = GateKind::council(provider, start.project, None);
+        self.start_named(workspace, worktree, name, start, first, kind)
+            .await
+    }
+
+    async fn start_named(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        name: &str,
+        start: GateStart,
+        first: Message,
+        kind: GateKind,
+    ) -> Result<SessionId, SessionError> {
         let seat = self
             .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
-        if let Err(error) = self.rename(seat, &name).await {
-            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a council seat could not be named");
+        if let Err(error) = self.rename(seat, name).await {
+            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a review session or a council seat could not be named");
         }
         Ok(seat)
     }
@@ -2004,6 +2031,17 @@ impl Sessions {
             return 0;
         }
         all_refusals_in(&folder(&self.inner.dir, session))
+    }
+
+    pub async fn seat_idle(&self, session: SessionId) -> bool {
+        if !lock(&self.inner.factory).marks.contains_key(&session) {
+            return false;
+        }
+        let Some(live) = self.inner.live(session) else {
+            return false;
+        };
+        let body = live.body.lock().await;
+        self.inner.is_live(&live) && body.state == SessionState::Idle
     }
 
     pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {

@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { type ReactNode, useRef } from "react";
 import type { AnyRecord, FactoryOverview, PoolLine, PoolMode, ToRemove as ToRemoveItem } from "./api";
+import { CreateConfig, type Fleet as FleetNow } from "./CreateConfig";
 import { Dismissed, DismissButton, type DismissedRow } from "./Dismissal";
 import { issueShown, workspaceName } from "./factory";
 import { poolLine, readFactory, type Problem, type Shown, type Standing, type Todo } from "./factoryReadout";
@@ -93,7 +94,7 @@ export function TodoLine({ todo, name, known }: { todo: Todo; name: (id: string)
   );
 }
 
-function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => string; known: (id: string) => boolean }) {
+function Lines({ shown, fleet, name, known }: { shown: Shown; fleet: FleetNow } & Names) {
   const { status, facts } = shown;
   return (
     <>
@@ -116,6 +117,7 @@ function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => str
             </List>
           )}
           <TodoLine todo={problem.todo} name={name} known={known} />
+          {problem.createConfig && <CreateConfig shown={shown} fleet={fleet} />}
         </div>
       ))}
       {facts.routine.length > 0 && <Dotted lines={facts.routine} className={facts.problems.length > 0 ? "mt-2.5 border-t border-(--set-border) pt-2" : ""} />}
@@ -125,7 +127,7 @@ function Lines({ shown, name, known }: { shown: Shown; name: (id: string) => str
 
 type Names = { name: (id: string) => string; known: (id: string) => boolean };
 
-function Card({ shown, name, known }: { shown: Shown } & Names) {
+function Card({ shown, fleet, name, known }: { shown: Shown; fleet: FleetNow } & Names) {
   const todo = shown.facts.todo;
   return (
     <section aria-label={shown.entry.name} data-land={projectSpot(shown.entry.id)} className={`rounded-lg border border-l-2 border-(--set-border) bg-(--set-card) px-3 py-2.5 ${todo > 0 ? "border-l-(--set-warn)" : "border-l-(--set-dim)"}`}>
@@ -134,7 +136,7 @@ function Card({ shown, name, known }: { shown: Shown } & Names) {
         <span className={`ml-auto shrink-0 text-xs ${todo > 0 ? "font-medium text-(--set-warn)" : "text-(--set-dim)"}`}>{todo > 0 ? `${todo} to do` : "Nothing to do"}</span>
         <DismissButton cards={shown.facts.problems.flatMap((problem) => problem.cards)} />
       </div>
-      <Lines shown={shown} name={name} known={known} />
+      <Lines shown={shown} fleet={fleet} name={name} known={known} />
     </section>
   );
 }
@@ -180,7 +182,7 @@ function Group({ label, note = [], children, plain = false }: { label: string; n
   );
 }
 
-export function SettingsFactoryStatus({ state, machines, overview }: { state: FleetState; machines: MachineView[]; overview: FactoryOverview | undefined }) {
+export function SettingsFactoryStatus({ state, machines, here, overview }: { state: FleetState; machines: MachineView[]; here?: string; overview: FactoryOverview | undefined }) {
   const telemetry = useTelemetry();
   const listed = machineName(machines, state.settings);
   const known = (id: string) => listed(id) !== id;
@@ -202,7 +204,7 @@ export function SettingsFactoryStatus({ state, machines, overview }: { state: Fl
         {attention.length > 0 && (
           <Group label={`Needs a look · ${attention.length}`} plain>
             {attention.map((s) => (
-              <Card key={s.entry.id} shown={s} name={name} known={known} />
+              <Card key={s.entry.id} shown={s} fleet={{ state, machines, here }} name={name} known={known} />
             ))}
           </Group>
         )}

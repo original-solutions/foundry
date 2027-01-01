@@ -10,9 +10,10 @@ use futures::future::BoxFuture;
 use tokio::time::Instant;
 
 use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
+use super::live_seat;
 use super::session_job::{
-    self, Failed, Look, Running, Unprepared, first_lines, holds_result, look_at, plain_factory,
-    put_result, remove_stale, write_new,
+    self, Failed, Look, Running, Unprepared, first_lines, holds_result, plain_factory, put_result,
+    remove_stale, write_new,
 };
 use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
@@ -26,9 +27,13 @@ use crate::factory::worker::{
 };
 use crate::link_walk::{MOST_LINKS, Walked, walk};
 use crate::lock::lock;
+pub(crate) use crate::seats::{FailedTurn, Unsent};
+use crate::seats::{Refused, SeatHost, Seats};
 use crate::secrets::redact;
-use crate::sessions::factory::{CouncilStart, SendRefused};
-use crate::sessions::{SessionError, Sessions};
+#[cfg(test)]
+use crate::sessions::SessionError;
+use crate::sessions::Sessions;
+use crate::sessions::factory::CouncilStart;
 use crate::workspaces::{REVIEW_LIMIT, Workspaces};
 
 pub(crate) fn run_name(repo: &str, run: &str) -> Option<(RunId, u32)> {
@@ -98,22 +103,6 @@ pub(crate) enum Prepared {
     },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Refused {
-    Account(String),
-    Other(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Unsent {
-    Busy,
-    Gone,
-    Failed(String),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FailedTurn(pub(crate) String);
-
 pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn prepare(
         &self,
@@ -143,18 +132,27 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
 }
 
-fn refused(failed: Failed, provider: Provider) -> Refused {
-    match failed {
-        Failed::Session(SessionError::Account { said, .. })
-            if matches!(provider, Provider::Codex | Provider::Grok) =>
-        {
-            Refused::Account(redact(&said))
-        }
-        Failed::Session(SessionError::Account { reason, .. }) => {
-            Refused::Account(reason.to_owned())
-        }
-        failed => Refused::Other(failed.said(STOPPED)),
+struct Hosted(Arc<dyn CouncilHost>);
+
+impl SeatHost for Hosted {
+    type Start = CouncilStart;
+
+    fn start_seat(
+        &self,
+        workspace: WorkspaceId,
+        start: CouncilStart,
+        first: Message,
+    ) -> BoxFuture<'static, Result<SessionId, Refused>> {
+        self.0.start(workspace, start, first)
     }
+
+    fn end_seat(&self, session: SessionId) -> BoxFuture<'static, ()> {
+        self.0.end(session)
+    }
+}
+
+fn refused(failed: Failed, provider: Provider) -> Refused {
+    failed.refused(provider, STOPPED)
 }
 
 pub(crate) struct LiveCouncil {
@@ -217,15 +215,13 @@ impl CouncilHost for LiveCouncil {
         let sessions = self.sessions.clone();
         let provider = start.provider;
         Box::pin(async move {
-            workspaces
-                .start_in(workspace, move |worktree| async move {
-                    sessions
-                        .start_council_session(workspace, &worktree, start, first)
-                        .await
-                        .map_err(Failed::Session)
-                })
-                .await
-                .map_err(|failed| refused(failed, provider))
+            live_seat::start(&workspaces, workspace, move |worktree| async move {
+                sessions
+                    .start_council_session(workspace, &worktree, start, first)
+                    .await
+            })
+            .await
+            .map_err(|failed| refused(failed, provider))
         })
     }
 
@@ -248,38 +244,12 @@ impl CouncilHost for LiveCouncil {
 
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>> {
         let sessions = self.sessions.clone();
-        Box::pin(async move {
-            let looked = look_at(
-                || async {
-                    sessions
-                        .turn_text(session, turn)
-                        .await
-                        .map(|text| text.message)
-                },
-                || sessions.all_factory_sessions().contains(&session),
-            )
-            .await;
-            if !matches!(looked, Look::Ended(_)) {
-                return Ok(looked);
-            }
-            let ended = sessions.turn_text(session, turn).await;
-            match ended.and_then(|text| text.api_error) {
-                Some(cause) => Err(FailedTurn(redact(&cause))),
-                None => Ok(looked),
-            }
-        })
+        Box::pin(async move { live_seat::look(&sessions, session, turn).await })
     }
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>> {
         let sessions = self.sessions.clone();
-        Box::pin(async move {
-            match sessions.send_factory(session, message, None).await {
-                Ok(_) => Ok(()),
-                Err(SendRefused::NotIdle) => Err(Unsent::Busy),
-                Err(SendRefused::NoSuchSession) => Err(Unsent::Gone),
-                Err(other) => Err(Unsent::Failed(redact(&other.to_string()))),
-            }
-        })
+        Box::pin(async move { live_seat::send(&sessions, session, message).await })
     }
 
     fn reads_refused(&self, session: SessionId) -> u32 {
@@ -288,11 +258,9 @@ impl CouncilHost for LiveCouncil {
 
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()> {
         let sessions = self.sessions.clone();
-        Box::pin(async move {
-            if let Err(error) = sessions.end_factory_session(session).await {
-                tracing::warn!(%session, error = %redact(&error.to_string()), "a council seat was not ended");
-            }
-        })
+        Box::pin(
+            async move { live_seat::end(&sessions, session, "a council seat was not ended").await },
+        )
     }
 }
 
@@ -638,89 +606,6 @@ impl Councils {
     }
 }
 
-#[derive(Default)]
-struct Seated {
-    closed: bool,
-    sessions: Vec<SessionId>,
-}
-
-struct Seats {
-    host: Arc<dyn CouncilHost>,
-    seated: Arc<Mutex<Seated>>,
-}
-
-impl Seats {
-    fn new(host: Arc<dyn CouncilHost>) -> Seats {
-        Seats {
-            host,
-            seated: Arc::default(),
-        }
-    }
-
-    async fn open(
-        &self,
-        workspace: WorkspaceId,
-        start: CouncilStart,
-        first: Message,
-        stopped: &Arc<AtomicBool>,
-    ) -> Result<SessionId, Refused> {
-        let host = self.host.clone();
-        let seated = self.seated.clone();
-        let stopped = stopped.clone();
-        let opening = tokio::spawn(async move {
-            if stopped.load(Ordering::SeqCst) {
-                return Err(Refused::Other(STOPPED.to_owned()));
-            }
-            let session = host.start(workspace, start, first).await?;
-            let kept = {
-                let mut seated = lock(&seated);
-                let keep = !seated.closed && !stopped.load(Ordering::SeqCst);
-                if keep {
-                    seated.sessions.push(session);
-                }
-                keep
-            };
-            if !kept {
-                host.end(session).await;
-                return Err(Refused::Other(STOPPED.to_owned()));
-            }
-            Ok(session)
-        });
-        opening
-            .await
-            .unwrap_or_else(|_| Err(Refused::Other(STOPPED.to_owned())))
-    }
-
-    fn take(&self) -> Vec<SessionId> {
-        let mut seated = lock(&self.seated);
-        seated.closed = true;
-        std::mem::take(&mut seated.sessions)
-    }
-
-    async fn close(&self) {
-        for session in self.take() {
-            self.host.end(session).await;
-        }
-    }
-}
-
-impl Drop for Seats {
-    fn drop(&mut self) {
-        let sessions = self.take();
-        if sessions.is_empty() {
-            return;
-        }
-        let host = self.host.clone();
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(async move {
-                for session in sessions {
-                    host.end(session).await;
-                }
-            });
-        }
-    }
-}
-
 struct Job {
     workspace: WorkspaceId,
     start: CouncilReviewStart,
@@ -811,7 +696,7 @@ impl Job {
                 };
             }
         };
-        let seats = Seats::new(self.host.clone());
+        let seats = Seats::new(Hosted(self.host.clone()), STOPPED);
         let read = self
             .review(&worktree, facts, instructs, &seats, &stopped)
             .await;
@@ -854,7 +739,7 @@ impl Job {
         worktree: &Path,
         facts: Result<String, String>,
         instructs: Result<Option<String>, String>,
-        seats: &Seats,
+        seats: &Seats<Hosted>,
         stopped: &Arc<AtomicBool>,
     ) -> CouncilReviewRead {
         let before = match snapshot(worktree).await {
