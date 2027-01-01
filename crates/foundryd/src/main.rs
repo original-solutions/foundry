@@ -6,11 +6,10 @@ use std::process::ExitCode;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
-use foundryd::checks::start;
 use foundryd::factory::config;
 use foundryd::sessions::antigravity_events;
 use foundryd::{
-    capacity, daemon, dashboard, factory, join, scripts, secrets, service, session_keys, status,
+    capacity, daemon, dashboard, factory, join, review_gate, secrets, service, session_keys, status,
 };
 use serde_yaml_ng::{Mapping, Value};
 
@@ -22,6 +21,18 @@ mod review;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+}
+
+#[derive(Subcommand)]
+enum ReviewRoundCommand {
+    #[command(
+        about = "Review one head with Foundry's own personas and print the result; this spends model calls",
+        long_about = "Review one head with Foundry's own personas and print the result.\n\n\
+            This spends model calls: one session for each persona that is on, and one for the checker. \
+            It runs through this machine's daemon, reads no GitHub token and posts nothing. \
+            To stop it, archive the workspace it names when it starts."
+    )]
+    Try(review_gate::command::TryArgs),
 }
 
 #[derive(Subcommand)]
@@ -60,30 +71,24 @@ enum Command {
         #[command(subcommand)]
         command: FactoryCommand,
     },
-    #[command(about = "A check of a ticket tracker against Foundry's tracker contract")]
-    Tracker {
-        #[command(subcommand)]
-        command: TrackerCommand,
-    },
     #[command(about = "Whether this machine appends the fleet's lessons to its skills source")]
     Lessons {
         #[command(subcommand)]
         command: LessonsCommand,
-    },
-    #[command(
-        about = "The checks this machine keeps for a pull request's review and the scripts it keeps for events; this version does not run them yet"
-    )]
-    Plugin {
-        #[command(subcommand)]
-        command: PluginCommand,
     },
     #[command(about = "This machine's identity, for enrolling it at the gateway's issuer")]
     Keys {
         #[command(subcommand)]
         command: KeysCommand,
     },
-    #[command(hide = true)]
+    #[command(
+        hide = true,
+        args_conflicts_with_subcommands = true,
+        subcommand_negates_reqs = true
+    )]
     ReviewRound {
+        #[command(subcommand)]
+        command: Option<ReviewRoundCommand>,
         #[arg(required = true, num_args = 1..=3, value_name = "MODE_AND_REQUEST")]
         args: Vec<String>,
     },
@@ -97,13 +102,6 @@ enum Command {
     },
     #[command(hide = true)]
     AgyStarted { pid: u32 },
-    #[command(hide = true)]
-    CheckStart {
-        #[arg(long)]
-        proxy: Option<PathBuf>,
-        #[arg(last = true)]
-        command: Vec<String>,
-    },
 }
 
 #[derive(Subcommand)]
@@ -111,15 +109,13 @@ enum SecretCommand {
     #[command(about = "Store the gateway key (`gateway`), its management key \
             (`gateway-management`), the gateway URL (`gateway-url`, an http or https URL), the \
             notification webhook (`notify-webhook`, an http or https URL), the Vims access token \
-            (`vims`), a project's tracker token (`tracker:<project>`, with the project's id), \
-            a GitHub token (`github:<login>`) or a secret a check or a script names \
-            (`plugin:<name>:<SECRET>`), read as one line from stdin, or a GitHub App \
-            (`github-app:<owner>`), read to the end of stdin: the App ID on the first line and \
-            its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in \
+            (`vims`) or a GitHub token (`github:<login>`), read as one line from stdin, or a \
+            GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first \
+            line and its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in \
             `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.")]
     Set {
         #[arg(
-            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `tracker:<project>`, `github:<login>`, `github-app:<owner>` or `plugin:<name>:<SECRET>`, where a login, and an owner, is letters, digits, - and _, at most 39 characters"
+            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `github:<login>` or `github-app:<owner>`, where a login, and an owner, is letters, digits, - and _, at most 39 characters"
         )]
         name: String,
     },
@@ -129,99 +125,6 @@ enum SecretCommand {
     Clear {
         #[arg(help = "The secret's name: `gateway`, `gateway-management` or `gateway-url`")]
         name: String,
-    },
-}
-
-#[derive(Subcommand)]
-enum PluginCommand {
-    #[command(
-        about = "Write a new script in a folder of that name here: Python that sets a badge when \
-            a pull request opens"
-    )]
-    New {
-        #[arg(help = "Its name: lowercase letters, digits and -, at most 40 characters")]
-        name: String,
-    },
-    #[command(
-        about = "Run a script once on a sample event, and print what each place would show",
-        long_about = "Run a script once on a sample event, and print what each place would show, \
-            its settings page, its log, and each field of its answer that breaks a rule. It needs \
-            no install and no daemon. The script itself runs as you, so what it does outside \
-            Foundry is real. It gets the secrets set for its name on this machine."
-    )]
-    Try {
-        #[arg(help = "The folder that holds its `plugin.json`")]
-        folder: PathBuf,
-        #[arg(
-            long,
-            conflicts_with = "action",
-            help = "The event to give it, such as `gate.failed` [default: the first one its `plugin.json` names]"
-        )]
-        event: Option<String>,
-        #[arg(long, help = "The id of the action to press, instead of an event")]
-        action: Option<String>,
-        #[arg(
-            long,
-            value_name = "ID=VALUE",
-            help = "A setting's value for this start, in place of its default; can be given again"
-        )]
-        set: Vec<String>,
-    },
-    #[command(
-        about = "Keep a check or a script on this machine, by its digest",
-        long_about = "Keep a check or a script on this machine, by its digest. Shows its name, \
-            version, command, secrets and what keeping it agrees to, and copies its folder after \
-            a yes: a check to `$FOUNDRY_HOME/plugins/<name>/<digest>/`, and a script, read-only, \
-            to `$FOUNDRY_HOME/scripts/<name>/<digest>/`."
-    )]
-    Add {
-        #[arg(help = "The folder that holds its `plugin.json`")]
-        folder: PathBuf,
-        #[arg(long, help = "Answer yes without being asked")]
-        yes: bool,
-    },
-    #[command(
-        about = "Show each check and script kept here, and whether each secret it names is set"
-    )]
-    List,
-    #[command(about = "Remove every digest of a check or a script, and its secrets")]
-    Remove {
-        #[arg(help = "Its name")]
-        name: String,
-        #[arg(long, help = "Answer yes without being asked")]
-        yes: bool,
-    },
-}
-
-#[derive(Subcommand)]
-enum TrackerCommand {
-    #[command(
-        about = "Check that a tracker keeps the seven promises of the tracker contract",
-        long_about = "Check that a tracker keeps the seven promises of the tracker contract. It \
-            prints a line for each promise, with PASS or FAIL and what was seen, and exits 1 when \
-            any fails. It says what it needs before it changes anything: a scope made for testing, \
-            two tickets that nobody needs, a token on standard input or in a file, and a person to \
-            press Ready where a token cannot. It changes only the tickets you name, and closes \
-            both. It releases its claims when it ends, on a failure too."
-    )]
-    Check {
-        #[arg(help = "The tracker's address, https://")]
-        address: String,
-        #[arg(long, value_name = "ID", help = "The id of a scope made for testing")]
-        scope: Option<String>,
-        #[arg(
-            long = "ticket",
-            value_name = "KEY",
-            help = "An open ticket of that scope that nobody needs. Name two"
-        )]
-        tickets: Vec<String>,
-        #[arg(
-            long,
-            value_name = "PATH",
-            help = "A file whose first line is the token. Without it, the token is read from \
-                standard input"
-        )]
-        token_file: Option<PathBuf>,
     },
 }
 
@@ -419,50 +322,25 @@ fn main() -> ExitCode {
         Command::Factory {
             command: FactoryCommand::Init { login, gate, base },
         } => factory_init(&login, &gate, &base),
-        Command::Tracker {
-            command:
-                TrackerCommand::Check {
-                    address,
-                    scope,
-                    tickets,
-                    token_file,
-                },
-        } => factory::tracker::command::command(factory::tracker::command::Ask {
-            address,
-            scope,
-            tickets,
-            token_file,
-        }),
         Command::Lessons {
             command: LessonsCommand::WriteHere { choice },
         } => foundryd::lessons::write_here_command(choice == "on"),
-        Command::Plugin { command } => match command {
-            PluginCommand::New { name } => scripts::new::new_command(&name),
-            PluginCommand::Try {
-                folder,
-                event,
-                action,
-                set,
-            } => scripts::trial::try_command(&scripts::trial::Ask {
-                folder,
-                event,
-                action,
-                set,
-            }),
-            PluginCommand::Add { folder, yes } => scripts::command::add_command(&folder, yes),
-            PluginCommand::List => scripts::command::list_command(),
-            PluginCommand::Remove { name, yes } => scripts::command::remove_command(&name, yes),
-        },
         Command::Keys {
             command: KeysCommand::Show,
         } => session_keys::show_command(),
-        Command::ReviewRound { args } => review::command(&args),
+        Command::ReviewRound {
+            command: Some(ReviewRoundCommand::Try(args)),
+            ..
+        } => review_gate::command::try_command(&args),
+        Command::ReviewRound {
+            command: None,
+            args,
+        } => review::command(&args),
         Command::AgyEvent {
             session_dir,
             curl,
             source,
         } => antigravity_events::command(&session_dir, &curl, source),
         Command::AgyStarted { pid } => antigravity_events::started_command(pid),
-        Command::CheckStart { proxy, command } => start::command(proxy.as_deref(), &command),
     }
 }

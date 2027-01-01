@@ -9,14 +9,14 @@ const DIRECTOR_HOOKS: &str = "
 - wait_input
 ";
 
-fn started(project: ProjectId) -> ArbiterStart {
+pub(super) fn started(project: ProjectId) -> ArbiterStart {
     ArbiterStart {
         project,
         effort: EFFORT.into(),
     }
 }
 
-fn gate(project: ProjectId) -> GateStart {
+pub(super) fn gate(project: ProjectId) -> GateStart {
     GateStart {
         project,
         model: MODEL.into(),
@@ -24,7 +24,7 @@ fn gate(project: ProjectId) -> GateStart {
     }
 }
 
-fn council(project: ProjectId) -> CouncilStart {
+pub(super) fn council(project: ProjectId) -> CouncilStart {
     CouncilStart {
         provider: Provider::Claude,
         project,
@@ -65,7 +65,7 @@ fn written(f: &Fx, id: SessionId) -> String {
     std::fs::read_to_string(f.mark_file(id)).unwrap()
 }
 
-fn mark(f: &Fx, id: SessionId, text: &str) {
+pub(super) fn mark(f: &Fx, id: SessionId, text: &str) {
     let folder = f.sessions_dir().join(id.to_string());
     std::fs::create_dir_all(&folder).unwrap();
     std::fs::write(folder.join(MARK), text).unwrap();

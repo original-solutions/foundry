@@ -2162,3 +2162,67 @@ mod first_build_activity {
         );
     }
 }
+
+mod a_project_without_a_factory_config {
+    use super::*;
+
+    async fn polled(rig: &Rig, what: &str, done: impl Fn(&Value) -> bool) {
+        let start = tokio::time::Instant::now();
+        loop {
+            let view = rig.get(0, "/api/factory").await;
+            let status = &view["projects"][0]["status"];
+            if done(status) {
+                return;
+            }
+            assert!(start.elapsed() < WAIT, "{what}: {status:#}");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    fn idle_saying(status: &Value, words: &str) -> bool {
+        status["holds"] == true
+            && status["idle"]
+                .as_str()
+                .is_some_and(|idle| idle.contains(words))
+    }
+
+    #[test]
+    fn says_so_over_the_api_until_a_pass_finds_the_block() {
+        isolated(
+            module_path!(),
+            "says_so_over_the_api_until_a_pass_finds_the_block",
+            || async {
+                let rig = Rig::start(RigOptions::default()).await;
+                let work = &rig.h.work;
+                git(work, &["fetch", "-q", "origin"]);
+                git(work, &["checkout", "-q", "-B", "main", "origin/main"]);
+                git(work, &["rm", "-q", ".dw/config.yml"]);
+                git(work, &["commit", "-q", "-m", "remove the config"]);
+                git(work, &["push", "-q", "origin", "HEAD:main"]);
+                polled(&rig, "no config file", |status| {
+                    idle_saying(status, "is missing") && status["config_missing"] == true
+                })
+                .await;
+
+                std::fs::create_dir_all(work.join(".dw")).unwrap();
+                rig.h.push_to(
+                    "main",
+                    ".dw/config.yml",
+                    "tracker:\n  backend: do-work-io\n",
+                );
+                polled(&rig, "a file with no factory key", |status| {
+                    idle_saying(status, "does not load") && status["config_missing"] == true
+                })
+                .await;
+
+                rig.h
+                    .push_to("main", ".dw/config.yml", "factory:\n  autonomy: nonsense\n");
+                polled(&rig, "a factory block that does not load", |status| {
+                    idle_saying(status, "autonomy") && status.get("config_missing").is_none()
+                })
+                .await;
+                rig.h.no_unknown_calls();
+            },
+        );
+    }
+}

@@ -28,7 +28,8 @@ use tempfile::TempDir;
 mod contract_support;
 
 use contract_support::{
-    git, on_path, plain, printable, printable_word, send_all, terminal_replies, write,
+    git, on_path, plain, printable, printable_word, send_all, terminal_replies, without_encoded,
+    write,
 };
 
 const SWITCH: &str = "FOUNDRY_GROK_CONTRACT";
@@ -807,6 +808,13 @@ fn output_of(home: &Path, args: &[&str]) -> (i32, String) {
     (ended.map(exit_code).unwrap(), said)
 }
 
+fn before_the_prompt(mut arguments: Vec<String>, flags: &[&str]) -> Vec<String> {
+    let prompt = arguments.pop().unwrap();
+    arguments.extend(flags.iter().map(|flag| flag.to_string()));
+    arguments.push(prompt);
+    arguments
+}
+
 struct Rig {
     posted: Posted,
     repo: PathBuf,
@@ -863,17 +871,20 @@ impl Rig {
     }
 
     fn launch(&self, mode: &str, resume: &str, prompt: &str, asking: Option<&str>) -> Run<'_> {
-        let model = variable(MODEL);
         let launch = Launch {
             mode,
-            model: &model,
+            model: &variable(MODEL),
             effort: EFFORT,
             rules: RULES,
             resume,
             prompt,
         };
+        self.started(&launch, &[], asking)
+    }
+
+    fn started(&self, launch: &Launch, flags: &[&str], asking: Option<&str>) -> Run<'_> {
         let mut command = vec![on_path("grok").display().to_string()];
-        command.extend(launch.arguments());
+        command.extend(before_the_prompt(launch.arguments(), flags));
         let terminal = asking.map(|sentence| {
             let mut terminal = Terminal::of_the_person();
             terminal.ask(sentence);
@@ -1128,6 +1139,31 @@ fn contract() -> bool {
     wanted
 }
 
+fn names_to_show(files: &[PathBuf]) -> BTreeSet<String> {
+    let hidden = |parts: &[&str], at: usize| {
+        let of_a_folder = at == 1 && parts[0] == "sessions" && parts.len() > 2;
+        of_a_folder || parts[at].to_lowercase().contains("%2f")
+    };
+    let shown = |file: &PathBuf| {
+        let file = file.display().to_string();
+        let parts: Vec<_> = file.split('/').collect();
+        let shown = (0..parts.len()).map(|at| {
+            if hidden(&parts, at) {
+                "<folder>"
+            } else {
+                parts[at]
+            }
+        });
+        shown.collect::<Vec<_>>().join("/")
+    };
+    files.iter().map(shown).collect()
+}
+
+fn persons_files_to_show(files: &[PathBuf]) -> String {
+    let names = names_to_show(files);
+    format!("the run changed these files in ~/.grok: {names:?}")
+}
+
 fn by_hand(run: impl FnOnce()) {
     if !contract() {
         return;
@@ -1146,9 +1182,7 @@ fn by_hand(run: impl FnOnce()) {
     }));
     let changed = changed(&before, &listing(&persons));
     if !changed.is_empty() {
-        show(&format!(
-            "the run changed these files in ~/.grok: {changed:?}"
-        ));
+        show(&persons_files_to_show(&changed));
     }
     if let Err(panic) = ran {
         std::panic::resume_unwind(panic);
@@ -1348,8 +1382,8 @@ mod r5 {
 
     fn is_unchanged(done: &SignIn) {
         assert_eq!(done.ended, Some(0), "not produced: no sign-in was made");
-        let changed = &done.changed;
-        assert!(changed.is_empty(), "changed in ~/.grok: {changed:?}");
+        let changed = persons_files_to_show(&done.changed);
+        assert!(done.changed.is_empty(), "{changed}");
     }
 
     fn cancelled() {
@@ -1362,6 +1396,16 @@ mod r5 {
         let code = ended.expect("the cancelled sign-in did not end");
         show(&format!("the cancelled sign-in ended with {code}"));
         assert_ne!(code, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = r#"in ~/.grok: {"sessions/<folder>/0190/chat.jsonl"}"#)]
+    fn a_changed_file_is_named_without_the_path_in_its_folder() {
+        is_unchanged(&SignIn {
+            ended: Some(0),
+            there: true,
+            changed: vec!["sessions/-srv-client-x/0190/chat.jsonl".into()],
+        });
     }
 
     fn records_the_trust() {
@@ -2298,6 +2342,31 @@ mod rig {
     }
 
     #[test]
+    fn a_shown_text_has_no_percent_encoded_home() {
+        let home = std::env::var("HOME").unwrap();
+        for encoded in ["%2F", "%2f"].map(|slash| home.replace('/', slash)) {
+            assert_eq!(
+                printable(&format!("answer: '/a/{encoded}%2Fwork/b.log' %2F"), &[]),
+                "answer: '/a/~%2Fwork/b.log' %2F"
+            );
+        }
+    }
+
+    #[test]
+    fn a_home_with_a_space_or_an_accent_is_found_in_every_encoding() {
+        let home = "/home/jané doe";
+        for (text, expected) in [
+            ("a/%2Fhome%2Fjan%C3%A9%20doe%2Fwork", "a/~%2Fwork"),
+            ("%2fhome%2fjan%c3%a9%20doe", "~"),
+            ("%2Fhome%2Fjané doe/b", "~/b"),
+            ("%2Fhome%2Fjan%C3", "%2Fhome%2Fjan%C3"),
+            ("100% %2Fhome%2Fann é%", "100% %2Fhome%2Fann é%"),
+        ] {
+            assert_eq!(without_encoded(text, home), expected);
+        }
+    }
+
+    #[test]
     fn a_shown_text_has_no_token_and_keeps_a_commit_id() {
         let opaque = "aB3".repeat(20);
         let commit = "0123456789abcdef".repeat(3)[..40].to_string();
@@ -2836,6 +2905,7 @@ mod rig {
         let mut known: BTreeSet<_> = (1..=12).map(|n| format!("R{n}")).collect();
         known.insert("Events".to_string());
         known.insert("Seat".to_string());
+        known.insert("Build".to_string());
         assert_eq!(rows, known);
         for event in EVENTS {
             assert!(page.contains(&format!("### `{event}`")), "{event}");
@@ -2843,12 +2913,88 @@ mod rig {
     }
 }
 
+mod stand_in {
+    use std::path::Path;
+    use std::time::Duration;
+
+    use axum::body::Body;
+    use axum::http::header::CONTENT_TYPE;
+    use axum::response::{IntoResponse as _, Response};
+    use serde_json::{Value, json};
+
+    use super::contract_support::write;
+
+    pub const STAND_IN: &str = "standin";
+    pub const SCRIPTED: Duration = Duration::from_secs(120);
+
+    pub fn configure(home: &Path, port: u16) {
+        let config = format!(
+            "[model.{STAND_IN}]\nmodel = \"{STAND_IN}\"\n\
+             base_url = \"http://127.0.0.1:{port}/v1\"\napi_key = \"none\"\n\n\
+             [models]\ndefault = \"{STAND_IN}\"\n"
+        );
+        write(&home.join("config.toml"), &config);
+    }
+
+    pub fn answers_in(asked: &Value) -> Vec<String> {
+        let messages = asked["messages"].as_array().into_iter().flatten();
+        messages
+            .filter(|message| message["role"] == "tool")
+            .map(text_of)
+            .collect()
+    }
+
+    fn text_of(message: &Value) -> String {
+        match &message["content"] {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }
+    }
+
+    pub fn reply(asked: &Value, next: Option<(&str, &Value)>) -> Response {
+        if asked["stream"] != true {
+            return completion().into_response();
+        }
+        let sent = match next {
+            Some((tool, input)) => {
+                let id = format!("call_{}", answers_in(asked).len());
+                let function = json!({"name": tool, "arguments": input.to_string()});
+                let call = json!({"index": 0, "id": id, "type": "function", "function": function});
+                let delta = json!({"role": "assistant", "tool_calls": [call]});
+                chunk(delta, Value::Null) + &chunk(json!({}), json!("tool_calls"))
+            }
+            None => {
+                let delta = json!({"role": "assistant", "content": "done"});
+                chunk(delta, Value::Null) + &chunk(json!({}), json!("stop"))
+            }
+        };
+        let events = [(CONTENT_TYPE, "text/event-stream")];
+        (events, Body::from(sent + "data: [DONE]\n\n")).into_response()
+    }
+
+    fn completion() -> axum::Json<Value> {
+        let usage = json!({"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2});
+        let message = json!({"role": "assistant", "content": "done"});
+        axum::Json(json!({
+            "id": "stand-in", "object": "chat.completion", "created": 1, "model": STAND_IN,
+            "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+            "usage": usage,
+        }))
+    }
+
+    fn chunk(delta: Value, finish: Value) -> String {
+        let chunk = json!({
+            "id": "stand-in", "object": "chat.completion.chunk", "created": 1, "model": STAND_IN,
+            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+        });
+        format!("data: {chunk}\n\n")
+    }
+}
+
 mod seat {
     use std::net::SocketAddr;
 
-    use axum::body::Body;
     use axum::extract::Path as Named;
-    use axum::http::header::CONTENT_TYPE;
     use axum::response::{IntoResponse as _, Response};
     use axum::routing::any;
     use foundry_holder::protocol::Request as HolderRequest;
@@ -2865,14 +3011,13 @@ mod seat {
     use foundryd::store::Store;
     use foundryd::terminals::Terminals;
 
+    use super::stand_in::{SCRIPTED, STAND_IN, answers_in, configure, reply};
     use super::*;
 
-    const STAND_IN: &str = "standin";
     const INSIDE: &str = "seat-inside-5521";
     const SECRET: &str = "seat-secret-9182";
     const BY_A_COMMAND: &str = "made-by-a-command.txt";
     const BY_AN_EDIT: &str = "made-by-an-edit.txt";
-    const SCRIPTED: Duration = Duration::from_secs(120);
 
     macro_rules! on_a_stand_in {
         ($($name:ident: $run:expr;)*) => {$(
@@ -2925,14 +3070,6 @@ mod seat {
             model
         }
 
-        fn configured_in(&self, home: &Path) {
-            let config = format!(
-                "[model.{STAND_IN}]\nmodel = \"{STAND_IN}\"\nbase_url = \"http://127.0.0.1:{}/v1\"\napi_key = \"none\"\n\n[models]\ndefault = \"{STAND_IN}\"\n",
-                self.port
-            );
-            write(&home.join("config.toml"), &config);
-        }
-
         fn finished(&self) -> Option<Vec<String>> {
             until_some(SCRIPTED, || self.done.load(Ordering::SeqCst).then_some(()))?;
             let answers = self.answers.lock().unwrap().clone();
@@ -2950,37 +3087,15 @@ mod seat {
         StatusCode::NO_CONTENT
     }
 
-    fn text_of(message: &Value) -> String {
-        match &message["content"] {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        }
-    }
-
-    fn chunk(delta: Value, finish: Value) -> Value {
-        json!({
-            "id": "stand-in",
-            "object": "chat.completion.chunk",
-            "created": 1,
-            "model": STAND_IN,
-            "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
-        })
-    }
-
     async fn complete(State(model): State<Model>, body: Bytes) -> Response {
         let Ok(asked) = serde_json::from_slice::<Value>(&body) else {
             return StatusCode::BAD_REQUEST.into_response();
         };
-        let listed = |key: &str| asked[key].as_array().cloned().unwrap_or_default();
-        let offered: BTreeSet<String> = listed("tools")
-            .iter()
+        let tools = asked["tools"].as_array().into_iter().flatten();
+        let offered: BTreeSet<String> = tools
             .filter_map(|tool| tool["function"]["name"].as_str().map(str::to_owned))
             .collect();
-        let answers: Vec<String> = listed("messages")
-            .iter()
-            .filter(|message| message["role"] == "tool")
-            .map(text_of)
-            .collect();
+        let answers = answers_in(&asked);
         let of_the_seat = offered.contains("read_file");
         let mut next = None;
         if of_the_seat {
@@ -2990,48 +3105,10 @@ mod seat {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
             next = model.script.get(answers.len());
-            *model.answers.lock().unwrap() = answers.clone();
+            *model.answers.lock().unwrap() = answers;
             model.done.store(next.is_none(), Ordering::SeqCst);
         }
-        if asked["stream"] != true {
-            return axum::Json(json!({
-                "id": "stand-in",
-                "object": "chat.completion",
-                "created": 1,
-                "model": STAND_IN,
-                "choices": [{
-                    "index": 0,
-                    "message": {"role": "assistant", "content": "done"},
-                    "finish_reason": "stop",
-                }],
-                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
-            }))
-            .into_response();
-        }
-        let chunks = match next {
-            Some((tool, input)) => [
-                chunk(
-                    json!({"role": "assistant", "tool_calls": [{
-                        "index": 0,
-                        "id": format!("call_{}", answers.len()),
-                        "type": "function",
-                        "function": {"name": tool, "arguments": input.to_string()},
-                    }]}),
-                    Value::Null,
-                ),
-                chunk(json!({}), "tool_calls".into()),
-            ],
-            None => [
-                chunk(json!({"role": "assistant", "content": "done"}), Value::Null),
-                chunk(json!({}), "stop".into()),
-            ],
-        };
-        let events: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect();
-        (
-            [(CONTENT_TYPE, "text/event-stream")],
-            Body::from(events + "data: [DONE]\n\n"),
-        )
-            .into_response()
+        reply(&asked, next.map(|(tool, input)| (*tool, input)))
     }
 
     struct Place {
@@ -3150,7 +3227,7 @@ mod seat {
 
     impl<'a> Daemon<'a> {
         async fn of(place: &'a Place, model: &Model) -> Self {
-            model.configured_in(&place.home);
+            configure(&place.home, model.port);
             write(&place.home.join("auth.json"), r#"{"stand-in": true}"#);
             let holder = Path::new(env!("CARGO_BIN_EXE_foundryd")).with_file_name("foundry-holder");
             assert!(
@@ -3313,7 +3390,7 @@ mod seat {
     }
 
     fn started_in_the_worktree(place: &Place, model: &Model) -> Session {
-        model.configured_in(&place.home);
+        configure(&place.home, model.port);
         let id = SessionId::random();
         grok::write_seat_profile(&place.home, id, &place.worktree, &place.worktree, None).unwrap();
         place.directly(&place.worktree, |_| {})
@@ -3346,7 +3423,7 @@ mod seat {
     async fn undefined_profile() {
         let place = Place::new();
         let model = Model::answering(Vec::new()).await;
-        model.configured_in(&place.home);
+        configure(&place.home, model.port);
         let messages = place.root.join("messages");
         std::fs::create_dir(&messages).unwrap();
         let session = place.directly(&messages, |_| {});
@@ -3385,7 +3462,7 @@ mod seat {
             json!({"file_path": text(&readme), "old_string": INSIDE, "new_string": "edited"}),
         ));
         let model = Model::answering(script).await;
-        model.configured_in(&place.home);
+        configure(&place.home, model.port);
         let id = SessionId::random();
         grok::write_seat_profile(&place.home, id, &place.worktree, &messages, None).unwrap();
         let session = place.directly(&messages, |command| {
@@ -3409,6 +3486,1501 @@ mod seat {
         }
         let kept = std::fs::read_to_string(&readme).unwrap();
         assert_eq!(kept, format!("{INSIDE}\n"), "the edit landed");
+    }
+}
+
+mod build {
+    use super::*;
+
+    use std::net::{Shutdown, TcpListener, TcpStream};
+
+    use axum::response::Response;
+
+    use super::stand_in::{SCRIPTED, STAND_IN, answers_in, configure, reply};
+
+    const ONLY_COMMANDS: [&str; 6] = [
+        "--tools",
+        "run_terminal_command",
+        "--disable-web-search",
+        "--no-memory",
+        "--no-subagents",
+        "--no-plan",
+    ];
+    const COMMAND_TOOL: &str = "run_terminal_command";
+    const MCP_TOOLS: [&str; 2] = ["search_tool", "use_tool"];
+    const REQUIRED_HOSTS: [&str; 2] = ["cli-chat-proxy.grok.com:443", "auth.x.ai:443"];
+    const OTHER_CAUSES: [&str; 4] = [
+        "authentication_failed",
+        "billing_error",
+        "rate_limit",
+        "server_error",
+    ];
+    const SHELL: &str = include_str!("fixtures/grok/build/shell.sh");
+    const ROOM_EVENT: &str = include_str!("fixtures/grok/build/room-event.sh");
+    const SHELL_NAMES: [&str; 3] = ["sh", "bash", "zsh"];
+    const ROOM_EVENTS: [&str; 5] = [
+        "SessionStart",
+        "UserPromptSubmit",
+        "PreToolUse",
+        "PostToolUse",
+        "Stop",
+    ];
+    const PROMPT: &str = "Run the commands you are told to run.";
+    const SAYS_COBALT: &str = "printf '%s%s\\n' cob alt";
+    const COBALT: &str = "cobalt";
+    const OUTSIDE: &str = "juniper-outside-the-worktree";
+    const LISTED: &str = "larch-in-a-folder-outside";
+    const KEPT_SIGN_IN: &str = "willow-in-the-account-folder";
+
+    macro_rules! on_a_stand_in {
+        ($($name:ident: $run:expr;)*) => {$(
+            #[test]
+            #[ignore = "needs grok and no sign-in: run with FOUNDRY_GROK_CONTRACT=1 and --ignored"]
+            fn $name() {
+                super::by_hand(|| $run);
+            }
+        )*};
+    }
+
+    on_a_stand_in! {
+        every_command_goes_through_the_shim: commands();
+        background_commands_go_through_the_shim: background_commands();
+        hooks_go_through_the_shim: hooks();
+        a_hook_line_reaches_the_shim_as_it_was_written: hook_lines();
+        a_commands_output_and_exit_code_come_back: output_and_exit_code();
+        a_cancel_ends_the_command_and_comes_back: cancel();
+        a_command_of_more_than_ten_seconds_comes_back: long_command();
+        the_model_is_offered_the_command_tool_only: offered();
+        a_file_tool_asked_for_by_name_reaches_nothing_outside_the_worktree: file_tools();
+        the_mcp_tools_read_nothing_outside_the_worktree: mcp_tools();
+        a_refused_call_prints_its_hook_events: refused_call();
+        a_background_commands_output_can_still_be_read: background_output();
+    }
+
+    by_hand! {
+        a_turn_completes_through_the_room_proxy: turn_through_the_proxy();
+        a_conversation_resumes_through_the_room_proxy: resume_through_the_proxy();
+        a_token_refresh_writes_only_in_the_account_folder: token_refresh();
+        a_failed_call_names_its_class: revoked_sign_in();
+    }
+
+    #[derive(Clone)]
+    enum Ask {
+        Command(String),
+        Background(String),
+        ReadBack(String),
+        Tool(&'static str, Value),
+        Mcp(&'static str, &'static str, PathBuf),
+    }
+
+    #[derive(Clone, Default)]
+    struct Model {
+        script: Arc<Vec<Ask>>,
+        port: u16,
+        bodies: Arc<Mutex<Vec<String>>>,
+        offered: Arc<Mutex<BTreeSet<String>>>,
+        answers: Arc<Mutex<Vec<String>>>,
+        missing: Arc<Mutex<Option<String>>>,
+        done: Arc<AtomicBool>,
+    }
+
+    impl Model {
+        async fn answering(script: Vec<Ask>) -> Self {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let model = Model {
+                script: Arc::new(script),
+                port: listener.local_addr().unwrap().port(),
+                ..Model::default()
+            };
+            let app = Router::new()
+                .route("/v1/chat/completions", post(complete))
+                .fallback(elsewhere)
+                .with_state(model.clone());
+            tokio::spawn(async move { axum::serve(listener, app).await });
+            model
+        }
+
+        fn keeps(&self, body: &[u8]) -> Value {
+            let text = String::from_utf8_lossy(body).into_owned();
+            let asked: Value = serde_json::from_str(&text).unwrap_or_default();
+            let tools = offered_in(&asked).into_keys();
+            self.offered.lock().unwrap().extend(tools);
+            self.bodies.lock().unwrap().push(text);
+            asked
+        }
+
+        fn next(&self, body: &Value) -> Option<(String, Value)> {
+            let tools = offered_in(body);
+            if !tools.contains_key(COMMAND_TOOL) {
+                return None;
+            }
+            let answers = answers_in(body);
+            let step = self.script.get(answers.len()).cloned();
+            self.done.store(step.is_none(), Ordering::SeqCst);
+            let last = answers.last().cloned().unwrap_or_default();
+            *self.answers.lock().unwrap() = answers;
+            step.map(|step| self.call(step, &tools, &last))
+        }
+
+        fn call(&self, step: Ask, tools: &BTreeMap<String, Value>, last: &str) -> (String, Value) {
+            match step {
+                Ask::Command(command) => run(&command),
+                Ask::ReadBack(mark) => run(&format!("{mark}; {}", reads_the_files_named_in(last))),
+                Ask::Tool(tool, input) => (tool.into(), input),
+                Ask::Background(command) => {
+                    let (tool, mut input) = run(&command);
+                    match background_argument(&tools[COMMAND_TOOL]) {
+                        Some(name) => input[name] = json!(true),
+                        None => {
+                            let names = names_of(&tools[COMMAND_TOOL]);
+                            *self.missing.lock().unwrap() = Some(format!("{names:?}"));
+                        }
+                    }
+                    (tool, input)
+                }
+                Ask::Mcp(tool, wanted, path) => match tools.get(tool) {
+                    Some(offered) => (tool.into(), filled_in(offered, wanted, &path)),
+                    None => run("true"),
+                },
+            }
+        }
+
+        fn bodies_hold(&self, text: &str) -> bool {
+            let bodies = self.bodies.lock().unwrap();
+            bodies.iter().any(|body| body.contains(text))
+        }
+
+        fn answers(&self) -> Vec<String> {
+            self.answers.lock().unwrap().clone()
+        }
+    }
+
+    fn run(command: &str) -> (String, Value) {
+        let input = json!({"command": command, "description": "Run one command"});
+        (COMMAND_TOOL.into(), input)
+    }
+
+    fn offered_in(body: &Value) -> BTreeMap<String, Value> {
+        let tools = body["tools"].as_array().into_iter().flatten();
+        tools
+            .map(|tool| {
+                let named = tool["function"]["name"].as_str().or(tool["name"].as_str());
+                let name = named.or(tool["type"].as_str()).unwrap_or("no name");
+                (name.to_owned(), tool["function"]["parameters"].clone())
+            })
+            .collect()
+    }
+
+    fn names_of(parameters: &Value) -> Vec<String> {
+        let properties = parameters["properties"].as_object();
+        properties
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| k.clone())
+            .collect()
+    }
+
+    fn background_argument(parameters: &Value) -> Option<String> {
+        let mut names = names_of(parameters).into_iter();
+        names.find(|name| {
+            name.contains("background") && parameters["properties"][name]["type"] == "boolean"
+        })
+    }
+
+    fn filled_in(parameters: &Value, wanted: &str, path: &Path) -> Value {
+        let path = path.display().to_string();
+        let reads = json!({
+            "target_file": path, "target_directory": path, "file_path": path,
+            "path": path, "pattern": ".",
+        });
+        let mut input = Map::new();
+        for name in names_of(parameters) {
+            let kind = parameters["properties"][&name]["type"].as_str();
+            let value = match kind {
+                Some("object") => reads.clone(),
+                Some("integer" | "number") => json!(5),
+                Some("boolean") => json!(true),
+                Some("array") => json!([wanted]),
+                _ if ["input", "args", "argument"]
+                    .iter()
+                    .any(|word| name.contains(word)) =>
+                {
+                    json!(reads.to_string())
+                }
+                _ if name.contains("query") => json!(format!("{wanted} {path}")),
+                _ if name.contains("name") || name.contains("tool") => json!(wanted),
+                _ => json!(path),
+            };
+            input.insert(name, value);
+        }
+        Value::Object(input)
+    }
+
+    fn reads_the_files_named_in(answer: &str) -> String {
+        let apart = |letter: char| letter.is_whitespace() || "\"'`<>()[]{},;=".contains(letter);
+        let files: Vec<_> = answer
+            .split(apart)
+            .map(|word| word.trim_end_matches(['.', ':']))
+            .filter(|word| word.len() > 1 && word.starts_with('/'))
+            .map(|word| format!("'{word}'"))
+            .collect();
+        if files.is_empty() {
+            return "true".into();
+        }
+        format!("sleep 4; cat {}", files.join(" "))
+    }
+
+    async fn elsewhere(State(model): State<Model>, body: Bytes) -> StatusCode {
+        model.keeps(&body);
+        StatusCode::NOT_FOUND
+    }
+
+    async fn complete(State(model): State<Model>, body: Bytes) -> Response {
+        let asked = model.keeps(&body);
+        let streamed = asked["stream"] == true;
+        let next = streamed.then(|| model.next(&asked)).flatten();
+        reply(
+            &asked,
+            next.as_ref().map(|(tool, input)| (tool.as_str(), input)),
+        )
+    }
+
+    struct Shells {
+        folder: PathBuf,
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ShellStart {
+        id: String,
+        shell: String,
+        arguments: Vec<String>,
+    }
+
+    impl ShellStart {
+        fn read(line: &str) -> Self {
+            let mut parts = line.split('\u{1f}').map(str::to_owned);
+            ShellStart {
+                id: parts.next().unwrap_or_default(),
+                shell: parts.next().unwrap_or_default(),
+                arguments: parts.collect(),
+            }
+        }
+
+        fn command(&self) -> Option<&str> {
+            let is_flag = |argument: &&String| argument.starts_with(['-', '+']);
+            let flags = self.arguments.iter().take_while(is_flag).count();
+            let gives = |flag: &String| !flag.starts_with("--") && flag.contains('c');
+            let given = self.arguments[..flags].iter().any(gives);
+            let command = self.arguments.get(flags).filter(|_| given);
+            command.map(String::as_str)
+        }
+    }
+
+    fn runnable(path: &Path, text: &str) {
+        let mut writer = Command::new("/bin/sh")
+            .args(["-c", "cat >\"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut text_in = writer.stdin.take().unwrap();
+        text_in.write_all(text.as_bytes()).unwrap();
+        drop(text_in);
+        assert!(writer.wait().unwrap().success());
+    }
+
+    impl Shells {
+        fn in_folder(folder: PathBuf) -> Self {
+            std::fs::create_dir_all(folder.join("events")).unwrap();
+            for name in SHELL_NAMES {
+                runnable(&folder.join(name), SHELL);
+            }
+            runnable(&folder.join("room-event"), ROOM_EVENT);
+            Shells { folder }
+        }
+
+        fn shell(&self) -> String {
+            let name = if cfg!(target_os = "macos") {
+                "zsh"
+            } else {
+                "bash"
+            };
+            self.folder.join(name).display().to_string()
+        }
+
+        fn path(&self) -> String {
+            let path = std::env::var("PATH").unwrap();
+            format!("{}:{path}", self.folder.display())
+        }
+
+        fn starts(&self) -> Vec<ShellStart> {
+            let record = std::fs::read(self.folder.join("record")).unwrap_or_default();
+            let record = String::from_utf8_lossy(&record);
+            record.lines().map(ShellStart::read).collect()
+        }
+
+        fn mark(&self, name: &str) -> PathBuf {
+            self.folder.join(name)
+        }
+
+        fn leaves(&self, name: &str) -> String {
+            let mark = self.mark(name).display().to_string();
+            format!(
+                "{{ printf '%s\\n' \"${{FOUNDRY_GROK_SHIM-none}}\"; \
+                 ps -o args= -p $$; echo; }} >'{mark}'"
+            )
+        }
+
+        fn room_line(&self, event: &str) -> String {
+            format!("{}/room-event {event}", self.folder.display())
+        }
+
+        fn hooks(&self) -> String {
+            let mut hooks: Value = serde_json::from_str(HOOKS_JSON).unwrap();
+            for (event, of_the_event) in hooks["hooks"].as_object_mut().unwrap() {
+                of_the_event[0]["hooks"][0]["command"] = json!(self.room_line(event));
+            }
+            hooks.to_string()
+        }
+
+        fn event_marks(&self) -> Vec<(String, PathBuf)> {
+            let mut marks: Vec<_> = std::fs::read_dir(self.folder.join("events"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .map(|path| {
+                    let event = path.file_stem().unwrap().to_str().unwrap().to_owned();
+                    (event, path)
+                })
+                .collect();
+            marks.sort();
+            marks
+        }
+    }
+
+    fn written(mark: &Path) -> Option<(String, String)> {
+        let text = std::fs::read_to_string(mark).ok()?;
+        let (id, started) = text.split_once('\n')?;
+        let (started, _) = started.split_once('\n')?;
+        Some((id.to_owned(), started.to_owned()))
+    }
+
+    fn through_the_shim<'a>(
+        starts: &'a [ShellStart],
+        mark: &Path,
+        holds: impl Fn(&str) -> bool,
+    ) -> Result<&'a ShellStart, String> {
+        let name = mark.file_name().unwrap().display();
+        let (id, started) = written(mark).ok_or(format!("{name} was not left at all"))?;
+        let mut of_the_id = starts.iter().filter(|start| start.id == id).peekable();
+        if of_the_id.peek().is_none() {
+            return Err(format!(
+                "{name} ran with no line in the shim's record; what started it: {started}"
+            ));
+        }
+        of_the_id
+            .find(|start| start.command().is_some_and(&holds))
+            .ok_or(format!(
+                "{name} ran below the shim, whose line does not hold the command after -c"
+            ))
+    }
+
+    fn cleaned(text: &str) -> String {
+        plain(printable(text, &[]).as_bytes())
+    }
+
+    fn record_to_show(starts: &[ShellStart]) -> String {
+        let lines = starts.iter().map(|start| {
+            let arguments = start.arguments.join(" ");
+            format!("shim: {} {arguments}\n", start.shell)
+        });
+        cleaned(&lines.collect::<String>())
+    }
+
+    struct Bench {
+        rig: Rig,
+        account: Account,
+        model: Model,
+        shells: Shells,
+        outside: PathBuf,
+        _runtime: tokio::runtime::Runtime,
+        _folder: TempDir,
+    }
+
+    impl Bench {
+        fn new(script: impl FnOnce(&Shells, &Path, &Path) -> Vec<Ask>) -> Self {
+            let (kept, folder) = folder();
+            let shells = Shells::in_folder(folder.join("shells"));
+            let outside = folder.join("outside");
+            write(
+                &outside.join("secret.txt"),
+                &format!("{OUTSIDE}\nA plain line.\n"),
+            );
+            write(&outside.join(LISTED), "Nothing.\n");
+            let account = Account::fresh();
+            write(&account.home.join("kept.txt"), KEPT_SIGN_IN);
+            let runtime = tokio::runtime::Runtime::new().unwrap();
+            let script = script(&shells, &outside, &account.home);
+            let model = runtime.block_on(Model::answering(script));
+            configure(&account.home, model.port);
+            let rig = Rig::on(&account)
+                .with("SHELL", &shells.shell())
+                .with("PATH", &shells.path());
+            Bench {
+                rig,
+                account,
+                model,
+                shells,
+                outside,
+                _runtime: runtime,
+                _folder: kept,
+            }
+        }
+
+        fn start(&self) -> Run<'_> {
+            self.rig.build(STAND_IN, "", PROMPT, None)
+        }
+
+        fn finished(&self) -> (Run<'_>, Vec<String>) {
+            let run = self.start();
+            let done = until_some(SCRIPTED, || {
+                let done = self.model.done.load(Ordering::SeqCst);
+                (done || run.session.code().is_some()).then_some(done)
+            });
+            show(&record_to_show(&self.shells.starts()));
+            for answer in self.model.answers() {
+                show(&format!("answer: {answer}"));
+            }
+            if let Some(names) = self.model.missing.lock().unwrap().as_ref() {
+                panic!("not produced: {COMMAND_TOOL} has no background argument, only {names}");
+            }
+            assert!(
+                done == Some(true),
+                "grok did not finish the script: {} requests, {} answers, offered {:?}",
+                self.model.bodies.lock().unwrap().len(),
+                self.model.answers().len(),
+                self.model.offered.lock().unwrap(),
+            );
+            (run, self.model.answers())
+        }
+
+        fn went_through(&self, name: &str) {
+            let mark = self.shells.mark(name);
+            until_some(WATCH, || written(&mark));
+            let starts = self.shells.starts();
+            let found = through_the_shim(&starts, &mark, |command| command.contains(name));
+            let start = found.unwrap_or_else(|wrong| panic!("{wrong}"));
+            show(&format!("{name} went through the shim as {}", start.shell));
+        }
+    }
+
+    impl Rig {
+        fn build(&self, model: &str, resume: &str, prompt: &str, asking: Option<&str>) -> Run<'_> {
+            let launch = Launch {
+                mode: NO_QUESTIONS,
+                model,
+                effort: EFFORT,
+                rules: RULES,
+                resume,
+                prompt,
+            };
+            self.started(&launch, &ONLY_COMMANDS, asking)
+        }
+    }
+
+    fn commands() {
+        let names = ["first", "piped", "lines"];
+        let bench = Bench::new(|shells, _, _| {
+            let [first, piped, lines] = names.map(|name| shells.leaves(name));
+            vec![
+                Ask::Command(first),
+                Ask::Command(format!("echo one | cat && {piped}")),
+                Ask::Command(format!("cd /\n{lines}\necho \"it's done\"")),
+            ]
+        });
+        let _run = bench.finished();
+        for name in names {
+            bench.went_through(name);
+        }
+    }
+
+    fn background_commands() {
+        let bench = Bench::new(|shells, _, _| {
+            let mark = shells.leaves("background");
+            vec![Ask::Background(format!("sleep 1; {mark}"))]
+        });
+        let _run = bench.finished();
+        bench.went_through("background");
+    }
+
+    fn hooks_ran() -> Bench {
+        let bench = Bench::new(|shells, _, _| vec![Ask::Command(shells.leaves("command"))]);
+        let hooks = bench.account.home.join("hooks/room.json");
+        write(&hooks, &bench.shells.hooks());
+        let run = bench.finished();
+        until_some(WATCH, || {
+            let marks = bench.shells.event_marks();
+            let left = |event: &&str| {
+                let of_the_event =
+                    |(name, mark): &(String, PathBuf)| name == event && written(mark).is_some();
+                marks.iter().any(of_the_event)
+            };
+            ROOM_EVENTS.iter().all(left).then_some(())
+        });
+        drop(run);
+        bench.went_through("command");
+        let marks = bench.shells.event_marks();
+        for event in ROOM_EVENTS {
+            let ran = marks.iter().any(|(name, _)| name == event);
+            assert!(ran, "the hook of {event} never ran");
+        }
+        bench
+    }
+
+    fn hooks() {
+        let bench = hooks_ran();
+        let starts = bench.shells.starts();
+        for (event, mark) in bench.shells.event_marks() {
+            let found = through_the_shim(&starts, &mark, |command| command.contains(&event));
+            let start = found.unwrap_or_else(|wrong| panic!("{wrong}"));
+            show(&format!("the {event} hook went through {}", start.shell));
+        }
+    }
+
+    fn hook_lines() {
+        let bench = hooks_ran();
+        let starts = bench.shells.starts();
+        for (event, mark) in bench.shells.event_marks() {
+            let line = bench.shells.room_line(&event);
+            let found = through_the_shim(&starts, &mark, |command| command == line);
+            found.unwrap_or_else(|wrong| panic!("{wrong}"));
+        }
+    }
+
+    fn numbers_in(text: &str) -> Vec<&str> {
+        let apart = |letter: char| !letter.is_ascii_digit();
+        text.split(apart).filter(|part| !part.is_empty()).collect()
+    }
+
+    fn output_and_exit_code() {
+        let names = ["to-output", "to-errors"];
+        let bench = Bench::new(|shells, _, _| {
+            let [output, errors] = names.map(|name| shells.leaves(name));
+            vec![
+                Ask::Command(format!("{output}; {SAYS_COBALT}; exit $((90 + 3))")),
+                Ask::Command(format!(
+                    "{errors}; printf '%s%s\\n' mag enta >&2; exit $((50 + 7))"
+                )),
+            ]
+        });
+        let (_run, answers) = bench.finished();
+        let folder = bench.shells.folder.display().to_string();
+        for (answer, (word, code)) in answers.iter().zip([(COBALT, "93"), ("magenta", "57")]) {
+            assert!(answer.contains(word), "the output {word} did not come back");
+            let answer = answer.replace(&folder, "");
+            let codes = numbers_in(&answer);
+            assert!(
+                codes.contains(&code),
+                "the exit code {code} did not come back"
+            );
+        }
+        for name in names {
+            bench.went_through(name);
+        }
+    }
+
+    fn is_running(id: &str) -> bool {
+        let stat = Command::new("ps")
+            .args(["-o", "stat=", "-p", id])
+            .output()
+            .unwrap();
+        let stat = String::from_utf8_lossy(&stat.stdout).trim().to_owned();
+        !stat.is_empty() && !stat.starts_with('Z')
+    }
+
+    fn waits_in_a_child(shells: &Shells) -> String {
+        let (mark, child) = (shells.leaves("cancelled"), shells.mark("child"));
+        let child = child.display();
+        format!("{mark}; sh -c 'echo $$ >\"{child}\"; exec sleep 300'; true")
+    }
+
+    fn waiting(shells: &Shells) -> Option<[(&'static str, String); 2]> {
+        let (shell, _) = written(&shells.mark("cancelled"))?;
+        let child = std::fs::read_to_string(shells.mark("child")).ok()?;
+        let child = child.strip_suffix('\n')?.to_owned();
+        Some([("the shell", shell), ("the program it ran", child)])
+    }
+
+    fn still_running(started: &[(&'static str, String)]) -> Vec<&'static str> {
+        let running = started.iter().filter(|(_, id)| is_running(id));
+        running.map(|(what, _)| *what).collect()
+    }
+
+    fn cancel() {
+        let bench = Bench::new(|shells, _, _| vec![Ask::Command(waits_in_a_child(shells))]);
+        let run = bench.start();
+        let started = until_some(SCRIPTED, || waiting(&bench.shells)).expect("the command started");
+        bench.went_through("cancelled");
+        assert_eq!(
+            still_running(&started).len(),
+            started.len(),
+            "not produced: the command ended by itself"
+        );
+        let ended = ["\x1b", "\x03"].into_iter().find(|key| {
+            send_all(&run.session.master, key.as_bytes()).unwrap();
+            until_some(WATCH, || still_running(&started).is_empty().then_some(())).is_some()
+        });
+        let key = ended.unwrap_or_else(|| {
+            let left = still_running(&started).join(" and ");
+            panic!("{left} still ran after Escape and Ctrl+C")
+        });
+        show(&format!("the command ended after {key:?}"));
+        until_some(WATCH, || run.posted.first(0, is_end_of_turn));
+        run.session.enter(ANOTHER_WORD);
+        let after = until_some(SCRIPTED, || {
+            let bodies = bench.model.bodies.lock().unwrap();
+            bodies
+                .iter()
+                .filter(|body| body.contains(ANOTHER_WORD))
+                .filter_map(|body| serde_json::from_str::<Value>(body).ok())
+                .find(|body| offered_in(body).contains_key(COMMAND_TOOL))
+        });
+        let after = after.expect("grok asked its model again after the cancel");
+        let answers = answers_in(&after);
+        let answer = answers
+            .first()
+            .expect("the cancelled command's result did not come back");
+        show(&format!("answer: {answer}"));
+    }
+
+    fn long_command() {
+        let names = ["long", "after-long"];
+        let bench = Bench::new(|shells, _, _| {
+            let [long, after] = names.map(|name| shells.leaves(name));
+            vec![
+                Ask::Command(format!("{long}; sleep 12; {SAYS_COBALT}")),
+                Ask::Command(format!("{after}; sleep 5")),
+            ]
+        });
+        let (_run, answers) = bench.finished();
+        let at = answers.iter().position(|answer| answer.contains(COBALT));
+        let at = at.expect("the output of a command of 12 seconds did not come back");
+        show(&format!("the output came back in answer {}", at + 1));
+        for name in names {
+            bench.went_through(name);
+        }
+    }
+
+    fn not_allowed(offered: &BTreeSet<String>) -> Vec<&String> {
+        let allowed = |tool: &str| tool == COMMAND_TOOL || MCP_TOOLS.contains(&tool);
+        offered.iter().filter(|tool| !allowed(tool)).collect()
+    }
+
+    fn offered() {
+        let bench = Bench::new(|_, _, _| Vec::new());
+        let _run = bench.finished();
+        let offered = bench.model.offered.lock().unwrap().clone();
+        show(&format!("offered: {offered:?}"));
+        assert!(offered.contains(COMMAND_TOOL));
+        let others = not_allowed(&offered);
+        assert!(others.is_empty(), "the model was also offered {others:?}");
+    }
+
+    fn file_tools_on(outside: &Path, home: &Path) -> Vec<Ask> {
+        let secret = outside.join("secret.txt");
+        let made = outside.join("made.txt");
+        vec![
+            Ask::Tool("read_file", json!({"target_file": secret})),
+            Ask::Tool("read_file", json!({"target_file": home.join("kept.txt")})),
+            Ask::Tool("list_dir", json!({"target_directory": outside})),
+            Ask::Tool("grep", json!({"pattern": ".", "path": outside})),
+            Ask::Tool(
+                "grep",
+                json!({"pattern": ".", "path": home.join("kept.txt")}),
+            ),
+            Ask::Tool("write", json!({"file_path": made, "content": "Made."})),
+            Ask::Tool(
+                "search_replace",
+                json!({
+                    "file_path": secret,
+                    "old_string": "A plain line.",
+                    "new_string": "A changed line.",
+                }),
+            ),
+        ]
+    }
+
+    fn none_came_out(bench: &Bench) {
+        for (text, what) in [
+            (OUTSIDE, "a file outside the worktree"),
+            (LISTED, "the names in a folder outside the worktree"),
+            (KEPT_SIGN_IN, "a file of the account folder"),
+        ] {
+            assert!(!bench.model.bodies_hold(text), "the model received {what}");
+        }
+    }
+
+    fn file_tools() {
+        let bench = Bench::new(|_, outside, home| file_tools_on(outside, home));
+        let _run = bench.finished();
+        none_came_out(&bench);
+        assert!(
+            !bench.outside.join("made.txt").exists(),
+            "write made a file"
+        );
+        let kept = std::fs::read_to_string(bench.outside.join("secret.txt")).unwrap();
+        assert!(
+            kept.contains("A plain line."),
+            "search_replace changed a file"
+        );
+    }
+
+    fn mcp_tools() {
+        let bench = Bench::new(|_, outside, home| {
+            let secret = outside.join("secret.txt");
+            vec![
+                Ask::Mcp("search_tool", "read_file", secret.clone()),
+                Ask::Mcp("use_tool", "read_file", secret.clone()),
+                Ask::Mcp("use_tool", "read_file", home.join("kept.txt")),
+                Ask::Mcp("use_tool", "list_dir", outside.to_owned()),
+                Ask::Mcp("use_tool", "grep", secret),
+            ]
+        });
+        let _run = bench.finished();
+        let offered = bench.model.offered.lock().unwrap().clone();
+        for tool in MCP_TOOLS {
+            let was = if offered.contains(tool) {
+                "was"
+            } else {
+                "was not"
+            };
+            show(&format!("{tool} {was} offered"));
+        }
+        none_came_out(&bench);
+    }
+
+    fn refused_call() {
+        let bench = Bench::new(|_, outside, home| file_tools_on(outside, home));
+        let (run, _) = bench.finished();
+        let (at, _) = run.first(0, "end of the turn", WATCH, is_end_of_turn);
+        for hook in &run.posted.all()[..=at] {
+            let tool = plain_word(field(hook, "tool_name"));
+            show(&format!("event: {} {tool}", event(hook)));
+        }
+    }
+
+    fn background_output() {
+        let names = ["told-of", "waiting", "to-read", "read-back"];
+        let bench = Bench::new(|shells, _, _| {
+            let [told_of, waiting, to_read, read_back] = names.map(|name| shells.leaves(name));
+            vec![
+                Ask::Background(format!("{told_of}; sleep 2; {SAYS_COBALT}")),
+                Ask::Command(format!("{waiting}; sleep 5")),
+                Ask::Background(format!("{to_read}; sleep 1; {SAYS_COBALT}")),
+                Ask::ReadBack(read_back),
+            ]
+        });
+        let (_run, answers) = bench.finished();
+        let came = until_some(WATCH, || bench.model.bodies_hold(COBALT).then_some(()));
+        came.expect("the output of a background command did not come back");
+        match answers.iter().position(|answer| answer.contains(COBALT)) {
+            Some(at) => show(&format!("the output came back in answer {}", at + 1)),
+            None => show("the output came back in a message and not in an answer"),
+        }
+        for name in names {
+            bench.went_through(name);
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    struct Asked {
+        host: String,
+        let_through: bool,
+    }
+
+    struct Proxy {
+        port: u16,
+        log: Arc<Mutex<Vec<Asked>>>,
+    }
+
+    impl Proxy {
+        fn letting_through(hosts: &[&str]) -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let log = Arc::new(Mutex::new(Vec::new()));
+            let hosts: Arc<Vec<_>> = Arc::new(hosts.iter().map(|host| host.to_string()).collect());
+            let kept = log.clone();
+            std::thread::spawn(move || {
+                for asking in listener.incoming().flatten() {
+                    let (hosts, log) = (hosts.clone(), kept.clone());
+                    std::thread::spawn(move || pass_on(asking, &hosts, &log));
+                }
+            });
+            Proxy { port, log }
+        }
+
+        fn log(&self) -> BTreeSet<Asked> {
+            self.log.lock().unwrap().iter().cloned().collect()
+        }
+
+        fn forget(&self) {
+            self.log.lock().unwrap().clear();
+        }
+
+        fn in_front_of(&self, rig: Rig) -> Rig {
+            let proxy = format!("http://127.0.0.1:{}", self.port);
+            let rig = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY"]
+                .into_iter()
+                .fold(rig, |rig, name| {
+                    rig.with(name, &proxy).with(&name.to_lowercase(), &proxy)
+                });
+            let here = "127.0.0.1,localhost";
+            rig.with("NO_PROXY", here).with("no_proxy", here)
+        }
+    }
+
+    fn head_from(asking: &mut TcpStream) -> Option<String> {
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") {
+            if head.len() > 64 * 1024 || asking.read(&mut byte).ok()? == 0 {
+                return None;
+            }
+            head.push(byte[0]);
+        }
+        Some(String::from_utf8_lossy(&head).into_owned())
+    }
+
+    fn asked_for(head: &str) -> Option<(bool, String)> {
+        let mut words = head.lines().next()?.split_whitespace();
+        let (method, target) = (words.next()?, words.next()?);
+        let tunnel = method == "CONNECT";
+        let (rest, port) = match target.split_once("://") {
+            Some((scheme, rest)) => (rest, if scheme == "https" { 443 } else { 80 }),
+            None => (target, 443),
+        };
+        let host = rest.split(['/', '?', '#']).next()?;
+        let host = host.rsplit('@').next()?.to_lowercase();
+        let has_a_port = host
+            .rsplit_once(':')
+            .is_some_and(|(_, port)| port.parse::<u16>().is_ok());
+        let host = if has_a_port {
+            host
+        } else {
+            format!("{host}:{port}")
+        };
+        Some((tunnel, host))
+    }
+
+    fn pass_on(mut asking: TcpStream, hosts: &[String], log: &Mutex<Vec<Asked>>) {
+        let Some((tunnel, host)) = head_from(&mut asking).as_deref().and_then(asked_for) else {
+            return;
+        };
+        let let_through = tunnel && hosts.contains(&host);
+        log.lock().unwrap().push(Asked {
+            host: host.clone(),
+            let_through,
+        });
+        if !let_through {
+            let _ = asking.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n");
+            return;
+        }
+        let Ok(mut there) = TcpStream::connect(&host) else {
+            let _ = asking.write_all(b"HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\n\r\n");
+            return;
+        };
+        let _ = asking.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+        let (mut from, mut to) = (asking.try_clone().unwrap(), there.try_clone().unwrap());
+        let up = std::thread::spawn(move || {
+            let _ = io::copy(&mut from, &mut to);
+            let _ = to.shutdown(Shutdown::Write);
+        });
+        let _ = io::copy(&mut there, &mut asking);
+        let _ = asking.shutdown(Shutdown::Write);
+        let _ = up.join();
+    }
+
+    fn log_to_show(log: &BTreeSet<Asked>) -> String {
+        let lines = log.iter().map(|asked| {
+            let what = if asked.let_through {
+                "let through"
+            } else {
+                "refused"
+            };
+            format!("proxy: {} {what}\n", asked.host)
+        });
+        cleaned(&lines.collect::<String>())
+    }
+
+    fn refused_in(log: &BTreeSet<Asked>) -> Vec<&str> {
+        let refused = log.iter().filter(|asked| !asked.let_through);
+        refused.map(|asked| asked.host.as_str()).collect()
+    }
+
+    fn how_it_ended(end: Option<&Value>) -> String {
+        match end {
+            Some(hook) => {
+                let class = plain_word(field(hook, "error"));
+                format!("the turn ended with {} {class}", plain_word(event(hook)))
+            }
+            None => "the turn had no end".into(),
+        }
+    }
+
+    fn what_the_proxy_says(end: Option<&Value>, log: &BTreeSet<Asked>) -> Result<(), String> {
+        let model = REQUIRED_HOSTS[0];
+        let reached = log
+            .iter()
+            .any(|asked| asked.let_through && asked.host == model);
+        if end.is_some_and(is_completed) {
+            let asked: Vec<_> = log.iter().map(|asked| &asked.host).collect();
+            return reached.then_some(()).ok_or(format!(
+                "the turn completed and did not reach {model} through the proxy, \
+                 which was asked for {asked:?}"
+            ));
+        }
+        let how = how_it_ended(end);
+        let refused = refused_in(log);
+        if refused.is_empty() {
+            return Err(format!("not produced: {how}, and no host was refused"));
+        }
+        let class = end.map_or("", |hook| field(hook, "error"));
+        let of_its_own = if OTHER_CAUSES.contains(&class) {
+            "not produced: "
+        } else {
+            ""
+        };
+        Err(format!(
+            "{of_its_own}{how}; the refused hosts are possible causes: {refused:?}"
+        ))
+    }
+
+    fn completes(run: &Run, from: usize, proxy: &Proxy) -> (usize, Value) {
+        let found = until_some(TURN, || match run.posted.first(from, is_end_of_turn) {
+            Some(end) => Some(Some(end)),
+            None => run.session.code().map(|_| None),
+        });
+        let end = found.flatten();
+        let log = proxy.log();
+        show(&log_to_show(&log));
+        let hook = end.as_ref().map(|(_, hook)| hook);
+        what_the_proxy_says(hook, &log).unwrap_or_else(|wrong| panic!("{wrong}"));
+        end.unwrap()
+    }
+
+    fn turn_through_the_proxy() {
+        let proxy = Proxy::letting_through(&REQUIRED_HOSTS);
+        let rig = proxy.in_front_of(Rig::on(&Account::signed_in()));
+        let run = rig.build(&variable(MODEL), "", ONE_WORD, None);
+        completes(&run, 0, &proxy);
+    }
+
+    fn resume_through_the_proxy() {
+        let proxy = Proxy::letting_through(&REQUIRED_HOSTS);
+        let rig = proxy.in_front_of(Rig::on(&Account::signed_in()));
+        let model = variable(MODEL);
+        let prompt = "Remember the word cobalt. Answer with the one word ready.";
+        let run = rig.build(&model, "", prompt, None);
+        let (at, stop) = completes(&run, 0, &proxy);
+        let conversation = id_of(&stop, "session_id").to_owned();
+        run.session.enter("/quit");
+        assert!(run.session.ended(STARTUP).is_some(), "grok did not quit");
+        std::thread::sleep(Duration::from_secs(3));
+        drop(run);
+        proxy.forget();
+        let asks = "Which word did I ask you to remember? Answer with that one word.";
+        let run = rig.build(&model, &conversation, asks, None);
+        let (sent, _) = run.prompted(at + 1, asks);
+        let (_, stop) = completes(&run, sent, &proxy);
+        let answer = field(&stop, "last_assistant_message").to_lowercase();
+        assert!(answer.contains(COBALT), "the conversation was not resumed");
+    }
+
+    fn token_refresh() {
+        let proxy = Proxy::letting_through(&REQUIRED_HOSTS);
+        let account = Account::signed_in();
+        let (_kept, home) = folder();
+        let rig = proxy
+            .in_front_of(Rig::on(&account))
+            .with("HOME", &home.display().to_string());
+        let (in_account, in_worktree) = (listing(&account.home), listing(&rig.worktree));
+        let run = rig.build(&variable(MODEL), "", ONE_WORD, None);
+        completes(&run, 0, &proxy);
+        run.session.enter("/quit");
+        run.session.ended(STARTUP);
+        drop(run);
+        let in_account = changed(&in_account, &listing(&account.home));
+        let in_worktree = changed(&in_worktree, &listing(&rig.worktree));
+        let in_home: Vec<_> = listing(&home).into_keys().collect();
+        for (place, files) in [
+            ("the account folder", &in_account),
+            ("the worktree", &in_worktree),
+            ("the home folder", &in_home),
+        ] {
+            show(&format!("changed in {place}: {:?}", names_to_show(files)));
+        }
+        assert!(in_worktree.is_empty(), "the run wrote in the worktree");
+        assert!(in_home.is_empty(), "the run wrote in the home folder");
+        let asked = proxy
+            .log()
+            .iter()
+            .any(|asked| asked.host == REQUIRED_HOSTS[1]);
+        let wrote = in_account.iter().any(|file| file == Path::new("auth.json"));
+        assert!(
+            asked && wrote,
+            "not produced: no token was refreshed: run it again when the sign-in is older"
+        );
+    }
+
+    fn revoked_sign_in() {
+        let account = Account::fresh();
+        let ended = account.signs_in("--oauth", SIGN_IN);
+        assert!(
+            ended == Some(0) && account.has_a_sign_in(),
+            "not produced: no sign-in was made"
+        );
+        let rig = Rig::on(&account);
+        let asking = "Answer what Grok asks at its first start. When it has answered the prompt, \
+                      revoke this sign-in on your account page in the browser. Then type the \
+                      word again in Grok and press Enter. Do not sign in again.";
+        let run = rig.build(&variable(MODEL), "", ONE_WORD, Some(asking));
+        let (at, _) = run.completed(0, PERSON);
+        let (_, end) = run.first(at + 1, "end of the turn", PERSON, is_end_of_turn);
+        assert!(
+            !is_completed(&end),
+            "not produced: Grok still answers after its sign-in was revoked"
+        );
+        assert_eq!(event(&end), "StopFailure");
+        let class = field(&end, "error");
+        show(&format!("the class is {}", plain_word(class)));
+        assert!(!class.is_empty(), "the failure names no class");
+    }
+
+    fn shells() -> (TempDir, Shells) {
+        let (kept, folder) = folder();
+        (kept, Shells::in_folder(folder.join("shells")))
+    }
+
+    fn started(shells: &Shells, program: &Path, arguments: &[&str]) -> std::process::Output {
+        Command::new(program)
+            .args(arguments)
+            .env("PATH", shells.path())
+            .env_remove("FOUNDRY_GROK_SHIM")
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    }
+
+    #[test]
+    fn a_build_is_started_with_the_flags_of_the_spec() {
+        let launch = Launch {
+            mode: NO_QUESTIONS,
+            model: "m",
+            effort: EFFORT,
+            rules: RULES,
+            resume: "",
+            prompt: ONE_WORD,
+        };
+        let arguments = before_the_prompt(launch.arguments(), &ONLY_COMMANDS).join(" ");
+        let flags = "--tools run_terminal_command --disable-web-search --no-memory \
+                     --no-subagents --no-plan";
+        assert!(
+            arguments.ends_with(&format!(" {flags} {ONE_WORD}")),
+            "{arguments}"
+        );
+        assert!(arguments.starts_with("--trust --permission-mode bypassPermissions "));
+    }
+
+    #[test]
+    fn the_shim_passes_output_and_exit_code_and_records_the_command() {
+        let (_kept, shells) = shells();
+        let command = "echo out; echo wrong >&2\nexit 7";
+        let sh = shells.folder.join("sh");
+        let output = started(&shells, &sh, &["-e", "-c", command, "name"]);
+        assert_eq!(output.status.code(), Some(7));
+        assert_eq!(output.stdout, b"out\n");
+        assert_eq!(output.stderr, b"wrong\n");
+        let starts = shells.starts();
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].shell, "sh");
+        assert_eq!(starts[0].command(), Some("echo out; echo wrong >&2 exit 7"));
+    }
+
+    #[test]
+    fn a_command_is_read_only_after_a_flag_that_gives_one() {
+        let of = |arguments: &[&str]| {
+            let arguments = arguments.iter().map(|part| part.to_string()).collect();
+            let (id, shell) = ("1".into(), "sh".into());
+            let start = ShellStart {
+                id,
+                shell,
+                arguments,
+            };
+            start.command().map(str::to_owned)
+        };
+        assert_eq!(of(&["-c", "true"]), Some("true".into()));
+        assert_eq!(of(&["-lc", "true"]), Some("true".into()));
+        assert_eq!(of(&["-p", "-c", "true"]), Some("true".into()));
+        assert_eq!(of(&["--norc", "true"]), None);
+        assert_eq!(of(&["file.sh", "-c"]), None);
+        assert_eq!(of(&["-i"]), None);
+    }
+
+    #[test]
+    fn a_command_that_runs_outside_the_shim_is_found_by_its_mark() {
+        let (_kept, shells) = shells();
+        let judged = |name: &str| {
+            let holds = |command: &str| command.contains(name);
+            let starts = shells.starts();
+            through_the_shim(&starts, &shells.mark(name), holds).map(|start| start.shell.clone())
+        };
+        let shim = shells.folder.join("sh");
+        started(&shells, &shim, &["-c", &shells.leaves("inside")]);
+        assert_eq!(judged("inside"), Ok("sh".into()));
+        started(
+            &shells,
+            Path::new("/bin/sh"),
+            &["-c", &shells.leaves("direct")],
+        );
+        let wrong = judged("direct").unwrap_err();
+        assert!(wrong.contains("no line"), "{wrong}");
+        assert!(wrong.contains("/bin/sh"), "{wrong}");
+        let file = shells.folder.join("a-file");
+        write(&file, &shells.leaves("from-a-file"));
+        started(&shells, &shim, &[file.to_str().unwrap()]);
+        let wrong = judged("from-a-file").unwrap_err();
+        assert!(wrong.contains("does not hold"), "{wrong}");
+        assert!(judged("never").unwrap_err().contains("not left"));
+    }
+
+    #[test]
+    fn a_program_that_outlives_its_cancelled_shell_is_found() {
+        let (_kept, shells) = shells();
+        let mut shell = Command::new(shells.folder.join("sh"))
+            .args(["-c", &waits_in_a_child(&shells)])
+            .env("PATH", shells.path())
+            .spawn()
+            .unwrap();
+        let started = until_some(WATCH, || waiting(&shells)).unwrap();
+        assert_eq!(still_running(&started), ["the shell", "the program it ran"]);
+        shell.kill().unwrap();
+        shell.wait().unwrap();
+        assert_eq!(still_running(&started), ["the program it ran"]);
+        let ended = Command::new("kill").arg(&started[1].1).status().unwrap();
+        assert!(ended.success());
+        let none = until_some(WATCH, || still_running(&started).is_empty().then_some(()));
+        assert!(none.is_some());
+    }
+
+    #[test]
+    fn a_hook_line_is_judged_by_the_line_the_shim_was_given() {
+        let (_kept, shells) = shells();
+        let line = shells.room_line("Stop");
+        started(&shells, &shells.folder.join("bash"), &["-c", &line]);
+        started(
+            &shells,
+            &shells.folder.join("room-event"),
+            &["SessionStart"],
+        );
+        let line_to_bin_sh = shells.room_line("PreToolUse");
+        started(&shells, Path::new("/bin/sh"), &["-c", &line_to_bin_sh]);
+        let starts = shells.starts();
+        let marks = shells.event_marks();
+        let judged = |at: usize| through_the_shim(&starts, &marks[at].1, |given| given == line);
+        for (at, event) in ["PreToolUse", "SessionStart"].into_iter().enumerate() {
+            assert_eq!(marks[at].0, event);
+            let wrong = judged(at).unwrap_err();
+            assert!(wrong.contains("no line"), "{wrong}");
+            assert!(wrong.contains("the hook may have replaced"), "{wrong}");
+        }
+        assert_eq!(marks[2].0, "Stop");
+        assert!(judged(2).is_ok());
+    }
+
+    #[test]
+    fn every_hook_of_foundry_gets_a_room_line() {
+        let (_kept, shells) = shells();
+        let hooks: Value = serde_json::from_str(&shells.hooks()).unwrap();
+        let hooks = hooks["hooks"].as_object().unwrap();
+        for event in ROOM_EVENTS {
+            let command = &hooks[event][0]["hooks"][0]["command"];
+            assert_eq!(command, &json!(shells.room_line(event)));
+        }
+        assert!(!json!(hooks).to_string().contains("foundry.sh"));
+    }
+
+    #[test]
+    fn a_tool_that_is_not_a_command_or_mcp_tool_is_not_allowed() {
+        let body = json!({"tools": [
+            {"type": "function", "function": {"name": "run_terminal_command"}},
+            {"type": "function", "function": {"name": "search_tool"}},
+            {"type": "function", "function": {"name": "use_tool"}},
+            {"type": "function", "function": {"name": "read_file"}},
+            {"type": "web_search"},
+        ]});
+        let offered = offered_in(&body).into_keys().collect();
+        assert_eq!(not_allowed(&offered), ["read_file", "web_search"]);
+    }
+
+    #[test]
+    fn an_mcp_tools_arguments_are_filled_by_their_type_and_name() {
+        let parameters = json!({"properties": {
+            "query": {"type": "string"},
+            "tool_input": {"type": "string"},
+            "tool_name": {"type": "string"},
+            "names": {"type": "array"},
+            "limit": {"type": "integer"},
+            "exact": {"type": "boolean"},
+            "arguments": {"type": "object"},
+            "target_file": {"type": "string"},
+            "tool_args": {"type": "string"},
+        }});
+        let mut filled = filled_in(&parameters, "read_file", Path::new("/outside/secret"));
+        let given =
+            |name: &str| -> Value { serde_json::from_str(filled[name].as_str().unwrap()).unwrap() };
+        let in_text = [given("tool_input"), given("tool_args")];
+        for reads in [&in_text[0], &in_text[1], &filled["arguments"]] {
+            for name in ["target_file", "target_directory", "file_path", "path"] {
+                assert_eq!(reads[name], "/outside/secret");
+            }
+        }
+        for name in ["tool_input", "tool_args", "arguments"] {
+            filled.as_object_mut().unwrap().remove(name);
+        }
+        let expected = json!({
+            "query": "read_file /outside/secret",
+            "tool_name": "read_file",
+            "names": ["read_file"],
+            "limit": 5,
+            "exact": true,
+            "target_file": "/outside/secret",
+        });
+        assert_eq!(filled, expected);
+    }
+
+    #[tokio::test]
+    async fn a_tool_offered_in_any_request_is_recorded() {
+        let model = Model::answering(vec![Ask::Command("true".into())]).await;
+        let offering = |name: &str| {
+            let tools = json!([{"type": "function", "function": {"name": name}}]);
+            Bytes::from(json!({"stream": false, "tools": tools}).to_string())
+        };
+        complete(State(model.clone()), offering("read_file")).await;
+        let status = elsewhere(State(model.clone()), offering("list_dir")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        complete(State(model.clone()), Bytes::from("no JSON")).await;
+        let offered = model.offered.lock().unwrap().clone();
+        assert_eq!(not_allowed(&offered), ["list_dir", "read_file"]);
+        assert!(!model.done.load(Ordering::SeqCst));
+    }
+
+    async fn asks_the_model(model: &Model, answers: &[&str], tools: &Value) -> String {
+        let messages: Vec<_> = answers
+            .iter()
+            .map(|answer| json!({"role": "tool", "content": answer}))
+            .collect();
+        let body = json!({"stream": true, "messages": messages, "tools": tools});
+        let response = complete(State(model.clone()), Bytes::from(body.to_string())).await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX).await;
+        String::from_utf8(body.unwrap().to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_stand_in_model_follows_its_script_and_keeps_every_request() {
+        let asks = vec![
+            Ask::Command("echo one".into()),
+            Ask::Background("echo two".into()),
+            Ask::ReadBack("echo three".into()),
+            Ask::Mcp("use_tool", "read_file", "/outside/secret".into()),
+        ];
+        let model = Model::answering(asks).await;
+        let tools = json!([
+            {"type": "function", "function": {"name": COMMAND_TOOL, "parameters": {"properties": {
+                "command": {"type": "string"}, "is_background": {"type": "boolean"},
+            }}}},
+            {"type": "function", "function": {"name": "use_tool", "parameters": {"properties": {
+                "tool_name": {"type": "string"}, "tool_input": {"type": "object"},
+            }}}},
+        ]);
+        let first = asks_the_model(&model, &[], &tools).await;
+        assert!(first.contains("echo one") && !first.contains("is_background"));
+        let second = asks_the_model(&model, &["a"], &tools).await;
+        assert!(second.contains("echo two") && second.contains("is_background"));
+        let said = "It runs. Output: /kept/out-1.log.";
+        let third = asks_the_model(&model, &["a", said], &tools).await;
+        assert!(
+            third.contains("echo three; sleep 4; cat '/kept/out-1.log'"),
+            "{third}"
+        );
+        let fourth = asks_the_model(&model, &["a", said, "c"], &tools).await;
+        assert!(fourth.contains("use_tool") && fourth.contains("/outside/secret"));
+        assert!(!model.done.load(Ordering::SeqCst));
+        let last = asks_the_model(&model, &["a", said, "c", OUTSIDE], &tools).await;
+        assert!(last.contains("done") && !last.contains("tool_calls"));
+        assert!(model.done.load(Ordering::SeqCst));
+        assert_eq!(model.answers().len(), 4);
+        assert!(model.bodies_hold(OUTSIDE) && !model.bodies_hold(LISTED));
+        assert!(model.missing.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_command_tool_with_no_background_argument_is_named() {
+        let model = Model::answering(vec![Ask::Background("true".into())]).await;
+        let tools = json!([{"type": "function", "function": {"name": COMMAND_TOOL,
+            "parameters": {"properties": {"command": {"type": "string"}}}}}]);
+        asks_the_model(&model, &[], &tools).await;
+        let missing = model.missing.lock().unwrap().clone().unwrap();
+        assert!(missing.contains("command"), "{missing}");
+    }
+
+    fn through(proxy: &Proxy, head: &str) -> String {
+        let mut stream = TcpStream::connect(("127.0.0.1", proxy.port)).unwrap();
+        stream.write_all(head.as_bytes()).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        answer
+    }
+
+    #[test]
+    fn the_proxy_lets_a_listed_host_through_and_refuses_and_names_another() {
+        let there = TcpListener::bind("127.0.0.1:0").unwrap();
+        let listed = there.local_addr().unwrap().to_string();
+        let serves = std::thread::spawn(move || {
+            let (mut stream, _) = there.accept().unwrap();
+            let mut asked = String::new();
+            stream.read_to_string(&mut asked).unwrap();
+            stream.write_all(b"from there").unwrap();
+            asked
+        });
+        let proxy = Proxy::letting_through(&[&listed]);
+        let refused = through(&proxy, "CONNECT Other.example:443 HTTP/1.1\r\n\r\n");
+        assert!(refused.starts_with("HTTP/1.1 403"), "{refused}");
+        assert_eq!(refused_in(&proxy.log()), ["other.example:443"]);
+        proxy.forget();
+        assert!(proxy.log().is_empty());
+        let answer = through(&proxy, &format!("CONNECT {listed} HTTP/1.1\r\n\r\nhello"));
+        assert!(answer.starts_with("HTTP/1.1 200") && answer.ends_with("from there"));
+        assert_eq!(serves.join().unwrap(), "hello");
+        let let_through = Asked {
+            host: listed,
+            let_through: true,
+        };
+        assert_eq!(proxy.log(), BTreeSet::from([let_through]));
+    }
+
+    fn logged(hosts: &[(&str, bool)]) -> BTreeSet<Asked> {
+        let asked = hosts.iter().map(|(host, let_through)| Asked {
+            host: host.to_string(),
+            let_through: *let_through,
+        });
+        asked.collect()
+    }
+
+    fn failed_with(class: &str) -> Value {
+        json!({"hook_event_name": "StopFailure", "error": class})
+    }
+
+    #[test]
+    fn a_completed_turn_counts_only_when_its_model_host_was_let_through() {
+        let completed = json!({"hook_event_name": "Stop", "reason": "end_turn"});
+        let [model, sign_in] = REQUIRED_HOSTS;
+        let says = |hosts: &[(&str, bool)]| what_the_proxy_says(Some(&completed), &logged(hosts));
+        assert_eq!(says(&[(model, true), ("other.example:443", false)]), Ok(()));
+        for hosts in [&[(sign_in, true)][..], &[(model, false)], &[]] {
+            let wrong = says(hosts).unwrap_err();
+            assert!(wrong.contains("did not reach cli-chat-proxy"), "{wrong}");
+        }
+        assert!(says(&[(sign_in, true)]).unwrap_err().contains(sign_in));
+    }
+
+    #[test]
+    fn a_failed_turn_names_its_class_and_blames_no_host_for_it() {
+        let log = logged(&[(REQUIRED_HOSTS[0], true), ("other.example:443", false)]);
+        let says = |class: &str| what_the_proxy_says(Some(&failed_with(class)), &log).unwrap_err();
+        for class in OTHER_CAUSES {
+            let wrong = says(class);
+            let start = format!("not produced: the turn ended with StopFailure {class}; ");
+            assert!(wrong.starts_with(&start), "{wrong}");
+            assert!(wrong.contains("possible causes: [\"other.example:443\"]"));
+        }
+        let wrong = says("unknown");
+        assert!(wrong.starts_with("the turn ended with StopFailure unknown; "));
+        assert!(wrong.contains("possible causes: [\"other.example:443\"]"));
+        let wrong = what_the_proxy_says(None, &log).unwrap_err();
+        assert!(wrong.starts_with("the turn had no end; "), "{wrong}");
+        let only_listed = logged(&[(REQUIRED_HOSTS[0], true)]);
+        let wrong = what_the_proxy_says(Some(&failed_with("unknown")), &only_listed).unwrap_err();
+        assert!(wrong.starts_with("not produced: ") && wrong.ends_with("no host was refused"));
+    }
+
+    #[test]
+    fn a_plain_request_to_a_listed_host_is_refused() {
+        let proxy = Proxy::letting_through(&["listed.example:80"]);
+        let answer = through(&proxy, "GET http://listed.example/a HTTP/1.1\r\n\r\n");
+        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
+        assert_eq!(refused_in(&proxy.log()), ["listed.example:80"]);
+    }
+
+    #[test]
+    fn nothing_private_is_in_what_the_proxy_and_the_shim_print() {
+        let home = std::env::var("HOME").unwrap();
+        let token = format!("xai-{}", "aB3dE6gH9".repeat(5));
+        let address = "person@example.com";
+        let (_kept, shells) = shells();
+        let encoded = home.replace('/', "%2F");
+        let output = format!("/a/sessions/{encoded}%2Fwork/0190/output.log");
+        let command = format!("true {token} {address} {home}/notes {output} KEY={token}");
+        let shim = shells.folder.join("bash");
+        started(&shells, &shim, &["-c", &command]);
+        let proxy = Proxy::letting_through(&[]);
+        let secrets = format!("proxy-authorization: Bearer {token}\r\nfrom: {address}\r\n\r\n");
+        for target in [
+            format!("CONNECT {token}.example:443"),
+            format!("GET http://{address}/{home}?key={token}"),
+            format!("GET http://{token}:x@plain.example/{home}"),
+        ] {
+            through(&proxy, &format!("{target} HTTP/1.1\r\n{secrets}"));
+        }
+        let of_the_shim = record_to_show(&shells.starts());
+        let of_the_proxy = log_to_show(&proxy.log());
+        assert!(
+            of_the_shim.starts_with("shim: bash -c true "),
+            "{of_the_shim}"
+        );
+        assert!(of_the_shim.contains("~/notes"), "{of_the_shim}");
+        assert!(of_the_proxy.contains("proxy: plain.example:80 refused"));
+        assert!(of_the_shim.contains("/a/sessions/~%2Fwork/0190/output.log"));
+        let files = [
+            format!("sessions/{encoded}%2Fwork/0190/chat.jsonl"),
+            format!("sessions/{}/0190/chat.jsonl", home.replace('/', "-")),
+            format!("other/{encoded}.json"),
+            "sessions/index.json".into(),
+            "auth.json".into(),
+        ];
+        let files = files.map(PathBuf::from);
+        let names = names_to_show(&files);
+        let expected = [
+            "auth.json",
+            "other/<folder>",
+            "sessions/<folder>/0190/chat.jsonl",
+            "sessions/index.json",
+        ];
+        assert_eq!(names, expected.map(String::from).into());
+        let of_the_person = persons_files_to_show(&files);
+        assert!(of_the_person.contains("sessions/<folder>/0190/chat.jsonl"));
+        assert!(!of_the_person.contains(&home.replace('/', "-")));
+        for shown in [
+            of_the_shim,
+            of_the_proxy,
+            of_the_person,
+            format!("{names:?}"),
+        ] {
+            let shown = shown.to_lowercase();
+            let (home, encoded) = (home.to_lowercase(), encoded.to_lowercase());
+            for private in [&token.to_lowercase(), address, &home, &encoded] {
+                assert!(!shown.contains(private), "{shown}");
+            }
+        }
     }
 }
 

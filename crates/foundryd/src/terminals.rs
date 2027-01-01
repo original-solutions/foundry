@@ -5,6 +5,9 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 
+mod clear_lines;
+mod draft;
+
 use bytes::Bytes;
 use foundry_holder::protocol::{self, ChildStatus, Reply, Request, UNKNOWN_EXIT};
 use foundry_holder::pty;
@@ -25,7 +28,11 @@ use tokio::task::AbortHandle;
 
 use crate::lock::lock;
 use crate::redraw;
+use crate::removal::gone;
 use crate::store::{SharedStore, Store, StoreError};
+use clear_lines::LastBuild;
+use draft::Draft;
+pub(crate) use draft::Held;
 
 /// How long the watcher waits before it attaches again to a holder that dropped it, and the
 /// most it waits after repeated failures.
@@ -46,6 +53,11 @@ const START_WITHIN: Duration = Duration::from_secs(30);
 /// which empties in moments.
 const BUSY_TRIES: u32 = 3;
 const BUSY_RETRY: Duration = Duration::from_millis(100);
+
+#[cfg(not(test))]
+const QUEUE_TAKEN_WITHIN: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const QUEUE_TAKEN_WITHIN: Duration = Duration::from_millis(250);
 
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
@@ -205,6 +217,22 @@ struct Entry {
     /// terminal's writes never cross.
     body: tokio::sync::Mutex<Terminal>,
     watcher: Mutex<Option<AbortHandle>>,
+    draft: Arc<tokio::sync::Mutex<Draft>>,
+}
+
+pub struct Claim {
+    inner: Arc<Inner>,
+    entry: Arc<Entry>,
+    draft: tokio::sync::OwnedMutexGuard<Draft>,
+}
+
+impl Claim {
+    pub async fn send(mut self, keys: Bytes) -> Result<(), TerminalError> {
+        self.inner
+            .note_draft(&self.entry, &mut self.draft, Draft::sent)
+            .await;
+        self.entry.send(&Request::Input(keys)).await
+    }
 }
 
 impl std::ops::Deref for Entry {
@@ -645,8 +673,90 @@ impl Terminals {
     ) -> Result<(), TerminalError> {
         match (typed, what) {
             (Some(sender), what) => sender.send(what).await.map_err(|_| TerminalError::Gone(id)),
-            (None, Typed::Input(bytes)) => self.input(id, bytes).await,
+            (None, Typed::Input(bytes)) => {
+                self.with_draft(id, |draft| draft.typed(&bytes), Some(bytes.clone()))
+                    .await
+            }
             (None, Typed::Resize { cols, rows }) => self.resize(id, cols, rows).await,
+        }
+    }
+
+    pub async fn prompt(&self, id: TerminalId, keys: Bytes) -> Result<(), TerminalError> {
+        self.with_draft(id, Draft::sent, Some(keys)).await
+    }
+
+    pub async fn claim(&self, id: TerminalId) -> Result<Option<Claim>, TerminalError> {
+        let entry = self.inner.entry(id)?;
+        let draft = entry.draft.clone().lock_owned().await;
+        Ok(draft.is_clear().then(|| Claim {
+            inner: self.inner.clone(),
+            entry,
+            draft,
+        }))
+    }
+
+    pub async fn prompted(&self, id: TerminalId) {
+        self.with_draft(id, Draft::prompted, None).await.ok();
+    }
+
+    pub async fn handled(&self, id: TerminalId) {
+        self.with_draft(id, Draft::handled, None).await.ok();
+    }
+
+    pub(crate) async fn held_by(&self, id: TerminalId) -> Result<Option<Held>, TerminalError> {
+        let entry = self.inner.entry(id)?;
+        let draft = entry.draft.lock().await;
+        Ok((!draft.is_clear()).then(|| draft.held()))
+    }
+
+    pub async fn asking(&self, id: TerminalId) {
+        self.with_draft(id, Draft::asking, None).await.ok();
+    }
+
+    pub async fn answered(&self, id: TerminalId) {
+        self.with_draft(id, Draft::answered, None).await.ok();
+    }
+
+    pub async fn settled(&self, id: TerminalId) {
+        let Ok(entry) = self.inner.entry(id) else {
+            return;
+        };
+        let Some(rest) = entry.draft.lock().await.settled() else {
+            return;
+        };
+        let (inner, entry) = (Arc::downgrade(&self.inner), Arc::downgrade(&entry));
+        tokio::spawn(async move {
+            tokio::time::sleep(QUEUE_TAKEN_WITHIN).await;
+            if let (Some(inner), Some(entry)) = (inner.upgrade(), entry.upgrade()) {
+                let mut draft = entry.draft.lock().await;
+                inner
+                    .note_draft(&entry, &mut draft, |draft| draft.rested(rest))
+                    .await;
+            }
+        });
+    }
+
+    pub async fn roused(&self, id: TerminalId) {
+        self.with_draft(id, Draft::roused, None).await.ok();
+    }
+
+    async fn with_draft(
+        &self,
+        id: TerminalId,
+        change: impl FnOnce(&mut Draft),
+        keys: Option<Bytes>,
+    ) -> Result<(), TerminalError> {
+        let Ok(entry) = self.inner.entry(id) else {
+            return match keys {
+                Some(keys) => self.input(id, keys).await,
+                None => Ok(()),
+            };
+        };
+        let mut draft = entry.draft.lock().await;
+        self.inner.note_draft(&entry, &mut draft, change).await;
+        match keys {
+            Some(keys) => entry.send(&Request::Input(keys)).await,
+            None => Ok(()),
         }
     }
 
@@ -735,23 +845,34 @@ impl Terminals {
         self.inner.remove_env_files().await?;
         self.inner.hang_up_held().await?;
         let (store, me) = (self.inner.store.clone(), self.inner.me);
-        let held = SharedStore::from(store)
-            .run(move |store| -> Result<Vec<Terminal>, StoreError> {
-                let records = store.since(me, 0)?;
-                Ok(records
-                    .into_iter()
-                    .filter_map(|record| match record {
-                        AnyRecord::Terminal(r) if !r.deleted => Some(r.body),
-                        _ => None,
-                    })
-                    .collect())
-            })
+        let (held, last) = SharedStore::from(store)
+            .run(
+                move |store| -> Result<(Vec<Terminal>, LastBuild), StoreError> {
+                    let (mut terminals, mut last) = (Vec::new(), LastBuild::NeverRan);
+                    for record in store.since(me, 0)? {
+                        match record {
+                            AnyRecord::Terminal(r) if !r.deleted => terminals.push(r.body),
+                            AnyRecord::MachineSample(r) => last = LastBuild::Ran(r.body.version),
+                            _ => {}
+                        }
+                    }
+                    Ok((terminals, last))
+                },
+            )
             .await?;
+        let folder = self.inner.clear_lines();
+        let trusted =
+            tokio::task::spawn_blocking(move || clear_lines::take_up(&folder, &last)).await?;
         for body in held {
             if self.inner.entry(body.id).is_ok() {
                 continue;
             }
             let socket = self.inner.socket(body.id);
+            let draft = if trusted {
+                self.inner.draft(body.id)
+            } else {
+                Draft::unknown()
+            };
             match connect(&socket).await {
                 Err(Unreachable::Gone { .. }) => {
                     let body = if body.state == TerminalState::Running {
@@ -765,10 +886,10 @@ impl Terminals {
                     } else {
                         body
                     };
-                    self.inner.insert(body, socket);
+                    self.inner.insert(body, socket, draft);
                 }
                 // A holder that answers, or may yet: the watcher finds out which.
-                Ok(_) | Err(Unreachable::Failed(_)) => self.inner.adopt(body, socket),
+                Ok(_) | Err(Unreachable::Failed(_)) => self.inner.adopt(body, socket, draft),
             }
         }
         Ok(())
@@ -818,11 +939,14 @@ impl Inner {
                 // Its record still says running. It stays live for a close to delete, and its
                 // watcher finds no socket and records the exit once the store takes it.
                 tracing::warn!(terminal = %id, %error, "failed terminal start not recorded");
-                self.adopt(body, socket);
+                self.adopt(body, socket, self.draft(id));
             }
             return Err(TerminalError::Start { id, reason });
         }
-        self.adopt(body, socket);
+        if let Err(error) = self.mark_clear(id).await {
+            tracing::warn!(terminal = %id, %error, "that no line is half typed was not kept");
+        }
+        self.adopt(body, socket, self.draft(id));
         Ok(id)
     }
 
@@ -915,6 +1039,8 @@ impl Inner {
         if let Some(watcher) = lock(&entry.watcher).take() {
             watcher.abort();
         }
+        let _draft = entry.draft.lock().await;
+        tokio::fs::remove_file(self.clear(id)).await.ok();
         let files = self.files(id);
         tokio::task::spawn_blocking(move || std::fs::remove_dir_all(files))
             .await?
@@ -928,6 +1054,52 @@ impl Inner {
 
     fn files(&self, id: TerminalId) -> PathBuf {
         self.dir.join(format!("{id}.files"))
+    }
+
+    fn clear(&self, id: TerminalId) -> PathBuf {
+        self.clear_lines().join(id.to_string())
+    }
+
+    fn clear_lines(&self) -> PathBuf {
+        self.dir.with_file_name("clear-lines")
+    }
+
+    fn draft(&self, id: TerminalId) -> Draft {
+        if self.clear(id).exists() {
+            Draft::default()
+        } else {
+            Draft::unknown()
+        }
+    }
+
+    async fn mark_clear(&self, id: TerminalId) -> std::io::Result<()> {
+        let file = self.clear(id);
+        if let Some(folder) = file.parent() {
+            tokio::fs::create_dir_all(folder).await?;
+        }
+        tokio::fs::write(file, b"").await
+    }
+
+    async fn note_draft(&self, entry: &Entry, draft: &mut Draft, change: impl FnOnce(&mut Draft)) {
+        let was_clear = draft.is_clear();
+        change(draft);
+        if draft.is_clear() == was_clear || !self.is_entry(entry) {
+            return;
+        }
+        let kept = if was_clear {
+            gone(tokio::fs::remove_file(self.clear(entry.id)).await)
+        } else {
+            self.mark_clear(entry.id).await
+        };
+        if let Err(error) = kept {
+            tracing::warn!(terminal = %entry.id, %error, "whether a line is half typed was not kept");
+        }
+    }
+
+    fn is_entry(&self, entry: &Entry) -> bool {
+        lock(&self.live)
+            .get(&entry.id)
+            .is_some_and(|held| std::ptr::eq(held.as_ref(), entry))
     }
 
     fn entry(&self, id: TerminalId) -> Result<Arc<Entry>, TerminalError> {
@@ -948,14 +1120,13 @@ impl Inner {
     }
 
     fn is_live(&self, entry: &Arc<Entry>) -> bool {
-        lock(&self.live)
-            .get(&entry.id)
-            .is_some_and(|held| Arc::ptr_eq(held, entry))
+        self.is_entry(entry)
     }
 
     /// Makes `body`'s terminal live with no watcher.
-    fn insert(&self, body: Terminal, socket: PathBuf) -> Arc<Entry> {
+    fn insert(&self, body: Terminal, socket: PathBuf, draft: Draft) -> Arc<Entry> {
         let entry = Arc::new(Entry {
+            draft: Arc::new(tokio::sync::Mutex::new(draft)),
             wire: Arc::new(Wire::new(body.id, socket)),
             body: tokio::sync::Mutex::new(body),
             watcher: Mutex::new(None),
@@ -965,8 +1136,8 @@ impl Inner {
     }
 
     /// Makes `body`'s terminal live and watches its holder for the child's exit.
-    fn adopt(self: &Arc<Self>, body: Terminal, socket: PathBuf) {
-        let entry = self.insert(body, socket);
+    fn adopt(self: &Arc<Self>, body: Terminal, socket: PathBuf, draft: Draft) {
+        let entry = self.insert(body, socket, draft);
         let watcher = tokio::spawn(watch(self.clone(), entry.clone()));
         *lock(&entry.watcher) = Some(watcher.abort_handle());
     }
@@ -2207,6 +2378,7 @@ mod tests {
                 exit_code: None,
             },
             setup.socket(id),
+            Draft::unknown(),
         );
         let holder = stand_in(
             setup.socket(id),
@@ -2266,6 +2438,7 @@ mod tests {
                 exit_code: None,
             },
             setup.socket(id),
+            Draft::unknown(),
         );
         let socket = setup.socket(id);
         std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
@@ -3880,6 +4053,171 @@ mod tests {
                 String::from_utf8_lossy(s).contains("typed")
             })
             .await;
+        }
+
+        #[tokio::test]
+        async fn a_half_typed_line_keeps_a_claim_away_until_its_prompt_is_taken() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            let typed = |keys: &'static [u8]| Typed::Input(Bytes::from_static(keys));
+
+            assert!(terminals.claim(id).await.unwrap().is_some());
+            terminals.type_into(id, None, typed(b"half")).await.unwrap();
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            terminals
+                .type_into(id, None, typed(b" a line\r"))
+                .await
+                .unwrap();
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            terminals.prompted(id).await;
+            assert!(terminals.claim(id).await.unwrap().is_some());
+        }
+
+        #[tokio::test]
+        async fn a_line_still_queued_keeps_a_claim_away_until_the_session_has_rested() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            let lines = Typed::Input(Bytes::from_static(b"one\rtwo\r"));
+            terminals.type_into(id, None, lines).await.unwrap();
+            terminals.prompted(id).await;
+            assert!(terminals.claim(id).await.unwrap().is_none());
+
+            terminals.settled(id).await;
+            terminals.roused(id).await;
+            tokio::time::sleep(QUEUE_TAKEN_WITHIN * 2).await;
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            assert!(!terminals.inner.clear(id).exists());
+
+            terminals.settled(id).await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while terminals.claim(id).await.unwrap().is_none() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the queued line is never dropped"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(terminals.inner.clear(id).exists());
+        }
+
+        #[tokio::test]
+        async fn keys_typed_while_a_claim_is_held_come_after_what_it_sends() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let terminals = Arc::new(terminals);
+            let id = setup.start(&terminals, "cat").await;
+            let (_, mut output) = terminals.attach(id).await.unwrap();
+
+            let claim = terminals.claim(id).await.unwrap().unwrap();
+            let person = tokio::spawn({
+                let terminals = terminals.clone();
+                async move {
+                    let keys = Typed::Input(Bytes::from_static(b"mine\n"));
+                    terminals.type_into(id, None, keys).await
+                }
+            });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!person.is_finished());
+            claim.send(Bytes::from_static(b"sent\n")).await.unwrap();
+            person.await.unwrap().unwrap();
+
+            let mut seen = Vec::new();
+            read_until(&mut output, &mut seen, |s| {
+                String::from_utf8_lossy(s).contains("mine")
+            })
+            .await;
+            let seen = String::from_utf8_lossy(&seen).into_owned();
+            assert!(seen.find("sent") < seen.find("mine"), "{seen}");
+            assert!(terminals.claim(id).await.unwrap().is_none());
+        }
+
+        #[tokio::test]
+        async fn a_daemon_that_takes_a_terminal_up_still_knows_a_line_is_half_typed() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let (half, clear) = (
+                setup.start(&terminals, "cat").await,
+                setup.start(&terminals, "cat").await,
+            );
+            let keys = Typed::Input(Bytes::from_static(b"half"));
+            terminals.type_into(half, None, keys).await.unwrap();
+            drop(terminals);
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+            assert!(terminals.claim(half).await.unwrap().is_none());
+            assert!(terminals.claim(clear).await.unwrap().is_some());
+
+            assert!(!terminals.inner.clear(half).exists());
+            let file = terminals.inner.clear(clear);
+            assert!(file.exists());
+            terminals.close(clear).await.unwrap();
+            assert!(!file.exists());
+        }
+
+        #[tokio::test]
+        async fn a_terminal_with_no_mark_is_held_until_a_line_typed_in_it_is_taken() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            std::fs::remove_file(terminals.inner.clear(id)).unwrap();
+            drop(terminals);
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            terminals.prompted(id).await;
+            assert_eq!(terminals.held_by(id).await.unwrap(), Some(Held::Unseen));
+            let line = Typed::Input(Bytes::from_static(b"a line\r"));
+            terminals.type_into(id, None, line).await.unwrap();
+            terminals.prompted(id).await;
+            assert!(terminals.claim(id).await.unwrap().is_some());
+            drop(terminals);
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+            assert!(terminals.claim(id).await.unwrap().is_some());
+        }
+
+        #[tokio::test]
+        async fn a_mark_from_before_another_build_ran_does_not_say_the_line_is_empty() {
+            let setup = Setup::new();
+            let (terminals, store) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+            let id = setup.start(&terminals, "cat").await;
+            assert!(terminals.inner.clear(id).exists());
+            drop(terminals);
+            let sample = foundry_proto::record::MachineSample {
+                load_per_core: 0.0,
+                free_memory: foundry_proto::units::Bytes(0),
+                free_data_volume: foundry_proto::units::Bytes(0),
+                sessions: 1,
+                update_refused: None,
+                version: Some("0.0.1".into()),
+                update_ready: None,
+                archive_refused: Vec::new(),
+                cleanup_failed: 0,
+                compiles_waiting: 0,
+                longest_wait_secs: 0,
+            };
+            lock(&store)
+                .write_own(|version| {
+                    AnyRecord::MachineSample(Record {
+                        owner: setup.me,
+                        version,
+                        deleted: false,
+                        body: sample,
+                    })
+                })
+                .unwrap();
+
+            let (terminals, _) = setup.daemon();
+            terminals.reattach_all().await.unwrap();
+
+            assert_eq!(terminals.held_by(id).await.unwrap(), Some(Held::Unseen));
+            assert!(!terminals.inner.clear(id).exists());
         }
 
         fn records(store: &Mutex<Store>, me: MachineId) -> usize {

@@ -21,14 +21,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode, CliUpdate, FactoryBody,
-    GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld, Provider, SessionKeys,
+    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode,
+    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
 
 use crate::antigravity::{AgyEnv, AgyRead, OLDEST_VERSION, agy_env, agy_read, new_enough};
-use crate::checks::watch::{CheckWatch, NOT_READ, unable as unable_to_check};
 use crate::cli_update::{CliUpdates, Seen};
 use crate::clock::Clock;
 use crate::codex_models::{self, CODEX_READ_HOME, CodexRead};
@@ -38,7 +38,6 @@ use crate::file_stamp::FileStamp;
 use crate::lock::lock;
 use crate::process::ran;
 use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
-use crate::scripts::ScriptWatch;
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::account_choice;
@@ -371,6 +370,7 @@ impl CodexWatch {
                 seat: read.seat.clone(),
                 build: read.build.clone(),
                 signed_in: None,
+                accounts: false,
             })
             .collect()
     }
@@ -475,6 +475,7 @@ impl AntigravityWatch {
             seat: antigravity_seat(known.map(|read| read.version.as_str()), self.signed_in),
             build: AgentCan::default(),
             signed_in: self.signed_in,
+            accounts: ANTIGRAVITY_ACCOUNTS_OPEN,
         })
     }
 }
@@ -557,6 +558,7 @@ impl GrokWatch {
             seat: AgentCan::default(),
             build: AgentCan::default(),
             signed_in: None,
+            accounts: false,
         })
     }
 }
@@ -629,9 +631,6 @@ pub(crate) async fn run(config: HeldConfig) {
     let mut written: Option<MachineHeld> = None;
     let mut codex = CodexWatch::new(codex, data.as_deref(), builds);
     let mut grok = GrokWatch::new(grok, data.as_deref());
-    let checks = Arc::new(CheckWatch::default());
-    let scripts = Arc::new(ScriptWatch::default());
-    let home = data.clone();
     let watch = Arc::new(Mutex::new(HubWatch {
         path: hub,
         switch: data,
@@ -750,7 +749,6 @@ pub(crate) async fn run(config: HeldConfig) {
         let claude_unnamed = login
             .as_ref()
             .map_or(Some(false), |login| login.signed_in_unnamed());
-        let (checks, scripts, home) = (checks.clone(), scripts.clone(), home.clone());
         let freshness = freshness.clone();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -795,8 +793,6 @@ pub(crate) async fn run(config: HeldConfig) {
                     unread_agents: unread,
                     cli_updates: noted.updates,
                     freshness: freshness.as_deref(),
-                    checks: home.as_deref().map(|home| (&*checks, home)),
-                    scripts: home.as_deref().map(|home| (&*scripts, home)),
                 })
             });
             let found = commands.map(|command| binary_of(&command, path.as_deref()));
@@ -928,8 +924,6 @@ struct Check<'a> {
     unread_agents: Vec<Provider>,
     cli_updates: Vec<CliUpdate>,
     freshness: Option<&'a Freshness>,
-    checks: Option<(&'a CheckWatch, &'a Path)>,
-    scripts: Option<(&'a ScriptWatch, &'a Path)>,
 }
 
 /// One check: what is held now, written when it is not what `last` says was written. Gives
@@ -953,8 +947,6 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         unread_agents,
         cli_updates,
         freshness,
-        checks,
-        scripts,
     } = check;
     let claude_unnamed = match claude_unnamed {
         Some(unnamed) => unnamed,
@@ -973,7 +965,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
     });
     let url = gateway.map_or(GatewayUrlSource::None, |(_, source)| source);
     // The list read again for the keys: when only this read fails, they are unknown.
-    let names = secrets.names();
+    let names = secrets.names().ok();
     let (listing, skill, writes_lessons) = {
         let mut watch = lock(watch);
         let HubWatch {
@@ -993,37 +985,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         Some(freshness) => unheard(&lock(store), me, freshness)?,
         None => Vec::new(),
     };
-    let checks = match checks {
-        Some((watch, home)) => watch.held(home, names.as_deref()),
-        None => Some(Vec::new()),
-    };
-    let unread = checks.is_none();
-    let checks = match checks {
-        Some(checks) => checks,
-        None => lock(store)
-            .held(me)?
-            .map_or_else(Vec::new, |last| last.checks),
-    };
-    let checks_unable = if !checks.is_empty() {
-        unable_to_check(cfg!(target_os = "linux"), sandbox != Err(None))
-    } else {
-        unread.then(|| NOT_READ.to_owned())
-    };
-    let scripts = match scripts {
-        Some((watch, home)) => watch.held(home, names.as_deref()),
-        None => Some(Vec::new()),
-    };
-    let scripts = match scripts {
-        Some(scripts) => scripts,
-        None => lock(store)
-            .held(me)?
-            .map_or_else(Vec::new, |last| last.scripts),
-    };
-    let names = names.ok();
     let held = MachineHeld {
-        checks_unable,
-        checks,
-        scripts,
         agents,
         unread_agents,
         logins,
@@ -1080,7 +1042,6 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         claude_unnamed,
         unheard,
         cli_updates,
-        trackers: names.as_deref().map(secrets::tracker_projects),
     };
     if last.as_ref() == Some(&held) {
         return Ok(held);
@@ -1625,8 +1586,6 @@ pub(crate) mod tests {
             unread_agents: Vec::new(),
             cli_updates: Vec::new(),
             freshness: None,
-            checks: None,
-            scripts: None,
         }
     }
 
@@ -1695,10 +1654,6 @@ pub(crate) mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
-                trackers: Some(Vec::new()),
-                checks: Vec::new(),
-                checks_unable: None,
-                scripts: Vec::new(),
                 notify_webhook: Some(false),
             })
         );
@@ -3953,6 +3908,7 @@ pub(crate) mod tests {
                 },
                 build: AgentCan::default(),
                 signed_in,
+                accounts: false,
             }
         }
 
@@ -4039,6 +3995,50 @@ pub(crate) mod tests {
                 rig.machine
                     .holds(&[with_seat("1.7.0", None, unknown)])
                     .await;
+            }
+        }
+
+        mod added_accounts {
+            use foundry_proto::factory::{
+                AccountKind, AccountRecord, AccountStatus, IdentityKey, Plan,
+            };
+            use foundry_proto::ids::AccountId;
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_ready_account_does_not_sign_the_machine_in_or_give_it_a_seat() {
+                let rig = rig(|agy| agy.prints_version("agy 1.7.0"));
+                let id = AccountId::random();
+                let account = AccountRecord {
+                    kind: AccountKind::Subscription,
+                    id,
+                    owner: rig.machine.me,
+                    provider: Provider::Antigravity,
+                    identity: IdentityKey::new("antigravity", &id.to_string()),
+                    email: "Work".into(),
+                    plan: Plan::default(),
+                    directory: "/accounts/work".into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                };
+                lock(&rig.machine.store)
+                    .write_own_factory(rig.machine.me, FactoryBody::Account(account))
+                    .unwrap();
+                rig.changed.store(true, Ordering::SeqCst);
+                let signed_out = AgentHeld {
+                    seat: AgentCan {
+                        can: false,
+                        why: Some("Antigravity is not signed in.".to_owned()),
+                        account_only: false,
+                    },
+                    ..entry(Some("1.7.0"), &[], Some(false))
+                };
+
+                rig.machine.holds(std::slice::from_ref(&signed_out)).await;
+                rig.machine.still_holds(&[signed_out]).await;
             }
         }
 
@@ -4328,6 +4328,7 @@ pub(crate) mod tests {
                 },
                 build: AgentCan::default(),
                 signed_in: None,
+                accounts: false,
             }
         }
 
@@ -4654,6 +4655,7 @@ pub(crate) mod tests {
                     }
                 },
                 signed_in: None,
+                accounts: false,
             }
         }
 
@@ -5962,297 +5964,6 @@ pub(crate) mod tests {
         }
     }
 
-    mod scripts_held {
-        use foundry_proto::factory::CheckSecret;
-        use foundry_proto::script::HeldScript;
-
-        use super::*;
-        use crate::checks::kept::Copy;
-        use crate::checks::kept::tests::add_package;
-        use crate::scripts::manifest;
-        use crate::scripts::package::tests::add_script;
-        use crate::secrets::MemorySecrets;
-
-        const VALUE: &str = "unique-script-secret-mark";
-
-        fn reported(
-            (store, me): (&Mutex<Store>, MachineId),
-            secrets: &dyn Secrets,
-            home: &Path,
-        ) -> MachineHeld {
-            check(Check {
-                checks: Some((&CheckWatch::default(), home)),
-                scripts: Some((&ScriptWatch::default(), home)),
-                ..bare_check(store, me, secrets)
-            })
-            .unwrap()
-        }
-
-        fn expected(copy: &Copy, set: bool) -> Vec<HeldScript> {
-            let manifest =
-                manifest::parse(&std::fs::read(copy.folder.join("plugin.json")).unwrap()).unwrap();
-            assert!(!manifest.secrets.is_empty());
-            vec![HeldScript {
-                digest: copy.digest.clone(),
-                secrets: manifest
-                    .secrets
-                    .iter()
-                    .map(|name| CheckSecret {
-                        name: name.clone(),
-                        set,
-                    })
-                    .collect(),
-                manifest,
-            }]
-        }
-
-        #[test]
-        fn the_record_lists_a_script_with_its_manifest_and_whether_its_secrets_are_set() {
-            let (dir, store, _, me) = rig_without_a_task();
-            let secrets = MemorySecrets::default();
-            let copy = add_script(dir.path(), "preview", "1.2.0");
-            let held = reported((&store, me), &secrets, dir.path());
-            assert_eq!(held.scripts, expected(&copy, false));
-            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
-            for named in &held.scripts[0].secrets {
-                secrets
-                    .set(
-                        &crate::secrets::plugin_secret("preview", &named.name),
-                        VALUE,
-                    )
-                    .unwrap();
-            }
-            let held = reported((&store, me), &secrets, dir.path());
-            assert_eq!(held.scripts, expected(&copy, true));
-            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
-            let json = serde_json::to_string(&held).unwrap();
-            assert!(!json.contains(VALUE), "{json}");
-        }
-
-        #[test]
-        fn a_read_that_fails_keeps_what_was_said_of_scripts() {
-            let (dir, store, secrets, me) = rig_without_a_task();
-            let copy = add_script(dir.path(), "preview", "1.2.0");
-            let last = reported((&store, me), &secrets, dir.path());
-            assert_eq!(last.scripts, expected(&copy, false));
-            let scripts = dir.path().join("scripts");
-            std::fs::rename(&scripts, dir.path().join("aside")).unwrap();
-            std::fs::write(&scripts, "").unwrap();
-            let held = reported((&store, me), &secrets, dir.path());
-            assert_eq!(held.scripts, last.scripts);
-            std::fs::remove_file(&scripts).unwrap();
-            let held = reported((&store, me), &secrets, dir.path());
-            assert_eq!(held.scripts, Vec::new());
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_running_daemon_shows_an_add_and_a_remove_and_drops_one_changed_by_hand() {
-            use std::os::unix::fs::PermissionsExt as _;
-
-            let rig = rig();
-            let home = rig.dir.path();
-            let first = version_after(&rig, None).await;
-            assert_eq!(held(&rig).unwrap().scripts, Vec::new());
-            add_package(home, "licence", "1.0.0");
-            let copy = add_script(home, "preview", "1.2.0");
-            pass(&rig, CHECK_EVERY).await;
-            let second = version_after(&rig, first).await;
-            let now = held(&rig).unwrap();
-            assert_eq!(now.scripts, expected(&copy, false));
-            assert_eq!(now.checks.len(), 1);
-            crate::checks::kept::remove(home, "preview").unwrap();
-            pass(&rig, CHECK_EVERY).await;
-            let third = version_after(&rig, second).await;
-            assert_eq!(held(&rig).unwrap().scripts, Vec::new());
-            let copy = add_script(home, "preview", "1.2.0");
-            pass(&rig, CHECK_EVERY).await;
-            let fourth = version_after(&rig, third).await;
-            assert_eq!(held(&rig).unwrap().scripts.len(), 1);
-            let main = copy.folder.join("main.py");
-            std::fs::set_permissions(&main, std::fs::Permissions::from_mode(0o700)).unwrap();
-            std::fs::write(&main, "print('changed')\n").unwrap();
-            pass(&rig, CHECK_EVERY).await;
-            version_after(&rig, fourth).await;
-            let now = held(&rig).unwrap();
-            assert_eq!(now.scripts, Vec::new());
-            assert_eq!(now.checks.len(), 1);
-        }
-    }
-
-    mod checks_held {
-        use foundry_proto::factory::{CheckSecret, HeldCheck};
-
-        use super::*;
-        use crate::checks::kept::tests::add_package;
-        use crate::secrets::MemorySecrets;
-
-        const VALUE: &str = "unique-check-secret-mark";
-        const LINUX: bool = cfg!(target_os = "linux");
-
-        fn reported(
-            (store, me): (&Mutex<Store>, MachineId),
-            secrets: &dyn Secrets,
-            home: &Path,
-            sandbox: Result<(), Option<String>>,
-        ) -> MachineHeld {
-            check(Check {
-                sandbox,
-                checks: Some((&CheckWatch::default(), home)),
-                ..bare_check(store, me, secrets)
-            })
-            .unwrap()
-        }
-
-        #[test]
-        fn the_record_lists_a_check_and_whether_its_secret_is_set_and_never_the_value() {
-            let (dir, store, _, me) = rig_without_a_task();
-            let secrets = MemorySecrets::default();
-            let copy = add_package(dir.path(), "licence", "1.2.0");
-            let package = copy.verified().unwrap();
-            let expected = |set: bool| {
-                vec![HeldCheck {
-                    name: "licence".into(),
-                    version: "1.2.0".into(),
-                    digest: copy.digest.clone(),
-                    minutes: package.minutes,
-                    network: package.network,
-                    secrets: package
-                        .secrets
-                        .iter()
-                        .map(|name| CheckSecret {
-                            name: name.clone(),
-                            set,
-                        })
-                        .collect(),
-                }]
-            };
-            assert!(!package.secrets.is_empty());
-            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
-            assert_eq!(held.checks, expected(false));
-            for name in &package.secrets {
-                secrets
-                    .set(&crate::secrets::plugin_secret("licence", name), VALUE)
-                    .unwrap();
-            }
-            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
-            assert_eq!(held.checks, expected(true));
-            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
-            let json = serde_json::to_string(&held).unwrap();
-            assert!(!json.contains(VALUE), "{json}");
-        }
-
-        fn unreadable(home: &Path) {
-            let plugins = home.join("plugins");
-            std::fs::remove_dir_all(&plugins).ok();
-            std::fs::write(plugins, "").unwrap();
-        }
-
-        #[test]
-        fn a_read_that_fails_keeps_what_was_said_of_checks_and_writes_the_rest() {
-            let (dir, store, _, me) = rig_without_a_task();
-            let secrets = EverySecondListFails {
-                inner: FileSecrets::new(dir.path().join("secrets.json")),
-                lists: AtomicUsize::new(0),
-            };
-            let copy = add_package(dir.path(), "licence", "1.2.0");
-            for name in &copy.verified().unwrap().secrets {
-                let name = crate::secrets::plugin_secret("licence", name);
-                secrets.set(&name, VALUE).unwrap();
-            }
-            let last = reported((&store, me), &secrets.inner, dir.path(), Err(None));
-            assert!(last.checks[0].secrets.iter().all(|secret| secret.set));
-            assert_eq!(last.checks_unable, unable_to_check(LINUX, false));
-            assert_eq!(last.logins, Vec::<String>::new());
-            let carried = |secrets: &dyn Secrets, logins: &[&str]| {
-                let held = reported((&store, me), secrets, dir.path(), Ok(()));
-                assert_eq!(held.checks, last.checks);
-                assert_eq!(held.checks_unable, unable_to_check(LINUX, true));
-                assert_eq!(held.logins, logins);
-                assert_eq!(held.sandbox, Some(true));
-                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
-            };
-            secrets.set("github:octocat", "ghp_held_ten").unwrap();
-            carried(&secrets, &["octocat"]);
-            unreadable(dir.path());
-            secrets.set("github:hubot", "ghp_held_eleven").unwrap();
-            carried(&secrets.inner, &["hubot", "octocat"]);
-            let held = reported((&store, me), &secrets.inner, dir.path(), Err(None));
-            assert_eq!(held.checks, last.checks);
-            assert_eq!(held.checks_unable, unable_to_check(LINUX, false));
-        }
-
-        #[test]
-        fn a_read_that_fails_after_a_record_with_no_checks_says_they_cannot_be_read() {
-            let (dir, store, secrets, me) = rig_without_a_task();
-            let before = reported((&store, me), &secrets, dir.path(), Ok(()));
-            assert_eq!((before.checks, before.checks_unable), (Vec::new(), None));
-            unreadable(dir.path());
-            for sandbox in [Ok(()), Err(None), Ok(())] {
-                let held = reported((&store, me), &secrets, dir.path(), sandbox);
-                assert_eq!(held.checks, Vec::new());
-                assert_eq!(held.checks_unable.as_deref(), Some(NOT_READ));
-                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
-            }
-        }
-
-        #[test]
-        fn a_first_read_that_fails_says_the_checks_are_not_known_until_one_succeeds() {
-            let (dir, store, secrets, me) = rig_without_a_task();
-            unreadable(dir.path());
-            for _ in 0..2 {
-                let held = reported((&store, me), &secrets, dir.path(), Ok(()));
-                assert_eq!(held.checks, Vec::new());
-                assert_eq!(
-                    held.checks_unable.as_deref(),
-                    Some("the checks this machine keeps cannot be read")
-                );
-                assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held));
-            }
-            std::fs::remove_file(dir.path().join("plugins")).unwrap();
-            let held = reported((&store, me), &secrets, dir.path(), Ok(()));
-            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
-        }
-
-        #[test]
-        fn a_machine_with_no_check_says_nothing_of_checks() {
-            let (dir, store, secrets, me) = rig_without_a_task();
-            let held = reported((&store, me), &secrets, dir.path(), Err(None));
-            assert_eq!((held.checks, held.checks_unable), (Vec::new(), None));
-        }
-
-        #[cfg(target_os = "linux")]
-        #[test]
-        fn a_machine_whose_sandbox_cannot_start_says_so_beside_its_checks() {
-            let (dir, store, secrets, me) = rig_without_a_task();
-            add_package(dir.path(), "licence", "1.2.0");
-            let held = reported((&store, me), &secrets, dir.path(), Err(None));
-            assert_eq!(held.checks.len(), 1);
-            assert_eq!(held.checks_unable.as_deref(), Some(SANDBOX_REASON));
-            for able in [Ok(()), Err(Some("a credential can be read".to_owned()))] {
-                let held = reported((&store, me), &secrets, dir.path(), able);
-                assert_eq!(held.checks.len(), 1);
-                assert_eq!(held.checks_unable, None);
-            }
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_check_added_while_the_daemon_runs_is_reported_and_one_changed_by_hand_is_not() {
-            let rig = rig();
-            let first = version_after(&rig, None).await;
-            assert_eq!(held(&rig).unwrap().checks, Vec::new());
-            let copy = add_package(rig.dir.path(), "licence", "1.2.0");
-            pass(&rig, CHECK_EVERY).await;
-            let second = version_after(&rig, first).await;
-            let checks = held(&rig).unwrap().checks;
-            assert_eq!(checks.len(), 1);
-            assert_eq!(checks[0].digest, copy.digest);
-            std::fs::write(copy.folder.join("plugin.json"), "{}").unwrap();
-            pass(&rig, CHECK_EVERY).await;
-            version_after(&rig, second).await;
-            assert_eq!(held(&rig).unwrap().checks, Vec::new());
-        }
-    }
-
     mod notify_webhook {
         use super::*;
         use crate::secrets::MemorySecrets;
@@ -6306,67 +6017,6 @@ pub(crate) mod tests {
             pass(&rig, CHECK_EVERY).await;
             version_after(&rig, first).await;
             assert_eq!(held(&rig).unwrap().notify_webhook, Some(true));
-        }
-    }
-
-    mod the_tracker_tokens {
-        use super::*;
-        use crate::secrets::MemorySecrets;
-
-        const TOKEN: &str = "lin_unique-tracker-mark";
-
-        fn project(n: u128) -> ProjectId {
-            ProjectId(uuid::Uuid::from_u128(n))
-        }
-
-        fn named(n: u128) -> String {
-            format!("tracker:{}", project(n))
-        }
-
-        fn reported(store: &Mutex<Store>, me: MachineId, secrets: &dyn Secrets) -> MachineHeld {
-            check(Check {
-                sandbox: Ok(()),
-                ..bare_check(store, me, secrets)
-            })
-            .unwrap()
-        }
-
-        #[test]
-        fn names_that_cannot_be_read_leave_it_none() {
-            let (dir, store, _, me) = rig_without_a_task();
-            let secrets = EverySecondListFails {
-                inner: FileSecrets::new(dir.path().join("secrets.json")),
-                lists: AtomicUsize::new(0),
-            };
-            secrets.set(&named(4), TOKEN).unwrap();
-            assert_eq!(reported(&store, me, &secrets).trackers, None);
-        }
-
-        #[test]
-        fn the_record_says_which_projects_it_holds_one_for_and_never_a_token() {
-            let (_dir, store, _, me) = rig_without_a_task();
-            let secrets = MemorySecrets::default();
-            secrets.set("gateway", "gw-key").unwrap();
-            secrets.set("tracker:not-a-project", TOKEN).unwrap();
-            assert_eq!(reported(&store, me, &secrets).trackers, Some(Vec::new()));
-            secrets.set(&named(9), TOKEN).unwrap();
-            secrets.set(&named(4), TOKEN).unwrap();
-            let held = reported(&store, me, &secrets);
-            assert_eq!(held.trackers, Some(vec![project(4), project(9)]));
-            assert_eq!(store.lock().unwrap().held(me).unwrap(), Some(held.clone()));
-            let json = serde_json::to_string(&held).unwrap();
-            assert!(!json.contains("unique-tracker-mark"), "{json}");
-        }
-
-        #[tokio::test(start_paused = true)]
-        async fn a_token_stored_while_the_daemon_runs_is_reported_at_the_next_check() {
-            let rig = rig();
-            let first = version_after(&rig, None).await;
-            assert_eq!(held(&rig).unwrap().trackers, Some(Vec::new()));
-            crate::secrets::store_value(&*rig.secrets, &named(4), TOKEN).unwrap();
-            pass(&rig, CHECK_EVERY).await;
-            version_after(&rig, first).await;
-            assert_eq!(held(&rig).unwrap().trackers, Some(vec![project(4)]));
         }
     }
 }

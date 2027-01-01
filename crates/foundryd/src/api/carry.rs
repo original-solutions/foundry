@@ -60,7 +60,8 @@ use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE, GROK_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE,
+    GROK_SINCE,
 };
 use serde::Deserialize;
 
@@ -194,6 +195,7 @@ pub(super) enum Worker {
     ThreadRead(MachineId),
     ThreadEnd(MachineId),
     ThreadLastMessages(MachineId),
+    ThreadMessage(MachineId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
@@ -230,6 +232,7 @@ pub(super) const RELEASE_MANAGER_ROUTES: [&str; 3] = [
     "/api/workspaces/{id}/factory/release-manager/stop",
 ];
 
+pub(super) const MESSAGE_ROUTE: &str = "/api/machines/{id}/director-thread/message";
 pub(super) const LAST_MESSAGES_ROUTE: &str = "/api/machines/{id}/director-thread/last-messages";
 
 pub(super) const BASE_MERGE_ROUTE: &str = "/api/workspaces/{id}/factory/merge-base";
@@ -280,7 +283,12 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "secrets", "clear"]
         | ["machines", id, "usage" | "storage" | "cleanups"]
         | ["machines", id, "director", "work"]
-        | ["machines", id, "github", "default"]
+        | [
+            "machines",
+            id,
+            "github",
+            "default" | "repos" | "repo-config",
+        ]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
         | ["machines", id, "accounts", "sign-in", _, "cancel"]
@@ -337,6 +345,9 @@ fn target(path: &str) -> Option<Target> {
         ["machines", id, "director-thread", "end"] => Some(Target::Worker(Worker::ThreadEnd(
             MachineId(id.parse().ok()?),
         ))),
+        ["machines", id, "director-thread", "message"] => Some(Target::Worker(
+            Worker::ThreadMessage(MachineId(id.parse().ok()?)),
+        )),
         ["machines", id, "director-thread", "last-messages"] => Some(Target::Worker(
             Worker::ThreadLastMessages(MachineId(id.parse().ok()?)),
         )),
@@ -427,6 +438,7 @@ fn target(path: &str) -> Option<Target> {
 
 pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) -> Response {
     let github_sign_in = is_github_sign_in(request.uri().path());
+    let github_repos = is_github_repos(request.uri().path());
     let reads = github_sign_in && request.method() == Method::GET;
     if !(reads || request.method() == Method::POST) || request.headers().contains_key(CARRIED) {
         return next.run(request).await;
@@ -495,6 +507,19 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     {
         return older_for_agent(&machine_name(&api, owner).await, "Antigravity");
     }
+    if speaks.is_some_and(|speaks| speaks < ANTIGRAVITY_ACCOUNTS_SINCE)
+        && signs_in(parts.uri.path())
+        && names(parts.uri.path(), &body, Provider::Antigravity)
+        && labelled(&body)
+    {
+        let name = machine_name(&api, owner).await;
+        return error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!(
+                "{name} runs an older Foundry, which has one Antigravity login. Update it first."
+            ),
+        );
+    }
     let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
         if names(parts.uri.path(), &body, Provider::Codex) {
             return older_for_agent(&machine_name(&api, owner).await, "Codex");
@@ -531,6 +556,9 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         Ok(answer) if github_sign_in && untaken(&answer) => {
             older_for_github(&machine_name(&api, owner).await)
         }
+        Ok(answer) if github_repos && untaken(&answer) => {
+            older_for_github_repos(&machine_name(&api, owner).await)
+        }
         Ok(answer) => answered(warned(answer, warning)),
         Err(refused) => not_carried(&refused),
     }
@@ -540,6 +568,12 @@ fn is_github_sign_in(path: &str) -> bool {
     path.strip_prefix("/api/machines/")
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
+}
+
+fn is_github_repos(path: &str) -> bool {
+    path.strip_prefix("/api/machines/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, rest)| matches!(rest, "github/repos" | "github/repo-config"))
 }
 
 pub(super) async fn acting_elsewhere(
@@ -577,6 +611,13 @@ fn older_for_github(name: &str) -> Response {
     )
 }
 
+fn older_for_github_repos(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot read your GitHub repos: update {name}"),
+    )
+}
+
 fn starts(path: &str) -> bool {
     matches!(
         path.strip_prefix("/api/workspaces/")
@@ -610,6 +651,11 @@ fn names(path: &str, body: &[u8], provider: Provider) -> bool {
             body.get("provider")
                 .is_some_and(|named| named == provider.as_str())
         })
+}
+
+fn labelled(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body.get("label").is_some_and(|label| !label.is_null()))
 }
 
 fn chooses(path: &str, body: &[u8]) -> bool {
@@ -785,7 +831,8 @@ pub(super) async fn worker_owner(
         | Worker::ThreadSend(machine)
         | Worker::ThreadRead(machine)
         | Worker::ThreadEnd(machine)
-        | Worker::ThreadLastMessages(machine) => Some((machine, false)),
+        | Worker::ThreadLastMessages(machine)
+        | Worker::ThreadMessage(machine) => Some((machine, false)),
     };
     Ok(Owner::of(found, me))
 }
@@ -874,7 +921,7 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
         | CallError::Down(_) => StatusCode::SERVICE_UNAVAILABLE,
         // Sent, so it may have run: not the 503 of a call that changed nothing.
         CallError::Lost(_) => StatusCode::GATEWAY_TIMEOUT,
-        CallError::Refused(_) => StatusCode::BAD_GATEWAY,
+        CallError::Unread(_) | CallError::Refused(_) => StatusCode::BAD_GATEWAY,
     };
     let message = redact(&refused.to_string());
     tracing::info!("api: a call for another machine was not carried: {message}");
@@ -884,7 +931,9 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
             axum::Json(serde_json::json!({ "error": message, "reason": "offline" })),
         )
             .into_response(),
-        CallError::Older(_) | CallError::Lost(_) | CallError::Refused(_) => error(status, message),
+        CallError::Older(_) | CallError::Lost(_) | CallError::Unread(_) | CallError::Refused(_) => {
+            error(status, message)
+        }
     }
 }
 
@@ -904,6 +953,7 @@ mod tests {
             (CallError::Older(name()), 503),
             (CallError::Down(name()), 503),
             (CallError::Lost(name()), 504),
+            (CallError::Unread(name()), 502),
             (CallError::Refused("no".into()), 502),
         ];
         for (refused, status) in cases {
@@ -1656,6 +1706,35 @@ mod tests {
                 "/api/machines/not-an-id/accounts/key".to_owned(),
                 format!("/api/machines/{id}/accounts/key/more"),
                 format!("/api/machines/{id}/accounts/keys"),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
+    mod github_repos {
+        use super::*;
+
+        #[test]
+        fn the_repo_list_and_the_config_check_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/github/repos"),
+                format!("/api/machines/{id}/github/repo-config"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                assert!(is_github_repos(&path), "{path}");
+            }
+            assert!(!is_github_repos(&format!(
+                "/api/machines/{id}/github/default"
+            )));
+            for other in [
+                "/api/machines/not-an-id/github/repos".to_owned(),
+                format!("/api/machines/{id}/github/repos/more"),
+                format!("/api/machines/{id}/github/repo-configs"),
             ] {
                 assert!(!carries(&other), "{other}");
             }
@@ -2795,6 +2874,65 @@ mod tests {
                 }
             }
 
+            mod antigravity_accounts {
+                use foundry_proto::messages::{ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE};
+                use serde_json::{Value, json};
+
+                use super::agent_providers::sent;
+
+                const LABELLED: &str = r#"{"provider":"antigravity","label":"Work"}"#;
+                const BARE: &str = r#"{"provider":"antigravity"}"#;
+                const NO_LABEL: &str = r#"{"label":null,"provider":"antigravity"}"#;
+
+                fn read(body: &str) -> Value {
+                    serde_json::from_str(body).unwrap()
+                }
+
+                fn refused(why: &str) -> (u16, Value) {
+                    let sentence =
+                        format!("vps runs an older Foundry, which {why}. Update it first.");
+                    (503, json!({ "error": sentence }))
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_labelled_sign_in_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ANTIGRAVITY_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1] {
+                        let (answers, heard) = sent(protocol, &[(false, LABELLED)]).await;
+                        assert_eq!(
+                            answers,
+                            [refused("has one Antigravity login")],
+                            "{protocol}"
+                        );
+                        assert_eq!(heard, Vec::<Value>::new(), "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn the_machines_own_sign_in_still_goes_to_an_older_owner() {
+                    for protocol in [ANTIGRAVITY_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1] {
+                        let calls = [(false, BARE), (false, NO_LABEL)];
+                        let (answers, heard) = sent(protocol, &calls).await;
+                        assert!(answers.iter().all(|(status, _)| *status == 202));
+                        assert_eq!(heard, [read(BARE), read(NO_LABEL)], "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_labelled_sign_in_goes_with_its_label_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(ANTIGRAVITY_ACCOUNTS_SINCE, &[(false, LABELLED)]).await;
+                    assert_eq!(answers[0].0, 202);
+                    assert_eq!(heard, [read(LABELLED)]);
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn an_owner_without_antigravity_still_says_it_cannot_run_it() {
+                    let (answers, heard) = sent(ANTIGRAVITY_SINCE - 1, &[(false, LABELLED)]).await;
+                    assert_eq!(answers, [refused("cannot run Antigravity")]);
+                    assert_eq!(heard, Vec::<Value>::new());
+                }
+            }
+
             mod antigravity {
                 use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
                 use serde_json::{Value, json};
@@ -3396,6 +3534,25 @@ mod tests {
             assert_eq!(worker(&path), Some(Worker::ThreadLastMessages(there)));
             let body = Bytes::from_static(b"{}");
             let owner = worker_owner(&api, Worker::ThreadLastMessages(there), &body);
+            assert!(matches!(owner.await.unwrap(), Owner::There(machine) if machine == there));
+        }
+    }
+
+    mod director_message {
+        use super::super::*;
+
+        #[tokio::test]
+        async fn the_message_call_is_its_own_worker_and_the_machine_its_path_names_answers() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = crate::api::factory::review_session::api(dir.path());
+            let there = MachineId::random();
+            let path = MESSAGE_ROUTE.replace("{id}", &there.to_string());
+            assert!(carries(&path), "{path}");
+            assert!(!carries(&format!("{path}/more")));
+            assert!(!WORKER_ROUTES.contains(&MESSAGE_ROUTE));
+            assert_eq!(worker(&path), Some(Worker::ThreadMessage(there)));
+            let body = Bytes::from_static(b"{}");
+            let owner = worker_owner(&api, Worker::ThreadMessage(there), &body);
             assert!(matches!(owner.await.unwrap(), Owner::There(machine) if machine == there));
         }
     }

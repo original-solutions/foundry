@@ -47,9 +47,6 @@ fn a_command_with_no_data_directory_exits_1_and_says_what_to_set() {
         (vec!["lessons", "write-here", "on"], "lessons write-here"),
         (vec!["join", "100.64.0.1", "a-code"], "join"),
         (vec!["capacity"], "capacity"),
-        (vec!["plugin", "add", "folder"], "plugin add"),
-        (vec!["plugin", "list"], "plugin list"),
-        (vec!["plugin", "remove", "acme"], "plugin remove"),
     ] {
         let out = Command::new(env!("CARGO_BIN_EXE_foundryd"))
             .args(&args)
@@ -97,11 +94,7 @@ fn join_with_a_port_that_is_not_a_number_exits_1_and_names_it() {
 /// Runs `foundryd secret set <name>` with `input` on stdin, in a data directory of its own.
 /// A refused name exits before stdin is read, so the write can find the pipe closed.
 fn secret_set(home: &tempfile::TempDir, name: &str, input: &str) -> Output {
-    fed(isolated(&["secret", "set", name], home), input)
-}
-
-fn fed(mut command: Command, input: &str) -> Output {
-    let mut child = command
+    let mut child = isolated(&["secret", "set", name], home)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -302,7 +295,6 @@ fn secret_set_help_names_github_tokens() {
         assert!(help.contains(words), "{words} missing from help: {help}");
     }
     assert_eq!(help.matches("notify-webhook").count(), 2, "help: {help}");
-    assert!(help.contains("`tracker:<project>`"), "help: {help}");
 }
 
 /// `bytes` as text with every run of white space made one space.
@@ -1731,640 +1723,157 @@ mod agy_event {
     }
 }
 
-mod plugin {
+mod review_try {
+    use std::io::{BufRead as _, BufReader, Read as _};
+
+    use foundry_proto::ids::ProjectId;
+    use foundry_proto::messages::PROTOCOL;
+    use foundry_proto::settings::Project;
+
     use super::*;
-    use std::path::{Path, PathBuf};
-
-    const SECRET: &str = "plugin:acme:ACME_KEY";
-    const VALUE: &str = "unique-check-secret-mark";
-
-    fn package() -> tempfile::TempDir {
-        let folder = tempfile::tempdir().unwrap();
-        let package = serde_json::json!({
-            "name": "acme",
-            "version": "1.2.0",
-            "contract": 1,
-            "stage": "review",
-            "run": ["./check"],
-            "minutes": 10,
-            "secrets": ["ACME_KEY"]
-        });
-        std::fs::write(folder.path().join("plugin.json"), package.to_string()).unwrap();
-        std::fs::write(folder.path().join("check"), "exit 0\n").unwrap();
-        folder
-    }
-
-    fn plugin(
-        home: &tempfile::TempDir,
-        args: &[&str],
-        answer: &str,
-    ) -> (Option<i32>, String, String) {
-        let args: Vec<&str> = std::iter::once("plugin")
-            .chain(args.iter().copied())
-            .collect();
-        let out = fed(isolated(&args, home), answer);
-        (out.status.code(), text(&out.stdout), text(&out.stderr))
-    }
-
-    fn text(bytes: &[u8]) -> String {
-        String::from_utf8(bytes.to_vec()).unwrap()
-    }
-
-    fn digests(home: &tempfile::TempDir) -> Vec<PathBuf> {
-        std::fs::read_dir(home.path().join("plugins/acme"))
-            .map(|found| found.map(|item| item.unwrap().path()).collect())
-            .unwrap_or_default()
-    }
-
-    fn too_deep_to_delete(folder: &Path) {
-        std::fs::create_dir_all(folder).unwrap();
-        let parts = tempfile::tempdir_in(folder.parent().unwrap()).unwrap();
-        let mut deep = parts.path().join("0");
-        std::fs::create_dir(&deep).unwrap();
-        for part in 1..12 {
-            let top = parts.path().join(part.to_string());
-            let bottom = top.join("d".repeat(200)).join("d".repeat(200));
-            std::fs::create_dir_all(&bottom).unwrap();
-            std::fs::rename(&deep, bottom.join("d")).unwrap();
-            deep = top;
-        }
-        std::fs::rename(&deep, folder.join("deep")).unwrap();
-    }
 
     #[test]
-    fn a_check_is_kept_listed_and_removed_and_a_no_changes_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        let source = package();
-        let folder = source.path().to_str().unwrap();
+    fn help_says_it_spends_model_calls_reads_no_token_and_posts_nothing() {
+        let out = foundryd(&["review-round", "try", "--help"]);
 
-        let (code, out, err) = plugin(&home, &["add", folder], "n\n");
-        assert_eq!(code, Some(1));
-        assert!(
-            out.contains("Keep this check on this machine? [y/N]"),
-            "{out}"
-        );
-        assert_eq!(err, "foundryd plugin add: nothing was kept\n");
-        assert!(!home.path().join("plugins").exists());
-
-        let (code, out, err) = plugin(&home, &["add", folder, "--yes"], "");
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        let kept = digests(&home);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(
-            std::fs::read_to_string(kept[0].join("check")).unwrap(),
-            "exit 0\n"
-        );
-        let digest = kept[0].file_name().unwrap().to_str().unwrap();
-        assert!(
-            out.contains(&format!("acme 1.2.0 is kept as {digest}\n")),
-            "{out}"
-        );
-
-        assert!(
-            secret_set(&home, SECRET, &format!("{VALUE}\n"))
-                .status
-                .success()
-        );
-        let (code, out, err) = plugin(&home, &["list"], "");
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        assert_eq!(out, format!("acme 1.2.0 {digest}\n  ACME_KEY: set\n"));
-
-        let (code, _, err) = plugin(&home, &["remove", "acme"], "n\n");
-        assert_eq!(code, Some(1));
-        assert_eq!(err, "foundryd plugin remove: nothing was removed\n");
-        assert_eq!(digests(&home), kept);
-        assert_eq!(held(&home, SECRET).as_deref(), Some(VALUE));
-
-        let (code, out, err) = plugin(&home, &["remove", "acme", "--yes"], "");
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        assert_eq!(out, "acme: 1 kept, 1 of its secrets set\nacme is removed\n");
-        assert!(!home.path().join("plugins/acme").exists());
-        assert_eq!(held(&home, SECRET), None);
-
-        let (code, _, err) = plugin(&home, &["remove", "acme", "--yes"], "");
-        assert_eq!(code, Some(1));
-        assert!(err.contains("no check of that name"), "{err}");
-    }
-
-    #[test]
-    fn files_that_cannot_be_deleted_are_named_and_stop_no_later_command() {
-        let home = tempfile::tempdir().unwrap();
-        let source = package();
-        let folder = source.path().to_str().unwrap();
-        too_deep_to_delete(&home.path().join("plugins/acme"));
-        assert!(secret_set(&home, SECRET, "v\n").status.success());
-
-        let (code, out, err) = plugin(&home, &["remove", "acme", "--yes"], "");
-        assert_eq!(code, Some(1));
-        assert!(!out.contains("acme is removed"), "{out}");
-        let left = home.path().join("plugins/.passing-");
-        assert!(
-            err.starts_with("foundryd plugin remove: it is no longer kept"),
-            "{err}"
-        );
-        assert!(err.contains(left.to_str().unwrap()), "{err}");
-        assert_eq!(err.lines().count(), 1, "{err}");
-
-        let (code, _, err) = plugin(&home, &["add", folder, "--yes"], "");
-        assert_eq!(code, Some(0), "{err}");
-        assert!(err.starts_with("warning: "), "{err}");
-        assert!(err.contains(left.to_str().unwrap()), "{err}");
-        assert_eq!(digests(&home).len(), 1);
-        let (code, _, err) = plugin(&home, &["remove", "acme", "--yes"], "");
-        assert_eq!(code, Some(0), "{err}");
-        assert_eq!(digests(&home).len(), 0);
-    }
-
-    #[test]
-    fn a_script_is_kept_listed_and_removed_with_its_secret() {
-        let home = tempfile::tempdir().unwrap();
-        let source = tempfile::tempdir().unwrap();
-        let manifest = serde_json::json!({
-            "kind": "script",
-            "contract": 1,
-            "name": "acme",
-            "version": "0.1.0",
-            "run": ["./main.py"],
-            "secrets": ["ACME_KEY"]
-        });
-        std::fs::write(source.path().join("plugin.json"), manifest.to_string()).unwrap();
-        std::fs::write(source.path().join("main.py"), "").unwrap();
-        let folder = source.path().to_str().unwrap();
-
-        let (code, out, err) = plugin(&home, &["add", folder], "y\n");
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        assert!(
-            out.contains(
-                "This script runs as you, with no sandbox. It can read and change anything you \
-                 can."
-            ),
-            "{out}"
-        );
-        assert!(secret_set(&home, SECRET, "v\n").status.success());
-        let (_, out, _) = plugin(&home, &["list"], "");
-        assert!(out.starts_with("scripts:\nacme 0.1.0 "), "{out}");
-        assert!(out.ends_with("\n  ACME_KEY: set\n"), "{out}");
-        let (code, _, err) = plugin(&home, &["remove", "acme"], "y\n");
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        assert_eq!(held(&home, SECRET), None);
-        assert!(!home.path().join("scripts/acme").exists());
-    }
-
-    #[test]
-    fn help_does_not_say_a_check_runs() {
-        let out = foundryd(&["plugin", "--help"]);
-        assert!(
-            words(&out.stdout).contains("does not run them yet"),
-            "{out:?}"
-        );
-    }
-}
-
-mod script_new_and_try {
-    use super::*;
-    use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Path;
-    use std::time::{Duration, Instant};
-
-    use serde_json::{Value, json};
-
-    const EVENTS: [&str; 12] = [
-        "run.claimed",
-        "run.needs_info",
-        "run.stuck",
-        "run.ended",
-        "build.started",
-        "build.pull_request",
-        "gate.passed",
-        "gate.failed",
-        "review.passed",
-        "review.findings",
-        "pull_request.ready",
-        "pull_request.merged",
-    ];
-
-    const SAYS_WHAT_IT_WAS_GIVEN: &str = "import os, sys\nsys.stderr.write(sys.stdin.read())\n";
-
-    fn ran(mut command: Command) -> (Option<i32>, String, String) {
-        let out = command
-            .stdin(Stdio::null())
-            .output()
-            .expect("foundryd runs");
-        let text = |bytes: Vec<u8>| String::from_utf8(bytes).unwrap();
-        (out.status.code(), text(out.stdout), text(out.stderr))
-    }
-
-    fn tried(home: &tempfile::TempDir, folder: &Path, more: &[&str]) -> Command {
-        let folder = folder.to_str().unwrap();
-        let args = [&["plugin", "try", folder], more].concat();
-        isolated(&args, home)
-    }
-
-    fn script(main: &str, more: &Value) -> tempfile::TempDir {
-        let folder = tempfile::tempdir().unwrap();
-        let mut manifest = json!({
-            "kind": "script",
-            "contract": 1,
-            "name": "acme",
-            "version": "0.1.0",
-            "run": ["python3", "main.py"]
-        });
-        for (name, value) in more.as_object().unwrap() {
-            manifest[name] = value.clone();
-        }
-        std::fs::write(folder.path().join("plugin.json"), manifest.to_string()).unwrap();
-        std::fs::write(folder.path().join("main.py"), main).unwrap();
-        folder
-    }
-
-    fn given(log: &str) -> Value {
-        let line = log
-            .lines()
-            .find(|line| line.trim_start().starts_with("{\"contract\""))
-            .unwrap_or_else(|| panic!("no input in {log}"));
-        serde_json::from_str(line.trim()).unwrap()
-    }
-
-    #[test]
-    fn a_new_script_prints_a_badge_with_nothing_edited() {
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let mut new = isolated(&["plugin", "new", "my-badge"], &home);
-        new.current_dir(work.path());
-        let (code, out, err) = ran(new);
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        assert!(out.contains("foundryd plugin try my-badge"), "{out}");
-        let folder = work.path().join("my-badge");
-        let manifest: Value =
-            serde_json::from_slice(&std::fs::read(folder.join("plugin.json")).unwrap()).unwrap();
-        assert_eq!(manifest["name"], "my-badge");
-        assert_eq!(manifest["run"], json!(["python3", "main.py"]));
-
-        let mut trial = isolated(&["plugin", "try", "my-badge"], &home);
-        trial.current_dir(work.path());
-        let (code, out, err) = ran(trial);
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-        assert!(out.contains("\n  [PR opened] good · my-badge\n"), "{out}");
-        assert_eq!(std::fs::read_dir(home.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn a_new_script_is_refused_a_bad_name_and_a_folder_that_is_there() {
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let new = |name: &str| {
-            let mut new = isolated(&["plugin", "new", name], &home);
-            new.current_dir(work.path());
-            ran(new)
-        };
-        for name in ["../up", "Upper", "council", ""] {
-            let (code, _, err) = new(name);
-            assert_eq!(code, Some(1), "{name}");
-            assert!(err.contains("name: must be"), "{name}: {err}");
-        }
-        std::fs::create_dir(work.path().join("mine")).unwrap();
-        std::fs::write(work.path().join("mine/main.py"), "kept").unwrap();
-        let (code, _, err) = new("mine");
-        assert_eq!(code, Some(1));
-        assert_eq!(err, "foundryd plugin new: mine is already there\n");
-        assert_eq!(
-            std::fs::read(work.path().join("mine/main.py")).unwrap(),
-            b"kept"
-        );
-        assert_eq!(std::fs::read_dir(work.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn it_says_first_that_the_script_really_runs_as_you() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = script("", &json!({}));
-        let (code, out, err) = ran(tried(&home, folder.path(), &[]));
-        assert_eq!((code, err.as_str()), (Some(0), ""));
-        assert!(
-            out.starts_with(
-                "This script runs as you, with no sandbox. It can read and change anything you \
-                 can. What it does outside Foundry is real.\n"
-            ),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn each_of_the_twelve_events_is_given_with_no_data_directory() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = script(SAYS_WHAT_IT_WAS_GIVEN, &json!({}));
-        for event in EVENTS {
-            let mut command = tried(&home, folder.path(), &["--event", event]);
-            command.env_remove("FOUNDRY_HOME").env_remove("HOME");
-            let (code, out, err) = ran(command);
-            assert_eq!((code, err.as_str()), (Some(0), ""), "{event}");
-            let given = given(&out);
-            assert_eq!(given["event"]["event"], event);
-            assert_eq!(given["settings"], json!({}));
-            let has = |name: &str| given["event"].get(name).is_some();
-            assert_eq!(has("code"), event == "run.stuck", "{event}");
-            let early = [
-                "run.claimed",
-                "run.needs_info",
-                "run.stuck",
-                "build.started",
-            ];
-            assert_eq!(has("pull_request"), !early.contains(&event), "{event}");
-            let on_a_head = [
-                "gate.passed",
-                "gate.failed",
-                "review.passed",
-                "review.findings",
-                "pull_request.ready",
-            ];
-            assert_eq!(has("head"), on_a_head.contains(&event), "{event}");
-        }
-    }
-
-    #[test]
-    fn a_merged_run_has_no_card_so_its_badge_and_facts_are_on_the_settings_page() {
-        let home = tempfile::tempdir().unwrap();
-        let main = format!(
-            "print('''{}''')\n",
-            json!({
-                "badge": { "text": "Built", "tone": "warn" },
-                "facts": [{ "name": "Address", "value": "up" }],
-                "message": "It is being built."
-            })
-        );
-        let folder = script(
-            &main,
-            &json!({ "actions": [{ "id": "rebuild", "label": "Rebuild preview" }] }),
-        );
-        let merged = ["--event", "pull_request.merged"];
-        let (code, out, err) = ran(tried(&home, folder.path(), &merged));
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-        for shown in [
-            "\nIts badge, on its settings page, as a merged run has no card:\n  [Built] warn · acme\n",
-            "\nIts facts, on its settings page:\n  acme\n    Address: up\n",
-            "\nIn Settings, beside this start:\n  It is being built.\n",
+        assert!(out.status.success());
+        let said = words(&out.stdout);
+        for part in [
+            "spends model calls",
+            "reads no GitHub token",
+            "posts nothing",
         ] {
-            assert!(out.contains(shown), "no {shown:?} in {out}");
-        }
-        for absent in ["On the run's card", "button:", "To the person who pressed"] {
-            assert!(!out.contains(absent), "{absent:?} in {out}");
+            assert!(said.contains(part), "{part}: {said}");
         }
     }
 
     #[test]
-    fn with_no_event_asked_it_is_given_the_first_its_manifest_names() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = script(
-            SAYS_WHAT_IT_WAS_GIVEN,
-            &json!({ "events": ["gate.failed", "run.stuck"] }),
-        );
-        let (code, out, err) = ran(tried(&home, folder.path(), &[]));
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-        assert_eq!(given(&out)["event"]["event"], "gate.failed");
-        assert!(!out.contains("plugin.json does not name"), "{out}");
+    fn help_asks_only_for_instructors_comments_on_the_issue() {
+        let out = foundryd(&["review-round", "try", "--help"]);
 
-        let other = ["--event", "run.claimed"];
-        let (code, out, err) = ran(tried(&home, folder.path(), &other));
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-        assert_eq!(given(&out)["event"]["event"], "run.claimed");
+        let said = words(&out.stdout);
+        let said = said.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(
-            out.contains(
-                "plugin.json does not name run.claimed, so Foundry would not start it for one.\n"
-            ),
-            "{out}"
+            said.contains("Instructors' comments on the issue, one file for each"),
+            "{said}"
         );
-    }
-
-    #[test]
-    fn an_action_is_given_as_a_press_and_each_place_is_printed() {
-        let home = tempfile::tempdir().unwrap();
-        let main = format!(
-            "{SAYS_WHAT_IT_WAS_GIVEN}print('''{}''')\n",
-            json!({
-                "badge": { "text": "Built", "tone": "warn" },
-                "facts": [{ "name": "Address", "value": "up", "link": "https://a.example/1" }],
-                "message": "It is being built."
-            })
-        );
-        let folder = script(
-            &main,
-            &json!({
-                "about": "Builds a preview",
-                "actions": [{ "id": "rebuild", "label": "Rebuild preview" }],
-                "link": { "label": "Previews", "url": "https://a.example/all" },
-                "settings": [
-                    { "id": "days", "label": "Keep for", "section": "Time", "type": "number",
-                      "min": 1, "max": 30, "unit": "days", "default": 7 },
-                    { "id": "on", "label": "Loud", "type": "switch", "default": false,
-                      "help": "Says more" },
-                    { "id": "size", "label": "Size", "type": "choice",
-                      "options": ["Small", "Full"], "default": "Small", "per_project": true }
-                ]
-            }),
-        );
-        let (code, out, err) = ran(tried(
-            &home,
-            folder.path(),
-            &["--action", "rebuild", "--set", "days=3", "--set", "on=true"],
-        ));
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-        let given = given(&out);
-        assert_eq!(given["action"]["id"], "rebuild");
-        assert!(given.get("event").is_none());
-        assert_eq!(
-            given["settings"],
-            json!({ "days": 3, "on": true, "size": "Small" })
-        );
-        for shown in [
-            "\nOn the run's card:\n  [Built] warn · acme\n",
-            "\nIn the run's peek and Jump to:\n  acme\n    Address: up (https://a.example/1)\n    \
-             button: Rebuild preview\n",
-            "\nTo the person who pressed:\n  It is being built.\n",
-            "\nOn its settings page:\n  acme\n  Builds a preview\n  version 0.1.0\n",
-            "  Previews: https://a.example/all\n",
-            "  Time\n    Keep for: 3 days (a number from 1 to 30)\n    Loud: On\n      Says more\n    \
-             Size: Small (Small, Full; can differ by project)\n",
-            "\nIts log:\n  {\"contract\"",
-        ] {
-            assert!(out.contains(shown), "no {shown:?} in {out}");
-        }
-    }
-
-    #[test]
-    fn what_is_asked_wrongly_is_refused_by_name_and_nothing_runs() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = script(
-            "open('ran', 'w')\n",
-            &json!({ "settings": [
-                { "id": "days", "label": "Days", "type": "number", "min": 1, "max": 30,
-                  "default": 7 },
-                { "id": "on", "label": "On", "type": "switch", "default": false }
-            ] }),
-        );
-        for (args, named) in [
-            (
-                ["--event", "run.gone"],
-                "--event: must be one of run.claimed, ",
-            ),
-            (
-                ["--action", "gone"],
-                "--action: the script has no action gone",
-            ),
-            (["--set", "gone=1"], "--set: the script has no setting gone"),
-            (["--set", "days"], "--set: must be <id>=<value>"),
-            (["--set", "days=31"], "--set days: must be"),
-            (["--set", "days=x"], "--set days: must be"),
-            (["--set", "on=maybe"], "--set on: must be"),
-        ] {
-            let (code, out, err) = ran(tried(&home, folder.path(), &args));
-            assert_eq!(code, Some(1), "{args:?}: {out}");
-            assert!(
-                err.starts_with(&format!("foundryd plugin try: {named}")),
-                "{args:?}: {err}"
-            );
-        }
-        let both = ["--event", "run.claimed", "--action", "gone"];
-        assert_eq!(ran(tried(&home, folder.path(), &both)).0, Some(2));
-        assert!(!folder.path().join("ran").exists());
-        assert!(!folder.path().join("__pycache__").exists());
-    }
-
-    #[test]
-    fn each_field_of_the_answer_that_breaks_a_rule_is_named_with_the_log() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = script(
-            "import sys\nprint('here', file=sys.stderr)\n\
-             print('{\"badge\":{\"text\":\"x\",\"tone\":\"loud\"},\"message\":4}')\n",
-            &json!({}),
-        );
-        let (code, out, err) = ran(tried(&home, folder.path(), &[]));
-        assert_eq!(code, Some(1));
-        assert_eq!(err, "foundryd plugin try: its answer breaks a rule\n");
         assert!(
-            out.contains("  badge.tone: must be neutral, good, warn or bad\n"),
-            "{out}"
+            said.contains("Leave out comments on the pull request"),
+            "{said}"
         );
-        assert!(out.contains("  message: must be "), "{out}");
-        assert!(out.contains("\nIts log:\n  here\n"), "{out}");
-        assert!(out.contains("\nOn its settings page:\n"), "{out}");
-        assert!(!out.contains("On the run's card"), "{out}");
     }
 
-    #[test]
-    fn it_prints_only_its_own_environment_and_its_temporary_folder_is_gone() {
-        let home = tempfile::tempdir().unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        for (name, value) in [
-            ("plugin:acme:ACME_KEY", "acme-secret-mark\n"),
-            ("plugin:other:OTHER_KEY", "other-secret-mark\n"),
-        ] {
-            assert!(secret_set(&home, name, value).status.success());
+    fn git(dir: &std::path::Path, args: &[&str]) {
+        let done = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .status()
+            .expect("git runs");
+        assert!(done.success(), "{args:?}");
+    }
+
+    fn request(stream: &std::net::TcpStream) -> String {
+        let mut from = BufReader::new(stream);
+        let mut line = String::new();
+        from.read_line(&mut line).unwrap();
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            from.read_line(&mut header).unwrap();
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some((name, value)) = header.split_once(':')
+                && name.eq_ignore_ascii_case("content-length")
+            {
+                length = value.trim().parse().unwrap();
+            }
         }
-        let folder = script(
-            "import json, os, sys\n\
-             open(os.path.join(os.environ['TMPDIR'], 'left'), 'w')\n\
-             os.environ.pop('LC_CTYPE', None)\n\
-             os.environ.pop('__CF_USER_TEXT_ENCODING', None)\n\
-             print(json.dumps(dict(os.environ)), file=sys.stderr)\n",
-            &json!({ "secrets": ["ACME_KEY", "NOT_THERE"] }),
-        );
-        let mut command = tried(&home, folder.path(), &[]);
-        command
-            .env("GH_TOKEN", "github-mark")
-            .env("ANTHROPIC_AUTH_TOKEN", "gateway-mark")
-            .env("LANG", "C")
-            .env("TMPDIR", temp.path());
-        let (code, out, err) = ran(command);
-        assert_eq!((code, err.as_str()), (Some(0), ""), "{out}");
-        let line = out.lines().find(|line| line.starts_with("  {")).unwrap();
-        let env: Value = serde_json::from_str(line.trim()).unwrap();
-        let names: Vec<&String> = env.as_object().unwrap().keys().collect();
-        assert_eq!(names, ["ACME_KEY", "HOME", "LANG", "PATH", "TMPDIR"]);
-        for mark in ["github-mark", "gateway-mark", "secret-mark"] {
-            assert!(!out.contains(mark), "{mark} in {out}");
+        std::io::copy(&mut from.take(length), &mut std::io::sink()).unwrap();
+        let (asked, _) = line.trim().rsplit_once(' ').unwrap();
+        asked.to_owned()
+    }
+
+    #[test]
+    fn a_daemon_that_forgot_the_review_ends_the_command_and_names_the_workspace() {
+        let home = tempfile::tempdir().unwrap();
+        let repo = home.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        git(&repo, &["init", "-q"]);
+        for message in ["first", "second"] {
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", message]);
         }
-        assert!(
-            env["TMPDIR"]
-                .as_str()
-                .unwrap()
-                .starts_with(temp.path().to_str().unwrap())
-        );
-        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
-        assert!(
-            out.contains("NOT_THERE is not set: foundryd secret set plugin:acme:NOT_THERE\n"),
-            "{out}"
-        );
-        assert!(!out.contains("ACME_KEY is not set"), "{out}");
-        assert!(
-            out.contains("  ACME_KEY: set\n  NOT_THERE: not set\n"),
-            "{out}"
-        );
-    }
-
-    #[test]
-    fn a_control_character_of_the_script_does_not_reach_the_terminal() {
-        let home = tempfile::tempdir().unwrap();
-        let folder = script(
-            "import sys\nsys.stderr.write('\\x1b[2Jcleared\\n')\n\
-             print('{\"message\":\"\\\\u001b[2Jgone\\\\nnext\"}')\n",
-            &json!({}),
-        );
-        let (code, out, _) = ran(tried(&home, folder.path(), &[]));
-        assert_eq!(code, Some(0));
-        assert!(!out.contains('\u{1b}'), "{out:?}");
-        assert!(out.contains("  \\u{1b}[2Jcleared\n"), "{out}");
-        assert!(out.contains("  \\u{1b}[2Jgone\n  next\n"), "{out}");
-    }
-
-    #[test]
-    fn a_stop_from_the_keyboard_ends_the_script_and_leaves_nothing() {
-        let home = tempfile::tempdir().unwrap();
-        let temp = tempfile::tempdir().unwrap();
-        let folder = script(
-            "import os, subprocess, time\n\
-             child = subprocess.Popen(['sleep', '300'])\n\
-             open('pid.part', 'w').write(str(child.pid))\n\
-             os.rename('pid.part', 'pid')\n\
-             time.sleep(300)\n",
-            &json!({}),
-        );
-        let pid = folder.path().join("pid");
-        let mut command = tried(&home, folder.path(), &[]);
-        let child = command
-            .env("TMPDIR", temp.path())
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+        let mut settings = Store::open(home.path().join("store.sqlite"))
+            .unwrap()
+            .settings()
             .unwrap();
-        let begun = Instant::now();
-        while !pid.exists() {
-            assert!(
-                begun.elapsed() < Duration::from_secs(30),
-                "it never started"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let signalled = nix::unistd::Pid::from_raw(child.id().try_into().unwrap());
-        nix::sys::signal::kill(signalled, nix::sys::signal::Signal::SIGINT).unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(begun.elapsed() < Duration::from_secs(45));
-        assert_eq!(out.status.code(), Some(1));
-        assert_eq!(words(&out.stderr), "foundryd plugin try: it was stopped");
-        assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
-        let left: i32 = std::fs::read_to_string(&pid).unwrap().parse().unwrap();
-        let state = std::fs::read_to_string(format!("/proc/{left}/stat")).unwrap_or_default();
-        assert!(state.is_empty() || state.contains(") Z "), "{state}");
-    }
+        settings.projects.push(Project {
+            id: ProjectId::random(),
+            name: "demo".to_owned(),
+            repo: "https://github.com/acme/demo".to_owned(),
+            login: None,
+        });
+        let state = serde_json::json!({
+            "type": "state", "protocol": PROTOCOL, "records": [], "settings": settings,
+        });
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let daemon = std::thread::spawn(move || {
+            let answers = [
+                ("200 OK", state.to_string()),
+                ("201 Created", r#"{"id": "the-workspace"}"#.to_owned()),
+                ("404 Not Found", r#"{"error": "no review here"}"#.to_owned()),
+            ];
+            answers.map(|(status, body)| {
+                let (mut stream, _) = listener.accept().unwrap();
+                let asked = request(&stream);
+                write!(
+                    stream,
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+                asked
+            })
+        });
 
-    #[test]
-    fn the_new_script_can_also_be_started_by_itself() {
-        let home = tempfile::tempdir().unwrap();
-        let work = tempfile::tempdir().unwrap();
-        let mut new = isolated(&["plugin", "new", "mine"], &home);
-        new.current_dir(work.path());
-        assert_eq!(ran(new).0, Some(0));
-        let main = std::fs::metadata(work.path().join("mine/main.py")).unwrap();
-        assert_eq!(main.permissions().mode() & 0o111, 0o111);
+        let out = isolated(
+            &[
+                "review-round",
+                "try",
+                "--project",
+                "demo",
+                "--repo",
+                repo.to_str().unwrap(),
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+            ],
+            &home,
+        )
+        .env("FOUNDRY_PORT", port.to_string())
+        .output()
+        .unwrap();
+
+        let said = words(&out.stderr);
+        assert_eq!(out.status.code(), Some(1), "{out:?}");
+        assert!(
+            said.contains("the daemon no longer knows this review"),
+            "{said}"
+        );
+        assert!(said.contains("Archive workspace the-workspace"), "{said}");
+        assert!(out.stdout.is_empty(), "{out:?}");
+        assert_eq!(
+            daemon.join().unwrap(),
+            [
+                "GET /api/state",
+                "POST /api/review-tries",
+                "GET /api/review-tries/the-workspace",
+            ]
+        );
     }
 }

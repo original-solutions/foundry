@@ -89,7 +89,7 @@ acting coordinator                        any machine placement picks
 | Unit | Job | Ported from (`factory-on-paradev/src/`) |
 |---|---|---|
 | `factory::lifecycle` | Pure functions: the state machine, approval, `## Depends on`, `## Base`, the result line | `domain/` |
-| `factory::github` | Issues, labels, comments, pull requests, checks and dependency links through `gh`, behind a trait. Every call ends within 30 seconds | `tracker/` |
+| `factory::github` | Issues, labels, comments, pull requests, checks and dependency links through `gh`, behind two traits: `IssueHost` for issues, their approval, state, comments and blockers, and `CodeHost` for branches, pull requests, checks and merging. Every call ends within 30 seconds | `tracker/` |
 | `factory::lease` | Takes, renews and drops a project's lease | New |
 | `factory::runs` | One run's steps: claim, place, launch, watch, gate, feedback, stop, resume | `runner/`, `claims.ts` |
 | `factory::gate` | The gate in a fresh worktree of the pull request's head, with the runner's git hardening | `gate.ts`, `gitHardening.ts` |
@@ -103,9 +103,26 @@ A factory session is a P1 session started with factory options (G12):
 - Claude Code starts with `--dangerously-skip-permissions`, and with the model and effort from the factory settings. The effort goes in as `--effort`. The settings file `sessions` writes for it holds `skipDangerousModePermissionPrompt: true`, because a machine that never accepted the mode stops at a confirmation without it (check 1). It also registers a `PermissionRequest` hook for every tool that refuses the call, since bypass mode still asks a person about some calls (#624; see `docs/claude-code-contract.md`, "The permission prompt").
 - `GH_TOKEN` is set from the worker's own secret store for the project's login.
 - Its environment also carries a `GIT_ASKPASS` that answers with that token, so its `git push` acts as the same login.
-- Its first prompt is the line `/factory-build <owner>/<repo>#<N> <path>` (F12). A project with a build workflow of its own has that skill's name in place of `factory-build`, and nothing else in the line or the file changes ([plugins.md](plugins.md), "The build workflow"). The file at the path holds the runner's launch message: the rules for the branch and the push, and the `gh api user --jq .login` check. Its sentences about Paradev's `gh` login are rewritten to say Foundry set `GH_TOKEN` for the project's login.
+- Its first prompt is the line `/factory-build <owner>/<repo>#<N> <path>` (F12). A project with a build workflow of its own has that skill's name in place of `factory-build`, and nothing else in the line or the file changes ("The build workflow"). The file at the path holds the runner's launch message: the rules for the branch and the push, and the `gh api user --jq .login` check. Its sentences about Paradev's `gh` login are rewritten to say Foundry set `GH_TOKEN` for the project's login.
 
 Every message the factory sends is a line and a body. The worker writes the body to a file in the session's own folder, outside the worktree and readable by the service user only, and types the line with the file's path at its end. A launch, a resume and a feedback round begin with `/factory-build`, or `/` and the build workflow the run was claimed with, which loads the skill. A gate or check failure begins with `The factory gate failed`. That line loads nothing: the session already has the skill, which tells it to open the file the line names. A failure owed to a session that has ended goes in its resume's launch body instead, unless the session took it before it ended ("A run", step 5). A body is at most 64 KB. The reminder for a missing result line is short and has no body.
+
+### The build workflow
+
+A project can name the skill that builds its issues, its build workflow.
+
+- `ProjectFactory` has `builder`, the name of a skill, and empty means `factory-build`. A person sets it in Settings → Projects, in the row Build workflow. The launch line starts with `/<builder>` in place of `/factory-build`, with the same arguments and the same file.
+- The skill comes from the machine's skills hub ([machine-skills.md](machine-skills.md)). Foundry delivers nothing. `MachineHeld.hub` names every skill a machine's hub holds, and placement asks it for the project's. `MachineHeld.skill` stays the flag for `factory-build`, which a gate that runs on a machine still needs and which older machines read.
+- A run keeps the workflow it was claimed with.
+- A build workflow ends its turn as `factory-build` does: a pull request with its head commit, questions, or stuck with a reason. Any other ending is handled as it is for `factory-build`. [The guide](../guide/build-workflows.md) states the whole contract for whoever writes one.
+- `builder` can be saved only when every machine that can coordinate speaks `BUILDER_SINCE`, and a machine older than that takes no build of a project whose `builder` is set. Such a project is also written so that a build that does not know the setting reads its factory as off. `needs` names what the project's settings need a build to know, and a save by an older machine keeps both ([ADR 0096](../adr/0096-a-settings-merge-keeps-every-copy-in-step.md)).
+- The gate session's rules, the sandbox and the session's permissions are Foundry's and the same for every workflow.
+
+A build session already sees every skill in the hub. So a tool the build should be able to use, and not a different way of building, is a skill and needs no setting.
+
+### Issue keys
+
+A `RunId` holds a repo, an issue's key and an attempt. The key is an `IssueKey`: an optional prefix, `[A-Z][A-Z0-9]{0,9}`, and a number ([ADR 0202](../adr/0202-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)). A key with no prefix is the bare number, so the run ids, records and branch names of GitHub issues are byte for byte what they were before keys had prefixes. `ISSUE_KEYS_SINCE` says that a build reads a prefixed key. Nothing writes one today.
 
 ## What P1 gains
 
@@ -196,7 +213,7 @@ A run's workspaces are named from the run, and the name alone says what each is 
 | Feedback round, the k-th | `fac/<N>-<attempt>-f<k>` | the pull request's branch |
 | Gate, the k-th | `fac/<N>-<attempt>-g<k>` | none: the pull request's head commit |
 
-`<N>` is the issue's key: the number of a GitHub issue, or a tracker's key with its prefix, `ISS-123`, whose build is `fac/ISS-123-1` ([plugins.md](plugins.md), "Keys"). A run id holds the same key, and only one with no prefix has a GitHub issue page.
+`<N>` is the issue's key: the number of a GitHub issue. A key can also have a prefix, as `ISS-123` does, whose build is `fac/ISS-123-1` ("Issue keys"). A run id holds the same key, and only one with no prefix has a GitHub issue page.
 
 A stuck run resumed as attempt N+1 (step 4) is the exception: it keeps the workspace and branch run N was last working in. That is any of the names above, `fac/<issue>-<N>` or a resume's or feedback round's `-r<k>` or `-f<k>`, or an earlier attempt's when run N was itself resumed. The name does not say which attempt is building in it: the `worktree` of attempt N+1's `session_launched` does.
 
@@ -287,8 +304,8 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 
 ## The lease
 
-- Each project on GitHub issues has one ref in its repo, `refs/factory/lease`. It points at a commit with no parent, whose message holds the holder's machine id, a generation number and a renewal count. The ref never grows a history.
-- The coordinator keeps a small bare git directory per project for the lease alone. It holds the empty tree and lease commits, fetches only that ref and, for a project on a tracker, `refs/factory/issues`, and is no clone of the repo.
+- Each project has one ref in its repo, `refs/factory/lease`. It points at a commit with no parent, whose message holds the holder's machine id, a generation number and a renewal count. The ref never grows a history.
+- The coordinator keeps a small bare git directory per project for the lease alone. It holds the empty tree and lease commits, fetches only that ref, and is no clone of the repo.
 - The holder renews every 60 seconds, from a task of its own beside the pass, with a compare-and-swap push: `git push --force-with-lease=refs/factory/lease:<sha it read>`. A renewal keeps the generation and adds one to the count, which makes a new commit. A takeover adds one to the generation. A push ends within 30 seconds or counts as failed.
 - A machine acts on a project only while less than 120 seconds have passed since it started its last successful push. The age is counted from before the push began, since GitHub may take the push long before the answer arrives. The machine checks the age before every change it makes on GitHub or asks of a worker, not once per pass.
 - Another machine takes over only after it has seen the same lease commit unchanged for 180 seconds. With every `gh` call and push ending within 30 seconds, a change the old holder started in time has landed before a takeover can.
@@ -298,8 +315,6 @@ The newest build, resume or feedback workspace is the run's active one. A run ne
 - Only the acting coordinator takes or renews leases. A machine that stops acting stops renewing, and the next coordinator takes over after the wait. A move of the role therefore pauses the factory for about three minutes and stops no run.
 - A machine that loses a push race stops acting on that project at once. That is not an error.
 - In a split, only the side whose push lands can act. The other side's Factory view says who holds the lease and at which generation.
-- A project on a tracker has the second form of the ref, `refs/factory/leases/<connection id>` ([plugins.md](plugins.md), "More than one Foundry"). Every rule above holds for it except that a ref that does not exist is taken at once, and leases with different ids do not touch each other. Its project starts only when `refs/factory/issues`, and `refs/factory/lease` if there is one, have each been unchanged for 180 seconds. A lease that was written after such a wait records it, so a restart or a standby that finds the same refs does not wait again. The project stops when `refs/factory/issues` is gone, cannot be read or names another tracker.
-- `refs/factory/issues` says that a tracker feeds the repo. A project on GitHub issues lists it, and every lease under `refs/factory/leases/`, in the same call as its own lease. It stops when `refs/factory/issues` is there, and its idle reason names that ref. After the ref is removed it starts only when each of those leases is gone or has gone 180 seconds with no renewal. A repo with none of these refs is as it was ([ADR 0191](../adr/0191-a-factory-lease-can-be-one-of-several-on-a-repo.md)).
 
 ## Factory records
 

@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = PROJECT_LOGIN_SINCE;
+pub const PROTOCOL: u16 = ANTIGRAVITY_ACCOUNTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -129,7 +129,6 @@ pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
-pub const TRACKERS_SINCE: u16 = 84;
 pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
 pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
@@ -142,6 +141,8 @@ pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
 pub const COUNCIL_GATE_SINCE: u16 = 95;
 pub const PROJECT_LOGIN_SINCE: u16 = 96;
+pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
+pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1585,10 +1586,6 @@ mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
-                trackers: None,
-                checks: Vec::new(),
-                checks_unable: None,
-                scripts: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);
@@ -2390,17 +2387,6 @@ mod fleet_limits {
 }
 
 #[cfg(test)]
-mod trackers {
-    use super::*;
-
-    #[test]
-    fn a_projects_tracker_is_newer_than_the_fleets_limits() {
-        assert_eq!(TRACKERS_SINCE, FLEET_LIMITS_SINCE + 1);
-        const { assert!(PROTOCOL >= TRACKERS_SINCE) };
-    }
-}
-
-#[cfg(test)]
 mod issue_keys {
     use super::*;
 
@@ -2430,8 +2416,8 @@ mod project_builder {
     use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
 
     #[test]
-    fn a_projects_builder_is_newer_than_its_tracker() {
-        assert_eq!(BUILDER_SINCE, TRACKERS_SINCE + 1);
+    fn a_projects_builder_is_newer_than_the_fleets_limits() {
+        assert_eq!(BUILDER_SINCE, FLEET_LIMITS_SINCE + 2);
         const { assert!(PROTOCOL >= BUILDER_SINCE) };
     }
 
@@ -2582,5 +2568,27 @@ mod project_login {
     fn a_projects_github_login_follows_the_councils_gate() {
         assert_eq!(PROJECT_LOGIN_SINCE, COUNCIL_GATE_SINCE + 1);
         const { assert!(PROTOCOL >= PROJECT_LOGIN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod director_message {
+    use super::*;
+
+    #[test]
+    fn the_directors_message_follows_a_projects_github_login() {
+        assert_eq!(DIRECTOR_MESSAGE_SINCE, PROJECT_LOGIN_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_MESSAGE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod antigravity_accounts {
+    use super::*;
+
+    #[test]
+    fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
+        assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }

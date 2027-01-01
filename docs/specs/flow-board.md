@@ -113,7 +113,7 @@ From top to bottom, as in `pipeline-v6.png`:
 
 ## Cards
 
-In this spec `#{issue}` is an issue as a person sees it: `#123` for a GitHub issue, and `ISS-123`, with no `#`, for a tracker's key ([plugins.md](plugins.md), "Keys"). A tracker's key has no GitHub page. On a card and in the peek's head, the key shows as plain text where `#{issue}` would link to that page. The peek's `Issue` row, the copy buttons for the issue's link and the `Answer on #{issue}` or `Open #{issue}` button are left out.
+In this spec `#{issue}` is an issue as a person sees it: `#123` for a GitHub issue, and `ISS-123`, with no `#`, for a key with a prefix ([P2-factory.md](P2-factory.md), "Issue keys"). Such a key has no GitHub page. On a card and in the peek's head, the key shows as plain text where `#{issue}` would link to that page. The peek's `Issue` row, the copy buttons for the issue's link and the `Answer on #{issue}` or `Open #{issue}` button are left out.
 
 ### Card identity
 

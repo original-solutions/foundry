@@ -64,6 +64,7 @@ pub fn held() -> AgentHeld {
             account_only: false,
         },
         signed_in: None,
+        accounts: false,
     }
 }
 

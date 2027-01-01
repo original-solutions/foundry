@@ -448,7 +448,7 @@ pub struct Memo {
     refreshed: bool,
     labels_exist: bool,
     /// The config read, and the commit of the default branch it was read at.
-    config: Option<(String, Result<ProjectConfig, String>)>,
+    config: Option<(String, Result<ProjectConfig, config::Unread>)>,
     /// Passes that failed in a row, and why the last one did.
     failures: u32,
     failed: Option<String>,
@@ -885,8 +885,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             let mut results = PassResults::new(project);
             results.pass = pass;
             results.generation = generation;
-            results.idle = Some(world.tracker.hide(&idle));
-            results.config_unread = true;
+            results.idle = Some(world.tracker.hide(&idle.why));
+            results.config_refused = true;
+            results.config_missing = idle.missing;
             results.runs_unlisted = true;
             results.to_remove = world
                 .worker
@@ -902,7 +903,6 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     results.pass = pass;
     results.generation = generation;
     results.owner_ignored = config.owner_set;
-    results.council = config.review.council_role();
     let ledger = world.ledger.at(generation);
     let settings = run_settings(world);
     let mut one = Pass {
@@ -1114,16 +1114,12 @@ fn failed(
     results.pass = pass;
     results.generation = generation;
     if let Some((_, Ok(config))) = &memo.config {
-        if results.config_unread {
+        if results.config_refused {
             results.idle = None;
         }
-        results.config_unread = false;
+        results.config_refused = false;
+        results.config_missing = false;
         results.owner_ignored = config.owner_set;
-        let gate = world.shared.council_gate(world.project.id);
-        results.council = config.clone().with_gate(gate).review.council_role();
-    } else {
-        results.config_unread = true;
-        results.council = None;
     }
     // The host's workspaces as the worker's records hold them now, which needs no read of
     // GitHub or the host; only a worker that read no records leaves the last good list.
@@ -1138,11 +1134,13 @@ fn failed(
     results.runs_unlisted |= lists_too_few(world, &results.runs);
     if failure.paused {
         results.idle = Some(error.clone());
+        results.config_missing = false;
     } else if memo.failures >= IDLE_AFTER_FAILURES {
         results.idle = Some(format!(
             "{} passes in a row failed; the last: {error}",
             memo.failures
         ));
+        results.config_missing = false;
     }
     write(world, &mut report, status::build(results));
     report
@@ -1289,7 +1287,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
 fn read_config(
     world: &World<'_>,
     memo: &mut Memo,
-) -> Result<Result<ProjectConfig, String>, Failure> {
+) -> Result<Result<ProjectConfig, config::Unread>, Failure> {
     let repo = &world.project.repo;
     let tracker = world.tracker;
     let branch = tracker.default_branch(repo)?;
@@ -1300,7 +1298,7 @@ fn read_config(
     let config = match &memo.config {
         Some((at, config)) if *at == head => config.clone(),
         _ => {
-            let config = config::read_at(tracker, repo, &branch, &head)?;
+            let config = config::read_for_pass(tracker, repo, &branch, &head)?;
             memo.config = Some((head, config.clone()));
             config
         }
@@ -3902,6 +3900,7 @@ pub(crate) mod testing {
         pub(crate) next_comment: u64,
         pub(crate) head: String,
         pub(crate) config: String,
+        pub(crate) no_config: bool,
         /// A needle and how many calls holding it fail.
         pub(crate) failures: Vec<(String, usize)>,
         pub(crate) calls: Vec<Vec<String>>,
@@ -4400,6 +4399,13 @@ pub(crate) mod testing {
                     if let Some(query) = rest.strip_prefix("/contents/.dw/config.yml?ref=") {
                         if query != state.head {
                             return Err(Self::other(args, "no such commit"));
+                        }
+                        if state.no_config {
+                            return Err(TrackerError::NotFound {
+                                command: format!("gh {}", args.join(" ")),
+                                status: 1,
+                                stderr: "HTTP 404: Not Found".into(),
+                            });
                         }
                         let bytes = state.config.as_bytes();
                         return Ok(json!({"type": "file", "size": bytes.len(), "encoding": "base64", "content": b64(bytes)}).to_string());

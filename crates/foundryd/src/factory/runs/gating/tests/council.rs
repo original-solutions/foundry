@@ -1087,6 +1087,7 @@ pub(super) mod start {
                 },
                 build: AgentCan::default(),
                 signed_in: None,
+                accounts: false,
             }],
             ..gate_machine()
         }

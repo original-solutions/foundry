@@ -169,7 +169,8 @@ impl ApiError {
                     | WorkspaceError::BranchRefused(_)
                     | WorkspaceError::NotACommitId(_)
                     | WorkspaceError::LoginRefused(_)
-                    | WorkspaceError::UnknownCommitId(_) => StatusCode::UNPROCESSABLE_ENTITY,
+                    | WorkspaceError::UnknownCommitId(_)
+                    | WorkspaceError::CheckoutUnread { .. } => StatusCode::UNPROCESSABLE_ENTITY,
                     WorkspaceError::NoToken(crate::git_auth::NoToken::Unset { .. }) => {
                         StatusCode::UNPROCESSABLE_ENTITY
                     }

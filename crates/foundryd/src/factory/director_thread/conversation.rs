@@ -19,6 +19,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use super::acts::{self, Acting, Cards, Results};
 use super::body::{self, Project, Turn};
 use super::hand_off::HandOff;
+use super::message::Telling;
 use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
     names_conversation,
@@ -1193,9 +1194,16 @@ pub async fn run(driver: Driver) {
         driver.wall.clone(),
         driver.cards.clone(),
     );
+    let telling = Telling::new(
+        driver.me,
+        driver.store.clone(),
+        driver.hide.clone(),
+        driver.wall.clone(),
+    );
     tokio::join!(
         while_acting(&driver, conversation, LOOK_EVERY),
         while_acting(&driver, acting, LOOK_EVERY),
+        while_acting(&driver, telling, LOOK_EVERY),
         while_acting(&driver, handing_off, HAND_OFF_EVERY),
     );
 }
@@ -2772,10 +2780,14 @@ mod tests {
         const REASON: &str = "the run is not stuck";
 
         fn asked_to_act() -> Rig {
+            replied(TWO)
+        }
+
+        fn replied(text: &str) -> Rig {
             let mut rig = Rig::new();
             rig.ask(1);
             rig.tick();
-            rig.reads([at_rest(1, TWO, Some(10))]);
+            rig.reads([at_rest(1, text, Some(10))]);
             rig
         }
 
@@ -2844,6 +2856,20 @@ mod tests {
                 body.contains("1. retry tom/foundry#12, attempt 1: done"),
                 "{body}"
             );
+        }
+
+        #[test]
+        fn a_message_that_waits_for_its_session_holds_back_no_person() {
+            const ASKS: &str = "I ask.\n\n```actions\n[{\"do\": \"message\", \"session\": \"00000000-0000-0000-0000-000000000007\", \"text\": \"Which port?\", \"answer\": true}]\n```";
+            let mut rig = replied(ASKS);
+            rig.ask(2);
+            rig.tick();
+            assert_eq!(rig.sends(), []);
+            result(&rig, 0, DirectorActionState::Asked);
+            rig.reads([at_rest(1, ASKS, Some(10))]);
+            let [(_, _, line)] = rig.sends().try_into().unwrap();
+            assert!(line.starts_with("Answer message "), "{line}");
+            assert!(line.contains(&id(2).0.to_string()), "{line}");
         }
 
         #[test]

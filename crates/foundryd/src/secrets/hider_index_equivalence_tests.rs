@@ -327,7 +327,7 @@ fn a_response_without_secrets_costs_a_bounded_number_of_steps_for_each_character
     );
 
     let mut work = 0;
-    let hidden = hide_with_patterns(&text, false, &hider.whole, &hider.split, &mut work);
+    let hidden = hide_with_patterns(&text, &hider.whole, &hider.split, &mut work);
     assert_eq!(hidden, text);
     assert_eq!(redact(&hidden), expected);
     assert!(work <= 20 * chars, "{work} steps for {chars} characters");
@@ -341,7 +341,7 @@ fn a_held_value_named_twice_costs_no_more_than_once() {
     let steps = |values: &[String]| {
         let hider = Hider::from_values(values);
         let mut work = 0;
-        hide_with_patterns(text, false, &hider.whole, &hider.split, &mut work);
+        hide_with_patterns(text, &hider.whole, &hider.split, &mut work);
         work
     };
     assert_eq!(steps(&twice), steps(&once));

@@ -581,11 +581,10 @@ pub(crate) struct Sent<A> {
 }
 
 /// What a reason says of a machine that refused a call before it was sent, or `None` when the
-/// call may have run there. An answer that could not be read is a `Refused` after the call ran,
-/// so `Refused` may have run.
+/// call may have run there.
 fn unreachable(refused: &CallError) -> Option<String> {
     match refused {
-        CallError::Lost(_) | CallError::Refused(_) => None,
+        CallError::Lost(_) | CallError::Unread(_) | CallError::Refused(_) => None,
         CallError::NotListed(_) => Some("not in the machine list".to_owned()),
         CallError::Offline(_) => Some("offline".to_owned()),
         CallError::Older(_) => Some("runs an older Foundry, which cannot take a create".to_owned()),

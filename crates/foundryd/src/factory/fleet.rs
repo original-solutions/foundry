@@ -28,6 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
+use super::director_thread::message::{MessageAsk, Told};
 use super::director_thread::sessions::{
     LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
     ThreadStart, ThreadState,
@@ -126,9 +127,11 @@ fn not_answered(error: &CallError) -> WorkerError {
     let said = redact(&error.to_string());
     match error {
         CallError::NotListed(_) | CallError::Older(_) => WorkerError::Failed(said),
-        CallError::Offline(_) | CallError::Down(_) | CallError::Lost(_) | CallError::Refused(_) => {
-            WorkerError::Unreachable(said)
-        }
+        CallError::Offline(_)
+        | CallError::Down(_)
+        | CallError::Lost(_)
+        | CallError::Unread(_)
+        | CallError::Refused(_) => WorkerError::Unreachable(said),
     }
 }
 
@@ -706,6 +709,7 @@ fn release_manager_state_read(answer: &Answer) -> Result<ReleaseManagerRead, Wor
 }
 
 const LAST_MESSAGES_FOR: Duration = Duration::from_secs(10);
+const MESSAGE_FOR: Duration = Duration::from_secs(10);
 const REVIEW_WHY_CHARS: usize = 200;
 
 fn review_state_read(answer: &Answer) -> Result<ReviewRead, WorkerError> {
@@ -917,6 +921,35 @@ impl ThreadSessions for FleetThreads {
             },
         );
         thread_answer(&thread_answered(asked?)?)
+    }
+
+    fn message(&self, machine: MachineId, ask: &MessageAsk) -> Told {
+        let request = Request {
+            path: thread_path(machine, "message"),
+            body: Some(serde_json::json!(ask)),
+        };
+        let asked = self.worker.runtime.block_on(async {
+            tokio::time::timeout(MESSAGE_FOR, self.worker.sent(&request)).await
+        });
+        match asked {
+            Err(_) => Told::MaybeSent("Its machine did not answer in time.".to_owned()),
+            Ok(Err(error)) => {
+                let said = redact(&error.to_string());
+                match error {
+                    CallError::NotListed(_) | CallError::Older(_) => Told::Refused(said),
+                    CallError::Offline(_) | CallError::Down(_) | CallError::Refused(_) => {
+                        Told::NotSent(said)
+                    }
+                    CallError::Lost(_) | CallError::Unread(_) => Told::MaybeSent(said),
+                }
+            }
+            Ok(Ok(answer)) => thread_answered(answer)
+                .and_then(|answer| thread_answer(&answer))
+                .map_or_else(
+                    |error| Told::MaybeSent(redact(&error.to_string())),
+                    Told::Read,
+                ),
+        }
     }
 }
 
@@ -3201,6 +3234,7 @@ mod tests {
 
         use super::*;
         use crate::api::Api;
+        use crate::factory::director_thread::message::{MessageAsk, MessageRead, Told};
         use crate::factory::director_thread::sessions::{
             LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
             ThreadSessions, ThreadStart, ThreadState, ThreadTranscript,
@@ -3757,6 +3791,91 @@ mod tests {
                 matches!(&asked, Ok(Err(WorkerError::Unreachable(_)))),
                 "{asked:?}"
             );
+        }
+
+        fn told(answer: Result<Answer, CallError>) -> Told {
+            let f = Fx::new();
+            let session = f.started();
+            f.answers(answer);
+            f.threads.message(session.machine, &ask(session.session))
+        }
+
+        fn ask(session: SessionId) -> MessageAsk {
+            MessageAsk {
+                key: "k-1-0".into(),
+                session,
+                text: "Rebase it.".into(),
+                answer: true,
+                send: true,
+            }
+        }
+
+        #[test]
+        fn a_message_is_asked_of_the_session_s_machine_and_its_answer_read() {
+            let f = Fx::new();
+            let session = f.started();
+            let read = MessageRead::Answered {
+                text: "Done.".into(),
+            };
+            f.answers(Ok(says(200, &json!(read))));
+            assert_eq!(
+                f.threads.message(session.machine, &ask(session.session)),
+                Told::Read(read)
+            );
+            assert_eq!(
+                f.asked(),
+                [(
+                    f.path("message"),
+                    json!({
+                        "key": "k-1-0",
+                        "session": session.session,
+                        "text": "Rebase it.",
+                        "answer": true,
+                        "send": true
+                    })
+                )]
+            );
+        }
+
+        #[test]
+        fn a_machine_below_the_message_protocol_refuses_it_by_name() {
+            let told = told(Err(CallError::Older("mac".into())));
+            assert!(
+                matches!(&told, Told::Refused(said) if said.contains("mac")),
+                "{told:?}"
+            );
+        }
+
+        #[test]
+        fn a_message_is_only_called_unsent_when_no_machine_can_have_it() {
+            for error in [
+                CallError::Offline("mac".into()),
+                CallError::Down("mac".into()),
+            ] {
+                let told = told(Err(error));
+                assert!(matches!(told, Told::NotSent(_)), "{told:?}");
+            }
+            for answer in [
+                Err(CallError::Lost("mac".into())),
+                Err(CallError::Unread("mac".into())),
+                Ok(says(500, &json!({"error": "the disk is full"}))),
+                Ok(says(200, &json!("nonsense"))),
+            ] {
+                let told = told(answer);
+                assert!(matches!(told, Told::MaybeSent(_)), "{told:?}");
+            }
+        }
+
+        #[test]
+        fn a_machine_that_never_answers_for_a_message_may_have_sent_it() {
+            let mut f = Fx::new();
+            f.threads.worker.reach.carrier = Arc::new(Silent);
+            let (tell, hears) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tell.send(f.threads.message(f.me, &ask(SessionId::random())));
+            });
+            let told = hears.recv_timeout(std::time::Duration::from_secs(30));
+            assert!(matches!(&told, Ok(Told::MaybeSent(_))), "{told:?}");
         }
 
         #[test]

@@ -35,6 +35,14 @@ impl std::fmt::Debug for Request {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    pub more: bool,
+}
+
+impl Reply {
+    pub fn rate_limited(&self) -> bool {
+        self.status == 429
+            || (self.status == 403 && self.body.to_ascii_lowercase().contains("rate limit"))
+    }
 }
 
 impl std::fmt::Debug for Reply {
@@ -106,13 +114,22 @@ impl Http for UreqHttp {
         };
         let mut response = answer.map_err(why)?;
         let status = response.status().as_u16();
+        let more = names_a_next_page(response.headers());
         let body = response.body_mut().read_to_string().map_err(why)?;
-        Ok(Reply { status, body })
+        Ok(Reply { status, body, more })
     }
 
     fn api(&self) -> &str {
         &self.base
     }
+}
+
+fn names_a_next_page(headers: &ureq::http::HeaderMap) -> bool {
+    headers
+        .get_all("link")
+        .iter()
+        .filter_map(|link| link.to_str().ok())
+        .any(|link| link.contains(r#"rel="next""#))
 }
 
 fn with_headers<B>(request: ureq::RequestBuilder<B>, bearer: &str) -> ureq::RequestBuilder<B> {
@@ -229,6 +246,46 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_has_more_only_when_its_link_header_names_a_next_page() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let links = [
+            (
+                "link: <https://x.test/r?page=1>; rel=\"prev\", <https://x.test/r?page=3>; rel=\"next\"\r\n",
+                true,
+            ),
+            (
+                "link: <https://x.test/r?page=1>; rel=\"prev\", <https://x.test/r?page=1>; rel=\"first\"\r\n",
+                false,
+            ),
+            ("", false),
+        ];
+        let server = std::thread::spawn(move || {
+            for (link, _) in links {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_request(&stream);
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\n{link}content-length: 2\r\nconnection: close\r\n\r\n[]"
+                )
+                .unwrap();
+            }
+        });
+        for (link, more) in links {
+            let reply = UreqHttp::at(&base)
+                .send(&Request {
+                    method: Method::Get,
+                    path: "/user/repos".into(),
+                    bearer: "the-token".into(),
+                    body: None,
+                })
+                .unwrap();
+            assert_eq!(reply.more, more, "{link}");
+        }
+        server.join().unwrap();
+    }
+
+    #[test]
     fn the_http_client_says_why_github_could_not_be_reached_and_no_bearer() {
         let base = format!("http://127.0.0.1:{}", crate::test_ports::free_port());
         let reason = UreqHttp::at(&base)
@@ -257,6 +314,7 @@ mod tests {
         let reply = Reply {
             status: 201,
             body: "a-minted-token".into(),
+            more: false,
         };
         assert_eq!(
             format!("{reply:?}"),

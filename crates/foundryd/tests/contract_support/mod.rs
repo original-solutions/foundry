@@ -28,7 +28,7 @@ pub fn printable<'a>(text: &str, secrets: impl IntoIterator<Item = &'a String>) 
         out = out.replace(secret.as_str(), "<removed>");
     }
     if let Some(home) = std::env::var("HOME").ok().filter(|home| home.len() > 1) {
-        out = out.replace(&home, "~");
+        out = without_encoded(&out.replace(&home, "~"), &home);
     }
     let of_a_word = |c: char| c.is_ascii_alphanumeric() || "-_.*+@%".contains(c);
     let mut clean = String::with_capacity(out.len());
@@ -42,6 +42,39 @@ pub fn printable<'a>(text: &str, secrets: impl IntoIterator<Item = &'a String>) 
         rest = chars.as_str();
     }
     clean
+}
+
+pub fn without_encoded(text: &str, home: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if let Some(after) = after_encoded(rest, home) {
+            out.push('~');
+            rest = after;
+        } else {
+            out.push('%');
+            rest = &rest[1..];
+        }
+    }
+    out + rest
+}
+
+fn after_encoded<'a>(text: &'a str, home: &str) -> Option<&'a str> {
+    let mut rest = text.as_bytes();
+    for byte in home.bytes() {
+        let code = format!("%{byte:02X}");
+        let is_code = rest
+            .get(..3)
+            .is_some_and(|start| start.eq_ignore_ascii_case(code.as_bytes()));
+        rest = if is_code {
+            &rest[3..]
+        } else {
+            rest.strip_prefix(&[byte])?
+        };
+    }
+    text.get(text.len() - rest.len()..)
 }
 
 pub fn printable_word(word: &str) -> String {

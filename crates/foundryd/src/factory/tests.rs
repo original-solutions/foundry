@@ -1586,6 +1586,7 @@ fn the_trackers_bot_is_the_slug_of_the_app_held_for_the_owner() {
             Ok(crate::github_http::Reply {
                 status: 200,
                 body: r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                more: false,
             })
         }
 
@@ -3970,7 +3971,7 @@ fn a_lease_holds_for_a_stop_only_when_its_newest_tick_held_and_its_guard_passes(
             generation: 4,
         }),
         Some(LeaseState::Unknown {
-            reason: "the lease ref could not be read".into(),
+            reason: "the lease ref could not be read",
         }),
     ] {
         assert!(

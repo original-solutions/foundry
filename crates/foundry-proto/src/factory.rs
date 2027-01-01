@@ -11,10 +11,8 @@ use crate::director_thread::{
     place_key,
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
-use crate::script::HeldScript;
 use crate::settings::{CouncilGate, DirectorResponses, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
-use crate::tracker::TrackerConnection;
 
 mod issue_key;
 
@@ -514,6 +512,9 @@ impl FactoryBody {
     pub fn since(&self) -> u16 {
         match self {
             Self::HostSession(_) | Self::ManualWorkspace(_) => crate::messages::HOST_SESSIONS_SINCE,
+            Self::Account(account) if account.provider == Provider::Antigravity => {
+                crate::messages::ANTIGRAVITY_ACCOUNTS_SINCE
+            }
             Self::Account(_) => crate::messages::ACCOUNTS_SINCE,
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
@@ -1358,6 +1359,9 @@ pub struct AgentHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub signed_in: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub accounts: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1390,6 +1394,7 @@ impl AgentCan {
 }
 
 pub const ANTIGRAVITY_SEATS_OPEN: bool = false;
+pub const ANTIGRAVITY_ACCOUNTS_OPEN: bool = false;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
@@ -1650,25 +1655,12 @@ pub struct FactoryStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub app_to_install: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub council: Option<CouncilRole>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
-    pub config_unread: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
     pub runs_unlisted: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum CouncilRole {
-    Advises,
-    Decides,
-    #[serde(other)]
-    Unknown,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub config_missing: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2497,48 +2489,6 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<CliUpdate>>"))]
     pub cli_updates: Vec<CliUpdate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub trackers: Option<Vec<ProjectId>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<Vec<HeldCheck>>"))]
-    pub checks: Vec<HeldCheck>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    pub checks_unable: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(
-        any(test, feature = "ts"),
-        ts(optional, as = "Option<Vec<HeldScript>>")
-    )]
-    pub scripts: Vec<HeldScript>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-pub struct HeldCheck {
-    pub name: String,
-    pub version: String,
-    pub digest: String,
-    pub minutes: u32,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
-    pub network: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(
-        any(test, feature = "ts"),
-        ts(optional, as = "Option<Vec<CheckSecret>>")
-    )]
-    pub secrets: Vec<CheckSecret>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
-pub struct CheckSecret {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
-    pub set: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2873,7 +2823,6 @@ pub struct ProjectFactory {
     pub effort: String,
     pub builder: String,
     pub follows: Follows,
-    pub tracker: Option<TrackerConnection>,
     pub council_gate: Option<CouncilGate>,
     pub director_responses: DirectorResponses,
     pub legacy_login: bool,
@@ -2902,7 +2851,6 @@ impl PartialEq for ProjectFactory {
             effort,
             builder,
             follows,
-            tracker,
             council_gate,
             director_responses,
             legacy_login: _,
@@ -2921,7 +2869,6 @@ impl PartialEq for ProjectFactory {
             && *effort == other.effort
             && *builder == other.builder
             && *follows == other.follows
-            && *tracker == other.tracker
             && *council_gate == other.council_gate
             && *director_responses == other.director_responses
     }
@@ -2932,8 +2879,6 @@ impl ProjectFactory {
     pub const RELEASE_MANAGER: &'static str = "release_manager";
     pub const BUILDER: &'static str = "builder";
     const KNOWN_NEEDS: [&'static str; 1] = [Self::BUILDER];
-    pub const TRACKER: &'static str = "tracker";
-    pub const TRACKER_TICKETS: &'static str = "tracker_tickets";
     pub const RESPONSE_NEEDS_INFO: &'static str = "director_responses.needs_info";
     pub const RESPONSE_STUCK_RETRY: &'static str = "director_responses.stuck_retry";
     pub const RESPONSE_DISPUTED_FINDING: &'static str = "director_responses.disputed_finding";
@@ -2969,24 +2914,6 @@ impl ProjectFactory {
         ProjectQueue {
             merge_queue: from(Self::MERGE_QUEUE).merge_queue,
             release_manager: from(Self::RELEASE_MANAGER).release_manager,
-        }
-    }
-
-    pub fn tracker_with(
-        &self,
-        sent: &ProjectFactory,
-        fields: &[String],
-    ) -> Option<TrackerConnection> {
-        let named = |name: &str| fields.iter().any(|field| field == name);
-        if named(Self::TRACKER) {
-            return sent.tracker.clone();
-        }
-        let held = self.tracker.clone()?;
-        match &sent.tracker {
-            Some(sent) if named(Self::TRACKER_TICKETS) && sent.id == held.id => {
-                Some(held.with_tickets(sent.tickets.clone()))
-            }
-            _ => Some(held),
         }
     }
 
@@ -3070,7 +2997,6 @@ struct ProjectFactoryRead {
     builder: String,
     follows: Follows,
     needs: Option<Needs>,
-    tracker: Option<TrackerConnection>,
     council_gate: Option<CouncilGate>,
     director_responses: DirectorResponses,
 }
@@ -3137,9 +3063,6 @@ struct ProjectFactoryWrite<'a> {
     needs: Option<Needs>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
-    tracker: Option<&'a TrackerConnection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     council_gate: Option<CouncilGate>,
     #[serde(skip_serializing_if = "DirectorResponses::is_empty")]
     #[cfg_attr(
@@ -3182,7 +3105,6 @@ impl From<ProjectFactoryRead> for ProjectFactory {
                 on: follows_on,
                 ..read.follows
             },
-            tracker: read.tracker,
             council_gate: read.council_gate,
             director_responses: read.director_responses,
             legacy_login: false,
@@ -3230,7 +3152,6 @@ impl Serialize for ProjectFactory {
                 ..self.follows
             },
             needs,
-            tracker: self.tracker.as_ref(),
             council_gate: self.council_gate,
             director_responses: self.director_responses,
         }
