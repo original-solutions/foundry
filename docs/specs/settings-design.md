@@ -52,7 +52,7 @@ A reference that is wrong is fixed in the .pen and exported again. Nobody edits 
 
 - One spec per page, `web/e2e/settings-<page>-visual.spec.ts`, on the shared harness in `web/e2e/settings-visual.ts`. Each compares the app's settings pane with the reference's `Page` layer, in both themes, at the threshold and the pixel limit the other visual tests use, and compares the text line by line.
 - The window is sized so that the pane is as large as the `Page` layer. The size of the menu and the top bar therefore changes no page's test.
-- A test lists by layer name what it removes from the reference, and by role and name what it hides in the app. Each entry falls under rule 3, 4 or 5 above, and the pull request says which. Nothing is left out because it does not match.
+- A test lists by layer name what it removes from the reference, and by role and name what it hides in the app. A layer name the frame holds more than once is given as `name#n of m`, the nth of its m. Each entry falls under rule 3, 4 or 5 above, and the pull request says which. Nothing is left out because it does not match.
 - A state the frames do not draw is covered by the page's component tests.
 
 ## AI accounts
