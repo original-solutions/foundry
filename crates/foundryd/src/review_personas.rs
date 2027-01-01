@@ -366,7 +366,8 @@ mod tests {
         let most = "é".repeat(8 * 1024);
         assert_eq!(most.len(), 16_384);
         let over = format!("{most}x");
-        let changes: [(&str, fn(Option<PromptChange>) -> ReviewGateChange); 3] = [
+        type Carry = fn(Option<PromptChange>) -> ReviewGateChange;
+        let changes: [(&str, Carry); 3] = [
             ("personas.security.prompt", |text| reword("security", text)),
             ("shared", |shared| ReviewGateChange {
                 shared,

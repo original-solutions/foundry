@@ -722,12 +722,13 @@ mod settings_family {
         assert_eq!(
             older(AGENT_PROVIDERS_SINCE - 1),
             format!(
-                "which does not carry Codex account, merge queue, dismissed card, fleet limit or review gate settings, \
-                    so the edit was not sent; a Codex account setting can be edited once the \
-                    acting coordinator speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue \
-                    setting once it speaks protocol {QUEUE_RECORD_SINCE}, a dismissed card once \
-                    it speaks protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                "which does not carry Codex account, merge queue, dismissed card, fleet limit or \
+                    review gate settings, so the edit was not sent; a Codex account setting can \
+                    be edited once the acting coordinator speaks protocol \
+                    {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
+                    {QUEUE_RECORD_SINCE}, a dismissed card once it speaks protocol \
+                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol \
+                    {FLEET_LIMITS_SINCE} and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
             )
         );
         assert_eq!(
