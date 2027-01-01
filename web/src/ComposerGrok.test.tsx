@@ -5,7 +5,7 @@ import { EFFORTS, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { settings } from "./test-fixtures";
-import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { accountOption, endTest, fakeDaemon, FakeSocket, isOff, json, renderApp, withFleet } from "./test-utils";
 
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
@@ -197,16 +197,17 @@ describe("the composer where Grok cannot start", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
     const add = within(await screen.findByTestId("add-account-modal"));
     fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "work" } });
-    fireEvent.click(add.getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(add.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(calls.filter((c) => c.url.endsWith("/sign-in")).map((c) => c.body)).toEqual([{ provider: "grok", label: "work" }]));
   });
 
   it("shows in Add account the machines as the rest of the page has them", async () => {
     await refused([grok], [grokAccount("m2", "lab")]);
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    const laptop = within(await screen.findByTestId("add-account-modal")).getByRole("radio", { name: "laptop" });
+    await screen.findByTestId("add-account-modal");
+    const laptop = accountOption("laptop");
     expect(laptop.textContent).toContain("Offline");
-    expect(laptop.hasAttribute("disabled")).toBe(true);
+    expect(isOff(laptop)).toBe(true);
   });
 
   it("offers Sign in again for a signed-out account", async () => {
