@@ -745,6 +745,27 @@ mod gateway_url_clear {
         }
 
         #[test]
+        fn a_name_that_breaks_the_rule_is_told_the_rule_by_set_and_by_clear() {
+            for command in ["set", "clear"] {
+                for name in ["gitlab:Alice", "service:git.test:8443"] {
+                    let home = tempfile::tempdir().unwrap();
+                    let out = isolated(&["secret", command, name], &home)
+                        .output()
+                        .expect("foundryd runs");
+                    assert_eq!(out.status.code(), Some(1), "exit: {:?}", out.status);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    assert!(
+                        stderr.starts_with(&format!(
+                            "foundryd secret {command}: a token for a git host is named gitlab:<login>,"
+                        )),
+                        "{stderr}"
+                    );
+                    assert!(!stderr.contains(name), "{stderr}");
+                }
+            }
+        }
+
+        #[test]
         fn the_help_of_set_and_of_clear_names_all_three() {
             for command in ["set", "clear"] {
                 let out = foundryd(&["secret", command, "--help"]);

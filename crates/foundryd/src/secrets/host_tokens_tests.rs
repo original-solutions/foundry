@@ -1,6 +1,10 @@
 use super::*;
 
 const MARKER: &str = "glpat-held-0123456789abcdef";
+const NAMING: &str = "a token for a git host is named gitlab:<login>, bitbucket:<account> or \
+                      service:<hostname>; a login or an account is 1 to 255 lowercase letters, \
+                      digits, -, _ and ., and a hostname is a lowercase DNS name with no scheme, \
+                      port or path, for a host other than GitHub, GitLab and Bitbucket";
 
 fn file() -> (tempfile::TempDir, FileSecrets) {
     let dir = tempfile::tempdir().unwrap();
@@ -91,9 +95,14 @@ fn any_other_name_is_refused_and_neither_it_nor_the_value_is_said() {
     for name in bad() {
         let (_dir, secrets) = file();
         let stored = store_value(&secrets, &name, MARKER).unwrap_err();
-        assert!(matches!(stored, StoreError::UnknownName), "{name}");
         let set = set_from(&secrets, &name, format!("{MARKER}\n").as_bytes()).unwrap_err();
-        assert!(matches!(set, SetError::UnknownName), "{name}");
+        if has_service_prefix(&name) {
+            assert_eq!(stored.to_string(), NAMING, "{name}");
+            assert_eq!(set.to_string(), NAMING, "{name}");
+        } else {
+            assert!(matches!(stored, StoreError::UnknownName), "{name}");
+            assert!(matches!(set, SetError::UnknownName), "{name}");
+        }
         for said in [stored.to_string(), set.to_string()] {
             assert!(!said.contains(MARKER), "{said}");
             if name.len() > "bitbucket:".len() {
@@ -117,14 +126,16 @@ fn a_clear_removes_a_host_token_and_is_fine_with_one_that_is_not_held() {
 }
 
 #[test]
-fn a_clear_of_a_name_that_is_none_of_them_is_refused_as_before() {
+fn a_clear_of_any_other_name_is_refused_and_one_for_a_git_host_is_told_the_rule() {
     let (_dir, secrets) = file();
     secrets.set("github:octocat", MARKER).unwrap();
     for name in bad().into_iter().chain(["github:octocat".to_owned()]) {
-        assert!(
-            matches!(clear_value(&secrets, &name), Err(StoreError::NotClearable)),
-            "{name}"
-        );
+        let refused = clear_value(&secrets, &name).unwrap_err();
+        if has_service_prefix(&name) {
+            assert_eq!(refused.to_string(), NAMING, "{name}");
+        } else {
+            assert!(matches!(refused, StoreError::NotClearable), "{name}");
+        }
     }
     assert_eq!(
         secrets.get("github:octocat").unwrap().as_deref(),

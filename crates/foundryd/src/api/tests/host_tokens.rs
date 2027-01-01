@@ -25,6 +25,9 @@ async fn a_host_token_is_stored_replaced_and_cleared_by_the_routes() {
     }
 }
 
+const NAMED: &str =
+    "a token for a git host is named gitlab:<login>, bitbucket:<account> or service:<hostname>";
+
 #[tokio::test]
 async fn a_name_that_is_no_host_token_is_400_and_repeats_neither_it_nor_the_value() {
     let daemon = Daemon::new(TURN).await;
@@ -40,6 +43,15 @@ async fn a_name_that_is_no_host_token_is_400_and_repeats_neither_it_nor_the_valu
         assert_eq!(reply.status, 400, "{name}: {}", reply.body);
         assert!(!reply.body.contains(name), "{}", reply.body);
         assert!(!reply.body.contains(TOKEN), "{}", reply.body);
+        assert!(reply.body.contains(NAMED), "{}", reply.body);
         assert_eq!(daemon.held(name), None, "{name}");
+
+        let body = serde_json::json!({ "name": name }).to_string();
+        let reply = daemon
+            .settings(&daemon.store_path("secrets/clear"), &body, false)
+            .await;
+        assert_eq!(reply.status, 400, "{name}: {}", reply.body);
+        assert!(!reply.body.contains(name), "{}", reply.body);
+        assert!(reply.body.contains(NAMED), "{}", reply.body);
     }
 }
