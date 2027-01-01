@@ -2,20 +2,20 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Dialog, Popover } from "radix-ui";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { ChevronIcon, PlusIcon } from "./accountIcons";
+import { PlusIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
 import { get } from "./api";
 import { ArrowUpRightIcon, ArrowUpRightSmallIcon, ChevronRightIcon, NoteIcon, SavedIcon, ShieldIcon, TrashIcon, VoteIcon, YesIcon } from "./councilIcons";
 import { saveCouncil } from "./councilSave";
 import type { CouncilMembers as Checked } from "./generated/rest";
-import type { CouncilSeat, CouncilSettings } from "./generated/wire";
-import { EffortPicker } from "./EffortPicker";
+import type { CouncilGate, CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
-import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, withAgent, withModel, type Choice, type MemberTexts } from "./memberFields";
+import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, withAgent, withModel, type MemberTexts } from "./memberFields";
 import { useReturnFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import type { Access } from "./settingAccess";
+import { SettingEffort, SettingInput, SettingPick, SettingSelect, type MemberLook } from "./SettingSelect";
 import { CHOOSE_MODEL, LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 
@@ -23,7 +23,10 @@ const WAITING = "Members saved. Foundry cannot ask them yet.";
 const QUESTION = "Should the demo seed keep the original bill amounts?";
 const DECISION = "Keep the bill amounts";
 const REASON = "Raise the seeded funding to cover them.";
+const MEMBER_MOVED = "This member changed elsewhere. Close this and open it again.";
+const LIST_MOVED = "The members changed since you opened this. Close it and check the list before you add one.";
 const GATES = { off: "is off", advises: "advises", decides: "decides" } as const;
+const SEATS = "Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.";
 const NARROW = 700;
 
 const small = "text-[13px] font-medium text-(--set-muted)";
@@ -32,12 +35,10 @@ const narrowHeading = "ml-0.5 text-[17px] leading-[21px] text-(--set-text)";
 const card = `bg-(--set-card) ${outlined}`;
 const accentLink = "text-[13px] font-semibold text-(--set-accent-text)";
 const columns = "grid grid-cols-[141px_minmax(0,325fr)_minmax(0,274fr)_minmax(0,316fr)_44px]";
-const ringWithin = "has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none";
-const rowBox = `h-[34px] rounded-[7px] text-[13px] font-medium ${card} ${focusRing} ${ringWithin}`;
-const phoneBox = "max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]";
 
 const providerBar: Record<MemberTexts["provider"], string> = { claude: "bg-(--set-accent)", codex: "bg-(--set-codex)", antigravity: "bg-(--set-antigravity)", grok: "bg-(--set-grok)" };
 
+const gateWords = (gate: CouncilGate) => GATES[gate] ?? "is on";
 const ordinal = (at: number) => String(at + 1).padStart(2, "0");
 const factorys = (value: string | undefined) => (value ? `Factory (${value})` : "Factory");
 const kept = (member: CouncilSeat): CouncilSeat => ({ ...member, account: member.account ?? "" });
@@ -46,22 +47,6 @@ const reason = (error: unknown) => (error instanceof Error ? error.message : "Th
 interface Labelled {
   "aria-label"?: string;
   "aria-labelledby"?: string;
-}
-
-function Chosen({ value, choices, onChange, disabled, className, ...labels }: Labelled & { value: string; choices: Choice[]; onChange: (value: string) => void; disabled?: boolean; className: string }) {
-  const shown = choices.some((c) => c.value === value) ? choices : [...choices, { value, text: value }];
-  return (
-    <div className={`relative ${className} ${disabled ? "opacity-50" : ""}`}>
-      <select {...labels} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="h-full w-full min-w-0 appearance-none truncate rounded-[inherit] bg-transparent pr-8 pl-3 text-(--set-text) disabled:cursor-not-allowed">
-        {shown.map((c) => (
-          <option key={c.value} value={c.value}>
-            {c.text}
-          </option>
-        ))}
-      </select>
-      <ChevronIcon className="pointer-events-none absolute top-1/2 right-[11px] -translate-y-1/2 text-(--set-muted)" />
-    </div>
-  );
 }
 
 interface Fleet {
@@ -75,14 +60,14 @@ interface Part extends Fleet, Labelled {
   texts: MemberTexts;
   onChange: (next: MemberTexts) => void;
   disabled?: boolean;
-  className: string;
+  member: MemberLook;
 }
 
-function AgentField({ texts, state, machines, onChange, disabled, className, ...labels }: Omit<Part, "factoryModel" | "factoryEffort">) {
-  return <Chosen {...labels} disabled={disabled} className={className} value={agentValue(texts)} choices={agentChoices(state, texts)} onChange={(value) => onChange(withAgent(texts, value, (on) => offeredModels(on, state, machines)))} />;
+function AgentField({ texts, state, machines, onChange, ...control }: Omit<Part, "factoryModel" | "factoryEffort">) {
+  return <SettingSelect {...control} value={agentValue(texts)} options={agentChoices(state, texts)} onChange={(event) => onChange(withAgent(texts, event.target.value, (on) => offeredModels(on, state, machines)))} />;
 }
 
-function ModelField({ texts, state, machines, factoryModel, onChange, disabled, className, ...labels }: Omit<Part, "factoryEffort">) {
+function ModelField({ texts, state, machines, factoryModel, onChange, ...control }: Omit<Part, "factoryEffort">) {
   const offered = offeredModels(texts, state, machines);
   const pick = (model: string) => onChange(withModel(texts, model, offered));
   if (texts.provider === "claude") {
@@ -90,13 +75,8 @@ function ModelField({ texts, state, machines, factoryModel, onChange, disabled, 
       <ModelPicker
         model={texts.model || factoryModel || ""}
         onModel={pick}
-        disabled={disabled}
-        trigger={() => (
-          <button {...labels} type="button" disabled={disabled} className={`relative flex w-full items-center pr-8 pl-3 text-left text-(--set-text) disabled:opacity-50 ${className}`}>
-            <span className="truncate leading-4">{texts.model || factorys(factoryModel)}</span>
-            <ChevronIcon className="absolute top-1/2 right-[11px] -translate-y-1/2 text-(--set-muted)" />
-          </button>
-        )}
+        disabled={control.disabled}
+        trigger={() => <SettingPick {...control}>{texts.model || factorys(factoryModel)}</SettingPick>}
       >
         {texts.model && (
           <Popover.Close onClick={() => pick("")} className="w-full border-t border-(--set-border) px-4 py-2.5 text-left text-[13px] text-(--set-muted)">
@@ -108,26 +88,25 @@ function ModelField({ texts, state, machines, factoryModel, onChange, disabled, 
   }
   if (offered.length === 0) {
     return (
-      <input
-        {...labels}
+      <SettingInput
+        {...control}
         key={texts.model}
         defaultValue={texts.model}
         placeholder={CHOOSE_MODEL}
-        disabled={disabled}
         onBlur={(event) => event.target.value.trim() !== texts.model && pick(event.target.value.trim())}
         onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-        className={`w-full min-w-0 px-3 text-(--set-text) placeholder:text-(--set-dim) disabled:opacity-50 ${className}`}
       />
     );
   }
-  return <Chosen {...labels} className={className} disabled={disabled} value={texts.model} choices={[{ value: "", text: CHOOSE_MODEL }, ...offered.map(({ model }) => ({ value: model, text: model }))]} onChange={pick} />;
+  const models = [...new Set(["", ...offered.map((o) => o.model), texts.model])];
+  return <SettingSelect {...control} value={texts.model} options={models.map((model) => ({ value: model, label: model || CHOOSE_MODEL }))} onChange={(event) => pick(event.target.value)} />;
 }
 
-function EffortField({ texts, state, machines, factoryEffort, onChange, disabled, className, ...labels }: Omit<Part, "factoryModel">) {
+function EffortField({ texts, state, machines, factoryEffort, onChange, disabled, ...control }: Omit<Part, "factoryModel">) {
   const none = texts.provider === "antigravity";
   const unset = none ? "None" : texts.provider === "claude" ? factorys(factoryEffort) : "Choose an effort";
   const efforts = none ? [] : offeredEfforts(texts, offeredModels(texts, state, machines));
-  return <EffortPicker {...labels} value={texts.effort} unset={unset} efforts={efforts} disabled={disabled || none} className={`text-(--set-text) [&>select]:pl-3 [&>svg]:mr-[11px] ${className}`} onChange={(effort) => onChange({ ...texts, effort })} />;
+  return <SettingEffort {...control} value={texts.effort} unset={unset} efforts={efforts} disabled={disabled || none} onChange={(effort) => onChange({ ...texts, effort })} />;
 }
 
 function Alert({ children, className = "" }: { children: ReactNode; className?: string }) {
@@ -151,7 +130,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
     setTexts(next);
   };
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange: change, disabled: pending, className: `${rowBox} ${phoneBox}` };
+  const part = { ...on, texts, onChange: change, disabled: pending, member: "dialog" as const };
   const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:ml-0.5 max-md:font-normal max-md:text-(--set-muted)";
   const listed = texts.account !== "" && offeredModels(texts, fleet.state, fleet.machines).length > 0;
   const accounts = (
@@ -233,7 +212,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
 
 function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemove }: { at: number; fleet: Fleet; texts: MemberTexts; disabled: boolean; note?: string; problem?: string; onChange: (next: MemberTexts) => void; onRemove: () => void }) {
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange, disabled, className: `${rowBox} [&>select]:pt-px` };
+  const part = { ...on, texts, onChange, disabled, member: "row" as const };
   return (
     <li aria-label={`Member ${ordinal(at)}`} className={`${columns} min-h-[74px] border-t border-(--set-border) pt-[19px] pb-5`}>
       <span className="ml-[22px] flex size-[34px] items-center rounded-full pl-[9px] bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">{ordinal(at)}</span>
@@ -349,7 +328,7 @@ interface Draft {
 
 interface Open {
   at?: number;
-  base?: string;
+  base: string;
 }
 
 export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fleet: Fleet; saved: CouncilSettings; access: Access; onSaved: (settings: CouncilSettings) => void; children: ReactNode }) {
@@ -424,17 +403,22 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   };
 
   const opened = open?.at;
-  const moved = opened !== undefined && JSON.stringify(members[opened]) !== open?.base;
+  const moved = JSON.stringify(opened === undefined ? members : members[opened]) !== open?.base;
   const inDialog = async (act: () => Promise<boolean>) => {
-    if (moved) return setProblem({ at: opened, message: "This member changed elsewhere. Close this and open it again." });
+    if (moved) return setProblem({ at: opened, message: opened === undefined ? LIST_MOVED : MEMBER_MOVED });
     if (await act()) show(undefined);
   };
 
   const locking = <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />;
   const accountsLink = { to: "/settings/$category", params: { category: "accounts" } } as const;
   const empty = <p className={`px-[22px] py-7 ${small}`}>No voting members yet.</p>;
-  const gate = `Council Review Gate ${GATES[saved.gate ?? "off"] ?? "is on"}`;
-  const off = !saved.gate || saved.gate === "off";
+  const fleetGate = saved.gate ?? "off";
+  const off = fleetGate === "off";
+  const differing = state.settings.projects.flatMap(({ id, name }) => {
+    const own = state.settings.project_factory?.[id]?.council_gate;
+    return own && own !== fleetGate ? [`On ${name} it ${gateWords(own)}.`] : [];
+  });
+  const byDefault = differing.length > 0 ? " by default" : "";
 
   const wide = () => (
     <>
@@ -484,8 +468,11 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
       <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) px-5 pt-[18px] pb-5 ${outlined}`}>
         <ShieldIcon className="mt-3.5 shrink-0 text-(--set-muted)" />
         <div className="min-w-0">
-          <p className="text-[15px] leading-[18px] font-semibold text-(--set-text)">{gate}</p>
-          <p className={`mt-2.5 leading-4 ${small}`}>{[off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
+          <p className="text-[15px] leading-[18px] font-semibold text-(--set-text)">
+            Council Review Gate {gateWords(fleetGate)}
+            {byDefault}
+          </p>
+          <p className={`mt-2.5 leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
         </div>
       </section>
     </>
@@ -523,7 +510,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         </ul>
         {members.length === 0 && empty}
       </div>
-      <button type="button" disabled={locked} onClick={() => show({})} className="mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
+      <button type="button" disabled={locked} onClick={() => show({ base: JSON.stringify(members) })} className="mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
         <PlusIcon />
         Add member
       </button>
@@ -534,9 +521,12 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         <div className={`mt-[13px] flex gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>
           <div className="min-w-0 flex-1">
             <p className="text-[15px] leading-[18px] text-(--set-text)">Council Review Gate</p>
-            <p className="mt-[7px] text-[12.5px] leading-[15px] text-(--set-muted)">Optional feedback alongside Review Gate.</p>
+            <p className="mt-[7px] text-[12.5px] leading-[15px] text-(--set-muted)">{differing.join(" ") || "Optional feedback alongside Review Gate."}</p>
           </div>
-          <span className="text-[14px] text-(--set-accent-text)">{off ? "Off" : saved.gate === "decides" ? "Decides" : "Advises"}</span>
+          <span className="shrink-0 text-[14px] text-(--set-accent-text)">
+            {off ? "Off" : fleetGate === "decides" ? "Decides" : "Advises"}
+            {byDefault}
+          </span>
         </div>
       </section>
     </>
@@ -549,7 +539,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         intro={narrow ? undefined : "Members vote independently on each question sent to Council. The decision goes back to whoever asked."}
         action={
           narrow ? undefined : (
-            <button type="button" disabled={locked} onClick={() => show({})} className={`${pageAction} pt-px`}>
+            <button type="button" disabled={locked} onClick={() => show({ base: JSON.stringify(members) })} className={`${pageAction} pt-px`}>
               <PlusIcon />
               Add member
             </button>
@@ -557,14 +547,21 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         }
       >
         <div className={narrow ? "-mt-2" : "-mt-6"}>{narrow ? slim() : wide()}</div>
-        <h2 className={`mt-12 ${heading}`}>Review seats</h2>
-        {children}
+        <section aria-labelledby="council-seats" aria-describedby="council-seats-words" className="mt-12">
+          <h2 id="council-seats" className={heading}>
+            Review seats
+          </h2>
+          <p id="council-seats-words" className="mt-1.5 mb-5 text-[13px] leading-[18px] text-(--set-muted)">
+            {SEATS}
+          </p>
+          {children}
+        </section>
       </Page>
       {open && (
         <MemberDialog
           key={opened ?? "new"}
           fleet={fleet}
-          member={opened === undefined ? undefined : (JSON.parse(open.base!) as CouncilSeat)}
+          member={opened === undefined ? undefined : (JSON.parse(open.base) as CouncilSeat)}
           pending={pending}
           problem={problem?.message}
           onEdit={() => setProblem(undefined)}

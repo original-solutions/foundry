@@ -73,7 +73,7 @@ describe("the council's members", () => {
     expect(pick(member(2), "Effort").value).toBe("high");
     expect(screen.getByText("2 voting members · 2 providers")).toBeDefined();
     expect(screen.getByText("Members vote independently on each question sent to Council. The decision goes back to whoever asked.")).toBeDefined();
-    const seats = screen.getByRole("heading", { name: "Review seats" });
+    const seats = screen.getByRole("region", { name: "Review seats", description: /^Read-only sessions review each pull request/ });
     expect(roster().compareDocumentPosition(seats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
@@ -108,6 +108,40 @@ describe("the council's members", () => {
     await show({ members: [claude, codex], gate: "advises" });
     expect(screen.getByText("Council Review Gate advises")).toBeDefined();
     expect(screen.queryByText("Council Review Gate is off")).toBeNull();
+  });
+
+  describe("when a project has a gate of its own", () => {
+    const projects = [
+      { id: "p1", name: "shop" },
+      { id: "p2", name: "blog" },
+      { id: "p3", name: "docs" },
+    ] as unknown as FleetState["settings"]["projects"];
+    const own = (council: CouncilSettings, gates: Record<string, string>) => {
+      const project_factory = Object.fromEntries(Object.entries(gates).map(([id, council_gate]) => [id, { on: true, logins: ["bot"], paused: false, priority: "normal", council_gate }])) as FleetState["settings"]["project_factory"];
+      return show(council, {}, { settings: settings({ council, projects, project_factory }) });
+    };
+    const gate = () => within(screen.getByRole("region", { name: "Council Review Gate" }));
+
+    it("names each project that differs from the default", async () => {
+      await own({ members: [claude, codex] }, { p1: "advises", p2: "decides", p3: "off" });
+      expect(gate().getByText("Council Review Gate is off by default")).toBeDefined();
+      expect(gate().getByText(/^On shop it advises\. On blog it decides\. Enable shadow reviews/)).toBeDefined();
+      expect(gate().queryByText(/docs/)).toBeNull();
+    });
+
+    it("names a project that is off while the default advises", async () => {
+      await own({ members: [claude, codex], gate: "advises" }, { p1: "advises", p2: "off" });
+      expect(gate().getByText("Council Review Gate advises by default")).toBeDefined();
+      expect(gate().getByText(/^On blog it is off\./)).toBeDefined();
+      expect(gate().queryByText(/shop/)).toBeNull();
+    });
+
+    it("says so on a phone", async () => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 358 } as DOMRect);
+      await own({ members: [claude, codex] }, { p1: "advises" });
+      expect(gate().getByText("Off by default")).toBeDefined();
+      expect(gate().getByText("On shop it advises.")).toBeDefined();
+    });
   });
 
   it("adds a member from the dialog, sends only the members, and shows the saved notice in place of the example", async () => {
@@ -276,6 +310,57 @@ describe("the council's members", () => {
     expect(posts()).toEqual([]);
   });
 
+  it("holds every other edit while a save is on its way, then builds the next one on it", async () => {
+    let answer: () => void = () => undefined;
+    let held = true;
+    const { posts } = await show(
+      { members: [claude, codex] },
+      {
+        "POST /api/council/settings": (init) => {
+          const reply = json(200, { settings: JSON.parse(String(init.body)) });
+          return held ? new Promise<Response>((done) => (answer = () => done(reply))) : reply;
+        },
+      },
+    );
+    const controls = () => [pick(member(2), "Agent & account"), pick(member(2), "Model"), pick(member(2), "Effort"), ...screen.getAllByRole("button", { name: /^Remove (Claude|Codex) · / }), screen.getByRole("button", { name: "Add member" })];
+    await choose(pick(member(1), "Effort"), "low");
+    expect(controls()).toHaveLength(6);
+    expect(controls().every((control) => control.matches(":disabled"))).toBe(true);
+    expect(posts()).toHaveLength(1);
+    held = false;
+    await act(async () => answer());
+    expect(controls().some((control) => control.matches(":disabled"))).toBe(false);
+    await choose(pick(member(2), "Effort"), "medium");
+    expect(posts()[1]).toEqual({ members: [{ account: "c-work", effort: "low" }, { account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] });
+  });
+
+  it("drops a row's unfinished edit when its member changes elsewhere, and keeps one whose member did not", async () => {
+    const { posts, savedElsewhere } = await show({ members: [claude, codex] });
+    await choose(pick(member(1), "Agent & account"), "codex|");
+    await choose(pick(member(2), "Agent & account"), "grok|");
+    await savedElsewhere({ members: [{ model: "sonnet" }, codex] });
+    expect(pick(member(1), "Agent & account").value).toBe("claude|");
+    expect(member(1).getByLabelText("Model").textContent).toBe("sonnet");
+    expect(member(1).queryByText("Choose a Codex model and an effort for this member.")).toBeNull();
+    expect(pick(member(2), "Agent & account").value).toBe("grok|");
+    expect(member(2).getByText("Choose a Grok model and an effort for this member.")).toBeDefined();
+    expect(posts()).toEqual([]);
+  });
+
+  it("does not add a member twice when a save nobody answered was stored", async () => {
+    const { posts, savedElsewhere } = await show({ members: [codex] }, { "POST /api/council/settings": () => json(504, { error: "The coordinator did not answer." }) });
+    const dialog = await openAdd();
+    await click(dialog.getByRole("button", { name: "Add member" }));
+    expect(dialog.getByRole("alert").textContent).toBe("The coordinator did not answer.");
+    await savedElsewhere({ members: [codex, { account: "" }] });
+    await click(dialog.getByRole("button", { name: "Add member" }));
+    expect(dialog.getByRole("alert").textContent).toBe("The members changed since you opened this. Close it and check the list before you add one.");
+    expect(posts()).toHaveLength(1);
+    await click(dialog.getByRole("button", { name: "Cancel" }));
+    await click((await openAdd()).getByRole("button", { name: "Add member" }));
+    expect(posts()[1]).toEqual({ members: [codex, { account: "" }, { account: "" }] });
+  });
+
   it("says when a stored effort is not one the agent has", async () => {
     await show({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "huge" as "high" } }] });
     expect(shownIn(pick(member(1), "Effort"))).toBe("huge (not a known effort)");
@@ -387,6 +472,14 @@ describe("review seats beside the members", () => {
     expect(pick(member(1), "Effort").value).toBe("medium");
     expect(effort().value).toBe("low");
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  });
+
+  it("keeps the account of a seat on an agent this build does not open", async () => {
+    const agent = { provider: "antigravity", model: "gemini-3-pro" } as const;
+    const { posts } = await show({ seats: [{ lens: "correctness" }, { lens: "intent", agent, account: "g-work" }] });
+    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
+    await saveSeats();
+    expect((posts()[0] as { seats: unknown[] }).seats[1]).toEqual({ lens: "intent", agent, account: "g-work" });
   });
 
   it("drops a seat's account when its agent changes", async () => {

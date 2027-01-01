@@ -142,7 +142,7 @@ function wholeValue(values: CouncilTexts, edits: CouncilTexts, saved: SeatRow[],
   const accounts = saved.some(({ seat }) => seat?.account);
   const seats = shown.map(({ id, lens }) => {
     const held = saved.find((row) => row.id === id)?.seat;
-    const stays = seatAgent(values, id) === (seatNamed(held)?.provider ?? "claude");
+    const stays = !(`${id}_agent` in edits) || seatAgent(values, id) === (seatNamed(held)?.provider ?? "claude");
     const account = accounts ? { account: (stays && held?.account) || "" } : {};
     return { id, lens, sent: { ...seatOf(values, edits, id, held), ...account }, shut: shutAgent(values, edits, id, held) };
   });
@@ -169,7 +169,6 @@ export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
   return (
     <div ref={root}>
       <CouncilMembers fleet={{ state, machines, factoryModel, factoryEffort }} saved={saved} access={members} onSaved={onSaved}>
-        <p className="mt-1.5 mb-5 text-[13px] leading-[18px] text-(--set-muted)">Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.</p>
         <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} factoryModel={factoryModel} factoryEffort={factoryEffort} onSaved={onSaved} />
       </CouncilMembers>
     </div>

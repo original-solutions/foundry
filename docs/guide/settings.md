@@ -34,7 +34,7 @@ Under each category, a line shows its current values, so you can check a setting
 
 Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
 
-Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
 
 On a narrow screen the categories are one row that scrolls sideways above the page, without the group names, the lines of values or the entries under Machines. Reach a machine's page from **Machines** there. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, with the group names, each category with its line of values and every machine with its mark, and one tap opens any of them.
 
@@ -99,7 +99,7 @@ Foundry cannot put a question to the members yet. You can choose them now, and t
 The list starts empty. Click **Add member** and choose:
 
 - **Agent & connected account**: the agent the member runs on, and the account it uses. An agent named with no account, such as `Claude`, uses whichever account Foundry finds on the machine. **AI accounts** in the dialog takes you to the page where you [connect another](#ai-accounts).
-- **Model**: only models the chosen account can use are listed.
+- **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**, whatever the account. For Codex or Grok, the models your machines report. Once you name an account, only the ones its own machines report are listed. An agent with no reported models takes a name you type.
 - **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on an OpenAI API key or an endpoint, never on a ChatGPT plan.
 
 Each member is a row you can change in place, and the trash can at the end of the row removes it. On a phone, tap a member to change or remove it. Each change saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
@@ -108,7 +108,7 @@ The council can answer once it has at least two members on different models, and
 
 **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude is saved.` stands in its place until you open the page again.
 
-Under the example vote, a line says whether **Council Review Gate** is off, advises or decides. You cannot change it on this page.
+Under the example vote, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` You cannot change it on this page.
 
 ### Review seats
 

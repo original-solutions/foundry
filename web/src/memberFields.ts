@@ -13,7 +13,7 @@ export interface MemberTexts {
 
 export interface Choice {
   value: string;
-  text: string;
+  label: string;
 }
 
 export const NEW_MEMBER: MemberTexts = { provider: "claude", account: "", model: "", effort: "" };
@@ -47,10 +47,10 @@ export function agentChoices(state: FleetState, held: MemberTexts): Choice[] {
   const choices = seatAgents().flatMap((provider) =>
     ["", ...groupAccounts(state.accounts, state.settings.accounts, undefined, provider).enabled.map((i) => i.identity)].map((account) => ({
       value: agentValue({ provider, account }),
-      text: memberName({ provider, account }, state.accounts),
+      label: memberName({ provider, account }, state.accounts),
     })),
   );
-  return choices.some((c) => c.value === agentValue(held)) ? choices : [...choices, { value: agentValue(held), text: memberName(held, state.accounts) }];
+  return choices.some((c) => c.value === agentValue(held)) ? choices : [...choices, { value: agentValue(held), label: memberName(held, state.accounts) }];
 }
 
 export type Offered = Required<AgentHeldModel>[];
