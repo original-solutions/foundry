@@ -77,7 +77,7 @@ fn a_codex_seats_brief_names_its_workspace_and_both_files_by_their_full_paths() 
             assert!(brief.contains(&whole), "{lens:?} {file}");
             assert_eq!(brief.matches(file).count(), 1, "{lens:?} {file}");
         }
-        assert!(brief.contains(lens_line(lens)), "{lens:?}");
+        assert!(brief.contains(&lens_line(lens)), "{lens:?}");
         assert!(brief.contains(RUBRIC_TEXT), "{lens:?}");
         assert!(brief.contains(BLOCK_TEXT), "{lens:?}");
         assert!(brief.contains(DATA), "{lens:?}");
@@ -101,7 +101,7 @@ mod antigravity_seats {
                 assert!(brief.contains(&whole), "{lens:?} {file}");
                 assert_eq!(brief.matches(file).count(), 1, "{lens:?} {file}");
             }
-            assert!(brief.contains(lens_line(lens)), "{lens:?}");
+            assert!(brief.contains(&lens_line(lens)), "{lens:?}");
             assert!(brief.contains(RUBRIC_TEXT), "{lens:?}");
             assert!(brief.contains(BLOCK_TEXT), "{lens:?}");
             assert!(brief.contains(DATA), "{lens:?}");
@@ -130,7 +130,7 @@ fn a_grok_seats_brief_names_its_read_tools_and_both_files_by_their_full_paths() 
             assert!(brief.contains(tool), "{lens:?} {tool}");
         }
         assert!(!brief.contains("commands that only read"), "{lens:?}");
-        assert!(brief.contains(lens_line(lens)), "{lens:?}");
+        assert!(brief.contains(&lens_line(lens)), "{lens:?}");
         assert!(brief.contains(RUBRIC_TEXT), "{lens:?}");
         assert!(brief.contains(BLOCK_TEXT), "{lens:?}");
         assert!(brief.contains(DATA), "{lens:?}");
@@ -333,4 +333,38 @@ fn notes_over_64_kb_are_cut_at_the_last_character_boundary_at_or_before_65536_by
     assert!(cut.len() <= NOTES_LIMIT);
     assert!(wide.starts_with(cut));
     assert_eq!(NOTES_LIMIT, 65_536);
+}
+
+mod added_lens {
+    use super::*;
+
+    #[test]
+    fn every_agents_brief_asks_an_added_lenss_own_question() {
+        let id = foundry_proto::ids::LensId::random();
+        let seat = CouncilSeatStart {
+            lens: CouncilLens::Added(id),
+            provider: Default::default(),
+            model: "opus".into(),
+            effort: "high".into(),
+            account: None,
+            added: Some(AddedLens {
+                id,
+                name: "Security".into(),
+                question: "Can a stranger reach this?".into(),
+            }),
+        };
+        let at = Path::new("/data/worktrees/two");
+        for brief in [
+            brief(&seat, 3),
+            codex_brief(&seat, 3, at),
+            antigravity_brief(&seat, 3, at),
+            grok_brief(&seat, 3, at),
+        ] {
+            assert!(
+                brief.contains("Your lens is Security: Can a stranger reach this?"),
+                "{brief}"
+            );
+            assert!(!brief.contains("this build does not know"), "{brief}");
+        }
+    }
 }

@@ -142,7 +142,7 @@ use queue::{
     issue_director_close, issue_director_comment, issue_labels, issue_state_label, merge_run,
     pull_run, queue_note, queue_run, queue_try_again, resolve_conflicts_run,
 };
-pub(super) use settings::{GATE_NOT_YET, codex_sent, known_efforts};
+pub(super) use settings::{codex_sent, known_efforts};
 use settings::{fleet_settings, merge_queue, project_factory, project_host, vims_settings};
 
 #[cfg(test)]
@@ -1019,7 +1019,9 @@ async fn council_configured(view: &View, project: ProjectId, repo: &str) -> Resu
     )
     .await?;
     let why = match config {
-        Ok(config) if config.review == config::Review::Council => return Ok(()),
+        Ok(config) if config.review == config::Review::Council || config.follows_the_gate() => {
+            return Ok(());
+        }
         Ok(_) => "this project's `review` is not `council`, so there is no finding to settle here"
             .to_owned(),
         Err(why) => view.hide(why).await,

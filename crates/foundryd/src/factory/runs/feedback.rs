@@ -317,6 +317,7 @@ use crate::factory::messages::{self, CommentDropReason, LAUNCH_FAILED, Message};
 use crate::factory::placing::{self, Reserved, Slots};
 use crate::factory::queue::history;
 use crate::factory::worker::{Guard, Target};
+use crate::placement::Work;
 use crate::sessions::factory::{BODY_PATH, SendRefused};
 
 /// Why a round that has feedback does not start when every run slot is held.
@@ -461,7 +462,7 @@ pub(in crate::factory) fn resolves_unasked(
         && (project.merge_queue.is_off()
             || reads.queue.judged_under(ctx.ledger.generation())
                 && history::read(events).now.joined.is_none()
-                && super::gating::gate_pass(events, ctx.config.review).is_some_and(|pass| {
+                && super::gating::gate_pass(events, ctx.config).is_some_and(|pass| {
                     reads
                         .queue
                         .shown(run)
@@ -1711,7 +1712,7 @@ fn place_round(
             .heard_in(ctx.project.id)
             .run_on(shared, agent_of(seen))
             .built_by(&seen.builder);
-        return placing::place_claim(ctx.view, shared, who, reserved, &[], &[]);
+        return placing::place_claim(ctx.view, shared, who, reserved, &[], &[], Work::Other);
     };
     let refused = |why: String| placing::Refused {
         reasons: vec![why],

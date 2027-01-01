@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountStatus, AgentCan, AgentHeld, FactorySettings, HostKind, MachineHeld, ProjectFactory,
-    Provider, RunId,
+    AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, HostKind, MachineHeld,
+    ProjectFactory, Provider, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
@@ -39,12 +39,13 @@ use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
 use crate::factory::config::Review;
+use crate::factory::council::ready::{self, Wanted, distinct};
 use crate::factory::gate;
 use crate::factory::held::SANDBOX_NOT_SAID;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
 use crate::factory::worker::{FleetView, Target};
 use crate::machine::Over;
-use crate::placement;
+use crate::placement::{self, Work};
 use crate::sandbox::SANDBOX_REASON;
 use crate::secrets::lists_login;
 use crate::sessions::account_choice::factory_candidate;
@@ -146,6 +147,7 @@ pub struct For<'a> {
     codex_seats: Option<&'a SharedSettings>,
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
+    council: Option<(&'a SharedSettings, Vec<Wanted>)>,
     codex_build: Option<&'a SharedSettings>,
     builder: &'a str,
     floor: Floor,
@@ -161,6 +163,7 @@ impl<'a> For<'a> {
             codex_seats: None,
             grok_seats: None,
             antigravity_seats: None,
+            council: None,
             codex_build: None,
             builder: "",
             floor: Floor::Any,
@@ -195,6 +198,14 @@ impl<'a> For<'a> {
             grok_seats: on(Provider::Grok).then_some(settings),
             antigravity_seats: on(Provider::Antigravity).then_some(settings),
             ..self
+        }
+    }
+
+    pub fn ready_for(self, settings: &'a SharedSettings, seats: Vec<Wanted>) -> Self {
+        let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
+        For {
+            council: Some((settings, seats)),
+            ..self.seats_on(settings, &providers)
         }
     }
 
@@ -239,14 +250,20 @@ impl<'a> For<'a> {
         machine: MachineId,
         held: &MachineHeld,
         need: Need,
-    ) -> Vec<String> {
+    ) -> NotHeld {
         if !matches!(need, Need::Council | Need::Shadow) {
-            return Vec::new();
+            return NotHeld::default();
+        }
+        if let Some((settings, seats)) = &self.council {
+            return NotHeld {
+                missing: ready::missing_on(seats, settings, view, machine),
+                at_limit: ready::at_limit_on(seats, settings, view, machine),
+            };
         }
         let can = |agent: &AgentHeld| agent.seat.clone();
         let codex = self.codex_seats.and_then(|settings| {
             agent_reason(settings, machine, held, CODEX, can, "a Codex seat")
-                .or_else(|| no_factory_account(view, settings, machine))
+                .or_else(|| no_factory_account(view.accounts(), settings, machine))
         });
         let grok = self.grok_seats.and_then(|settings| {
             let agent = (Provider::Grok, "Grok");
@@ -256,7 +273,10 @@ impl<'a> For<'a> {
             let agent = (Provider::Antigravity, "Antigravity");
             agent_reason(settings, machine, held, agent, can, "an Antigravity seat")
         });
-        [codex, grok, antigravity].into_iter().flatten().collect()
+        NotHeld {
+            missing: [codex, grok, antigravity].into_iter().flatten().collect(),
+            at_limit: Vec::new(),
+        }
     }
 
     fn codex_build_reason(
@@ -269,7 +289,7 @@ impl<'a> For<'a> {
         let settings = self.codex_build.filter(|_| need == Need::Run)?;
         let can = |codex: &AgentHeld| codex.build.clone();
         agent_reason(settings, machine, held, CODEX, can, "a Codex build")
-            .or_else(|| no_factory_account(view, settings, machine))
+            .or_else(|| no_factory_account(view.accounts(), settings, machine))
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -281,7 +301,7 @@ impl<'a> For<'a> {
 
 const CODEX: (Provider, &str) = (Provider::Codex, "Codex");
 
-fn agent_reason(
+pub(crate) fn agent_reason(
     settings: &SharedSettings,
     machine: MachineId,
     held: &MachineHeld,
@@ -478,7 +498,8 @@ pub fn place_run<'a>(
     who: impl Into<For<'a>>,
     reserved: &mut Reserved<'_>,
 ) -> Result<Target, Vec<String>> {
-    place_claim(view, settings, who, reserved, &[], &[]).map_err(|refused| refused.reasons)
+    place_claim(view, settings, who, reserved, &[], &[], Work::Fresh)
+        .map_err(|refused| refused.reasons)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -527,6 +548,7 @@ pub struct Refused {
     pub gates: usize,
     pub all_gates: bool,
     pub unheard: bool,
+    pub at_limit: bool,
     pub reader: Reach,
     pub allowed: Allowed,
 }
@@ -536,6 +558,7 @@ impl Refused {
         self.busy
             || self.paused
             || self.unheard
+            || self.at_limit
             || self.reader == Reach::Away
             || self.allowed != Allowed::Any
     }
@@ -559,6 +582,7 @@ pub fn place_claim<'a>(
     reserved: &mut Reserved<'_>,
     kept: &[Kept],
     avoid: &[MachineId],
+    work: Work,
 ) -> Result<Target, Refused> {
     let who = who.into();
     let limits = settings.limits_in_effect();
@@ -573,6 +597,7 @@ pub fn place_claim<'a>(
             avoid,
             for_gates,
             Need::Run,
+            work,
         )
     })?;
     Ok(Target::Machine(machine))
@@ -747,7 +772,18 @@ fn place_avoiding(
             (machine, limits)
         })
         .collect();
-    pick(view, settings, who, on, &limits, &[], avoid, kept, need)
+    pick(
+        view,
+        settings,
+        who,
+        on,
+        &limits,
+        &[],
+        avoid,
+        kept,
+        need,
+        Work::Other,
+    )
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -814,6 +850,7 @@ fn pick(
     avoid: &[MachineId],
     for_gates: &ForGates,
     need: Need,
+    work: Work,
 ) -> Result<MachineId, Refused> {
     let allowed = who.allowed(need);
     if allowed.is_some_and(BTreeSet::is_empty) {
@@ -834,6 +871,7 @@ fn pick(
     let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
     let mut held_back = false;
     let mut unheard = false;
+    let mut at_limit = false;
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
@@ -862,9 +900,10 @@ fn pick(
             Vec::new()
         };
         if let Some(why) = why {
+            at_limit |= why.only_at_limit();
             refused.insert(
                 machine,
-                format!("{}: {why}", settings.machine_name(machine)),
+                format!("{}: {}", settings.machine_name(machine), why.text()),
             );
         } else if online && who.unheard(view.held(target), need) {
             refused.insert(machine, not_heard(&settings.machine_name(machine)));
@@ -906,7 +945,7 @@ fn pick(
         .collect();
     let mut passing = Vec::new();
     let reasons = loop {
-        match placement::place(&candidates, limits, &online, &settings.paused, None) {
+        match placement::place(&candidates, limits, &online, &settings.paused, None, work) {
             Ok(machine) => {
                 passing.push(machine);
                 if !matches!(need, Need::Run) {
@@ -933,6 +972,7 @@ fn pick(
                         Over::Disk { .. } => false,
                     })
             }
+            placement::Why::Compiles(_) => true,
             placement::Why::Offline | placement::Why::Paused | placement::Why::NoSkill(_) => false,
         });
     let paused = !held_back && paused_or_busy(&reasons);
@@ -982,6 +1022,7 @@ fn pick(
         busy,
         paused,
         unheard,
+        at_limit,
         reader: Reach::None,
         allowed: match allowed {
             Some(_) => Allowed::Waiting,
@@ -995,6 +1036,7 @@ fn paused_or_busy(reasons: &[placement::Reason]) -> bool {
     for reason in reasons {
         match &reason.why {
             placement::Why::Paused => any_paused = true,
+            placement::Why::Compiles(_) => {}
             placement::Why::Over(over) if !over.is_empty() => {
                 for over in over {
                     match over {
@@ -1100,7 +1142,41 @@ pub(in crate::factory) fn host_start_out(
     })
 }
 
-fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need) -> Option<String> {
+#[derive(Debug, Default)]
+struct NotHeld {
+    missing: Vec<String>,
+    at_limit: Vec<String>,
+}
+
+impl NotHeld {
+    fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.at_limit.is_empty()
+    }
+
+    fn only_at_limit(&self) -> bool {
+        self.missing.is_empty() && !self.at_limit.is_empty()
+    }
+
+    fn text(self) -> String {
+        distinct(self.missing.into_iter().chain(self.at_limit)).join(", ")
+    }
+}
+
+impl From<Vec<String>> for NotHeld {
+    fn from(missing: Vec<String>) -> Self {
+        Self {
+            missing,
+            at_limit: Vec::new(),
+        }
+    }
+}
+
+fn not_held(
+    view: &dyn FleetView,
+    machine: MachineId,
+    who: &For<'_>,
+    need: Need,
+) -> Option<NotHeld> {
     let target = Target::Machine(machine);
     let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
     if let Need::Thread { .. } = need {
@@ -1112,10 +1188,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         .into_iter()
         .flatten()
         .collect();
-        return (!why.is_empty()).then(|| why.join(", "));
+        return (!why.is_empty()).then(|| why.into());
     }
     let Some(held) = held else {
-        return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
+        let unsaid = "has said nothing of the logins it holds (protocol 4)".to_owned();
+        return Some(vec![unsaid].into());
     };
     let mut why = Vec::new();
     why.extend(no_token(held, speaks, login));
@@ -1165,7 +1242,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     if runs_claude {
         why.extend(claude_code_reason(held));
     }
-    why.extend(who.seat_reasons(view, machine, held, need));
+    let seats = who.seat_reasons(view, machine, held, need);
+    why.extend(seats.missing);
     why.extend(who.codex_build_reason(view, machine, held, need));
     if matches!(
         need,
@@ -1173,7 +1251,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     ) {
         why.extend(sandbox_reason(held));
     }
-    (!why.is_empty()).then(|| why.join(", "))
+    let why = NotHeld {
+        missing: why,
+        at_limit: seats.at_limit,
+    };
+    (!why.is_empty()).then_some(why)
 }
 
 pub fn cannot_run(
@@ -1182,7 +1264,7 @@ pub fn cannot_run(
     who: &For<'_>,
     machine: MachineId,
 ) -> Option<String> {
-    let why = not_held(view, machine, who, Need::Run)?;
+    let why = not_held(view, machine, who, Need::Run)?.text();
     Some(format!("{}: {why}", settings.machine_name(machine)))
 }
 
@@ -1198,16 +1280,15 @@ pub fn cannot_run_claude_code(
 pub fn seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
     let held = view.held(Target::Machine(machine))?;
     let reasons = who.seat_reasons(view, machine, held, Need::Council);
-    (!reasons.is_empty()).then(|| reasons.join(", "))
+    (!reasons.is_empty()).then(|| reasons.text())
 }
 
-fn no_factory_account(
-    view: &dyn FleetView,
+pub(crate) fn no_factory_account(
+    accounts: &[AccountRecord],
     settings: &SharedSettings,
     machine: MachineId,
 ) -> Option<String> {
-    let Some(account) = factory_candidate(view.accounts(), settings, machine, Provider::Codex)
-    else {
+    let Some(account) = factory_candidate(accounts, settings, machine, Provider::Codex) else {
         return Some("no OpenAI API key or endpoint".to_owned());
     };
     let status = match account.status {
@@ -1312,7 +1393,7 @@ mod tests {
         if let Some(speaks) = speaks {
             builder = builder.speaks(machine, speaks);
         }
-        super::not_held(&builder.build(), machine, &For::any(login), need)
+        super::not_held(&builder.build(), machine, &For::any(login), need).map(NotHeld::text)
     }
 
     fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
@@ -1792,7 +1873,15 @@ mod tests {
             Ok(Target::Machine(vps))
         );
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]),
+            place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh
+            ),
             Ok(Target::Machine(vps))
         );
 
@@ -1807,7 +1896,16 @@ mod tests {
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(
-            place_claim(&alone, &settings, LOGIN, &mut reserved, &[], &[]).map_err(|r| r.reasons),
+            place_claim(
+                &alone,
+                &settings,
+                LOGIN,
+                &mut reserved,
+                &[],
+                &[],
+                Work::Fresh
+            )
+            .map_err(|r| r.reasons),
             Err(vec!["mac: sessions 0 at limit 0".to_owned()])
         );
         assert_eq!(reserved, Reserved::default());
@@ -2268,7 +2366,16 @@ mod tests {
         let keep = [kept("other", "alpha")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&view, &settings, LOGIN, &mut reserved, &keep, &[]).map_err(|r| r.reasons),
+            place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut reserved,
+                &keep,
+                &[],
+                Work::Fresh
+            )
+            .map_err(|r| r.reasons),
             Ok(Target::Machine(vps))
         );
         // Both kept: each is refused with the project it is kept for, in the samples' order.
@@ -2283,7 +2390,16 @@ mod tests {
         let keep = [kept("other", "alpha"), kept("third", "beta")];
         let mut reserved = Reserved::default();
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &keep, &[]).map_err(|r| r.reasons),
+            place_claim(
+                &both,
+                &settings,
+                LOGIN,
+                &mut reserved,
+                &keep,
+                &[],
+                Work::Fresh
+            )
+            .map_err(|r| r.reasons),
             Err(vec![
                 "mac: kept for alpha, beta".to_owned(),
                 "vps: kept for alpha".to_owned()
@@ -2292,7 +2408,16 @@ mod tests {
         assert_eq!(reserved, Reserved::default());
         // Nothing kept is today's pick.
         assert_eq!(
-            place_claim(&both, &settings, LOGIN, &mut reserved, &[], &[]).map_err(|r| r.reasons),
+            place_claim(
+                &both,
+                &settings,
+                LOGIN,
+                &mut reserved,
+                &[],
+                &[],
+                Work::Fresh
+            )
+            .map_err(|r| r.reasons),
             place_run(&both, &settings, LOGIN, &mut Reserved::default())
         );
     }
@@ -2316,6 +2441,7 @@ mod tests {
             &mut Reserved::default(),
             &keep,
             &[],
+            Work::Fresh,
         )
         .unwrap_err();
         assert_eq!(
@@ -2349,6 +2475,7 @@ mod tests {
             &mut Reserved::default(),
             &keep,
             &[],
+            Work::Fresh,
         )
         .unwrap_err();
         assert_eq!(
@@ -2366,13 +2493,29 @@ mod tests {
     fn a_refusal_with_nothing_kept_is_not_all_kept() {
         let (mac, _, settings) = two();
         let view = StoreView::builder().sample(sample(mac, 0, 0.1)).build();
-        let refused =
-            place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]).unwrap_err();
+        let refused = place_claim(
+            &view,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &[],
+            &[],
+            Work::Fresh,
+        )
+        .unwrap_err();
         assert!(refused.kept_for.is_empty());
         assert!(!refused.all_kept);
         let none = StoreView::builder().build();
-        let refused =
-            place_claim(&none, &settings, LOGIN, &mut Reserved::default(), &[], &[]).unwrap_err();
+        let refused = place_claim(
+            &none,
+            &settings,
+            LOGIN,
+            &mut Reserved::default(),
+            &[],
+            &[],
+            Work::Fresh,
+        )
+        .unwrap_err();
         assert!(refused.reasons.is_empty());
         assert!(
             !refused.all_kept,
@@ -2596,6 +2739,126 @@ mod tests {
         }
     }
 
+    mod compiles_waiting {
+        use super::*;
+        use foundry_proto::messages::PROTOCOL;
+
+        fn view(vps: MachineId, secs: u64) -> StoreView {
+            let mut sample = sample(vps, 0, 0.1);
+            sample.body.compiles_waiting = 2;
+            sample.body.longest_wait_secs = secs;
+            StoreView::builder()
+                .sample(sample)
+                .held(
+                    vps,
+                    MachineHeld {
+                        review: true,
+                        ..holds(&[LOGIN], true)
+                    },
+                )
+                .speaks(vps, PROTOCOL)
+                .online(vps)
+                .build()
+        }
+
+        fn claim(view: &StoreView, work: Work) -> Result<Target, Refused> {
+            let vps = view.samples()[0].owner;
+            let mut settings = settings(&[(vps, "vps")]);
+            settings.limits.clear();
+            place_claim(
+                view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                work,
+            )
+        }
+
+        #[test]
+        fn a_minute_of_waiting_is_busy_for_a_fresh_claim_only() {
+            let vps = MachineId::random();
+            assert_eq!(claim(&view(vps, 59), Work::Fresh), Ok(Target::Machine(vps)));
+            let refused = claim(&view(vps, 60), Work::Fresh).unwrap_err();
+            assert!(refused.busy);
+            assert_eq!(refused.reasons, ["vps: 2 compiles wait for memory"]);
+            assert_eq!(
+                claim(&view(vps, 600), Work::Other),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn a_paused_machine_and_one_where_compiles_wait_are_paused_and_busy() {
+            let [mac, vps] = [MachineId::random(), MachineId::random()];
+            let mut waiting = sample(vps, 0, 0.1);
+            waiting.body.compiles_waiting = 2;
+            waiting.body.longest_wait_secs = 60;
+            let held = || MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            };
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(waiting)
+                .held(mac, held())
+                .held(vps, held())
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .online(mac)
+                .online(vps)
+                .build();
+            let mut settings = settings(&[(mac, "mac"), (vps, "vps")]);
+            settings.paused.insert(mac);
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
+            assert!(refused.paused);
+            assert!(refused.busy);
+            assert_eq!(
+                refused.reasons.iter().collect::<BTreeSet<_>>(),
+                BTreeSet::from([
+                    &"mac: paused".to_owned(),
+                    &"vps: 2 compiles wait for memory".to_owned(),
+                ])
+            );
+        }
+
+        #[test]
+        fn a_gate_a_review_a_council_an_arbiter_and_a_director_are_still_placed() {
+            let vps = MachineId::random();
+            let view = view(vps, 600);
+            for need in [
+                Need::Gate,
+                Need::GateSession,
+                Need::Council,
+                Need::Arbiter,
+                Need::Director,
+            ] {
+                assert_eq!(
+                    place_check(
+                        &view,
+                        &settings(&[(vps, "vps")]),
+                        LOGIN,
+                        need,
+                        &|_| 0,
+                        &ForGates::default()
+                    ),
+                    Ok(vps),
+                    "{need:?}"
+                );
+            }
+        }
+    }
+
     mod busy_refusals {
         use super::*;
         use foundry_proto::messages::SANDBOX_SINCE;
@@ -2631,8 +2894,16 @@ mod tests {
         fn a_machine_at_its_session_limit_is_only_busy_for_a_claim() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 4, 0.1), reviewing(), true);
-            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                .unwrap_err();
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
             assert!(refused.busy);
             assert_eq!(refused.reasons, vec!["vps: sessions 4 at limit 4"]);
             assert_eq!(
@@ -2658,8 +2929,16 @@ mod tests {
         fn a_machine_at_its_session_and_load_limits_is_only_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(sample(vps, 4, 1.5), reviewing(), true);
-            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                .unwrap_err();
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
             assert!(refused.busy);
             assert_eq!(
                 refused.reasons,
@@ -2685,8 +2964,16 @@ mod tests {
         fn a_machine_at_its_session_limit_and_over_its_disk_limit_is_not_busy() {
             let vps = MachineId::random();
             let (view, settings) = one(short_of_disk(vps, 4), reviewing(), true);
-            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                .unwrap_err();
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
             assert!(!refused.busy);
             assert!(refused.reasons[0].starts_with("vps: sessions 4 at limit 4, "));
             let refused = place_gate(&view, &settings, LOGIN, true).unwrap_err();
@@ -2901,8 +3188,16 @@ mod tests {
                 place_run(&full, &settings, LOGIN, &mut Reserved::default()),
                 Err(sessions.clone())
             );
-            let refused = place_claim(&full, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                .unwrap_err();
+            let refused = place_claim(
+                &full,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
             assert_eq!(refused.reasons, sessions);
             assert!(refused.busy);
         }
@@ -2918,8 +3213,16 @@ mod tests {
                 Ok(Target::Machine(vps))
             );
             assert_eq!(
-                place_claim(&empty, &settings, LOGIN, &mut reserved, &[], &[])
-                    .map_err(|refused| refused.reasons),
+                place_claim(
+                    &empty,
+                    &settings,
+                    LOGIN,
+                    &mut reserved,
+                    &[],
+                    &[],
+                    Work::Fresh
+                )
+                .map_err(|refused| refused.reasons),
                 Err(vec!["vps: sessions 1 at limit 1".to_owned()])
             );
             assert_eq!(gate_session(&empty, &settings), Ok(vps));
@@ -3013,8 +3316,16 @@ mod tests {
             );
             let mut reserved = Reserved::default();
             assert_eq!(
-                place_claim(&view, &settings, LOGIN, &mut reserved, &[], &[mac])
-                    .map_err(|refused| refused.reasons),
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut reserved,
+                    &[],
+                    &[mac],
+                    Work::Fresh
+                )
+                .map_err(|refused| refused.reasons),
                 Ok(Target::Machine(vps))
             );
             let mut expected = Reserved::default();
@@ -3032,8 +3343,16 @@ mod tests {
                 .build();
             let mut reserved = Reserved::default();
             assert_eq!(
-                place_claim(&view, &settings, LOGIN, &mut reserved, &[], &[mac])
-                    .map_err(|refused| refused.reasons),
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut reserved,
+                    &[],
+                    &[mac],
+                    Work::Fresh
+                )
+                .map_err(|refused| refused.reasons),
                 Err(vec![KEEPS.to_owned()])
             );
             assert_eq!(reserved, Reserved::default());
@@ -3061,7 +3380,8 @@ mod tests {
                     LOGIN,
                     &mut Reserved::default(),
                     &[],
-                    &[mac]
+                    &[mac],
+                    Work::Fresh
                 )
                 .map_err(|refused| refused.reasons),
                 Err(vec![
@@ -3081,7 +3401,8 @@ mod tests {
                     LOGIN,
                     &mut Reserved::default(),
                     &[],
-                    &[mac]
+                    &[mac],
+                    Work::Fresh
                 )
                 .map_err(|refused| refused.reasons),
                 Err(vec![KEEPS.to_owned()])
@@ -3097,10 +3418,12 @@ mod tests {
                 .online(mac)
                 .build();
             let mut one = Reserved::default();
-            assert!(place_claim(&view, &settings, LOGIN, &mut one, &[], &[mac]).is_err());
+            assert!(
+                place_claim(&view, &settings, LOGIN, &mut one, &[], &[mac], Work::Fresh).is_err()
+            );
             assert_eq!(one.on(mac), 0);
             assert_eq!(
-                place_claim(&view, &settings, LOGIN, &mut one, &[], &[])
+                place_claim(&view, &settings, LOGIN, &mut one, &[], &[], Work::Fresh)
                     .map_err(|refused| refused.reasons),
                 Ok(Target::Machine(mac))
             );
@@ -3745,6 +4068,49 @@ mod tests {
             let view = view(&machines, accounts);
             for need in NEEDS {
                 assert_eq!(placed(&view, &settings, need), Ok(c), "{need:?}");
+            }
+        }
+
+        #[test]
+        fn a_council_goes_only_where_the_account_a_seat_names_is_signed_in() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let settings = named(every(), &[(b, "b"), (c, "c")]);
+            let machines = [
+                (b, held(Some(able()), PASSING)),
+                (c, held(Some(able()), PASSING)),
+            ];
+            for (status, waits) in [
+                (AccountStatus::Ready, None),
+                (AccountStatus::SignedOut, Some("c: theirs is not signed in")),
+                (AccountStatus::AtLimit, Some("c: theirs is At limit")),
+            ] {
+                let theirs = key(c, "theirs", status);
+                let seats = vec![Wanted {
+                    provider: Provider::Codex,
+                    account: Some(theirs.identity.clone()),
+                }];
+                let view = view(&machines, [key(b, "first", AccountStatus::Ready), theirs]);
+                for need in NEEDS {
+                    let who = For::project(LOGIN, &settings, ProjectId::random())
+                        .ready_for(&settings, seats.clone());
+                    let placed =
+                        place_check(&view, &settings, who, need, &|_| 0, &ForGates::default());
+                    match waits {
+                        None => assert_eq!(placed.ok(), Some(c), "{need:?}"),
+                        Some(why) => {
+                            let refused = placed.unwrap_err();
+                            assert!(
+                                refused
+                                    .reasons
+                                    .contains(&"b: theirs is not signed in".to_owned())
+                                    && refused.reasons.contains(&why.to_owned()),
+                                "{:?}",
+                                refused.reasons
+                            );
+                            assert_eq!(refused.at_limit, status == AccountStatus::AtLimit);
+                        }
+                    }
+                }
             }
         }
 
@@ -4934,7 +5300,15 @@ mod tests {
 
         fn claim(view: &StoreView, settings: &SharedSettings) -> Result<Target, Refused> {
             let who = For::project(LOGIN, settings, project());
-            place_claim(view, settings, who, &mut Reserved::default(), &[], &[])
+            place_claim(
+                view,
+                settings,
+                who,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
         }
 
         #[test]
@@ -5050,7 +5424,15 @@ mod tests {
                 }]
             };
             let claim = |kept: &[Kept]| {
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), kept, &[])
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    kept,
+                    &[],
+                    Work::Fresh,
+                )
             };
             assert_eq!(claim(&stronger(&[mac])), Ok(Target::Machine(vps)));
             assert_eq!(claim(&stronger(&[vps])), Ok(Target::Machine(mac)));
@@ -5469,7 +5851,15 @@ mod tests {
                 Ok(Target::Machine(vps))
             );
             assert_eq!(
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[]),
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[],
+                    &[],
+                    Work::Fresh
+                ),
                 Ok(Target::Machine(vps))
             );
             for review_gate in [false, true] {
@@ -5491,8 +5881,16 @@ mod tests {
                 assert!(!refused.busy, "{need:?}");
                 assert_eq!(refused.reasons, ["mac: paused", "vps: paused"], "{need:?}");
             }
-            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                .unwrap_err();
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
             assert!(refused.paused && !refused.busy);
         }
 
@@ -5532,8 +5930,16 @@ mod tests {
                 assert!(refused.paused, "{need:?}");
                 assert!(!refused.busy, "{need:?}");
             }
-            let refused = place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                .unwrap_err();
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
             assert!(refused.paused && !refused.busy);
         }
 
@@ -5549,8 +5955,16 @@ mod tests {
                 Err(vec!["mac: sessions 0 at limit 0".to_owned()])
             );
             assert_eq!(
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                    .map_err(|r| r.reasons),
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[],
+                    &[],
+                    Work::Fresh
+                )
+                .map_err(|r| r.reasons),
                 Err(vec!["mac: sessions 0 at limit 0".to_owned()])
             );
         }
@@ -5586,6 +6000,7 @@ mod tests {
                 &mut Reserved::default(),
                 &[],
                 &[vps],
+                Work::Fresh,
             )
             .unwrap_err();
             assert!(!refused.paused, "{refused:?}");
@@ -5614,6 +6029,7 @@ mod tests {
                 &mut Reserved::default(),
                 &keep,
                 &[],
+                Work::Fresh,
             )
             .unwrap_err();
             assert_eq!(refused.reasons, ["mac: paused", "vps: kept for alpha"]);
@@ -5670,6 +6086,7 @@ mod tests {
                 &[],
                 &for_gates,
                 Need::Run,
+                Work::Fresh,
             )
             .unwrap_err();
             assert_eq!(
@@ -5815,8 +6232,16 @@ mod tests {
             let (mac, settings) = followed(2);
             let claimed = |sessions| {
                 let view = one(mac, sessions, holds(&[LOGIN], true), PROTOCOL);
-                place_claim(&view, &settings, LOGIN, &mut Reserved::default(), &[], &[])
-                    .map_err(|refused| refused.reasons)
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[],
+                    &[],
+                    Work::Fresh,
+                )
+                .map_err(|refused| refused.reasons)
             };
             assert_eq!(claimed(1), Ok(Target::Machine(mac)));
             assert_eq!(
@@ -5907,6 +6332,7 @@ mod tests {
                     &mut Reserved::default(),
                     &[kept(login, "alpha")],
                     &[],
+                    Work::Fresh,
                 )
                 .map_err(|refused| refused.reasons)
             };
@@ -6038,6 +6464,7 @@ mod tests {
                     &mut Reserved::default(),
                     &[kept("fm_bot", "alpha")],
                     &[],
+                    Work::Fresh,
                 )
                 .map_err(|refused| refused.reasons)
             };

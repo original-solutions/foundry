@@ -64,8 +64,8 @@ Record: minutes for C1, minutes for the join, and each command that did not run 
 
 ## C2 Sign-in
 
-1. **Sign in on the Mac**, as [AI accounts](../../guide/settings.md#ai-accounts) says. Open **Settings**, then **AI accounts**, and click **Add account**. Leave **Claude** and **Sign-in** picked, pick `<mac>` and click **Open sign-in terminal**. A terminal opens running `claude auth login`. Choose Claude Code's Console login and finish it in the browser, in Anthropic's own flow, with the Console account.
-2. **Sign in on the VPS** the same way: click **Add account** again, leave **Claude** and **Sign-in** picked, pick `<linux>`, and click **Open sign-in terminal**. The terminal runs on the VPS, as the service user. Choose the Console login and finish it in the browser on the Mac.
+1. **Sign in on the Mac**, as [AI accounts](../../guide/settings.md#ai-accounts) says. Open **Settings**, then **AI accounts**, and click **Add account**. Leave **Claude** and **Sign-in** picked, pick `<mac>` and click **Open terminal**. A terminal opens running `claude auth login`. Choose Claude Code's Console login and finish it in the browser, in Anthropic's own flow, with the Console account.
+2. **Sign in on the VPS** the same way: click **Add account** again, leave **Claude** and **Sign-in** picked, pick `<linux>`, and click **Open terminal**. The terminal runs on the VPS, as the service user. Choose the Console login and finish it in the browser on the Mac.
 3. **Check the rows.** Under **Claude**, the Console account has a row on each machine. Each row shows no plan, and its sign-in line reads `Ready`. The guide says a Console login has not yet been checked against a real one: if Claude Code reports no email or organisation for it, the dialog says `The sign-in could not be checked, so no account was added.` and no row appears. Record that as a dead end if it happens.
 4. **The default login item.** A machine lists no **Claude Code logged out** item once its account is signed in from Settings › AI accounts ([Before you install](../../install.md#before-you-install)). Note any that still does, and whether it names the next step ([When something needs you](../../guide/board.md#when-something-needs-you)).
 
@@ -126,7 +126,7 @@ Record: seconds from **Start** to **Ready** on each machine, and any state the t
 5. **Turn the factory on**, as [Turn a project's factory on](../../install.md#turn-a-projects-factory-on) says. Click **Projects** in the task box, then the project's **Factory off** switch, which then reads **Factory on**. Leave the logins blank: the project takes the acting coordinator's default login from step 2.
 6. **Give it an issue.** On GitHub, file an issue on the test repo that asks for one small change the test command can check, and label it `factory:ready`.
 
-   The guide does not say who makes the `factory:` labels on a repo that has none. If the test repo has no `factory:ready` label, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>`.
+   The factory makes the `factory:` labels a repo lacks, as [An issue's labels](../../guide/factory.md#an-issues-labels) says, once it is on and its config loads. If the test repo still has no `factory:ready` label after two minutes, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>`.
 7. **Watch the run.** On the Flow board the run's card moves through the columns and names the machine it runs on. On GitHub the issue's label moves to `factory:building`, a pull request opens from the factory's branch, and once the gate passes the label reads `factory:pr-open`. [The factory](../../guide/factory.md) says what each step means. Note the time the pull request opens.
 
 Passes when: `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate

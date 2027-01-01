@@ -1,6 +1,6 @@
 use foundry_proto::factory::{
     AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentModel, ClaudeCode,
-    GatewayKeys, GatewayUrlSource, IdentityKey, MachineHeld, Plan, Provider,
+    GatewayKeys, GatewayUrlSource, IdentityKey, KeysMode, MachineHeld, Plan, Provider, SessionKeys,
 };
 use foundry_proto::ids::AccountId;
 use foundry_proto::record::{MachineSample, Record};
@@ -93,14 +93,13 @@ impl Fleet {
     }
 
     fn ready(&self, list: &[CouncilSeat]) -> Vec<MachineId> {
-        let list: Vec<&CouncilSeat> = list.iter().collect();
-        ready_on(&list, &self.settings, &self.view())
+        ready_on(&wanted(list), &self.settings, &self.view())
             .into_iter()
             .collect()
     }
 
     fn answers(&self, members: &[CouncilSeat]) -> bool {
-        can_answer(members, &self.settings, &self.view())
+        cannot_answer(members, &self.settings, &self.view()).is_none()
     }
 }
 
@@ -188,6 +187,106 @@ fn with(seat: CouncilSeat, account: &IdentityKey) -> CouncilSeat {
     CouncilSeat {
         account: Some(account.clone()),
         ..seat
+    }
+}
+
+mod missing {
+    use super::*;
+
+    impl Fleet {
+        fn lacks(&self, list: &[CouncilSeat]) -> Option<String> {
+            not_ready(&wanted(list), &self.settings, &self.view())
+        }
+
+        fn at_limit(&self, machine: MachineId, list: &[CouncilSeat]) -> Vec<String> {
+            at_limit_on(&wanted(list), &self.settings, &self.view(), machine)
+        }
+    }
+
+    #[test]
+    fn a_list_that_is_ready_lacks_nothing() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", behind_a_gateway(Vec::new()));
+        fleet.machine("vps", runs(Vec::new()));
+        assert_eq!(fleet.lacks(&[claude("opus")]), None);
+    }
+
+    #[test]
+    fn an_account_signed_out_everywhere_is_named_once() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
+        fleet.machine("vps", behind_a_gateway(Vec::new()));
+        let gone = fleet.account(mac, Provider::Claude, "a@b.dev", AccountStatus::SignedOut);
+        let seat = with(claude("opus"), &gone);
+        assert_eq!(
+            fleet.lacks(&[seat.clone(), seat]).as_deref(),
+            Some("a@b.dev is not signed in")
+        );
+    }
+
+    #[test]
+    fn accounts_on_two_machines_are_named_for_each_machine() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
+        let vps = fleet.machine("vps", behind_a_gateway(Vec::new()));
+        let one = fleet.account(mac, Provider::Claude, "one@b.dev", AccountStatus::Ready);
+        let two = fleet.account(vps, Provider::Claude, "two@b.dev", AccountStatus::Ready);
+        assert_eq!(
+            fleet
+                .lacks(&[with(claude("opus"), &one), with(claude("opus"), &two)])
+                .as_deref(),
+            Some("mac: two@b.dev is not signed in; vps: one@b.dev is not signed in")
+        );
+    }
+
+    #[test]
+    fn an_agent_no_machine_has_is_named() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", behind_a_gateway(Vec::new()));
+        let lacks = fleet.lacks(&[claude("opus"), codex("gpt-5.5")]).unwrap();
+        assert!(lacks.contains("Codex"), "{lacks}");
+    }
+
+    #[test]
+    fn an_entry_with_no_account_and_no_gateway_is_named() {
+        let mut fleet = Fleet::new();
+        fleet.machine("mac", runs(Vec::new()));
+        assert_eq!(
+            fleet.lacks(&[claude("opus")]).as_deref(),
+            Some("no gateway and no Claude account signed in")
+        );
+    }
+
+    #[test]
+    fn a_fleet_with_no_machine_says_so() {
+        assert_eq!(
+            Fleet::new().lacks(&[claude("opus")]).as_deref(),
+            Some("no machine is listed")
+        );
+    }
+
+    #[test]
+    fn a_chatgpt_plan_a_codex_seat_names_can_never_run_it() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
+        let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
+        assert_eq!(
+            fleet.lacks(&[with(codex("gpt-5.5"), &plan)]).as_deref(),
+            Some(
+                "plan@a.dev is a ChatGPT plan, and a Codex seat needs an OpenAI API key or an endpoint"
+            )
+        );
+    }
+
+    #[test]
+    fn an_account_at_its_limit_is_not_missing_and_is_waited_for() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(Vec::new()));
+        let full = fleet.account(mac, Provider::Claude, "a@b.dev", AccountStatus::AtLimit);
+        let seat = with(claude("opus"), &full);
+        assert_eq!(fleet.lacks(std::slice::from_ref(&seat)), None);
+        assert_eq!(fleet.at_limit(mac, &[seat]), ["a@b.dev is At limit"]);
+        assert!(fleet.at_limit(mac, &[claude("opus")]).is_empty());
     }
 }
 
@@ -378,6 +477,67 @@ mod readiness {
     }
 
     #[test]
+    fn a_gateway_that_issues_keys_counts_with_no_stored_key() {
+        for (url, mode, counts) in [
+            (GatewayUrlSource::Install, KeysMode::Issued, true),
+            (GatewayUrlSource::Stored, KeysMode::IssuedOrStatic, true),
+            (GatewayUrlSource::Stored, KeysMode::Static, false),
+            (GatewayUrlSource::None, KeysMode::Issued, false),
+        ] {
+            let mut fleet = Fleet::new();
+            fleet.machine(
+                "mac",
+                MachineHeld {
+                    gateway: gateway(url, false, false),
+                    session_keys: Some(SessionKeys {
+                        mode,
+                        epoch: None,
+                        refused: None,
+                    }),
+                    ..runs(Vec::new())
+                },
+            );
+            assert_eq!(
+                fleet.ready(&[claude("opus")]).len() == 1,
+                counts,
+                "{url:?} {mode:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_default_login_that_names_no_account_counts_where_a_start_would_take_it() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine(
+            "mac",
+            MachineHeld {
+                claude_unnamed: true,
+                ..runs(Vec::new())
+            },
+        );
+        assert_eq!(fleet.ready(&[claude("opus")]), [mac]);
+        fleet.of_kind(
+            mac,
+            Provider::Claude,
+            AccountKind::ApiKey,
+            "key",
+            AccountStatus::AtLimit,
+        );
+        assert_eq!(fleet.ready(&[claude("opus")]), [mac]);
+        assert_eq!(
+            at_limit_on(
+                &wanted(&[claude("opus")]),
+                &fleet.settings,
+                &fleet.view(),
+                mac
+            ),
+            Vec::<String>::new()
+        );
+        fleet.account(mac, Provider::Claude, "one@a.dev", AccountStatus::SignedOut);
+        assert_eq!(fleet.ready(&[claude("opus")]), []);
+    }
+
+    #[test]
     fn a_gateway_serves_claude_alone() {
         let mut fleet = Fleet::new();
         fleet.machine(
@@ -543,8 +703,49 @@ mod readiness {
             }
         }
         assert_eq!(
-            ready_on(&[&claude("opus")], &fleet.settings, &view.build()),
+            ready_on(&wanted(&[claude("opus")]), &fleet.settings, &view.build()),
             BTreeSet::from([busy, paused, offline])
         );
+    }
+}
+
+mod advising {
+    use super::*;
+    use crate::factory::council::ready::cannot_advise;
+
+    #[test]
+    fn it_names_the_council_first_then_the_seats_and_nothing_once_both_are_ready() {
+        let mut fleet = Fleet::new();
+        let machine = fleet.machine("studio", behind_a_gateway(vec![can(Provider::Grok)]));
+        let mut council = foundry_proto::settings::CouncilSettings::default();
+        let missing =
+            |fleet: &Fleet, council: &_| cannot_advise(council, &fleet.settings, &fleet.view());
+        assert_eq!(
+            missing(&fleet, &council).as_deref(),
+            Some(
+                "The council cannot answer questions: it needs at least two members on different models."
+            )
+        );
+        council.members = vec![claude("opus"), claude("sonnet")];
+        assert_eq!(missing(&fleet, &council), None);
+        let named = fleet.account(
+            machine,
+            Provider::Grok,
+            "two@x.com",
+            AccountStatus::SignedOut,
+        );
+        council = council.with(
+            foundry_proto::settings::CouncilLens::Intent,
+            CouncilSeat {
+                account: Some(named),
+                ..on(Provider::Grok, "grok-4.5")
+            },
+        );
+        assert_eq!(
+            missing(&fleet, &council).as_deref(),
+            Some("No machine can run the council's seats: two@x.com is not signed in.")
+        );
+        fleet.accounts[0].status = AccountStatus::AtLimit;
+        assert_eq!(missing(&fleet, &council), None);
     }
 }

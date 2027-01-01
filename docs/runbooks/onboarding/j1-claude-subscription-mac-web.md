@@ -49,7 +49,7 @@ Record: minutes for C1, and each command that did not run as written.
 
    It prints `http://127.0.0.1:7433/` and opens it in the browser.
 2. **Before signing in.** With no sign-in yet, the machine lists a **Claude Code logged out** item ([Before you install](../../install.md#before-you-install)). Note whether it names the next step: [When something needs you](../../guide/board.md#when-something-needs-you) says it is cleared by signing in from Settings › AI accounts, or with `claude auth login` run as the user `foundryd` runs as.
-3. **Sign in**, as [AI accounts](../../guide/settings.md#ai-accounts) says. Open **Settings**, then **AI accounts**, and click **Add account**. Leave **Claude** and **Sign-in** picked, pick this Mac and click **Open sign-in terminal**. A terminal opens running `claude auth login`. Choose the Claude subscription login and finish it in the browser, in Anthropic's own flow, with the Pro or Max account.
+3. **Sign in**, as [AI accounts](../../guide/settings.md#ai-accounts) says. Open **Settings**, then **AI accounts**, and click **Add account**. Leave **Claude** and **Sign-in** picked, pick this Mac and click **Open terminal**. A terminal opens running `claude auth login`. Choose the Claude subscription login and finish it in the browser, in Anthropic's own flow, with the Pro or Max account.
 
    The other way, in Terminal as this user: `claude auth login`. A login made that way is listed in Settings › AI accounts as the machine's default login.
 4. **Check the row.** Under **Claude**, the account has a row with its plan, and its sign-in line reads `Ready`. A row that reads anything else, or a sign-in that adds no row, says the next step on screen.
@@ -112,7 +112,7 @@ Record: seconds from **Start** to **Ready**, and any state the tab showed that t
 5. **Turn the factory on**, as [Turn a project's factory on](../../install.md#turn-a-projects-factory-on) says. Click **Projects** in the task box, then the project's **Factory off** switch, which then reads **Factory on**. Leave the logins blank: the project takes the default login from step 2.
 6. **Give it an issue.** On GitHub, file an issue on the test repo that asks for one small change the test command can check, and label it `factory:ready`.
 
-   The guide does not say who makes the `factory:` labels on a repo that has none. If the test repo has no `factory:ready` label, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>`.
+   The factory makes the `factory:` labels a repo lacks, as [An issue's labels](../../guide/factory.md#an-issues-labels) says, once it is on and its config loads. If the test repo still has no `factory:ready` label after two minutes, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>`.
 7. **Watch the run.** On the Flow board the run's card moves through the columns. On GitHub the issue's label moves to `factory:building`, a pull request opens from the factory's branch, and once the gate passes the label reads `factory:pr-open`. [The factory](../../guide/factory.md) says what each step means. Note the time the pull request opens.
 
 Passes when: `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate

@@ -162,4 +162,4 @@ In build order:
 5. Call it from the web through `web/src/api.ts` or an area's own API file, and show it in a component.
 6. Test each layer: unit tests beside the code, fleet tests in `crates/foundryd/tests/fleet/`, a Vitest `*.test.ts` or `*.test.tsx` beside the web file it tests, and `web/e2e/` for a whole flow.
 7. Update the person-facing guide in `docs/guide/`.
-8. Record the decision in an ADR in `docs/adr/`, with a `## Code` list naming the files and symbols it governs.
+8. Record the decision in an ADR in `docs/adr/`, with a `## Code` list naming the files and symbols it governs. The ADR is not listed anywhere else: the folder is the index.

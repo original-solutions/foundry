@@ -14,6 +14,14 @@ export function ChevronIcon({ className }: { className?: string }) {
   );
 }
 
+export function LineChevronIcon({ to, size, className }: { to: "left" | "down"; size: number; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`shrink-0 ${className ?? ""}`}>
+      <path d={to === "left" ? "m15 18-6-6 6-6" : "m6 9 6 6 6-6"} />
+    </svg>
+  );
+}
+
 export function InfoIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 13 13" aria-hidden="true" className={`shrink-0 ${className ?? ""}`} style={{ width: 13, height: 13, overflow: "visible" }}>

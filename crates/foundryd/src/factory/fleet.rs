@@ -2597,6 +2597,8 @@ mod tests {
                         lens,
                         model: "opus".into(),
                         effort: "high".into(),
+                        account: None,
+                        added: None,
                     })
                     .collect(),
             }
@@ -2670,6 +2672,7 @@ mod tests {
                 Ok(CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::Wrote,
                     reason: "HEAD moved".into(),
+                    quoted: None,
                     turn: None,
                 })
             );

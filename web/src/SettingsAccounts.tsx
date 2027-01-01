@@ -553,7 +553,7 @@ function AntigravityRow({ name, agent, older, onSignIn }: { name: string; agent:
 }
 
 function AntigravitySection({ state, machines, here }: Pick<PageProps, "state" | "machines" | "here">) {
-  const { signIn, dialog } = useAntigravitySignIn({ here });
+  const { signIn, dialog } = useAntigravitySignIn({ here, back: "AI accounts" });
   const heading = useId();
   const rows = machines.flatMap(({ id, name, status }) => {
     const on = antigravityOn(state, here, id);
@@ -736,7 +736,7 @@ export function SettingsAccounts(props: PageProps) {
         <AntigravitySection state={state} machines={machines} here={props.here} />
         <GrokSection state={state} machines={machines} here={props.here} onAdd={setAdding} onGone={() => add.current?.focus()} />
       </div>
-      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} />
+      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={props.here} fleet={state} back="AI accounts" />
     </div>
   );
 }

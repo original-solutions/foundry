@@ -1015,6 +1015,7 @@ pub(crate) mod tests {
             account: SessionAccount {
                 identity: IdentityKey::new("org", "a@example.com"),
                 directory: directory.to_string_lossy().into_owned(),
+                past_gateway: false,
             },
             key,
         }
@@ -3393,7 +3394,7 @@ pub(crate) mod tests {
         fn an_interrupt_tries_once_within_the_seconds_codex_allows() {
             let dir = tempfile::tempdir().unwrap();
             let curl = dir.path().join("session.curl");
-            let deaf = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let deaf = crate::test_ports::listen();
             let port = deaf.local_addr().unwrap().port();
             std::fs::write(&curl, format!("url = \"http://127.0.0.1:{port}/\"\n")).unwrap();
             let command = one_try(&curl);

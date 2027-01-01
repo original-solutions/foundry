@@ -286,6 +286,14 @@ pub struct RunReads {
     archive_owed: bool,
     pub(in crate::factory) queue: super::queue::members::Queues,
     unanswered: BTreeMap<RunId, Unanswered>,
+    reviewers: BTreeMap<RunId, KeptReviewer>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct KeptReviewer {
+    events: usize,
+    council_now: bool,
+    by_the_council: bool,
 }
 
 #[derive(Debug)]
@@ -399,6 +407,7 @@ impl<T> KeptRead<T> {
 
 impl RunReads {
     pub(crate) fn begin_pass(&mut self) {
+        self.reviewers.clear();
         for kept in self.runs.values_mut() {
             kept.ci_failing
                 .retain(|_, failing| std::mem::take(&mut failing.this_pass));
@@ -408,6 +417,30 @@ impl RunReads {
     /// Keeps only the runs `keep` answers true for.
     pub fn retain(&mut self, mut keep: impl FnMut(&RunId) -> bool) {
         self.runs.retain(|run, _| keep(run));
+    }
+
+    pub(super) fn reviewer(&self, run: &RunId, events: usize, council_now: bool) -> Option<bool> {
+        self.reviewers
+            .get(run)
+            .filter(|kept| kept.events == events && kept.council_now == council_now)
+            .map(|kept| kept.by_the_council)
+    }
+
+    pub(super) fn keep_reviewer(
+        &mut self,
+        run: &RunId,
+        events: usize,
+        council_now: bool,
+        by_the_council: bool,
+    ) {
+        self.reviewers.insert(
+            run.clone(),
+            KeptReviewer {
+                events,
+                council_now,
+                by_the_council,
+            },
+        );
     }
 
     pub(super) fn owe_an_archive(&mut self) {
@@ -2398,6 +2431,11 @@ pub(crate) mod testing {
             logins: vec![LOGIN.into()],
             skill: true,
             sandbox: Some(true),
+            gateway: Some(foundry_proto::factory::GatewayKeys {
+                key: true,
+                management: false,
+                url: foundry_proto::factory::GatewayUrlSource::Stored,
+            }),
             agents: vec![AgentHeld {
                 provider: Provider::Codex,
                 version: Some("0.180.0".into()),
@@ -3373,6 +3411,7 @@ pub(crate) mod testing {
             gate_in_ci: false,
             review_gate: false,
             review: Review::Off,
+            review_set: false,
             autonomy: Autonomy::Pr,
             autonomy_asked: Autonomy::Pr,
             merge: MergeConfig {

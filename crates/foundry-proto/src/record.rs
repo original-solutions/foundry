@@ -113,6 +113,9 @@ pub enum Origin {
 pub struct SessionAccount {
     pub identity: IdentityKey,
     pub directory: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    pub past_gateway: bool,
 }
 
 impl Record<Session> {
@@ -153,10 +156,24 @@ pub struct MachineSample {
     #[serde(default, skip_serializing_if = "none_failed")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<u32>"))]
     pub cleanup_failed: u32,
+    #[serde(default, skip_serializing_if = "none_waiting")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<u32>"))]
+    pub compiles_waiting: u32,
+    #[serde(default, skip_serializing_if = "no_wait")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, type = "number"))]
+    pub longest_wait_secs: u64,
 }
 
 fn none_failed(cleanups: &u32) -> bool {
     *cleanups == 0
+}
+
+fn none_waiting(compiles: &u32) -> bool {
+    *compiles == 0
+}
+
+fn no_wait(secs: &u64) -> bool {
+    *secs == 0
 }
 
 #[cfg(any(test, feature = "fixtures"))]
@@ -198,6 +215,8 @@ impl MachineSample {
             update_ready: None,
             archive_refused: vec![],
             cleanup_failed: 0,
+            compiles_waiting: 0,
+            longest_wait_secs: 0,
         }
     }
 }
@@ -541,6 +560,32 @@ pub(crate) mod tests {
         }
     }
 
+    mod compiles_waiting {
+        use super::*;
+
+        const BEFORE: &str = r#"{"load_per_core":0.5,"free_memory":1,"free_disk":2,"sessions":3,"update_refused":null,"version":null,"update_ready":null}"#;
+
+        #[test]
+        fn a_sample_from_before_the_compile_queue_reads_with_none_waiting_and_writes_neither_field()
+        {
+            let sample: MachineSample = serde_json::from_str(BEFORE).unwrap();
+            assert_eq!((sample.compiles_waiting, sample.longest_wait_secs), (0, 0));
+            assert_eq!(serde_json::to_string(&sample).unwrap(), BEFORE);
+        }
+
+        #[test]
+        fn a_sample_with_compiles_waiting_carries_their_number_and_the_longest_wait() {
+            let mut sample: MachineSample = serde_json::from_str(BEFORE).unwrap();
+            sample.compiles_waiting = 2;
+            sample.longest_wait_secs = 75;
+            let sent = serde_json::to_value(&sample).unwrap();
+            assert_eq!(sent["compiles_waiting"], serde_json::json!(2), "{sent}");
+            assert_eq!(sent["longest_wait_secs"], serde_json::json!(75), "{sent}");
+            let read: MachineSample = serde_json::from_value(sent).unwrap();
+            assert_eq!(read, sample);
+        }
+    }
+
     mod settled_sessions {
         use super::*;
 
@@ -759,8 +804,25 @@ pub(crate) mod tests {
             record.body.account = Some(SessionAccount {
                 identity: IdentityKey::new("4c1f0e1a-0000-4000-8000-000000000004", "a@example.com"),
                 directory: "/home/tom/.local/share/foundry/accounts/7".into(),
+                past_gateway: false,
             });
             record
+        }
+
+        #[test]
+        fn an_account_past_the_gateway_round_trips_and_one_that_does_not_say_is_not() {
+            let mut record = bound();
+            let account = record.body.account.as_mut().unwrap();
+            account.past_gateway = true;
+            assert_eq!(
+                serde_json::to_value(&*account).unwrap()["past_gateway"],
+                true
+            );
+            assert_round_trip(&record);
+            let read: SessionAccount =
+                serde_json::from_str(r#"{"identity":"org/a@example.com","directory":"/a"}"#)
+                    .unwrap();
+            assert!(!read.past_gateway);
         }
 
         #[test]

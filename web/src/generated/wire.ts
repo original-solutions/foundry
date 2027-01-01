@@ -184,11 +184,11 @@ export type LiveRun = { run: RunId, title: string, step: string, machine: Machin
 
 export type Machine = { id: MachineId, name: string, address: string, key: Hex, };
 
-export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, checks?: Array<HeldCheck>, checks_unable?: string, scripts?: Array<HeldScript>, };
+export type MachineHeld = { logins: Array<string>, skill: boolean, default: string | null, gateway: GatewayKeys | null, vims: boolean | null, review?: boolean, notify_webhook?: boolean, session_keys?: SessionKeys, hub?: Array<HubSkill>, skipped?: Array<string>, claude?: ClaudeCode, claude_unnamed?: boolean, writes_lessons?: boolean, agents?: Array<AgentHeld>, unread_agents?: Array<Provider>, sandbox?: boolean, sandbox_reason?: string, unheard?: Array<ProjectId>, cli_updates?: Array<CliUpdate>, trackers?: Array<ProjectId>, checks?: Array<HeldCheck>, checks_unable?: string, scripts?: Array<HeldScript>, };
 
 export type MachineId = string;
 
-export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, cleanup_failed?: number, };
+export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, cleanup_failed?: number, compiles_waiting?: number, longest_wait_secs?: number, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
 
@@ -308,7 +308,7 @@ export type SeatAgent = { provider: Provider, model: string, effort?: string, };
 
 export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, ran_model?: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, cut_off?: boolean, };
 
-export type SessionAccount = { identity: IdentityKey, directory: string, };
+export type SessionAccount = { identity: IdentityKey, directory: string, past_gateway?: boolean, };
 
 export type SessionDefaults = { provider: string, model: string, effort: string, };
 

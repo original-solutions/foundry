@@ -138,6 +138,7 @@ fn claim(book: &Book, ticket: Ticket, view: &StoreView) -> Result<Target, Refuse
         &mut Reserved::sharing(&booking),
         &[],
         &[],
+        Work::Fresh,
     )
 }
 
@@ -882,6 +883,7 @@ fn a_claim_that_reuses_its_triage_run_s_slot_passes_over_a_machine_a_gate_waits_
         &mut Reserved::sharing(&booking),
         &[],
         &[],
+        Work::Fresh,
     )
     .unwrap_err();
     assert!(refused.all_gates, "{refused:?}");
