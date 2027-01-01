@@ -55,7 +55,7 @@ A badge beside a category's name says something there wants a look:
 - **Skills**: how many new lessons wait, such as `2 new`.
 - **This browser**: `no webhook`, when you have set up **When nobody is watching** and no machine holds a webhook.
 
-Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Credentials** on **Machines**. On a phone, **Machines** has no such line, and its **Add machine** is beside **All machines**.
 
 On a narrow screen the list is not beside the page. Tap **‹ Settings** above the page: a dialog shows the whole list as on a wide screen, and one tap opens any category. A machine's page, an open project, its Workflow page and **When nobody is watching** go back to the page they belong to, such as **‹ All machines**. There, tap the sliders icon at the right to see the whole list.
 
@@ -321,7 +321,7 @@ The band says when no machine has it on: `No machine writes lessons. Run foundry
 
 ### Set limits for every machine
 
-**All machines**, at the top of the list, holds the limits every machine follows: **Max sessions**, **Max load / core** and **Min free disk**. Change one with **−** and **+**, or type it, then save from the bar. An empty box reads `none`: the fleet sets no such limit. [Set a machine's limits](#set-a-machines-limits) says what each one does, and how one machine takes its own.
+**All machines**, at the top of the list, holds the limits every machine follows: **Max sessions**, **Max load / core** and **Min free disk**. Change one with **−** and **+**, or type it, then save from the bar. An empty box reads `none`: the fleet sets no such limit. On a phone each limit is a row with its value: tap the row to open its **−** and **+**. [Set a machine's limits](#set-a-machines-limits) says what each one does, and how one machine takes its own.
 
 A limit you set here applies at once to every machine without its own value for it. **Max sessions** 0 pauses every such machine. The controls are locked, with the reason under the list, until the machine that coordinates runs a Foundry new enough to keep these limits. A machine on an older Foundry does not follow them when it places work, so update every machine first.
 
@@ -336,13 +336,13 @@ Each row is one machine, in coordinator order. Click it to open the machine's pa
 
 On a phone a row is shorter. Beside the name it has the sessions, such as `1 / 3`, or `Paused`. Under it is one line, such as `0.93 load · 2 providers`: the load per core, and how many agent providers have a working sign-in, or how many limits of its own the machine has, such as `1 override`. That line says `Coordinator`, `Offline` or `Unknown` when the machine is one, and does not say `Online`. The coordinator's load is there only when the machine is past a limit, and a paused machine with nothing running says `No new sessions`. Open the machine's page for each limit and each provider.
 
-**Fleet overview**, under the list, opens the [machines view](machines.md).
+**Fleet overview**, under the list, opens the [machines view](machines.md). On a phone, **AI accounts** and **Fleet overview** are rows under **Manage fleet**, below the machines.
 
 ### Change the coordinator order
 
 The machines are listed in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and its row reads `Coordinator`.
 
-With two or more machines, drag a machine by the handle at its left onto the place it should take. With a keyboard, focus the handle and press `↑` or `↓`. The change is sent at once. The handles wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
+With two or more machines, drag a machine by the handle at its left, which on a phone is its place number, onto the place it should take. With a keyboard, focus the handle and press `↑` or `↓`. The change is sent at once. The handles wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
 
 ### Store a token on every machine
 
@@ -381,21 +381,21 @@ The section shows only while an update waits.
 
 ### Other hosts
 
-**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its own page, such as [Vims](#vims).
+**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its own page, such as [Vims](#vims). On a phone there is no such section: each host is a row under **Manage fleet**.
 
 ### A machine's page
 
 **All machines**, at the top of a machine's page, goes back to the list. A machine's page lists the other machines at its left, on a wide screen, so you can go from one to the next. Under **All machines** the page has, in this order on a computer:
 
 - **Its name and status**, the **Take new work** switch, which [pauses the machine](#pause-a-machine), and **Reset to fleet defaults**.
-- **Placement limits**: each limit's fleet default, and the machine's own value where it has one.
-- **AI accounts**: how each agent provider is signed in on this machine. **Sign in** or **Manage accounts** starts a sign-in here, and **Manage priority** opens [AI accounts](#ai-accounts).
+- **Placement limits**: each limit's fleet default, and the machine's own value where it has one. On a phone each limit is a row with the value in effect, and says `Inherited from fleet` or the fleet's default under its name.
+- **AI accounts**: how each agent provider is signed in on this machine. **Sign in** or **Manage accounts** starts a sign-in here, and **Manage priority** opens [AI accounts](#ai-accounts). On a phone, tap the provider's row instead, and the link is **Priority →**.
 - **Update**, only while a release or an agent CLI update waits on the machine.
-- **On this machine**: the factory runs and sessions there now. A run that needs you reads `failed` or `needs info`. **Open in Machines view →** opens the [machines view](machines.md).
+- **On this machine**: the factory runs and sessions there now. A run that needs you reads `failed` or `needs info`. **Open in Machines view →**, or **Open Machines view** on a phone, opens the [machines view](machines.md). On a computer it also has the sessions over the machine's limit, such as `2 / 6`.
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
 - **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
-On a phone, the machine's name is the page's heading, and the page does not list the other machines. **Take new work** is under **AI accounts**, and **Update** is under **On this machine**.
+On a phone, the machine's name is the page's heading, and the page does not list the other machines. Under the name is its status, then how many sessions are running, such as `2 of 6 sessions running`, its load and its free disk. The page does not count the machine's overrides. **Reset to fleet defaults** is under the limits. **Take new work** is under **AI accounts**, and **Update** is under **On this machine**.
 
 ![A machine's page: its name and switch, three placement limits with one overridden, what each control does, its AI accounts, and under them what runs on it](images/settings-machine.png)
 
@@ -417,7 +417,7 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one. On a phone, tap a limit to open its controls.
+A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. On a phone, tap a limit to open its controls. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one.
 
 A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. On a phone, a limit says it once you tap it. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
@@ -429,7 +429,7 @@ Pause a machine when runs placed on it keep failing, for example because its ser
 
 When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
-The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet, and the **Machines** entry in the Settings list has a badge such as `1 paused`.
+The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet (on a phone, `Paused` with `Coordinator` under the name), and the **Machines** entry in the Settings list has a badge such as `1 paused`.
 
 To resume, turn the switch on. It reads **Taking work**.
 
