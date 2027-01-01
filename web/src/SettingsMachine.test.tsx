@@ -911,12 +911,20 @@ describe("SettingsMachine", () => {
       expect(screen.queryByRole("button", { name: "Remove from fleet" })).toBeNull();
     });
 
+    it("says beside its button what removing does to the sessions already running there", async () => {
+      await show(OTHER);
+      const button = screen.getByRole("button", { name: "Remove from fleet" });
+      expect(document.getElementById(button.getAttribute("aria-describedby")!)?.textContent).toBe("Sessions already running here carry on, outside the fleet.");
+    });
+
     it("asks once more, with the name, and posts nothing until confirmed", async () => {
       const calls = mockFetch(new Response(null, { status: 204 }));
       await show(OTHER);
 
       fireEvent.click(screen.getByRole("button", { name: "Remove from fleet" }));
       const dialog = screen.getByRole("dialog", { name: "Remove laptop" });
+      expect(dialog.textContent).toContain("will be cut off from every machine");
+      expect(dialog.textContent).toContain("Sessions already running here carry on, outside the fleet.");
       expect(calls).toEqual([]);
       fireEvent.click(within(dialog).getByRole("button", { name: "Remove from fleet" }));
 
@@ -1431,12 +1439,118 @@ describe("a machine's page on a phone", () => {
   it("opens the limit a link names", async () => {
     phone();
     await show(OTHER, { path: `/settings/machines/${OTHER}#max_sessions` });
-    expect(screen.getByRole("spinbutton", { name: "Max sessions" })).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Max sessions" })));
+  });
+
+  it("puts a link to an inherited limit on the button that overrides it", async () => {
+    phone();
+    await show(ME, { path: `/settings/machines/${ME}#max_sessions` });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Override Max sessions" })));
+  });
+
+  describe("taking new work", () => {
+    const part = () => screen.getByRole("group", { name: "New work" });
+    const taking = () => within(part()).getByRole<HTMLInputElement>("switch", { name: "Take new work" });
+
+    it("saves the pause the moment the switch is turned off", async () => {
+      phone();
+      const calls = mockFetch(new Response(null, { status: 204 }));
+      await show(OTHER);
+      fireEvent.click(taking());
+      await waitFor(() => expect(calls).toEqual([{ url: `/api/machines/${OTHER}/pause`, method: "POST", body: { paused: true } }]));
+      await waitFor(() => expect(taking().disabled).toBe(false));
+      expect(taking().checked).toBe(false);
+      expect(within(part()).getByText("Paused")).toBeDefined();
+    });
+
+    it("shows a refusal and turns the switch back", async () => {
+      phone();
+      mockFetch(json(503, { error: "the acting coordinator cannot be reached" }));
+      await show(OTHER);
+      fireEvent.click(taking());
+      expect((await within(part()).findByRole("alert")).textContent).toBe("the acting coordinator cannot be reached");
+      expect(taking().checked).toBe(true);
+    });
+
+    it("is locked, with the reason, while the acting coordinator is too old", async () => {
+      phone();
+      const calls = mockFetch();
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]).map((m) => ({ ...m, acting: m.id === OTHER }));
+      const state = { ...emptyState, synced: true, settings: limited, protocol: MACHINE_PAUSE_SINCE, protocols: { [OTHER]: MACHINE_PAUSE_SINCE - 1 } };
+      await renderApp(<SettingsMachine {...pageProps({ state, machines, here: ME })} machineId={OTHER} />);
+      expect(taking().disabled).toBe(true);
+      expect(within(part()).getByText(`A machine pause can be edited once the acting coordinator speaks protocol ${MACHINE_PAUSE_SINCE}`)).toBeDefined();
+      fireEvent.click(taking());
+      await act(async () => {});
+      expect(calls).toEqual([]);
+    });
   });
 
   it("says why a limit at 0 stops work without opening it", async () => {
     phone();
     await show(OTHER, { given: settings({ ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1, min_free_disk: 0 } } }) });
     expect(within(row("Max sessions")).getByText(PAUSED_AT_0)).toBeDefined();
+  });
+});
+
+describe("a machine's page while the window crosses the phone's width", () => {
+  function resizable() {
+    let wide = true;
+    const heard = new Set<() => void>();
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      get matches() {
+        return wide;
+      },
+      media: query,
+      addEventListener: (_: string, heed: () => void) => heard.add(heed),
+      removeEventListener: (_: string, heed: () => void) => heard.delete(heed),
+    }));
+    return (to: boolean) =>
+      act(() => {
+        wide = to;
+        heard.forEach((heed) => heed());
+      });
+  }
+  const onPhone = () => screen.queryByRole("group", { name: "Machine summary" }) !== null;
+
+  it("keeps the edits that are not saved yet, with their save bar", async () => {
+    const widen = resizable();
+    await show(OTHER);
+    type("Name", "attic");
+    type("Max sessions", "7");
+    widen(false);
+    expect(onPhone()).toBe(true);
+    expect(bar()!.textContent).toContain("attic");
+    expect(row("Max sessions").textContent).toContain("7");
+    widen(true);
+    expect(onPhone()).toBe(false);
+    expect(bar()).not.toBeNull();
+    expect(field("Max sessions").value).toBe("7");
+    expect(field("Name").value).toBe("attic");
+  });
+
+  it("keeps a key being typed under Kept on this machine", async () => {
+    const widen = resizable();
+    const held: MachineHeld = { logins: ["octo"], skill: true, default: "octo", gateway: { key: true, management: false }, vims: true, notify_webhook: false };
+    await show(OTHER, { capabilities: { [OTHER]: { machine_settings: true, hosts: false } }, held: { [OTHER]: held } });
+    fireEvent.click(screen.getByRole("button", { name: "Replace gateway key" }));
+    const typed = () => document.querySelector<HTMLInputElement>("input[type=password]");
+    fireEvent.change(typed()!, { target: { value: "half a key" } });
+    widen(false);
+    expect(onPhone()).toBe(true);
+    expect(typed()?.value).toBe("half a key");
+    widen(true);
+    expect(typed()?.value).toBe("half a key");
+  });
+
+  it("keeps why a pause was refused", async () => {
+    const widen = resizable();
+    mockFetch(json(503, { error: "the acting coordinator cannot be reached" }));
+    await show(OTHER);
+    const part = () => within(screen.getByRole("group", { name: "New work" }));
+    fireEvent.click(part().getByRole("switch", { name: "Take new work" }));
+    await part().findByRole("alert");
+    widen(false);
+    expect(part().getByRole("alert").textContent).toBe("the acting coordinator cannot be reached");
   });
 });

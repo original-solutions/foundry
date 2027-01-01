@@ -524,7 +524,7 @@ describe("the Machines page on a phone", () => {
   it("opens the limit a link names", async () => {
     phone();
     await on(given(), "/settings/machines#max_sessions");
-    expect(screen.getByRole("spinbutton", { name: "Max sessions for all machines" })).toBeDefined();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Max sessions for all machines" })));
   });
 
   it("gives each machine its place, its sessions and its overrides, and still moves it", async () => {
@@ -557,6 +557,43 @@ describe("the Machines page on a phone", () => {
     await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst }, machines: fleet(records, laptopFirst, {}, [ME]), here: ME })} />);
     expect(within(entry("laptop")).getByText(/^Offline · /)).toBeDefined();
     expect(within(screen.getByRole("group", { name: "Fleet summary" })).getByText("2 machines · 1 online for work")).toBeDefined();
+  });
+
+  const reported = (owner: string, body: Partial<MachineSample>): AnyRecord => {
+    const r = sample(owner, 1) as AnyRecord & { kind: "machine_sample" };
+    return { ...r, body: { ...r.body, ...body } };
+  };
+
+  it("does not count a machine it cannot place as online for work", async () => {
+    phone();
+    const machines = fleet(records, laptopFirst, {}, [ME, OTHER]).map((m) => (m.id === ME ? { ...m, status: "unknown" as const } : m));
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst }, machines, here: ME })} />);
+    const summary = screen.getByRole("group", { name: "Fleet summary" });
+    expect(within(summary).getByText("2 machines · 1 online for work")).toBeDefined();
+    const bars = Array.from(summary.querySelectorAll("[aria-hidden] > span"), (bar) => bar.className);
+    expect(bars.filter((tone) => tone.includes("--set-dim"))).toHaveLength(1);
+    expect(bars.filter((tone) => tone.includes("--set-ok"))).toHaveLength(0);
+    expect(within(entry("studio")).getByText(/^Unknown · /)).toBeDefined();
+  });
+
+  it("still says how many sessions run on a machine that is paused", async () => {
+    phone();
+    const wanted = settings({ ...laptopFirst, limits: { [ME]: { max_sessions: 0, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } });
+    const busy = [reported(ME, { sessions: 3 }), reported(OTHER, {})];
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: wanted, records: busy }, machines: fleet(busy, wanted, {}, [ME, OTHER]), here: ME })} />);
+    expect(within(entry("studio")).getByText("Paused")).toBeDefined();
+    expect(within(entry("studio")).getByText(/^3 sessions · /)).toBeDefined();
+  });
+
+  it("says a machine is low on disk, has compiles waiting or has not reported yet", async () => {
+    phone();
+    const wanted = settings({ ...laptopFirst, fleet_limits: { max_sessions: 2, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 50e9 } });
+    const low = [reported(ME, { free_disk: 10e9, compiles_waiting: 2 })];
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: wanted, records: low }, machines: fleet(low, wanted, {}, [ME, OTHER]), here: ME })} />);
+    const facts = within(entry("studio")).getByText(/10 GB free/);
+    expect(facts.textContent).toContain("2 compiles wait for memory");
+    expect(facts.className).toContain("--set-err");
+    expect(within(entry("laptop")).getByText(/Not reported yet/).className).not.toContain("--set-err");
   });
 
   it("keeps Add machine, the release line and Credentials", async () => {
