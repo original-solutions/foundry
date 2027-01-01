@@ -922,6 +922,7 @@ mod newest_question {
             releases: Vec::new(),
             result: None,
             council: Some(CouncilAsked {
+                turn_at: Some("2027-01-02T10:00:00Z".into()),
                 votes: vec![
                     vote("Member 01", 1),
                     vote("Member 02", decided.unwrap_or(2)),
