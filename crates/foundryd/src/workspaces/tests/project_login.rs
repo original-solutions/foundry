@@ -1,4 +1,5 @@
 use super::*;
+use crate::secrets::SecretsError;
 
 pub(super) const LOGIN: &str = "rawphp";
 const MACHINE: &str = "build-box";
@@ -280,4 +281,43 @@ async fn a_refused_background_fetch_and_missing_commit_say_so_too() {
     assert!(err.ends_with(REFUSED), "{err}");
     assert!(logs.text().contains(REFUSED), "{}", logs.text());
     all_carried(&remote_calls(&setup, &remote, mark));
+}
+
+struct UnreadableSecrets;
+
+impl crate::secrets::Secrets for UnreadableSecrets {
+    fn get(&self, _name: &str) -> Result<Option<String>, SecretsError> {
+        Err(SecretsError::Unreadable {
+            path: "secrets".into(),
+        })
+    }
+
+    fn set(&self, _name: &str, _value: &str) -> Result<(), SecretsError> {
+        unreachable!()
+    }
+
+    fn update(&self, _name: &str, _edit: crate::secrets::Edit<'_>) -> Result<(), SecretsError> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn a_secrets_store_that_cannot_be_read_stops_the_fetch_instead_of_going_without_the_login() {
+    let setup = Setup::with_git_log(Some(Arc::new(UnreadableSecrets)));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    named(&setup, remote.project, LOGIN);
+
+    let created = setup.workspaces.create(remote.project, "main", "run").await;
+    let downloaded = setup.workspaces.download(remote.project).await;
+
+    assert!(
+        matches!(created, Err(WorkspaceError::NoToken(NoToken::Store { .. }))),
+        "{created:?}"
+    );
+    let refused = downloaded.unwrap_err();
+    assert!(
+        matches!(*refused, WorkspaceError::NoToken(NoToken::Store { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(remote_calls(&setup, &remote, 0), []);
 }

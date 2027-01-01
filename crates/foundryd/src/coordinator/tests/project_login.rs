@@ -191,3 +191,40 @@ fn a_kept_or_lost_project_an_older_machine_sent_back_keeps_its_login() {
         assert_eq!(out.overwritten[&key], item(Some("alice")));
     }
 }
+
+#[test]
+fn an_older_machine_handing_our_copy_back_without_its_logins_changes_nothing() {
+    let key = SettingKey::Project(project(1, "").id);
+    let side = |login: Option<&str>| {
+        let mut side = holding_at(with_login(1, "store", login), 5, A);
+        side.overwritten.insert(
+            key.clone(),
+            Overwritten {
+                kept: Some(SettingValue::Project(with_login(1, "store", login))),
+                lost: Some(SettingValue::Project(with_login(1, "shop", login))),
+                lost_stamp: Stamp { seq: 4, by: id(B) },
+            },
+        );
+        side.stamps.insert(
+            StampKey::Overwritten(key.clone()),
+            Stamp { seq: 6, by: id(A) },
+        );
+        side.seq = 6;
+        side
+    };
+    let held = side(Some("alice"));
+    let mut after = held.clone();
+    for _ in 0..3 {
+        let mut echo = side(None);
+        echo.seq = after.seq;
+        after = with_copy(&after, BEFORE_LOGIN, echo);
+        assert_eq!(after, held);
+    }
+}
+
+#[test]
+fn a_rename_from_an_older_coordinator_is_taken_at_the_number_it_came_with() {
+    let held = holding_at(with_login(1, "shop", Some("alice")), 4, A);
+    let copy = holding_at(with_login(1, "store", None), 5, B);
+    assert_eq!(with_copy(&held, BEFORE_LOGIN, copy).seq, 5);
+}

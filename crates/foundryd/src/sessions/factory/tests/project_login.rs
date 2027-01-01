@@ -445,3 +445,28 @@ async fn a_started_session_answers_a_github_prompt_with_the_token_and_shows_it_h
     assert_eq!(value(&seen, "GH_TOKEN=").as_deref(), Some(TOKEN));
     assert_eq!(value(&seen, "ASKPASS=").as_deref(), Some(TOKEN));
 }
+
+#[test]
+fn a_person_whose_git_sends_the_repos_path_still_pushes_with_the_projects_token() {
+    for section in ["credential", "credential \"https://github.com\""] {
+        let person = Person::new(&format!("[{section}]\n\tuseHttpPath = true\n"));
+
+        let (_, env) = person.env(None);
+
+        let filled = person.credential(&env, "github.com");
+        assert!(filled.contains(&format!("password={TOKEN}\n")), "{filled}");
+    }
+}
+
+#[test]
+fn another_host_keeps_the_persons_own_choice_to_send_the_repos_path() {
+    let person = Person::new(
+        "[credential]\n\tuseHttpPath = true\n\
+         \thelper = \"!f() { grep -q ^path= && echo username=me && echo password=by-path; }; f\"\n",
+    );
+
+    let (_, env) = person.env(None);
+
+    let filled = person.credential(&env, "git.example.com");
+    assert!(filled.contains("password=by-path\n"), "{filled}");
+}
