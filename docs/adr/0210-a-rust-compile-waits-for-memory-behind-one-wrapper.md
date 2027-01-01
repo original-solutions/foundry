@@ -10,7 +10,7 @@ ADR 179 decided that nothing in the repo sets `rustc-wrapper`, so that a machine
 
 ## Decision
 
-- **Foundry may set one wrapper, `foundry-hold`, and no other.** It does not cache, and it changes nothing a compiler writes. It only decides when a compile starts. What ADR 179 measured about sccache still holds, and the machine setup still leaves sccache out. No file in the repo names a wrapper: Foundry sets the variable in the terminals it opens, and this change does not set it yet.
+- **Foundry may set one wrapper, `foundry-hold`, and no other.** It does not cache, and it changes nothing a compiler writes. It only decides when a compile starts. What ADR 179 measured about sccache still holds, and the machine setup still leaves sccache out. No file in the repo names a wrapper: Foundry sets the variable in the terminals it opens, as [ADR 0212](0212-foundrys-terminals-on-linux-compile-through-foundry-hold.md) says.
 - **The wrapper is `foundryd` under another name.** `main` looks at the name it was started under before it reads any argument. A second binary would have to be built, shipped and updated beside the first.
 - **A wrapper that fails gets out of the way.** Until the compiler has started, any error of the queue runs the compiler at once. After that no error starts it again, since cargo may already have read what the first one wrote.
 - **The queue is files under one lock.** A factory session's sandbox cannot reach the daemon, and the queue has to work while the daemon restarts. A compile is alive while its life file is locked. The compiler and its linker inherit that lock, so a wrapper killed alone leaves its compile counted.

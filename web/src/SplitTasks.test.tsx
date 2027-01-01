@@ -137,6 +137,21 @@ describe("a task written as a list", () => {
     expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
   });
 
+  it("says to replace or clear the stored token when the items' fetch used one", async () => {
+    const refused = () => json(500, { error: "git fetch failed: denied\nFoundry used the stored token gitlab:alice.", reason: "git_fetch_token" });
+    mockFetch(refused(), refused(), refused());
+    await renderApp(<Harness />);
+    const dialog = await show();
+
+    fireEvent.change(taskBox(dialog), { target: { value: list } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Split into 3 tasks" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start 3" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent!.split("foundryd secret clear <name>")).toHaveLength(2);
+    expect(alert.textContent).not.toContain("gh auth login");
+  });
+
   it("gives each reason its own line, naming its items, in the order each reason first came", async () => {
     const fetchFailed = () => json(500, { error: "git fetch failed: fatal: 'notaurl' does not appear to be a git repository", reason: "git_fetch" });
     mockFetch(fetchFailed(), json(500, { error: "no space left on device" }), fetchFailed());

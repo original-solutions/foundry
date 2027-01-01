@@ -12,13 +12,14 @@ use crate::sandbox::CREDENTIALS_REASON;
 #[cfg(test)]
 mod tests;
 
-pub(super) const OPENED: [&str; 6] = [
+pub(super) const OPENED: [&str; 7] = [
     claude::CACHE,
     "clones",
     "worktrees",
     "sessions",
     crate::git_auth::ASKPASS,
     crate::skills::hub::STAGE,
+    crate::home::BIN,
 ];
 
 const NOT_FINISHED: &str = "the look for links in its credential folders did not finish";

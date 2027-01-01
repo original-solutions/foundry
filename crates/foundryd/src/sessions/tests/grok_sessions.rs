@@ -1408,6 +1408,7 @@ mod grok_seat {
         let record = seats.grok.account("work", AccountStatus::Ready);
         let home = Path::new(&record.directory);
         let launch = factory::FactoryLaunch {
+            checks: None,
             builder: String::new(),
             provider: Provider::Grok,
             id: SessionId::random(),

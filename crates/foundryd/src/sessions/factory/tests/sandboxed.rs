@@ -48,6 +48,7 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
         project,
         model: MODEL.into(),
         effort: EFFORT.into(),
+        run: None,
     };
     let arbiter = || ArbiterStart {
         project,
@@ -287,6 +288,7 @@ async fn a_sandboxed_session_may_write_its_own_folders_and_read_what_pushing_nee
             real(&own),
             format!("{data}/cache"),
             format!("{data}/git-askpass"),
+            format!("{data}/bin"),
         ] {
             assert!(reads.contains(&path.as_str()), "{kind:?} {path} {reads:?}");
         }

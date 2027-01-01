@@ -1179,6 +1179,7 @@ mod base_merge;
 mod carried_reviews;
 mod ci_checks;
 mod codex_builds;
+mod conflict_retries;
 pub(in crate::factory::runs) mod council;
 mod gate_local;
 mod gate_sessions;

@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::answer::{Checked, New, checker_answer, persona_answer};
-use super::finding::{Earlier, Finding, State, known};
+use super::finding::{Earlier, Finding, State, ids_hold};
 use super::mark::Mark;
 use super::material::{Material, Words};
 use super::patch::{Change, Heads};
@@ -71,6 +71,8 @@ pub struct Reviewed {
     pub open: Vec<Held>,
     pub fixed: Vec<Held>,
     pub binary: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<String>,
     pub score: u8,
@@ -93,7 +95,7 @@ pub(crate) async fn review<H: ReviewHost>(
     stopped: &Arc<AtomicBool>,
 ) -> Result<Reviewed, String> {
     asked.prompts.ask_for_answers()?;
-    known(&asked.earlier)?;
+    ids_hold(&asked.earlier)?;
     let read = async {
         let change = Change::read(asked.copies, asked.checkout, asked.heads).await?;
         let earlier = change.moved(asked.earlier).await;
@@ -256,6 +258,7 @@ impl<H: ReviewHost> Run<H> {
             open: outcome.open,
             fixed: outcome.fixed,
             binary: material.binary.clone(),
+            earlier: earlier.clone(),
             whole: material.whole.clone(),
         })
     }
