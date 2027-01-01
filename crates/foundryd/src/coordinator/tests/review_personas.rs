@@ -2,10 +2,12 @@ use std::collections::BTreeMap;
 
 use foundry_proto::messages::REVIEW_PERSONAS_SINCE;
 use foundry_proto::settings::{
-    PersonaChange, PersonaEdit, PromptChange, PromptText, ReviewGateChange, ReviewGateSettings,
+    Family, PersonaChange, PersonaEdit, PromptChange, PromptText, ReviewGateChange,
+    ReviewGateSettings,
 };
 
 use super::*;
+use crate::coordinator::merge::keep_family;
 use crate::review_personas::PERSONAS;
 
 const LATER: &str = "from-a-later-build";
@@ -114,6 +116,17 @@ fn a_copy_from_a_machine_below_review_personas_since_keeps_the_held_family() {
     assert_eq!(out.review_gate, held.review_gate);
     assert_eq!(out.review_gate_seen, held.review_gate_seen);
     assert_eq!(out.stamps.get(&key()), held.stamps.get(&key()));
+}
+
+#[test]
+fn keeping_the_family_takes_its_value_and_its_stamp_from_the_held_copy() {
+    let held = numbered(&base(), &saved(with_a_later_persona()), id(A));
+    let mut copy = numbered(&held, &saved(off(&["security"])), id(B));
+    assert_ne!(copy.review_gate, held.review_gate);
+    keep_family(&held, &mut copy, Family::ReviewGate);
+    assert_eq!(copy.review_gate, held.review_gate);
+    assert_eq!(copy.review_gate_seen, held.review_gate_seen);
+    assert_eq!(copy.stamps.get(&key()), held.stamps.get(&key()));
 }
 
 #[test]
