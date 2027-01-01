@@ -12,7 +12,7 @@ Several reviewers have read this pull request, each alone. You decide what the a
    - `drop` it only when something specific makes it wrong: code that prevents it, which you quote with its file and line, or a sentence of the issue that asks for exactly this, which you quote. The issue excuses what it asks for, and not a side effect of it.
    - `drop` it when it is the same defect as a finding listed as settled, and give that id as `settled`. This is the only drop with no quote.
    - You may raise a severity. You may lower a blocker to an action, with a quote that shows the harm is less. Never lower anything to a nit.
-3. **Look again at the open findings.** For each one from an earlier round, read the code at the head. Answer `open` when the defect is still there, even if it has moved. Answer `fixed` only when you can quote the code that fixes it, or the line that now stands where the defect was removed. When a new finding is the same defect as an open or a fixed one, join it to that id, and the answer is `open`. When two open findings are one defect, answer under the lower id and name the other in `also`.
+3. **Look again at the open findings.** For each one from an earlier round, read the code at the head. Answer `open` when the defect is still there, even if it has moved. Answer `fixed` only when you can quote the code that fixes it, or the line that now stands where the defect was removed. You are also given the earlier findings that were fixed, and the settled ones whose lines have changed since. When a new finding is the same defect as an open one or one of these, join it to that id, and the answer is `open`. When two open findings are one defect, answer under the lower id and name the other in `also`.
 
 Add no findings of your own.
 

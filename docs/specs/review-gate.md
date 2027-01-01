@@ -2,7 +2,7 @@
 
 Product: Foundry. Foundry reviews a pull request itself, with personas a person can switch off and rewrite in Settings. This replaces the review-gate checkout that [P2b-review-stage.md](P2b-review-stage.md) runs.
 
-Status: draft, version 3, awaiting Tom's approval. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Version 3 answers the second round. See [docs/specs/README.md](README.md) for build status.
+Status: draft, version 4, awaiting Tom's approval. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -53,8 +53,8 @@ Of the blockers and actions it raised on foundry between #392 and #942, 41% were
 
 A review runs in a workspace at the pull request's pushed head, on any machine that can take it ("Which machines can review"). In a run that is the gate workspace. Reading the state and posting keep their steps, and only they have the token (P2b, "A round"; [gate-session.md](gate-session.md), "The review session"). In between:
 
-1. **The patch.** Foundry writes the pull request's whole change against its base. On a later review it also writes what changed in it since the last reviewed head, and the personas review that, with the whole change beside it. Lines that only came in with the base are in neither. Three cases make a later review read the whole change as a first one does: the part since then cannot be worked out, the personas or their prompts are not those of the last review, or a person started it. Nothing in the pull request can hide a change from the patch: no `.gitattributes`, diff driver, text conversion, replace ref or symlink. A binary file is named and not reviewed, and the comment says so.
-2. **The personas.** Each gets its prompt, the shared rules, the patch and the list of changed files. Each but the blind reader also gets the repo's `.review.md` as the base has it, the pull request's text, the issue with its instructors' comments, and the open and settled findings. All of this is in the session's own message files, so the blind reader has no path to what it must not see.
+1. **The patch.** Foundry writes the pull request's whole change against its base. On a later review it also writes what changed in it since the last reviewed head, and the personas review that, with the whole change beside it. Lines that only came in with the base are in neither. Three cases make a later review read the whole change as a first one does: the part since then cannot be worked out, the personas or their prompts are not those of the last review, or a person started it. Nothing in the pull request can hide a change from the patch: no `.gitattributes`, diff driver, text conversion, replace ref or symlink. A binary file is named and not reviewed, and the comment says so. A text file is never left out or cut short: when the change cannot be given whole, the review is `incomplete` and names what is missing.
+2. **The personas.** Each gets its prompt, the shared rules, the patch and the list of changed files. Each but the blind reader also gets the repo's `.review.md` as the base has it, the pull request's text, the issue with its instructors' comments, and the open and settled findings, where a settled one whose lines have changed since is marked as one to look at again. All of this is in the session's own message files, so the blind reader has no path to what it must not see.
 3. **The checker** gets the same material, every finding, and the earlier ones that are fixed, or settled on lines that have changed since, with their ids. With no new finding and none open, it does not run.
 4. **The result.** A new finding is numbered `f<n>` after the highest id the pull request has used. A defect that was raised before keeps its id, also when it moved, was reworded or had been fixed. When two open findings turn out to be one, the lower id stays.
 
@@ -65,9 +65,9 @@ Every piece of text from the pull request, the issue or the repo sits between ta
 **What the checker may do.** Foundry holds it to these rules in code:
 
 - Every finding it was given comes back exactly once. It adds none.
-- A drop quotes the code that prevents the defect, or the sentence of the issue that asks for exactly this. Only a drop as settled needs no quote: it names a finding that Foundry still lists as settled in this review, and that has a site in the same file. A lowered severity and a `fixed` have a quote too. Foundry looks each one up, word for word: code in that file at the head, the issue's words in its body or in an instructor's comment, never in the pull request's own text. When the quote is not there, the finding stays as it was.
+- A drop quotes the code that prevents the defect, or the sentence of the issue that asks for exactly this. Only a drop as settled needs no quote: it names a finding that Foundry still lists as settled in this review, and that has a site at the lines the settled one names. A lowered severity and a `fixed` have a quote too. Foundry looks each one up, word for word: code in that file at the head, the issue's words in its body or in an instructor's comment, never in the pull request's own text. When the quote is not there, the finding stays as it was.
 - It may raise a severity, and lower a blocker to an action. It may not lower anything to a nit. Joined findings take the highest severity among them, and keep every site and each one's title and scenario, in the comment and in what the builder gets.
-- A finding is `fixed` only when all that was joined into it is. One that a new finding was joined to is open, whatever the checker says.
+- A finding is `fixed` only when all that was joined into it is. One that any other finding, new or open, was joined to in this review is open, whatever the checker says.
 
 **The score** comes from the open findings of a complete review, the first row that fits. A nit never changes it, and never goes to the builder.
 
@@ -115,11 +115,12 @@ A review by hand always reads the whole change, also on a head that has been rev
 - The findings are handed over by Foundry, as a run's are. They are not read back from GitHub, where feedback skips the review's own comment on purpose.
 - A run takes the round as its own last saved one, so its next review does not stop on a state it did not expect. A head whose findings the builder has not had yet does not stop as `review-no-change`.
 - From the press until the result has been acted on, the merge queue does not merge the pull request, also while the review waits for a machine. The lease holder decides both, one after the other, so a press and a merge cannot cross.
-- A pass by hand is that head's review, the same as any other, and a run does not review the head again. It stands in for nothing else: the acceptance receipt and the checks are still needed. A queued pull request keeps its place.
+- Foundry records a review's result before it posts it or acts on it. After a restart it finishes from that record, before it merges the pull request or reviews it again, so the builder gets a finding once and an old pass is not used beside a new blocker.
+- A pass by hand is that head's review, the same as any other, and a run does not review the head again. It stands in for nothing else: the acceptance receipt and the checks are still needed, and it releases no pull request that waits for a person, such as one that changes `.review.md`. A queued pull request keeps its place.
 - An open blocker or action ends the pass the head had, also when Foundry could not post the findings. A review that could not run ends nothing.
 - When the head moves during the review, the result is dropped, as in a run.
 - **Fix findings** starts a session in the pull request's workspace, on its branch, with the open findings as its first message. It is a session of the person who pressed it, and settles nothing. It is not offered when Foundry cannot push to the branch, as for a fork.
-- When the council decides for the project, the findings are listed only. The council's own findings are what its runs act on.
+- When the council decides for the project, the findings are listed in Foundry only, nothing is posted, and a clean review is no pass. The council's own findings are what its runs act on.
 - When Foundry cannot post on the repo, the findings are listed in Foundry, which says so.
 - For a project whose built-in review is off (RG10), the button is not shown.
 
@@ -160,7 +161,7 @@ The board has no frame for this. The frame `review-gate` in [council-decisions/]
 ## Wire
 
 - `SharedSettings.review_gate`, its own family with its own stamp: `built_in` (a boolean) and `personas`, a map from a persona's id to `on` and `prompt`, each optional. A prompt equal to the default is stored as none.
-- An id this build does not know, saved by a later one, is kept and passed on, and not run. The family is taken whole from one copy when two meet, so a merge cannot leave no persona on.
+- An id this build does not know, saved by a later one, is kept and passed on. A machine that does not know one that is on refuses the review. The family is taken whole from one copy when two meet, so a merge cannot leave no persona on.
 - Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. `REVIEW_NOW_SINCE` gates a review by hand.
 - The review's start call gains every built-in persona, each with an id, a name, a prompt and whether it is on, so that a repo that turns test integrity on gets the coordinator's prompt for it. A call without them is a review by the Python program.
 - A session's record says which pull request, round and persona it is for.
@@ -175,9 +176,9 @@ The new prompts have not been measured yet. The built-in review replaces the old
 - 20 merged foundry pull requests, each at the head of its first review-gate round, half of them with a finding that was later fixed. Prompts may be changed between these runs;
 - 11 small branches with one planted defect each, one for each persona, with that persona on;
 - 10 later heads of pull requests that had an open finding: five where it was fixed and five where it was not;
-- then 10 merged pull requests that no earlier run used, chosen the same way before any run. The prompts do not change any more once this set starts, and the 20 are read from a run with those same prompts.
+- then 10 merged pull requests that no earlier run used, chosen the same way before any run. The prompts do not change any more once this set starts, and every other set is run with those same prompts before its bar is read.
 
-Each finding is marked real or wrong by someone who is not told which review it came from: the council, with a sample checked by Tom. What happened to it later is evidence and not the answer. A nit does not count, and neither does a finding that is only about docs. The built-in review is ready when, on the 20 and again on the last 10 alone:
+Each finding a persona gave, before the checker, and each of the old review's is marked real or wrong by someone who is not told which review it came from: the council, with a sample checked by Tom. What happened to it later is evidence and not the answer. A nit does not count, and neither does a finding that is only about docs. The built-in review is ready when, on the 20 and again on the last 10 alone:
 
 1. it finds every blocker that was fixed;
 2. it finds at least as many real defects as the old one in total;
@@ -190,6 +191,7 @@ and when it finds at least 10 of the 11 planted defects, and the checker is righ
 
 - **The checker drops a real finding.** A quote that exists does not prove that it answers the finding. The comment lists every drop, and the fourth bar under "Proof" allows none. A second reading of each drop was considered and left out: it doubles the step to guard against what that bar measures. If the bar fails, it comes back.
 - **An edited prompt makes the gate weak.** A persona told to find nothing passes everything, and the merge queue may then merge with no person. The page marks edited prompts, and the comment names them.
+- **The gate lives in the repo it guards.** A pull request cannot change the review it gets, because the installed build and the fleet's settings give that. One that merges does change later reviews of every project, and foundry's queue merges with no person. Tom decided on 2026-12-30 that a pull request that passed its review is not held for one, so this spec adds no hold. The ADR records it as a choice that can be turned round: a hold on `crates/foundryd/src/review_gate/` would be one rule.
 - **Stale docs go unseen.** They were among the kinds of finding that review-gate fixed most (P2b, Why), and no persona looks for them now. Technical quality catches a broken rule of the repo, and spec traceability a document that the issue names. A repo that wants more adds a persona in `.review.md`.
 - **Memory.** Ten sessions run at once for each review, as ten processes do today. Gate slots bound it until the spec on machine capacity does.
 - **Cost** is about what it was: up to 10 personas and one checker for each review by default.
@@ -198,7 +200,7 @@ and when it finds at least 10 of the 11 planted defects, and the checker is righ
 
 - **#2788** builds a Review Gate page that only lists projects (council-decisions.md, CD7). Once this spec is approved, that page comes from here, and #2788 adds one panel to it, naming the projects where the council replaced it.
 - **Documents.** Each issue changes what it makes untrue: the exception for a review machine in `AGENTS.md`, P2b (R4 to R8, "Which machines can review", "A round"), gate-session.md ("The review session"), settled-sessions.md (S2 and S4), flow-board.md, council-decisions.md (CD7), P3-settings.md, `docs/guide/factory.md`, `docs/guide/settings.md` and the feature map.
-- **An ADR** records RG1, RG2, RG6 and the deletion of transcripts.
+- **An ADR** records RG1, RG2, RG6, the deletion of transcripts, and that the gate's own code gets no hold ("Risks").
 
 ## Tests
 
@@ -214,7 +216,7 @@ With the fake agent, and no model calls:
 - A state block that the Python program wrote, with open, fixed and settled findings, is read, and the next review goes on from it with the same ids. A block written here passes `posted_pass`, and the Python program goes on from it, checked by hand in both directions.
 - The existing tests of `gating`, `resume`, `feedback` and `ruling` pass with the built-in review on, unedited except where they name the review session or its report.
 - Ten reviews of one pull request leave one review's sessions and transcripts. An incomplete one, and one still running, leave the last finished one's alone. An open session is not deleted under its reader. No transcript of any other session is ever deleted.
-- **Review now** for each row of its table, on a head that was reviewed already, with no workspace, and pressed twice. A queued pull request does not merge between the press and the result, nor after findings that could not be posted. A run being built does not stop with `review-state-changed` or `review-no-change` after one.
+- **Review now** for each row of its table, on a head that was reviewed already, with no workspace, and pressed twice. One that changes `.review.md` does not become ready by a pass. A restart at each step between the result, the post and the hand-over loses no finding and sends none twice. A queued pull request does not merge between the press and the result, nor after findings that could not be posted. A run being built does not stop with `review-state-changed` or `review-no-change` after one.
 - Each refusal of the page at the route. Settings from before this spec read as the defaults, and an unknown persona survives a save and a merge.
 - No token, secret or edited prompt in a log, an error or the comment.
 
@@ -232,4 +234,4 @@ By hand: a contract test that the real `claude` runs a persona with only the thr
 8. **The review on the Flow page.** The line and its personas. After 4, 5 and 6.
 9. **Review now.** The route, the hand-over for each state, the hold on the queue and the buttons. After 8.
 10. **Proof.** The runs, `proof.md`, and any prompt it changes. By hand. After 1.
-11. **The switch-over.** Tom turns the switch on. After 4, 7, 8 and 10, and 20 foundry pull requests reviewed with it on, and once every listed machine speaks `BUILT_IN_REVIEW_SINCE` and no Python review is left running, one issue removes the Python calls, `MachineHeld.review`, `built_in` and its switch, and the exception in `AGENTS.md`.
+11. **The switch-over.** Tom turns the switch on. After 4, 7, 8 and 10, and 20 foundry pull requests reviewed with it on, and once every listed machine speaks `BUILT_IN_REVIEW_SINCE` and no Python review or retry of one is left, one issue removes the Python calls, `MachineHeld.review`, `built_in` and its switch, and the exception in `AGENTS.md`. Its pull request names the last release the fleet can go back to.
