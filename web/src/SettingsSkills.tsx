@@ -1,7 +1,10 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { focusRing, outlined } from "./AccountDialog";
+import { CheckIcon } from "./accountIcons";
 import type { MachineHeld } from "./api";
 import type { MachineView } from "./fleet";
+import { LucideCopy, LucideSparkles } from "./flow/icons";
 import type { HeldLesson } from "./generated/rest";
 import { listed, plural } from "./labels";
 import { listLessons, removeLesson } from "./lessonsApi";
@@ -16,11 +19,10 @@ const LESSON_LINES = 3;
 const NO_WRITER = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
 const NAME_RULE = "a skill name is lowercase letters, digits and hyphens.";
 
-const INTRO = "Named by slash command. A new session starts with its own machine's skills.";
-const rowShape =
-  "h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold outline -outline-offset-[0.5px] focus-visible:outline-2 focus-visible:outline-(--set-accent-text) disabled:opacity-50";
-const rowButton = `${rowShape} text-(--set-text) outline-(--set-border) enabled:hover:bg-(--set-raised)`;
-const dangerRowButton = `${rowShape} text-(--set-err) outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
+const INTRO = "Named by slash command. Claude sessions use their own machine's skills.";
+const rowShape = `h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold disabled:opacity-50 ${focusRing}`;
+const rowButton = `${rowShape} text-(--set-text) ${outlined} enabled:hover:bg-(--set-raised)`;
+const dangerRowButton = `${rowShape} text-(--set-err) outline -outline-offset-[0.5px] outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
 
 const lessonsKey = ["lessons"];
 
@@ -78,7 +80,7 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
   const ranked = [...rows, ...lessonOnly].sort((a, b) => byName(a.name, b.name)).sort((a, b) => (fresh.get(b.name)?.length ?? 0) - (fresh.get(a.name)?.length ?? 0));
 
   return (
-    <div className="md:-mt-px">
+    <div className="isolate md:-mt-px [&>section>header]:relative [&>section>header]:z-20">
       <Page title="Skills" intro={INTRO}>
         <div className="@container">
           <div className="-mt-1 flex flex-col gap-5">
@@ -88,8 +90,8 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
               </p>
             )}
             {freshCount > 0 && (
-              <div className="flex flex-col gap-2 rounded-[13px] bg-(--set-card) px-[15px] py-[15px] leading-[normal] outline -outline-offset-[0.5px] outline-(--set-border) @3xl:flex-row @3xl:items-center @3xl:gap-3 @3xl:rounded-lg @3xl:bg-(--set-accent-wash) @3xl:px-3.5 @3xl:py-3 @3xl:outline-(--flow-accent-line)">
-                <SparklesIcon />
+              <div className={`flex flex-col gap-2 rounded-[13px] bg-(--set-card) px-[15px] py-[15px] leading-[normal] @3xl:flex-row @3xl:items-center @3xl:gap-3 @3xl:rounded-lg @3xl:bg-(--set-accent-wash) @3xl:px-3.5 @3xl:py-3 @3xl:outline-(--flow-accent-line) ${outlined}`}>
+                <LucideSparkles className="hidden size-[15px] shrink-0 text-(--set-accent-text) @3xl:block [&_path]:fill-current" />
                 <p className="text-[13px] text-(--set-muted) @3xl:hidden">{plural(ranked.length, "skill")}</p>
                 <section aria-label="Lessons" className="min-w-0 flex-1">
                   <p className="flex flex-col gap-2 @3xl:gap-0.5">
@@ -121,31 +123,6 @@ export function SettingsSkills({ state, machines, here }: PageProps) {
   );
 }
 
-function SparklesIcon() {
-  return (
-    <svg viewBox="0 0 24 24" className="hidden size-[15px] shrink-0 text-(--set-accent-text) @3xl:block" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" />
-      <path d="M20 2v4M22 4h-4" />
-      <circle cx="4" cy="20" r="2" />
-    </svg>
-  );
-}
-
-function CopyIcon({ copied }: { copied: boolean }) {
-  return (
-    <svg viewBox="0 0 24 24" className="size-[11px] shrink-0" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      {copied ? (
-        <path d="M20 6 9 17l-5-5" />
-      ) : (
-        <>
-          <rect width="14" height="14" x="8" y="8" rx="2" />
-          <path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2" />
-        </>
-      )}
-    </svg>
-  );
-}
-
 function machineName(machines: MachineView[]) {
   const names = new Map(machines.map((m) => [m.id, m.name]));
   return (id: string) => names.get(id) ?? id;
@@ -160,7 +137,7 @@ function Library({ rows, fresh, lessonsRead, lessonReason }: { rows: HubRow[]; f
     <>
       <FindSkill query={query} onQuery={setQuery} shown={shown.length} total={rows.length} />
       {shown.length === 0 && <p className="text-[13px] leading-[18px] text-(--set-muted)">{`No skill matches "${query.trim()}".`}</p>}
-      <ul aria-label="Library" className={`rounded-xl bg-(--set-card) @3xl:rounded-[10px] @3xl:bg-transparent ${shown.length > 0 ? "outline -outline-offset-[0.5px] outline-(--set-border)" : ""}`}>
+      <ul aria-label="Library" className={`rounded-xl bg-(--set-card) @3xl:rounded-[10px] @3xl:bg-transparent ${shown.length > 0 ? outlined : ""}`}>
         {shown.map((s) => (
           <LibraryRow key={s.name} row={s} words={words} lessons={fresh.get(s.name) ?? []} lessonsRead={lessonsRead} lessonReason={lessonReason} />
         ))}
@@ -199,7 +176,7 @@ function LibraryRow({ row, words, lessons, lessonsRead, lessonReason }: { row: H
                 title={`Copy ${text}`}
                 className="relative flex shrink-0 items-center gap-1 rounded-sm text-(--set-dim) after:absolute after:-inset-x-2 after:-inset-y-3 hover:text-(--set-text) @3xl:after:-inset-y-2"
               >
-                <CopyIcon copied={copied === "copied"} />
+                {copied === "copied" ? <CheckIcon size={11} /> : <LucideCopy className="size-[11px] shrink-0 [&_path]:fill-current" />}
                 <span className={copied === "copied" ? "" : "sr-only"}>{copied === "copied" ? "Copied" : "Copy"}</span>
               </button>
             </span>

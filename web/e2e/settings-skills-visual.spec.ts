@@ -44,7 +44,7 @@ const test = settingsTest({
   } as unknown as Snapshot,
 });
 
-const INTRO = "Named by slash command. A new session starts with its own machine's skills.";
+const INTRO = "Named by slash command. Claude sessions use their own machine's skills.";
 
 const sideways = (pane: Locator) => pane.evaluate((one) => one.scrollWidth - one.clientWidth);
 
@@ -159,10 +159,33 @@ for (const wide of [768, 896]) {
   });
 }
 
-test("the find stays in view while the library scrolls under it", async ({ page, guard }) => {
-  const pane = await openSettings(page, guard, "light", "/settings/skills");
-  await page.setViewportSize({ width: 1440, height: 400 });
-  await pane.evaluate((one) => one.scrollTo(0, one.scrollHeight));
-  await expect(rowOf(pane, "ux-friction-loop")).toBeInViewport();
-  await expect(pane.getByRole("searchbox", { name: "Find a skill" })).toBeInViewport({ ratio: 1 });
-});
+for (const width of [390, 1440]) {
+  test(`the find stays in view on a bar that hides the rows scrolled under it at ${width} wide`, async ({ page, guard }) => {
+    const pane = await openSettings(page, guard, "light", "/settings/skills");
+    await page.setViewportSize({ width, height: 400 });
+    await pane.evaluate((one) => one.scrollTo(0, one.scrollHeight));
+    await expect(rowOf(pane, "ux-friction-loop")).toBeInViewport();
+    const find = pane.getByRole("searchbox", { name: "Find a skill" });
+    await expect(find).toBeInViewport({ ratio: 1 });
+    const field = (await find.locator("..").boundingBox())!;
+    const column = (await pane.getByRole("list", { name: "Library" }).boundingBox())!;
+    const top = (await pane.boundingBox())!.y;
+    expect(column.y).toBeLessThan(top);
+    const showing = await page.evaluate(
+      ({ left, right, top, bottom }) => {
+        const names = new Set<string>();
+        for (let y = top + 1; y < bottom; y += 4) {
+          for (let x = left + 2; x < right; x += 8) {
+            const stack = document.elementsFromPoint(x, y);
+            const cover = stack.findIndex((one) => /^rgb\(/.test(getComputedStyle(one).backgroundColor));
+            const row = stack.slice(0, cover + 1).find((one) => one.closest("[data-skill]"))?.closest("[data-skill]");
+            if (row) names.add(`${row.getAttribute("data-skill")} at ${Math.round(x)},${Math.round(y)}`);
+          }
+        }
+        return [...names];
+      },
+      { left: column.x, right: column.x + column.width, top, bottom: field.y + field.height },
+    );
+    expect(showing).toEqual([]);
+  });
+}

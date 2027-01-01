@@ -265,10 +265,10 @@ describe("SettingsSkills drawn rows", () => {
     await waitFor(() => expect(rowOf("alpha").textContent).toContain("No new lessons"));
   });
 
-  it("says a session starts with the skills of its own machine, not of the fleet", async () => {
+  it("says Claude sessions, not every session, use the skills of their own machine", async () => {
     lessonServer([]);
     await open({ m1: withHub([hubSkill("alpha")]) });
-    expect(screen.getByText("Named by slash command. A new session starts with its own machine's skills.")).toBeDefined();
+    expect(screen.getByText("Named by slash command. Claude sessions use their own machine's skills.")).toBeDefined();
   });
 });
 
