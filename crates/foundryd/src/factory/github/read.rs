@@ -16,6 +16,7 @@ use super::{Gh, OtherKind, TrackerError};
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
 use crate::factory::text::{digits, escape_line_ends, is_commit_id};
+use crate::git_auth::percent_encoded;
 
 // ---------------------------------------------------------------------------------------------
 // Shared: running a read and decoding its answer.
@@ -515,20 +516,8 @@ fn encode_branch(branch: &str) -> Option<String> {
     if !is_branch_path(branch) {
         return None;
     }
-    let parts: Vec<String> = branch.split('/').map(encode_segment).collect();
+    let parts: Vec<String> = branch.split('/').map(percent_encoded).collect();
     Some(parts.join("/"))
-}
-
-pub(super) fn encode_segment(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 pub(super) fn is_plain_file_path(path: &str) -> bool {

@@ -88,31 +88,30 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
     if !matches!(parts.as_slice(), ["", "api", "machines", _, "secrets"]) {
         return Vec::new();
     }
-    /// The one field read of a store's body; the value is never parsed out.
+    named(body).map_or_else(
+        || HostKind::ALL.to_vec(),
+        |name| host_token(&name).into_iter().collect(),
+    )
+}
+
+/// The one field read of a store's body; the value is never parsed out.
+fn named(body: &[u8]) -> Option<String> {
     #[derive(Deserialize)]
     struct Named {
         name: String,
     }
-    match serde_json::from_slice::<Named>(body) {
-        Ok(named) => host_token(&named.name).into_iter().collect(),
-        Err(_) => HostKind::ALL.to_vec(),
-    }
+    serde_json::from_slice::<Named>(body)
+        .ok()
+        .map(|named| named.name)
 }
 
 fn names_a_service_token(path: &str, body: &[u8]) -> bool {
-    #[derive(Deserialize)]
-    struct Named {
-        name: String,
-    }
     let store = match path.split('/').collect::<Vec<_>>().as_slice() {
         ["", "api", "machines", _, "secrets"] => true,
         ["", "api", "machines", _, "secrets", "clear"] => false,
         _ => return false,
     };
-    match serde_json::from_slice::<Named>(body) {
-        Ok(named) => has_service_prefix(&named.name),
-        Err(_) => store,
-    }
+    named(body).map_or(store, |name| has_service_prefix(&name))
 }
 
 /// The protocol a link must speak for a call to `path` with `body`. A secret that may be a host's

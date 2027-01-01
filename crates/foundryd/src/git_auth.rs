@@ -229,7 +229,7 @@ impl GitAuth {
             askpass: askpass(data_dir, SERVICE_ASKPASS, SERVICE_SCRIPT)?,
             asked_by: vec![
                 (HOST_VAR, host.to_owned()),
-                (ENCODED_USER_VAR, encoded(&held.user)),
+                (ENCODED_USER_VAR, percent_encoded(&held.user)),
                 (USER_VAR, held.user),
             ],
             login: held.name,
@@ -422,8 +422,8 @@ impl fmt::Debug for GitAuth {
     }
 }
 
-fn encoded(user: &str) -> String {
-    user.bytes()
+pub(crate) fn percent_encoded(text: &str) -> String {
+    text.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
                 char::from(b).to_string()
