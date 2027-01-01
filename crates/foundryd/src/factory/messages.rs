@@ -1064,14 +1064,28 @@ pub fn gate_failure_room(launch: &Message) -> usize {
     )
 }
 
-pub fn with_gate_failure(launch: Message, failure: Message, room: usize) -> Message {
+pub fn with_gate_failure(launch: Message, failure: Message) -> Message {
     let head = format!(
         "{}\n\n{GATE_FAILED_AFTER_END}\n\n",
         launch.body.unwrap_or_default()
     );
     let failure = failure.body.unwrap_or_default();
-    let kept = tail_bytes(&failure, room);
+    let kept = tail_bytes(&failure, BODY_LIMIT.saturating_sub(head.len()));
     Message::new(launch.line, format!("{head}{kept}"))
+}
+
+const FAILURE_CUT: &str = "[The factory cut the start of this failure to fit its message, so earlier failures may be missing.]\n\n";
+
+pub fn shortened(failure: Message, room: usize) -> Message {
+    let body = failure.body.unwrap_or_default();
+    if body.len() <= room {
+        return Message::new(failure.line, body);
+    }
+    let kept = match room.checked_sub(FAILURE_CUT.len()) {
+        Some(left) => format!("{FAILURE_CUT}{}", tail_bytes(&body, left)),
+        None => tail_bytes(&body, room).to_owned(),
+    };
+    Message::new(failure.line, kept)
 }
 
 /// The words in front of everything the gate sends back into the session, so the session's next
@@ -5290,8 +5304,7 @@ mod tests {
                 "/body.md",
                 gate_failure_room(&launched()),
             );
-            let first =
-                with_gate_failure(launched(), failure.clone(), gate_failure_room(&launched()));
+            let first = with_gate_failure(launched(), failure.clone());
             assert_eq!(first.line, launched().line);
             assert_eq!(
                 first.body.unwrap(),
@@ -5318,9 +5331,7 @@ mod tests {
                 "/body.md",
                 gate_failure_room(&launch),
             );
-            let body = with_gate_failure(launch, owed, gate_failure_room(&launched()))
-                .body
-                .unwrap();
+            let body = with_gate_failure(launch, owed).body.unwrap();
             assert!(body.len() <= BODY_LIMIT);
             assert!(body.starts_with(&launched().body.unwrap()));
             assert!(body.contains(END_WITH_DONE));
@@ -5348,26 +5359,35 @@ mod tests {
         #[test]
         fn a_failure_longer_than_its_room_is_cut_from_its_start_and_the_launch_is_kept_whole() {
             let failure = Message::new("x".into(), format!("{}end", "y".repeat(BODY_LIMIT)));
-            let body = with_gate_failure(launched(), failure, gate_failure_room(&launched()))
-                .body
-                .unwrap();
+            let body = with_gate_failure(launched(), failure).body.unwrap();
             assert_eq!(body.len(), BODY_LIMIT);
             assert!(body.starts_with(&launched().body.unwrap()));
             assert!(body.ends_with("yend"));
         }
 
         #[test]
-        fn a_failure_keeps_to_the_room_it_is_given() {
+        fn a_failure_cut_to_a_room_says_its_start_was_cut_and_keeps_its_end() {
             let failure = Message::new("x".into(), format!("{}end", "y".repeat(BODY_LIMIT)));
-            let body = with_gate_failure(launched(), failure, 100).body.unwrap();
-            assert_eq!(
-                body,
-                format!(
-                    "{}\n\n{GATE_FAILED_AFTER_END}\n\n{}end",
-                    launched().body.unwrap(),
-                    "y".repeat(97)
-                )
-            );
+            let cut = shortened(failure, 500);
+            assert_eq!(cut.line, "x");
+            let body = cut.body.unwrap();
+            assert_eq!(body.len(), 500);
+            let rest = body
+                .strip_prefix("[The factory cut the start of this failure to fit its message, so earlier failures may be missing.]\n\n")
+                .expect("a note");
+            assert!(rest.ends_with("yend"), "{rest}");
+        }
+
+        #[test]
+        fn a_failure_that_fits_its_room_is_not_changed() {
+            let failure = Message::new("x".into(), "y".repeat(500));
+            assert_eq!(shortened(failure.clone(), 500), failure);
+        }
+
+        #[test]
+        fn a_room_with_no_space_for_the_note_keeps_the_end_of_the_failure() {
+            let failure = Message::new("x".into(), format!("{}end", "y".repeat(500)));
+            assert_eq!(shortened(failure, 5).body.unwrap(), "yyend");
         }
     }
 

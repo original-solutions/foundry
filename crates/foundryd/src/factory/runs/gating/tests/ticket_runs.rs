@@ -519,5 +519,9 @@ fn a_long_receipt_failure_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resum
     let body = resumed_brief(rig, run);
     assert!(body.starts_with(&opening), "{body}");
     assert!(body.contains("it breaks"), "{body}");
+    assert!(
+        body.contains("[The factory cut the start of this failure to fit its message, so earlier failures may be missing.]"),
+        "{body}"
+    );
     assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
 }

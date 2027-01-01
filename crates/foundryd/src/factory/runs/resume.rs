@@ -1943,7 +1943,10 @@ fn launch_message(
     let taken = section.as_ref().map_or(0, |section| section.room(room / 2));
     let left = room.saturating_sub(taken);
     let launch = match owing.failure(Some(left), merged)? {
-        Some(failure) => messages::with_gate_failure(launch, failure, left),
+        Some(failure) if section.is_some() => {
+            messages::with_gate_failure(launch, messages::shortened(failure, left))
+        }
+        Some(failure) => messages::with_gate_failure(launch, failure),
         None => launch,
     };
     Ok(match section {
