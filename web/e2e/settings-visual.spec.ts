@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator } from "@playwright/test";
-import { compareSettings, MAX_DIFF_PIXELS, openReference, settingsTest, themes, type Comparison } from "./settings-visual";
+import { compareSettings, leaveOut, MAX_DIFF_PIXELS, openReference, settingsTest, themes, type Comparison } from "./settings-visual";
 import { THRESHOLD, type Api, type Snapshot } from "./visual";
 
 const FRAME = "factory";
@@ -49,6 +49,15 @@ for (const theme of themes) {
       await expect(without({ remove: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
       await expect(without({ remove: ["Nav Sub"] })).rejects.toThrow(/Nav Sub: 8/);
       await expect(without({ blank: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
+    });
+
+    test("a layer that holds another of its own name is left out whole", async ({ page, guard }) => {
+      await openReference(page, guard, theme, FRAME);
+      const state = layer(page.locator("body"), "Claiming state");
+      await state.evaluate((line) => line.replaceChildren(line.cloneNode(true)));
+      await expect(state).toHaveCount(2);
+      expect(await leaveOut(page, { remove: ["Claiming state"] })).toEqual([]);
+      await expect(state).toHaveCount(0);
     });
 
     test("a page larger than the window is compared in a window its pane fills", async ({ page, guard }) => {
