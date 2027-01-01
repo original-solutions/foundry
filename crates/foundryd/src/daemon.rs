@@ -655,6 +655,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let provider_keys = api::accounts::provider_keys(me, &home, store.clone(), secrets.clone());
     sessions.login().set_keys(provider_keys.clone());
     sessions.login().set_codex(codex.clone());
+    sessions.login().set_agy(agy.clone());
 
     let dialer = seams
         .dialer

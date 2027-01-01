@@ -16,7 +16,7 @@ use foundry_proto::settings::{Edit, ReAddId, SharedSettings};
 use futures::future::BoxFuture;
 use serde::Serialize;
 
-use crate::antigravity::{agy_env, in_folder};
+use crate::antigravity::{account_env, account_signed_in, agy_env, in_folder};
 use crate::claude_auth::{self, LoggedOut};
 use crate::cli_install::{INSTALLERS, Installer, Installers};
 use crate::codex_auth::{self, LoginFile};
@@ -109,6 +109,8 @@ pub const AGAIN_NOT_CHECKED: &str = "Codex wrote a new login for this account, b
 
 pub const ANTIGRAVITY_NOT_SIGNED_IN: &str =
     "The sign-in ended before Antigravity was signed in, so nothing changed.";
+
+pub const ANTIGRAVITY_ACCOUNT_NOT_SIGNED_IN: &str = "The sign-in ended before Antigravity was signed in, so no account was added. Start it again and finish the sign-in in its terminal.";
 
 pub const ANTIGRAVITY_TOO_LATE: &str = "The sign-in was not finished within 15 minutes, so it was ended and nothing changed. Start it again.";
 
@@ -606,6 +608,60 @@ impl SignIns {
         Ok((id, terminal))
     }
 
+    pub async fn start_antigravity_account(
+        &self,
+        label: &str,
+    ) -> Result<(AccountId, TerminalId), SignInError> {
+        let inner = &self.inner;
+        let id = AccountId::random();
+        let again = inner.labelled(Provider::Antigravity, label).await?;
+        let first = again.is_none();
+        let dir = match &again {
+            Some(record) => PathBuf::from(&record.directory),
+            None => inner.dir.join(id.to_string()),
+        };
+        let scratch = inner.dir.join(AccountId::random().to_string());
+        let (home, made) = (dir.clone(), scratch.clone());
+        let (workspace, settings) = tokio::task::spawn_blocking(move || {
+            let files = antigravity_folder(&made)?;
+            account_folder(&home, first).inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&made);
+            })?;
+            Ok::<_, io::Error>(files)
+        })
+        .await
+        .map_err(|_| SignInError::Folder(io::ErrorKind::Other))?
+        .map_err(|error| SignInError::Folder(error.kind()))?;
+        let agy = inner.agy();
+        let mut argv = in_folder(workspace);
+        argv.extend(account_env(&dir.display().to_string()).argv());
+        argv.extend(agy.iter().cloned());
+        argv.extend(["--no-server".to_owned(), "--settings".to_owned(), settings]);
+        let installer = &inner.installers().antigravity;
+        let (terminal, install) = match self.hold(installer, agy, argv, &[], unwrapped).await {
+            Ok(held) => held,
+            Err(error) => {
+                remove_folder(scratch).await;
+                if first {
+                    remove_folder(dir).await;
+                }
+                return Err(error);
+            }
+        };
+        inner.held.opened(id, terminal, Outcome::Pending, None);
+        let (inner, label) = (inner.clone(), label.to_owned());
+        tokio::spawn(async move {
+            let ended = inner.agy_account_ends(id, terminal, &dir, install).await;
+            remove_folder(scratch).await;
+            let outcome = match again {
+                Some(record) => inner.follow_agy_account_again(id, ended, record).await,
+                None => inner.follow_new_agy_account(id, ended, dir, label).await,
+            };
+            inner.held.settled(id, outcome, inner.timing.kept).await;
+        });
+        Ok((id, terminal))
+    }
+
     pub async fn start_grok(
         &self,
         label: &str,
@@ -614,7 +670,7 @@ impl SignIns {
         let inner = &self.inner;
         let Grok { command, home } = inner.grok.get().ok_or(SignInError::GrokUnset)?;
         let id = AccountId::random();
-        let again = inner.grok_labelled(label).await?;
+        let again = inner.labelled(Provider::Grok, label).await?;
         let dir = match &again {
             Some(record) => PathBuf::from(&record.directory),
             None => inner.dir.join(id.to_string()),
@@ -673,7 +729,7 @@ impl SignIns {
             let Some(record) = held else {
                 return Ok(GrokRemoval::Unknown);
             };
-            if record.provider != Provider::Grok {
+            if !matches!(record.provider, Provider::Grok | Provider::Antigravity) {
                 return Ok(GrokRemoval::NotGrok);
             }
             if !record.removed {
@@ -827,13 +883,17 @@ impl Inner {
         self.agy.get_or_init(|| vec!["agy".to_owned()])
     }
 
-    async fn grok_labelled(&self, label: &str) -> Result<Option<AccountRecord>, StoreError> {
+    async fn labelled(
+        &self,
+        provider: Provider,
+        label: &str,
+    ) -> Result<Option<AccountRecord>, StoreError> {
         let (me, label) = (self.me, label.to_owned());
         on_store(&self.store, move |store| {
             let mut held: Vec<_> = store
                 .accounts()?
                 .into_iter()
-                .filter(|record| is_grok_labelled(me, &label, record))
+                .filter(|record| is_labelled(me, provider, &label, record))
                 .collect();
             held.sort_by_key(|record| record.removed);
             Ok(held.into_iter().next())
@@ -900,18 +960,28 @@ impl Inner {
             remove_folder(dir).await;
             return failed(&reason);
         }
+        self.keep_labelled(id, dir, Provider::Grok, label).await
+    }
+
+    async fn keep_labelled(
+        &self,
+        id: AccountId,
+        dir: PathBuf,
+        provider: Provider,
+        label: String,
+    ) -> Outcome {
         let sign_in = SignIn {
-            identity: IdentityKey::new("grok", &id.to_string()),
+            identity: IdentityKey::new(provider.as_str(), &id.to_string()),
             email: label.clone(),
             plan: Plan::default(),
         };
-        let record = self.fresh(id, &dir, Provider::Grok, &sign_in);
+        let record = self.fresh(id, &dir, provider, &sign_in);
         let me = self.me;
         let kept = on_store(&self.store, move |store| {
             let twice = store
                 .accounts()?
                 .iter()
-                .any(|held| !held.removed && is_grok_labelled(me, &record.email, held));
+                .any(|held| !held.removed && is_labelled(me, provider, &record.email, held));
             if !twice {
                 store.write_own_factory(me, FactoryBody::Account(record))?;
             }
@@ -953,6 +1023,10 @@ impl Inner {
             });
         }
         self.held.begins_keeping(id);
+        self.ready_again(id, started).await
+    }
+
+    async fn ready_again(&self, id: AccountId, started: AccountRecord) -> Outcome {
         let (me, account, was_removed) = (self.me, started.id, started.removed);
         let kept = on_store(&self.store, move |store| {
             let held = store.accounts()?.into_iter().find(|record| {
@@ -976,7 +1050,7 @@ impl Inner {
                 plan: started.plan,
             },
             Ok(false) => {
-                tracing::warn!(sign_in = %id, "the Grok account was removed while it signed in again");
+                tracing::warn!(sign_in = %id, "the account was removed while it signed in again");
                 failed(NOT_KEPT)
             }
             Err(error) => {
@@ -992,6 +1066,72 @@ impl Inner {
             Signing::Claude => (&installers.claude, &self.claude),
             Signing::Codex(_) | Signing::Again(..) => (&installers.codex, self.codex()),
         }
+    }
+
+    async fn agy_account_ends(
+        &self,
+        id: AccountId,
+        terminal: TerminalId,
+        dir: &Path,
+        install: Option<Install>,
+    ) -> Result<(), AgyEnd> {
+        let terminals: &dyn Holds = self.terminals.as_ref();
+        let watched = watch(terminals, terminal, self.timing.deadline).await;
+        let installed = match install {
+            Some(install) => install.result(self.agy()).await,
+            None => Installed::Yes,
+        };
+        match (watched, installed) {
+            (Watch::Ended, _) if self.held.cancelled(id) => Err(AgyEnd::NotSignedIn),
+            (_, Installed::Failed(name)) => Err(AgyEnd::NotInstalled(name)),
+            (Watch::Late, _) => Err(AgyEnd::Late),
+            (Watch::Ended, Installed::CutShort) => Err(AgyEnd::NotSignedIn),
+            (Watch::Ended, Installed::Yes) => {
+                match account_signed_in(self.agy(), &dir.display().to_string()).await {
+                    Some(true) if self.held.begins_keeping(id) => Ok(()),
+                    Some(_) => Err(AgyEnd::NotSignedIn),
+                    None => Err(AgyEnd::NotChecked),
+                }
+            }
+        }
+    }
+
+    async fn follow_new_agy_account(
+        &self,
+        id: AccountId,
+        ended: Result<(), AgyEnd>,
+        dir: PathBuf,
+        label: String,
+    ) -> Outcome {
+        let Err(end) = ended else {
+            return self
+                .keep_labelled(id, dir, Provider::Antigravity, label)
+                .await;
+        };
+        remove_folder(dir).await;
+        failed(&match end {
+            AgyEnd::NotInstalled(name) => could_not_be_installed(name, "no account was added"),
+            AgyEnd::NotSignedIn => ANTIGRAVITY_ACCOUNT_NOT_SIGNED_IN.to_owned(),
+            AgyEnd::Late => TOO_LATE.to_owned(),
+            AgyEnd::NotChecked => NOT_CHECKED.to_owned(),
+        })
+    }
+
+    async fn follow_agy_account_again(
+        &self,
+        id: AccountId,
+        ended: Result<(), AgyEnd>,
+        started: AccountRecord,
+    ) -> Outcome {
+        let Err(end) = ended else {
+            return self.ready_again(id, started).await;
+        };
+        failed(&match end {
+            AgyEnd::NotInstalled(name) => could_not_be_installed(name, "nothing changed"),
+            AgyEnd::NotSignedIn => ANTIGRAVITY_NOT_SIGNED_IN.to_owned(),
+            AgyEnd::Late => ANTIGRAVITY_TOO_LATE.to_owned(),
+            AgyEnd::NotChecked => AGAIN_UNCHANGED_NOT_CHECKED.to_owned(),
+        })
     }
 
     async fn follow_antigravity(
@@ -1672,8 +1812,15 @@ enum GrokEnd {
     NotChecked,
 }
 
-fn is_grok_labelled(me: MachineId, label: &str, record: &AccountRecord) -> bool {
-    record.owner == me && record.provider == Provider::Grok && record.email == label
+enum AgyEnd {
+    NotInstalled(&'static str),
+    NotSignedIn,
+    Late,
+    NotChecked,
+}
+
+fn is_labelled(me: MachineId, provider: Provider, label: &str, record: &AccountRecord) -> bool {
+    record.owner == me && record.provider == provider && record.email == label
 }
 
 fn appended(provider: Provider, identity: &IdentityKey) -> Edit {
@@ -2104,16 +2251,22 @@ fn codex_folder(dir: &Path, first: bool) -> io::Result<()> {
     })
 }
 
+fn account_folder(dir: &Path, first: bool) -> io::Result<()> {
+    if first {
+        marked_folder(dir)
+    } else if dir.is_dir() {
+        Ok(())
+    } else {
+        private_folder::make_own(dir)
+    }
+}
+
 fn grok_folder(
     dir: &Path,
     first: bool,
     write_hooks: fn(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
-    if first {
-        marked_folder(dir)?;
-    } else if !dir.is_dir() {
-        private_folder::make_own(dir)?;
-    }
+    account_folder(dir, first)?;
     write_hooks(dir).inspect_err(|_| {
         if first {
             let _ = std::fs::remove_dir_all(dir);

@@ -1,3 +1,5 @@
+use std::io;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -9,7 +11,10 @@ use crate::process::{PROBE_LIMIT, exit_code_within, stdout_within};
 pub const OLDEST_VERSION: &str = "1.6.4";
 
 const SSH_VAR: &str = "SSH_CONNECTION";
+const STATUS: &[&str] = &["login", "--status"];
 const STATUS_WITHIN: Duration = Duration::from_secs(10);
+const ACCOUNT_SIGN_IN_FOLDER: &str = ".gemini/antigravity-cli";
+const ACCOUNT_SIGN_IN_FILE: &str = "antigravity-oauth-token";
 pub(crate) const VERSION_WITHIN: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,21 +70,118 @@ fn signed_in(code: Option<i32>) -> Option<bool> {
 }
 
 async fn status_code(agy: &[String], ssh: bool, within: Duration) -> Option<i32> {
-    let unchecked = |case: &str| {
-        tracing::warn!("Antigravity's sign-in could not be checked: {case}");
-        None
-    };
-    let Some(mut command) = command(agy, &["login", "--status"], ssh) else {
+    code_of(command(agy, STATUS, ssh), within).await
+}
+
+async fn code_of(command: Option<Command>, within: Duration) -> Option<i32> {
+    let Some(mut command) = command else {
         return unchecked("no agy command is set");
     };
     match exit_code_within(&mut command, within).await {
         Ok(code @ (0 | 1)) => Some(code),
         Ok(code) => {
-            unchecked(&format!("exit code {code}"));
+            unchecked::<i32>(&format!("exit code {code}"));
             Some(code)
         }
         Err(case) => unchecked(case),
     }
+}
+
+fn unchecked<T>(case: &str) -> Option<T> {
+    tracing::warn!("Antigravity's sign-in could not be checked: {case}");
+    None
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountEnv {
+    set: Vec<(&'static str, String)>,
+    unset: &'static [&'static str],
+}
+
+impl AccountEnv {
+    pub fn argv(&self) -> Vec<String> {
+        let unset = self.unset.iter().flat_map(|name| ["-u", name]);
+        let set = self
+            .set
+            .iter()
+            .map(|(name, value)| format!("{name}={value}"));
+        std::iter::once("env")
+            .chain(unset)
+            .map(str::to_owned)
+            .chain(set)
+            .collect()
+    }
+
+    fn apply(&self, command: &mut Command) {
+        for name in self.unset {
+            command.env_remove(name);
+        }
+        command.envs(self.set.iter().map(|(name, value)| (name, value)));
+    }
+}
+
+pub fn account_env(home: &str) -> AccountEnv {
+    account_env_on(home, cfg!(target_os = "linux"))
+}
+
+fn account_env_on(home: &str, linux: bool) -> AccountEnv {
+    let home = ("HOME", home.to_owned());
+    if linux {
+        AccountEnv {
+            set: vec![home, (SSH_VAR, "1".to_owned())],
+            unset: &["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"],
+        }
+    } else {
+        AccountEnv {
+            set: vec![home],
+            unset: &[SSH_VAR],
+        }
+    }
+}
+
+pub async fn account_signed_in(agy: &[String], home: &str) -> Option<bool> {
+    account_signed_in_within(agy, home, &account_env(home), STATUS_WITHIN).await
+}
+
+async fn account_signed_in_within(
+    agy: &[String],
+    home: &str,
+    env: &AccountEnv,
+    within: Duration,
+) -> Option<bool> {
+    let command = command(agy, STATUS, false).map(|mut command| {
+        env.apply(&mut command);
+        command
+    });
+    if !signed_in(code_of(command, within).await)? {
+        return Some(false);
+    }
+    let folder = Path::new(home).join(ACCOUNT_SIGN_IN_FOLDER);
+    match tokio::task::spawn_blocking(move || keeps_a_sign_in(&folder)).await {
+        Ok(Ok(kept)) => Some(kept),
+        Ok(Err(error)) => unchecked(&format!("its folder could not be read: {}", error.kind())),
+        Err(_) => unchecked("its folder could not be read"),
+    }
+}
+
+fn keeps_a_sign_in(folder: &Path) -> io::Result<bool> {
+    let entries = match std::fs::read_dir(folder) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with(ACCOUNT_SIGN_IN_FILE) {
+            continue;
+        }
+        match std::fs::metadata(entry.path()) {
+            Ok(file) if file.is_file() && file.len() > 0 => return Ok(true),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 pub async fn agy_version(agy: &[String]) -> Option<String> {
