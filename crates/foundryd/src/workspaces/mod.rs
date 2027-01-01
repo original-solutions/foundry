@@ -142,7 +142,7 @@ mod tests;
 pub mod tidy;
 mod writable;
 
-pub(crate) use access::manual_login;
+pub(crate) use access::{manual_login, used_stored_token};
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub(crate) use merge_base::CLOSED_FOLDERS;
 pub use merge_base::{BaseMerge, BaseMergeRefused};
@@ -882,6 +882,7 @@ pub enum RepoRead {
     Read,
     NotByGit,
     NotByLogin(String),
+    NotByStoredToken(String),
 }
 
 pub type TerminalCloser =
@@ -956,20 +957,18 @@ impl Workspaces {
     ) -> RepoRead {
         let credential = Credential::of(added, project, self.inner.me);
         let until = tokio::time::Instant::now() + self.inner.read_within;
-        let login = match &credential {
-            Credential::Logins(logins) => Some(logins.join(", ")),
-            Credential::Project { login, .. } => Some(login.clone()),
-            Credential::Machine => None,
-        };
-        let unread = login.map_or(RepoRead::NotByGit, RepoRead::NotByLogin);
+        let unread = credential
+            .login()
+            .map_or(RepoRead::NotByGit, RepoRead::NotByLogin);
         let Ok(Ok(access)) = tokio::time::timeout_at(until, self.inner.access(credential)).await
         else {
             return unread;
         };
-        let unread = if access.is_some() {
-            unread
-        } else {
-            RepoRead::NotByGit
+        let unread = match &access {
+            Some(access) => access
+                .service_token()
+                .map_or(unread, |name| RepoRead::NotByStoredToken(name.to_owned())),
+            None => RepoRead::NotByGit,
         };
         let Some(repo) = added.project(project).map(|p| p.repo.clone()) else {
             return unread;

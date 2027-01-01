@@ -1,6 +1,6 @@
 use super::project_login::{LOGIN, named, wrap};
 use super::*;
-use crate::secrets::{Secrets as _, SecretsError};
+use crate::secrets::SecretsError;
 
 pub(super) const PRIVATE: &str = "https://gitlab.com/acme/private";
 pub(super) const ALICE: &str = "glpat-alicetokenvalue0123456789";

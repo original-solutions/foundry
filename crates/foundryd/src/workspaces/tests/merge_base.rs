@@ -1479,23 +1479,23 @@ mod project_login {
 mod host_tokens {
     use super::super::host_tokens::{ALICE, PRIVATE, asked, serve};
     use super::*;
-    use crate::secrets::Secrets as _;
 
     #[tokio::test]
     async fn the_base_branch_is_fetched_with_the_token_stored_for_the_projects_host() {
         let secrets = Arc::new(MemorySecrets::default());
         secrets.set("gitlab:alice", ALICE).unwrap();
         let m = Merging::on(Setup::with_git_log(Some(secrets)), &[]).await;
-        m.base(&[("src/a.txt", "theirs\n")]);
+        m.base(&[(SKILL, "theirs\n")]);
         serve(&m.s, &m.remote, PRIVATE, "gitlab.com", "oauth2");
 
-        assert!(matches!(m.merge().await, BaseMerge::Merged { .. }));
+        let merged = m.asked().await;
+        assert!(matches!(merged, Ok(BaseMerge::Merged { .. })), "{merged:?}");
 
         let asked = asked(&m.s);
         assert!(!asked.is_empty());
         for call in &asked {
             assert_eq!((call.user.as_str(), call.token.as_str()), ("oauth2", ALICE));
         }
-        assert_eq!(m.text("src/a.txt"), "theirs\n");
+        assert_eq!(m.text(SKILL), "theirs\n");
     }
 }
