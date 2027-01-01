@@ -113,7 +113,7 @@ Under **Limits**, **Answers per issue** is a number from 1 to 5, with **−** an
 
 The page has two lists. The **voting members** are who votes when a question is put to the council. The **Review seats** under them review pull requests. Changing one list does not change the other.
 
-Foundry cannot put a question to the members yet. You can choose them now, and the page reads `Members saved. Foundry cannot ask them yet.` once nothing else is missing.
+The Director puts a question to the members when it is unsure what to do (see [the Director](factory.md#the-director)). The page reads `Ready for questions` once nothing is missing.
 
 ### Voting members
 
@@ -129,9 +129,9 @@ On a phone, tap a member to open **Edit member**. What you change there is saved
 
 The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
 
-**Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude is saved.` stands in its place until you remove a member or open the page again.
+**Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
 
-Under the example vote, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` You cannot change it on this page.
+Under it, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` You cannot change it on this page.
 
 ### Review seats
 

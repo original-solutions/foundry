@@ -2,11 +2,11 @@
 
 Product: Foundry. The council's first job is to help make decisions. Reviewing pull requests becomes its second job, off until a person turns it on. This turns [council.md](council.md) round: that spec was written for a council that only reviews.
 
-Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, issue 2 is #2785 and issue 3 is #2786, and all three are built. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0213](../adr/0213-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, issue 2 is #2785, issue 3 is #2786 and issue 6 is #2789, and all four are built. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0213](../adr/0213-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
-Foundry cannot ask its council a question today. Its seats only review pull requests, and Settings → Council is a list of review seats. [director-acts.md](director-acts.md) DA18 to DA21 describe how a question is asked and decided, and none of it is built.
+Before this spec Foundry could not ask its council a question. Its seats only reviewed pull requests, and Settings → Council was a list of review seats. [director-acts.md](director-acts.md) DA18 to DA21 describe how a question is asked and decided, and issue 6 of the [Cut](#cut) builds it.
 
 Tom, 2026-12-31: "The council is there to help make decisions. The council's secondary function can be to enable it as a review gate." And of that gate: "The initial role of the shadow council or the council review gate is to advise. Once we switch it on and replace the review gate skill that we currently use, then it becomes the only gate, the primary gate."
 
@@ -107,7 +107,6 @@ A pixel test cannot compare these parts, so the pull request that builds them sh
 More differences from the frames:
 
 - The example vote is an example, and shows only while no question has been asked. After that the newest decision takes its place. Right after a member is saved, the notice in `four-members` stands there instead, until a member is removed or the page is opened again.
-- Until issue 6 ships, no question can be asked. The Council page then says "Members saved. Foundry cannot ask them yet." where the frames say "Ready for questions" and "Council can already vote on questions.", and the notice after a save says "<member> is saved." in the same panel. The pixel test leaves those labels out until then.
 - `director-council` also draws a response per project, and **Send** for missing information. Neither exists: the response is one fleet setting, and Foundry refuses `send` for it. This spec builds only the **Ask Council before answering** panel, in an open project in Settings → Projects (CD3), and the rest needs a spec of its own.
 - The Codex rows are drawn with the effort `Factory (high)`. A Codex member or seat has no Factory effort to follow (CN1), so its row shows the effort chosen for it, and the pixel test leaves that label out.
 - "Select a lens to edit its question or manage its seats." and "You can add or remove lenses and seats." hold for added lenses. A built-in lens opens with its question to read, and its seats to manage (CD9).
