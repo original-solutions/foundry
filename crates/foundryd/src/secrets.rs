@@ -27,6 +27,13 @@ use nix::fcntl::{Flock, FlockArg};
 use crate::file_stamp::FileStamp;
 use crate::lock::lock;
 
+pub(crate) mod service_tokens;
+
+use service_tokens::{BITBUCKET_PREFIX, GITLAB_PREFIX, SERVICE_PREFIX};
+pub(crate) use service_tokens::{
+    has_service_prefix, is_meant_for_a_git_host, is_service_token, service_tokens,
+};
+
 /// How long a set or an update waits on the secrets lock with no other change getting through
 /// before it gives up with [`SecretsError::Locked`]. A waiter behind holders that keep finishing
 /// waits on; one behind a holder that is stuck gives up.
@@ -211,6 +218,10 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 }
 
 fn clearable(name: &str) -> bool {
+    is_cleared_gateway_secret(name) || is_service_token(name)
+}
+
+pub(crate) fn is_cleared_gateway_secret(name: &str) -> bool {
     [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
 }
 
@@ -221,6 +232,7 @@ fn storable(name: &str) -> bool {
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+        || is_service_token(name)
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
@@ -907,6 +919,7 @@ fn is_hidden_name(name: &str) -> bool {
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
         || name.starts_with(PROVIDER_KEY_PREFIX)
+        || has_service_prefix(name)
         || RETIRED_PREFIXES.iter().any(|old| name.starts_with(old))
 }
 
@@ -1325,6 +1338,13 @@ pub enum StoreError {
     WebhookNotUrl,
     #[error("only {GATEWAY}, {GATEWAY_MANAGEMENT} and {GATEWAY_URL} can be cleared")]
     NotClearable,
+    #[error(
+        "a token for a git host is named {GITLAB_PREFIX}<login>, {BITBUCKET_PREFIX}<account> or \
+         {SERVICE_PREFIX}<hostname>; a login or an account is 1 to 255 lowercase letters, digits, \
+         -, _ and ., and a hostname is a lowercase DNS name with no scheme, port or path, for a \
+         host other than GitHub, GitLab and Bitbucket"
+    )]
+    NotHostToken,
     /// The store failed; the cause names the store, never the value.
     #[error("the secret store could not store it")]
     Store(#[source] SecretsError),
@@ -1349,7 +1369,7 @@ pub(crate) fn check_value(value: &str) -> Result<(), StoreError> {
 /// holds the name or the value.
 pub fn store_value(secrets: &dyn Secrets, name: &str, value: &str) -> Result<String, StoreError> {
     if !storable(name) {
-        return Err(StoreError::UnknownName);
+        return Err(refused_name(name, StoreError::UnknownName));
     }
     check_value(value)?;
     if name == GATEWAY_URL && !is_web_url(value) {
@@ -1411,9 +1431,20 @@ fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
     Ok(format!("{GITHUB_PREFIX}{same}"))
 }
 
+fn refused_name(name: &str, other: StoreError) -> StoreError {
+    if is_meant_for_a_git_host(name) {
+        StoreError::NotHostToken
+    } else {
+        other
+    }
+}
+
 pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
     if !clearable(name) {
-        return Err(StoreError::NotClearable);
+        return Err(refused_name(name, StoreError::NotClearable));
+    }
+    if is_service_token(name) {
+        return secrets.remove(name).map(|_| ()).map_err(StoreError::Store);
     }
     secrets.set(name, "").map_err(StoreError::Store)
 }
@@ -1462,7 +1493,7 @@ pub fn clear_command(name: &str) -> ExitCode {
             .map_err(StoreError::Store)
             .and_then(|secrets| clear_value(&*secrets, name))
     } else {
-        Err(StoreError::NotClearable)
+        Err(refused_name(name, StoreError::NotClearable))
     };
     match cleared {
         Ok(()) => {
@@ -1548,6 +1579,9 @@ pub fn set_from(
 ) -> Result<String, SetError> {
     if name.starts_with(GITHUB_APP_PREFIX) {
         return set_app_from(secrets, name, input).map(|()| name.to_owned());
+    }
+    if is_meant_for_a_git_host(name) && !is_service_token(name) {
+        return Err(StoreError::NotHostToken.into());
     }
     if !storable(name) {
         return Err(SetError::UnknownName);
@@ -4869,6 +4903,10 @@ mod login_case;
 
 #[cfg(test)]
 mod login_underscore_tests;
+
+#[cfg(test)]
+#[path = "secrets/host_tokens_tests.rs"]
+mod host_tokens;
 
 #[cfg(test)]
 #[path = "secrets/notify_webhook_tests.rs"]
