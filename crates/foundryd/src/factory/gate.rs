@@ -23,7 +23,7 @@ use crate::factory::text::{code_span, command_line, digits, short_sha};
 use crate::factory::worker::{CreateWorkspace, WorkerError};
 use crate::workspaces::{Checkout, FactoryTag, Setup};
 
-/// How long each `provision` and `gate` command may run: the runner's 30 minutes.
+/// How long each `provision` and `gate` command may run, less its wait for memory: 30 minutes.
 pub const COMMAND_LIMIT: Duration = Duration::from_secs(30 * 60);
 
 /// The exit code of a setup whose command ran past [`COMMAND_LIMIT`] and was stopped.
@@ -114,7 +114,7 @@ pub fn carried_line(reviewed: &str, head: &str) -> String {
 }
 
 /// The workspace for the `k`-th gate of `run` on commit `sha` of `project`: detached at `sha`
-/// with no branch, its setup `config.provision` then `config.gate`, each stopped after
+/// with no branch, its setup `config.provision` then `config.gate`, each held to
 /// [`COMMAND_LIMIT`]. `config` is the default branch's, never the worktree's.
 pub fn request(
     config: &ProjectConfig,
