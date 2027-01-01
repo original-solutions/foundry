@@ -376,6 +376,8 @@ describe("Pool capacity on the Vims page", () => {
     expect(meter().getAttribute("aria-valuetext")).toBe("12 of 4 vCPU in use");
     expect(parts()).toEqual(["#2406", "#2412"]);
     expect(labels()).toEqual(["#2406 · 8 vCPU", "#2412 · 4 vCPU"]);
+    const widths = within(card()).getAllByRole("listitem").map((li) => Math.round(parseFloat(li.style.flexBasis)));
+    expect(widths).toEqual([67, 33]);
   });
 
   it("says the use is not known when a project on Vims has not been heard from", async () => {
