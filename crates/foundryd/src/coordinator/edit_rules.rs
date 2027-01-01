@@ -346,7 +346,7 @@ fn responses_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Optio
         return None;
     }
     let behind = held.names_behind(facts.me, &facts.protocols, DIRECTOR_RESPONSES_SINCE);
-    let named = held.projects.iter().find(|known| known.id == *project);
+    let named = held.project(*project);
     let named = named.map_or_else(|| project.to_string(), |known| known.name.clone());
     let why = responses_wait(&behind, &named)?;
     let refusal = Refusal::of(why, Some(field::DIRECTOR_RESPONSES));
