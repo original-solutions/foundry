@@ -1,0 +1,35 @@
+# 216. A review keeps the engine and texts it started with
+
+Status: accepted, 2027-01-02
+
+## Context
+
+**Built-in review** chooses between the Python program and Foundry's own personas ([review-gate.md](../specs/review-gate.md)). It is a shared setting, so a person can change it, or a prompt, while a review runs. A review is also tried again when it could not run, sometimes by another coordinator, and its gate workspace was placed before the review began. A review that changed engine or prompts between two tries would be a different review of the same commit under one number.
+
+The personas are sessions of the daemon. Terminals outlive a daemon's restart, but the task that reads their answers does not.
+
+## Decision
+
+- **What is written.** Before the start call, a run writes a `review-prompts` step with the shared rules, the checker's prompt and every persona, for that request. A review whose run has no such step is a review by the Python program.
+- **Which engine a request has.** A request with the step uses it. A retry of a review that started on the same attempt and commit, and could not run or was dropped, uses what the first one had: its texts, or the Python program when it had none. Any other review reads the settings.
+- **A start that was refused fixes nothing.** No review ran, so the next try reads the settings again. A person who switches off a persona that a machine does not know frees the run that way.
+- **Placement is written too.** A gate session that is placed for the built-in review writes `gate-session-built-in`, because its machine may have no checkout. When such a machine has none, its review is a built-in one, also after the switch is turned off. The other choice would be a review that can never run there.
+- **No fallback (RG1).** A machine that is below `BUILT_IN_REVIEW_SINCE`, or does not know a persona that is on, refuses, and the review could not run. It never runs the Python program or the other personas in its place.
+- **Review seats have a mark of their own.** The sessions of a review are marked `review-seat`, not as council seats. When the daemon starts it ends every session with that mark, since nothing reads its answer any more. A council's seats are left as they were.
+- **A refusal is shown without the token.** The worker's words go in the run's record for a built-in review, so the token of that start call is hidden in them by value. The store's hider does not know a token that was minted for the one round.
+
+## Consequences
+
+- A prompt edited to fix a review that keeps failing reaches a review that was refused, but not the retries of one that started. It counts from the next commit or attempt.
+- The run's record holds the texts of each built-in review. Each text is at most 16 KB.
+- A review that was running when the daemon restarted is lost, and is tried again from the start.
+
+## Code
+
+- `crates/foundryd/src/factory/runs/gating/reviewing.rs`: `review_prompts`, `below_built_in_review`, `start_review_session`
+- `crates/foundryd/src/factory/runs/gating.rs`: `retry_of`, `placed_for_built_in`, `mark_reviewer`
+- `crates/foundryd/src/factory/ledger/steps.rs`: `ReviewPrompts`, `GateSessionBuiltIn`
+- `crates/foundryd/src/factory/placing.rs`: `built_in_review`
+- `crates/foundryd/src/review_gate/prompts.rs`: `known_here`
+- `crates/foundryd/src/api/live_review.rs`: `LiveReview`
+- `crates/foundryd/src/sessions/factory.rs`: `ReviewSeat`, `end_review_seats`
