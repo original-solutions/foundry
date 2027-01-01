@@ -144,7 +144,7 @@ The unit sets `OOMPolicy=continue`: when the kernel kills one process for lack o
    systemctl show foundryd -p OOMPolicy
    ```
 
-`install` keeps the values the old unit has, except for those your shell sets ([Change a setting](#change-a-setting)).
+`install` writes the whole unit again. From the old one it keeps only `FOUNDRY_GATEWAY_URL`, `FOUNDRY_GATEWAY_KEYS`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR`, each only when your shell does not set it ([Change a setting](#change-a-setting)). Any other variable or line you added to the unit by hand is lost. Before step 3, move each one to a drop-in with `sudo systemctl edit foundryd`, which `install` does not change.
 
 ### Factory runs on Linux
 
