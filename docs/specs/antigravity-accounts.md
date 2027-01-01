@@ -1,106 +1,120 @@
 # Antigravity accounts
 
-Product: Foundry. A change to [antigravity.md](antigravity.md) AG1 to AG3 and AG5. A machine can hold any number of Antigravity accounts, and a session runs on the one its start chose.
+Product: Foundry. A change to [antigravity.md](antigravity.md) AG1 to AG6 and AG9. A machine can hold any number of Antigravity accounts beside the login it has now, and a session runs on the one its start names.
 
-Status: draft, waiting for Tom's approval. Drafted by Claude on 2027-01-01 for [#2887](https://github.com/original-solutions/foundry/issues/2887). Not read by the council. Merging its pull request approves it. See [docs/specs/README.md](README.md) for build status.
+Status: draft, waiting for Tom's approval. Drafted by Claude on 2027-01-01 for [#2887](https://github.com/original-solutions/foundry/issues/2887). The council read it in three rounds the same day: no seat blocks it, and the edits of its last round are in. Merging its pull request approves it. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
-Foundry runs `agy` only on the sign-in of the machine's own user. A person with a work and a personal Google account has to log out and in again to change, and a resumed session can land on the other account. Claude, Codex and Grok have no such limit. Tom decided on 2027-01-01 that Antigravity must not have one either.
+Foundry runs `agy` only on the sign-in of the machine's own user. A person with a work and a personal Google account has to log out and in again to change. Claude, Codex and Grok have no such limit. Tom decided on 2027-01-01 that Antigravity must not have one either.
 
 AG1 chose one account because `agy` has no setting for a folder per account, and because two accounts at once were never tested. The first has a way round, given here. The second is still not tested, so the feature stays closed until it is ([Opening it](#opening-it)).
 
 ## Goal
 
-Done when, on a machine with two Google accounts added:
+Done when, on a machine with its own login and two added accounts, over at least two Google accounts:
 
-- a session on each runs at the same time, and a resume of each stays on its own account;
-- Git, SSH and `gh` work in both sessions as they do in the person's own terminal;
-- the sign-in the machine had before still works, in Foundry and outside it.
+- a session on each runs at the same time, and a resume of each runs in the folder it started in;
+- Git, SSH and `gh` work in a session on an added account as they do in one on the machine's own login;
+- nothing about the machine's own login has changed, in Foundry or outside it.
 
 ## Out
 
-- Starting on another account because one hit its limit. Foundry never does that (A6), and nothing here changes it.
-- Council seats, builds and schedules. They stay as [antigravity.md](antigravity.md) has them.
+- Starting on another account because one hit its limit. Foundry never does that, and nothing here changes it.
+- Builds and schedules, as in [antigravity.md](antigravity.md). Council seats stay on the machine's own login.
 - At limit and Failed for a Google account. `agy` shows its own message in the terminal.
 - A Gemini API key as an account.
 
 ## What is known
 
+Run on 2027-01-01 with `agy` 1.6.7, unless it says otherwise. "The files" are those of AN3.
+
 | Fact | From |
 |---|---|
-| Each `HOME` has its own sign-in | [antigravity-contract.md](../antigravity-contract.md), row 13, macOS and Linux |
-| Two `HOME` folders ran at once, on one account | Row 14, macOS |
-| `agy` keeps its sign-in, settings and history under `$HOME/.gemini`, and `agy` 1.6.7 has no flag that moves it | `agy --help` and a sign-in in an empty `HOME`, macOS, 2027-01-01 |
-| On a Mac, a sign-in in an empty `HOME` cannot save to the keychain. It gives up after 5 seconds and keeps the sign-in in a file in that `HOME`, mode 0600 | The same sign-in |
-| In another `HOME`, `git` loses the person's settings and `gh` loses its login. `GH_CONFIG_DIR` does not bring the login back on a Mac | Run on macOS, 2027-01-01 |
-| With AN3's files, a command run by `zsh -c`, `zsh -lc`, `bash -c` or `bash -lc` gets the person's `HOME` back, and `git` and `gh` work. One run by `sh -c` does not | The same |
+| A new `HOME` starts signed out, and can be signed in by itself | [antigravity-contract.md](../antigravity-contract.md), row 13, macOS and Linux |
+| Two `HOME` folders ran at once, on one Google account | Row 14, macOS |
+| `agy --help` has no flag for an account or for its folder | macOS |
+| On a Mac, a sign-in in an empty `HOME` could not save to the keychain. It gave up after 5 seconds and kept the sign-in in `.gemini/antigravity-cli/antigravity-oauth-token-unified`, mode 0600 | One sign-in |
+| In such a `HOME`, `git` loses the person's settings and `gh` its login. `GH_CONFIG_DIR` does not bring that login back | macOS, without `agy` |
+| With the files, `zsh -c`, `zsh -lc`, `bash -c` and `bash -lc` get the person's `HOME` back. `sh -c` does not | macOS and Ubuntu 26.04, without `agy` |
+| **`agy` ran a command with `zsh -c`, and passed the files' variables on.** The command saw the person's `HOME`, and `git config --global` and `gh auth status` worked | macOS, one real turn with `-p`, where `SHELL` is `/bin/zsh` |
+| `agy` ran hooks with `sh -c`. They saw the account's `HOME`, and `transcriptPath` was a whole path in the account's folder, for `SessionStart` and for `Stop` | The same turn |
+| `agy login --status` took 0.5 seconds and `agy models` 2.8 in such a `HOME` | macOS |
 | **Not known:** whether two different Google accounts stay signed in at once | Nobody had a second account |
-| **Not known:** whether AN3's files work on Linux | The worker did not answer, so the check was not run there |
-| **Not known:** which shell `agy` runs commands with, and whether it passes its environment on to it | Not tried, since it spends a model call |
+| **Not known:** which shell `agy` uses on Linux, or where `SHELL` is not zsh, and how it runs the status line command | Not run |
+| **Not known:** whether an added `HOME` on Linux finds a sign-in in the desktop's keyring, which does not depend on `HOME` | The Linux runs had no keyring |
 
 ## Decisions
 
 | # | Question | Decision |
 |---|---|---|
-| AN1 | What an account is | An `AccountRecord` with `provider: antigravity` and `kind: subscription`, as for Codex (AP8). The person types a label, and the identity is `google/<label>`. One label on several machines is one account in the list, with a sign-in on each. Foundry still never keeps the email, which `agy` prints (AG3) |
-| AN2 | Where it lives | `$FOUNDRY_HOME/accounts/<local id>`, mode 0700. It is the `HOME` of `agy`, and of nothing else if AN3 holds. Foundry never opens the sign-in file in it |
-| AN3 | The tools a session runs | They get the person's own `HOME`. Foundry starts `agy` with `HOME` set to the account's folder, `FOUNDRY_USER_HOME` set to the person's, and `ZDOTDIR` and `BASH_ENV` naming two small files of Foundry's that put `HOME` back and then read what the shell would have read. So Git, `gh`, SSH and package caches behave as in the person's own terminal. No file of the person's is copied or linked. Linking the person's `Library` into the folder would bring back the keychain too, and with it one sign-in shared by every account |
-| AN4 | What does not follow into an account | `agy`'s own settings, skills, MCP servers and `GEMINI.md` under `~/.gemini`, as A17 has it for Claude. An MCP server that `agy` starts without a shell also sees the account's `HOME`. Settings says the first in the Antigravity section, and the guide says both |
-| AN5 | The sign-in a machine already has | It is listed as `Machine login`, with `default_login` set, and runs in the person's own `HOME` with none of AN3, as today. It is made when `agy login --status` in that `HOME` says 0. Nothing is moved, and nobody has to sign in again. Remove takes it off the list and never signs it out |
-| AN6 | Sessions from before | A session with no account on its record resumes on `Machine login`, which is where it ran |
-| AN7 | Which account a start uses | A6, as for Codex: the one the person picked, else the first enabled account in the order that was added on the machine. When that one is signed out the start is refused, and no other account is tried. A new account goes to the end of the order, so adding one changes no start |
-| AN8 | A resume | It uses the account of the session it continues (A11), and is refused when that account is gone. This replaces AG1's last rule |
-| AN9 | Signing in | The terminal of AG2, in the account's folder, after the person has typed a label. When `agy` is missing, Google's installer runs first and gets the person's own `HOME`. The person answers Google's first-run questions once for each account on each machine. The dialog says that on a Mac the sign-in pauses for about 5 seconds. On Linux `agy_env` decides about `SSH_CONNECTION` for each folder by itself (AG3) |
-| AN10 | Status | `agy login --status` for each folder, by exit code only, in the rounds AG3 names |
-| AN11 | Order, Disable, Enable, Remove | As for Codex. Remove keeps the folder (A14). The refusals "Antigravity uses the Google account signed in on each machine." go |
-| AN12 | The models | Read for each account, since a plan decides them. New Session shows the chosen account's |
-| AN13 | Older machines | The record and the order come under `ANTIGRAVITY_ACCOUNTS_SINCE`. A start that names an account is not sent to a machine below it: "\<machine> runs an older Foundry, which has one Antigravity login. Update it first." Such a machine goes on using its own login |
+| AN1 | The machine's own login | It stays as AG1 to AG5 have it, and gets no record. A start that names no account, and a resume of a session whose record names none, run on it, in the person's own `HOME`. So every session from before, every council seat and every older machine works as now. The web calls it `Machine login`. It cannot be disabled or removed in Foundry. AG4's `signed_in` and models go on describing it alone, so an added account never makes a machine fit for a seat |
+| AN2 | An added account | It belongs to one machine, as a Grok account does ([grok.md](grok.md), GK1). It is an `AccountRecord` with `provider: antigravity`, `kind: subscription` and the identity `antigravity/<local id>`. The person types the label, by AP8's rules, and it is kept in `email`. A label is used once on a machine, and `Machine login` is refused as a label. No shared setting names such an account, so there is no order, Disable or default, and the account order, Disable, Enable, the defaults and the key route go on refusing `antigravity` |
+| AN3 | Its folder, and the tools a session runs | The folder is `$FOUNDRY_HOME/accounts/<local id>`, mode 0700, and it is the `HOME` of `agy`. A command that `agy` runs through zsh or bash must see the person's own `HOME`. AN4 and AN5 have the exceptions. Foundry sets `FOUNDRY_USER_HOME` to that `HOME`, `ZDOTDIR` to a directory of its own with a `.zshenv`, and `BASH_ENV` to a file of its own. Each of the two files puts `HOME` back, puts back or clears both variables, and then reads what the shell would have read. They run once, so a shell inside a shell is an ordinary one. Foundry copies and links nothing of the person's. Linking `Library` would bring the keychain back, and with it one sign-in for every account |
+| AN4 | What does not follow into an account | `agy`'s settings, skills, plugins, MCP servers and `GEMINI.md` in the person's `~/.gemini`. Also, what `agy` does by itself and not through zsh or bash sees the account's `HOME`: its own file tools given a path with `~`, its MCP servers, and a command it runs with `sh`, or with a shell that is neither zsh nor bash, such as fish. New Session says: "This account has its own Antigravity settings and skills." The guide says the rest |
+| AN5 | Foundry's own hooks and status line command | They must not depend on `HOME` or on AN3's files. Foundry cannot choose the shell that `agy` runs them with, nor take AN3's variables away before that shell starts. `sh`, which ran the hooks on macOS, reads neither file. M2 finds out the rest, with startup files that print text, before anything is built. If the shell does read them, this spec is changed first. AG9's reporter takes a whole path only. A path that starts with `~` counts as no last message |
+| AN6 | Keeping sign-ins apart | Every `agy` that Foundry runs for an added account, which is the sign-in, the status, a start and a resume, gets that account's `HOME` and must not reach a shared store. On Linux it gets `SSH_CONNECTION=1` always, in place of AG3's two tries, and neither `DBUS_SESSION_BUS_ADDRESS` nor `XDG_RUNTIME_DIR`, since a program without the first can look for the bus under the second. These are a candidate, and M6 decides. AN3's files put both back for commands. On a Mac no variable hides the keychain. A sign-in in a new `HOME` could not write there, and whether `agy` can read the machine's own sign-in from there is for M1 and M5. `agy_env` stays as it is for the machine's own login |
+| AN7 | Status | Ready needs two things: `agy login --status` ends with 0, and the folder's `.gemini/antigravity-cli` holds the sign-in file, whose name starts with `antigravity-oauth-token`. Foundry looks only at whether the file is there and not empty, and never opens it, as GK3 has it for Grok. So a shared sign-in that `agy` finds from a folder with no file is Signed out. **The file does not prove which sign-in `agy` used when there is one** (Risks). Exit code 1, or no file, is Signed out. Any other answer changes nothing. It is read at a start, a resume, the end of a sign-in and every five minutes |
+| AN8 | Signing in | AG2's terminal with AN6's environment, after the person has typed a label. Google's installer, when it is needed, runs first and with the person's own `HOME`. A new label, a label the machine has, a removed label and a cancel follow GK2. A new account is added only when the person has ended the terminal with `/exit` and AN7 then says Ready. Closing the dialog of a new account is a cancel, also when its sign-in file is there, because `agy` can write that file before Google's first-run questions are answered. A cancel deletes a folder only when it has no account yet. On a Mac the dialog says: "Antigravity can pause for a few seconds after you sign in." |
+| AN9 | A start | New Session lists `Machine login` and the added accounts of the picked machine, and picks `Machine login`, or the first added account by label when the machine's own login is signed out. The start that the web sends names an added account, or nothing for `Machine login`. Once the person has picked, no refresh changes the pick. The daemon tries no other account. It refuses with "\<label> is signed out on \<machine>." or "No Antigravity account on \<machine>." |
+| AN10 | A resume | It runs in the folder of the session it continues, whatever the request says, and is refused when that account is removed or Signed out. Adding the label again brings a removed account and its sessions back. **Foundry cannot tell that the person signed in to another Google account in the same folder**, since it does not read the email (AG3). Then the resume runs on that one, as with Codex and with AG1. The guide says so |
+| AN11 | The models | The ones the machine reports for its own login, with free text. An added account on another plan can have others. What `agy` does with a model that the account's plan does not have is not known |
+| AN12 | Remove | As GK10: the account's own machine marks the record removed, and the folder stays |
+| AN13 | Older machines, and a closed build | A machine reports that it takes added accounts, in its entry in `MachineHeld.agents`, only when it is at least at `ANTIGRAVITY_ACCOUNTS_SINCE` and its build is open. The web offers them only there. Any request that names an added account or a label, and any resume of a session on an added account, sent to a machine that does not take them, is refused, and is never run on the machine's own login instead. A machine below the constant: "\<machine> runs an older Foundry, which has one Antigravity login. Update it first." One whose build is closed: "Antigravity accounts are not open in this Foundry yet." An added account's record is not sent to a machine below the constant |
 
 ## Google's terms
 
-[antigravity.md](antigravity.md), "Google's terms", stands. They forbid sharing one entitlement between people, and getting around a rate limit. Here each account is the person's own, `agy` is unmodified, and Foundry never changes account by itself. The Add account dialog says: "Use accounts that are your own. Foundry does not switch accounts when one reaches its limit." Whether the terms were changed since 2026-12-22 was not checked for this draft.
+Read again on 2027-01-01 at [antigravity.google/terms](https://antigravity.google/terms). They forbid using Antigravity's credentials outside its official runtime, changing or bypassing that runtime, and "sharing, pooling, or reselling individual entitlements across multiple users". They permit running the unmodified `agy` through its supported interfaces. They do not mention one person with several accounts, and they do not name a separate `HOME`. So this use is Foundry's reading and not Google's word.
+
+Here `agy` is unmodified, each account is the person's own, and Foundry never changes account by itself. The Add account dialog says: "Use accounts that are your own. Foundry does not switch accounts when one reaches its limit."
 
 ## The screens
 
-- **Settings → AI accounts** has one row for each Antigravity account, as `accounts-light` and `accounts-dark` in [settings-design/](settings-design/) draw it, and `Add account` offers Antigravity. `Switch login` is not built: no login has to be switched.
-- **New Session** shows the account for Antigravity as it does for Codex.
+- **Settings → AI accounts** draws one row for each Antigravity account, as [settings-design.md](settings-design.md) has it: `Machine login` with a cell for each machine, and a row for each added account with a cell on its own machine and a dash on the others. `Add account` offers Antigravity. The rows have no handle to drag.
+- **Account access** has each added account in the Antigravity card, with `Sign in` or `Sign in again`, and `Remove`, as a Grok account has there.
 
 ## Opening it
 
-`ANTIGRAVITY_ACCOUNTS_OPEN` is `false` until these pass, by hand, on macOS and on Linux. While it is `false`, everything works as today and the web shows nothing new. The results go in [antigravity-contract.md](../antigravity-contract.md).
+`ANTIGRAVITY_ACCOUNTS_OPEN` is `false` until these pass on macOS and on Linux. While it is `false` the daemon makes no such record, refuses a labelled sign-in and a start that names an account, and the web shows nothing new. The contract tests set it for themselves. The results go in [antigravity-contract.md](../antigravity-contract.md).
 
-| # | Question | Needs | If the answer is no |
+| # | What must hold | Needs | If it does not |
 |---|---|---|---|
-| M1 | With two different Google accounts signed in, one in the person's `HOME` and one in a folder, does each `agy login --status` still name its own account after a turn on each, at the same time? | Two accounts, two model calls | The feature stays closed |
-| M2 | Does a command that `agy` runs see the person's `HOME`, with AN3? | One account, one model call | Try a `SHELL` that names a program of Foundry's which puts `HOME` back. If that fails too, the feature stays closed and this spec is changed |
-| M3 | Do `git push` over SSH and over HTTPS, and `gh auth status`, work in a session on an account's folder? | As M2, in the same turn | As M2 |
-| M4 | Does a resume in an account's folder find its conversation? | One account, two model calls | The feature stays closed |
-| M5 | Does signing in to a second account leave the first signed in? | Two accounts | The feature stays closed |
+| M1 | With a sign-in in the person's `HOME` and in two folders, over two Google accounts, each `agy login --status` names its own account before, during and after a turn on each at the same time, and after a resume of each. On Linux this is run without a keyring and with one that holds the machine's own sign-in, and then each folder differs from the keyring's account at least once | Two Google accounts, run so that each pair of places differs once | Closed |
+| M2 | A command that `agy` runs in a session sees the person's `HOME`, where `SHELL` is zsh and where it is bash. Hooks, the status line command and the last message work, also when the person's startup files print text. **Seen on macOS with zsh and `-p`, for a command and the hooks. Still to run, in a session started as AG5 starts one: the status line command, startup files that print, bash, and all of it on Linux** | One | This spec is changed before anything is built |
+| M3 | In that session `git config --global`, a push over HTTPS and over SSH, and `gh auth status` do what they do in a session on the machine's own login | One | As M2 |
+| M4 | A resume in an added account's folder finds its conversation, and its hooks work | One | As M2 |
+| M5 | Signing in to, and out of, an account in a folder changes no other sign-in, in the daemon's real environment, and on Linux also with a keyring. First write down how to sign the person's own login in again, since a failure can end it | Two | Closed |
+| M6 | On Linux, with a desktop keyring that holds the person's sign-in and the daemon's real environment: `agy login --status` itself ends with 1 in a new folder under AN6, not only AN7's status. A sign-in there leaves its file where AN7 looks for it, and the run writes down the place and the name. After a sign-out there, the person's own login still answers 0 | One | Closed on every machine, and this spec is changed first. A file in another place or with another name changes AN7 |
 
-M2, M3 and M4 need only one account, so they run before anything is built. M1 and M5 need a second account, which Tom does not have yet.
+Nothing here shows which account Google charged for a turn. The status is the nearest sign there is.
 
 ## Tests
 
-- **Unit:** the environment of a start, for an account and for `Machine login`. AN3's files under zsh and bash, login and not, with and without the person's own startup files, and when a shell starts another shell. The start rule with two accounts, with the first signed out, disabled and never added. A record from before the change. An older machine, and a closed build.
-- **Fake agent:** an Antigravity mode that keeps its sign-in under `$HOME/.gemini` and runs a command through a shell.
-- **Fleet:** two accounts, a session on each at the same time, and a resume of each on its own account.
-- **Contract:** M1 to M5, `#[ignore]`, run by hand as `AGENTS.md` says. They never print an email: each compares a digest.
+- **Unit:** the environment of each `agy` that Foundry runs, for an added account and for the machine's own login, which is the same as before. AN3's files under zsh and bash, login and not, with the person's own startup files and their own `ZDOTDIR` and `BASH_ENV`, and with a shell inside a shell. AN7, with the file missing, empty and there. A label that is taken, and `Machine login`. Each refusal in AN9, AN10 and AN13. A closed build.
+- **Fake agent:** an Antigravity mode that keeps its sign-in under `$HOME/.gemini`, and runs commands through the person's shell and hooks through `sh`.
+- **Fleet:** the machine's own login and two added accounts, a session on each at the same time, and a resume of each in its own folder.
+- **Contract:** M1 to M6, `#[ignore]`, run by hand as `AGENTS.md` says. They never print an email: each compares a digest.
 
 ## Risks
 
 | Risk | What limits it |
 |---|---|
-| On a Mac the sign-in of an added account is in a file and not in the keychain | The file is 0600 in a 0700 folder. An agent that runs as the same user can read it, as it can read the same file on Linux today |
-| A tool that is not run through zsh or bash sees the account's `HOME` and finds no login or settings | M2 and M3 test the common case. The guide names the rest |
-| A new `agy` keeps something outside `.gemini`, or shares a sign-in between folders | The contract tests are run again when a status looks wrong, and the page records the version |
-| The person thinks that a second account is a way past a limit | AN7, and the words in the dialog |
+| A new `agy` stops passing AN3's variables on, or uses another shell | No session runs on a wrong Google account. `gh` and a push over HTTPS fail where the person can see it, but `git` can commit under a guessed name. The contract tests find it |
+| A new `agy` names its sign-in file differently | AN7 says Signed out, and no session starts |
+| A new `agy` reads a shared store, such as the Mac's keychain, while an account's old file is still there | **Foundry does not see this.** The account stays Ready and its sessions run on another Google account. M1, M5 and M6 find it when they are run again on a new version, and the contract page names the version they passed on |
+| The sign-in of an added account is in a file, also on a Mac | It is 0600 in a 0700 folder. An agent that runs as the same user can read it, as it can read Codex's and Grok's. So a session on one account can read the sign-in of another. On a Mac that is new for Antigravity, whose one login is in the keychain today |
+| A person takes a second account for a way past a limit | No automatic switch, and the words in the dialog |
+
+## What merging this accepts
+
+1. The reading of Google's terms above.
+2. A separate `HOME` with AN3's files is a way round a setting that `agy` does not have. Google does not document it, and an update can break it.
+3. An added account belongs to one machine. The same Google account on two machines is two rows, as for Grok.
+4. After an update of `agy`, a session could run on another of the person's Google accounts without Foundry noticing (Risks).
 
 ## Cut
 
-Filed after approval.
-
-1. **The runs M2 to M4**, by hand, on a Mac and on Linux. They can change AN3, so nothing is built before them.
-2. **The machine.** Records, sign-in, status, start, resume and the wire, closed (AN1 to AN13). After 1.
-3. **The web.** The rows, Add account and New Session, closed. Built against the same wire, beside 2, and after the AI accounts page is rebuilt ([#2886](https://github.com/original-solutions/foundry/issues/2886)).
-4. **The runs M1 and M5, and opening it.** After 2 and 3, and when Tom has a second Google account.
+1. **The runs M2, M3, M4 and M6**, by hand, filed when this is approved. Their result goes in this spec. Nothing else is filed before that.
+2. **The machine:** records, sign-in, status, start, resume, Remove and the wire, closed.
+3. **The web:** the rows, Add account and New Session, closed. Built beside 2 from the same wire, and after [#2886](https://github.com/original-solutions/foundry/issues/2886).
+4. **The runs M1 and M5, and opening it.** After 2 and 3, and when Tom has a second Google account. M1 and M5 are run by hand as soon as there is one, since a no ends the work. All six run again on the built code, with `agy` started by the daemon as it is installed, before it opens.
