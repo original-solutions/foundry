@@ -15,7 +15,7 @@ const SMALL = {
 const TONES = {
   accent: { ...WIDE, on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
   status: { ...WIDE, on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
-  gate: { ...SMALL, on: "outline-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-dim)" },
+  gate: { ...SMALL, on: "outline-(--set-ok-track)/60 bg-(--set-ok-track)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-dim)" },
 };
 
 export type SwitchTone = keyof typeof TONES;

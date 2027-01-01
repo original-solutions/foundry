@@ -32,27 +32,29 @@ export function SettingsReviewGate({ state, machines, here }: PageProps) {
   const read = useReviewGate(state.settings.seq);
   const access = settingAccess("review_gate", actingCoordinator(machines, here), state.protocols, state.protocol);
   return (
-    <Page title="Review Gate" intro={INTRO}>
-      <div className="flex flex-col gap-7 md:mt-7">
-        {read.isError && (
-          <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px] leading-[18px] text-(--set-err)">
-            <p>Could not read the Review Gate settings: {read.error.message}</p>
-            <button type="button" onClick={() => void read.refetch()} className={`h-8 rounded-md px-3 text-xs font-semibold text-(--set-text) max-md:h-11 ${outlined} ${focusRing}`}>
-              Try again
-            </button>
-          </div>
-        )}
-        {read.data ? (
-          <Gate view={read.data} settings={state.settings} access={access} />
-        ) : (
-          !read.isError && (
-            <p role="status" className="text-[13px] leading-[18px] text-(--set-muted)">
-              Loading the personas…
-            </p>
-          )
-        )}
-      </div>
-    </Page>
+    <div className="md:-mt-px">
+      <Page title="Review Gate" intro={INTRO}>
+        <div className="flex flex-col gap-7 md:mt-7">
+          {read.isError && (
+            <div role="alert" className="flex flex-wrap items-center gap-3 text-[13px] leading-[18px] text-(--set-err)">
+              <p>Could not read the Review Gate settings: {read.error.message}</p>
+              <button type="button" onClick={() => void read.refetch()} className={`h-8 rounded-md px-3 text-xs font-semibold text-(--set-text) max-md:h-11 ${outlined} ${focusRing}`}>
+                Try again
+              </button>
+            </div>
+          )}
+          {read.data ? (
+            <Gate view={read.data} settings={state.settings} access={access} />
+          ) : (
+            !read.isError && (
+              <p role="status" className="text-[13px] leading-[18px] text-(--set-muted)">
+                Loading the personas…
+              </p>
+            )
+          )}
+        </div>
+      </Page>
+    </div>
   );
 }
 
@@ -231,7 +233,7 @@ function PromptRow({
           <span className="flex min-w-0 flex-1 items-center gap-3.5 max-md:flex-wrap max-md:gap-x-2 max-md:gap-y-1">
             <span className={`text-sm leading-[normal] font-semibold md:w-[150px] md:shrink-0 ${dim ? "text-(--set-muted)" : "text-(--set-text)"}`}>{name}</span>{" "}
             <span className="min-w-0 text-[13px] leading-[normal] break-words text-(--set-muted) max-md:order-last max-md:basis-full md:flex-1">{says}</span>{" "}
-            {!standing && <span className="flex h-5 shrink-0 items-center rounded-[10px] bg-(--set-menu-new) px-2 text-[11px] leading-[normal] font-semibold text-(--set-accent-text)">Edited</span>}
+            {!standing && <span className="flex h-5 shrink-0 items-center rounded-[10px] bg-[color-mix(in_srgb,var(--set-accent)_var(--set-menu-new),transparent)] px-2 text-[11px] leading-[normal] font-semibold text-(--set-accent-text)">Edited</span>}
           </span>
         </button>
         {control}
@@ -261,7 +263,7 @@ function PromptRow({
             spellCheck={false}
             rows={Math.max(4, value.split("\n").length)}
             onChange={(e) => prompt.onChange(e.target.value)}
-            className={`block w-full resize-none rounded-lg bg-(--set-bg) px-4 py-3.5 font-mono text-xs leading-[19px] text-(--set-text) [field-sizing:content] ${outlined} ${focusRing}`}
+            className={`block w-full resize-none rounded-lg bg-(--set-bg) px-4 py-3.5 font-flow-mono text-xs leading-[19px] text-(--set-text) [field-sizing:content] ${outlined} ${focusRing}`}
           />
           <button
             type="button"
