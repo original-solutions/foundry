@@ -1,4 +1,5 @@
 /// <reference lib="dom" />
+import { GROK_SINCE } from "../src/generated/limits";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
@@ -8,14 +9,14 @@ type Snapshot = { protocol: number; records: unknown[] } & Record<string, unknow
 
 interface Fixture {
   now: number;
-  signIn: { machine: string; sign_in: string; terminal: string; bytes: string; duplicate: unknown };
+  signIn: { machine: string; sign_in: string; terminal: string; bytes: string };
   snapshot: Snapshot;
   api: Api;
 }
 
 type Theme = "dark" | "light";
 
-const BOARDS = ["accounts", "add-account", "new-session", "start-refused", "machine-gateway"] as const;
+const BOARDS = ["accounts", "new-session", "start-refused", "machine-gateway"] as const;
 
 type Board = (typeof BOARDS)[number];
 
@@ -31,6 +32,7 @@ interface Shot {
 
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as Fixture;
 const references = path.resolve(import.meta.dirname, "../../docs/specs/ai-accounts");
+const settingsDesign = path.resolve(import.meta.dirname, "../../docs/specs/settings-design");
 const renders = path.resolve(import.meta.dirname, "../test-results/accounts-visual");
 const WIDTH = 1492;
 const HEIGHT = 1260;
@@ -43,17 +45,45 @@ const TARGETS: Target[] = [
 
 const MAIN = TARGETS[0];
 
-const PICK: Target = { layer: "Add account Modal", testId: "add-account-modal" };
-const SIGNED_IN: Target = { layer: "Signed in Modal", testId: "signed-in-modal" };
-const ALREADY: Target = { layer: "Already signed in Modal", testId: "already-signed-in-modal" };
+interface Drawn {
+  board: "add-account" | "sign-in-codex" | "sign-in-grok";
+  testId: string;
+  picks: [string, string][];
+  typed: [string, string][];
+  outside?: string;
+  undrawn: (modal: Locator) => Locator[];
+}
+
+const DRAWN: Drawn[] = [
+  {
+    board: "add-account",
+    testId: "add-account-modal",
+    picks: [["Provider", "Codex"], ["Account type", "Endpoint"], ["Machine", "foundry-w4"]],
+    typed: [["Label", "Work API"], ["Endpoint URL", "https://api.example.com/v1"], ["API key", "•".repeat(16)]],
+    undrawn: (modal) => [modal.getByRole("note", { name: "About this key" })],
+  },
+  {
+    board: "sign-in-codex",
+    testId: "add-account-modal",
+    picks: [["Provider", "Codex"], ["Machine", "foundry-w4"]],
+    typed: [["Label", "Work"]],
+    outside: "Sign in with a device code",
+    undrawn: (modal) => [modal.getByRole("note", { name: "About this sign-in" })],
+  },
+  {
+    board: "sign-in-grok",
+    testId: "add-account-modal",
+    picks: [["Provider", "Grok"], ["Machine", "foundry-w4"]],
+    typed: [["Label", "Work"]],
+    undrawn: (modal) => [modal.getByRole("note", { name: "About this sign-in" }), modal.getByRole("button", { name: "Sign in with a device code" })],
+  },
+];
+const BEHIND = "#808080";
 
 const DIALOG: Target = { layer: "New Session Dialog", testId: "new-session-dialog" };
 const PICKER: Target = { layer: "Model Picker Popover", testId: "model-picker-popover" };
 const MENU: Target = { layer: "Account Menu", testId: "account-menu" };
 const PROMPT = "Fix the login redirect so people land back on the page they came from after signing in. Add a test for the expired-session case.";
-
-const OUTCOME = `POST /api/machines/${fixture.signIn.machine}/accounts/sign-in/${fixture.signIn.sign_in}`;
-const DUPLICATE: Api = { ...fixture.api, [OUTCOME]: fixture.signIn.duplicate };
 
 const W5 = "0edfa7fb-45b4-5b5e-b820-dea9bd924f00";
 const MAIN_WORKSPACE = "e85bcea6-3b34-5286-b069-5f9e8fe05c8d";
@@ -90,10 +120,29 @@ const GATEWAY_ON: Snapshot = {
   held: { ...held, [W4]: { ...held[W4], gateway: { key: true, management: false, url: "stored" } } },
 };
 
+const WITH_GROK: Snapshot = {
+  ...fixture.snapshot,
+  protocol: GROK_SINCE,
+  protocols: { [W4]: GROK_SINCE },
+  held: { ...held, [W4]: { ...held[W4], agents: [{ provider: "codex", version: "0.130.0" }, { provider: "grok", version: "1.0.0" }] } },
+};
+
+const MANY = Array.from({ length: 30 }, (_, at) => {
+  const n = String(at + 1).padStart(2, "0");
+  return { id: `00000000-0000-5000-8000-0000000000${n}`, name: `extra-${n}`, address: `100.64.1.${at + 1}`, key: n.repeat(32) };
+});
+const WITH_MANY: Snapshot = {
+  ...fixture.snapshot,
+  settings: { ...(fixture.snapshot.settings as Record<string, unknown>), machines: [...(fixture.snapshot.settings as { machines: unknown[] }).machines, ...MANY] },
+  online: [...(fixture.snapshot.online as string[]), ...MANY.map((m) => m.id)],
+  held: { ...held, ...Object.fromEntries(MANY.map((m) => [m.id, held[W4]])) },
+  status: { ...(fixture.snapshot.status as Record<string, string>), ...Object.fromEntries(MANY.map((m) => [m.id, "online"])) },
+};
+
 function served(api: Api = fixture.api, snapshot: Snapshot = fixture.snapshot): Served {
   const { machine, terminal, bytes } = fixture.signIn;
   return {
-    pages: themedPages(references, BOARDS),
+    pages: { ...themedPages(references, BOARDS), ...themedPages(settingsDesign, DRAWN.map((drawn) => drawn.board)) },
     answer: fromApi(api),
     events: [snapshot],
     terminal: {
@@ -165,12 +214,47 @@ async function openAccounts(page: Page, guard: Guard, theme: Theme) {
   await settle(page, guard);
 }
 
-async function openPick(page: Page, guard: Guard, theme: Theme) {
+async function drawnShot(page: Page, guard: Guard, theme: Theme, { board, outside }: Drawn): Promise<Shot> {
+  await page.goto(`${REFERENCE}/${board}-${theme}.html`);
+  await page.addStyleTag({ content: `${TEST_CSS} [data-pencil-name="Modal backdrop"] { background: ${BEHIND} !important; }` });
+  await settle(page, guard);
+  const element = page.locator('[data-pencil-name="Modal backdrop"] > div');
+  await expect(element, `the dialog in the ${theme} ${board} reference`).toHaveCount(1);
+  const text = await lines(element);
+  if (outside !== undefined) {
+    const layer = page.locator(`[data-pencil-name="${outside}"]:has([data-pencil-name="${outside}"])`);
+    await expect(layer, `the ${theme} ${board} reference's ${outside} layer`).toHaveCount(1);
+    text.splice(text.findIndex((line) => line.startsWith("The terminal runs")), 0, ...(await lines(layer)));
+  }
+  return { png: await element.screenshot(SHOT), text };
+}
+
+async function openDrawn(page: Page, guard: Guard, theme: Theme, drawn: Drawn): Promise<Locator> {
   await openAccounts(page, guard, theme);
   await page.getByRole("button", { name: "Add account", exact: true }).click();
-  const modal = page.getByTestId(PICK.testId);
-  await modal.getByRole("radio", { name: "foundry-w5", exact: true }).click();
-  await expect(modal.getByRole("radio", { name: "foundry-w5", exact: true })).toHaveAttribute("aria-checked", "true");
+  const modal = page.getByTestId(drawn.testId);
+  for (const [field, choice] of drawn.picks) {
+    await modal.getByRole("button", { name: field }).click();
+    const menu = page.getByRole("menu", { name: field });
+    await expect(menu).toBeVisible();
+    const several = (await menu.getByRole("menuitemcheckbox").count()) > 0;
+    await menu.getByText(choice, { exact: true }).click();
+    if (several) await page.keyboard.press("Escape");
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await expect(modal.getByRole("button", { name: field })).toContainText(choice);
+  }
+  for (const [field, value] of drawn.typed) await modal.locator("label").filter({ hasText: field }).locator("input").fill(value);
+  for (const part of drawn.undrawn(modal)) {
+    await expect(part).toBeVisible();
+    await part.evaluate((element) => {
+      element.style.display = "none";
+    });
+  }
+  await page.evaluate((behind) => {
+    document.documentElement.style.setProperty("--set-scrim", behind);
+    (document.activeElement as HTMLElement | null)?.blur();
+  }, BEHIND);
+  await page.mouse.move(0, 0);
   await settle(page, guard);
   return modal;
 }
@@ -220,13 +304,6 @@ async function refuse(page: Page, guard: Guard, theme: Theme, email: string, not
   return dialog;
 }
 
-async function signIn(page: Page, guard: Guard, theme: Theme, result: Target) {
-  const modal = await openPick(page, guard, theme);
-  await modal.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
-  await expect(page.getByTestId(result.testId)).toBeVisible();
-  await settle(page, guard);
-}
-
 async function openGateway(page: Page, guard: Guard, theme: Theme) {
   await page.goto(`${appUrl()}/settings/appearance`);
   await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
@@ -241,20 +318,38 @@ async function openGateway(page: Page, guard: Guard, theme: Theme) {
   return section;
 }
 
-async function compare(page: Page, theme: Theme, target: Target, reference: Shot) {
-  const name = keepReference(theme, target, reference.png);
+async function compare(page: Page, theme: Theme, target: Pick<Target, "testId">, reference: Shot, as = target.testId) {
+  const name = keepReference(theme, as, reference.png);
   const element = page.getByTestId(target.testId);
   await expect(element, `the app's ${target.testId}`).toHaveCount(1);
   const app = await element.screenshot(SHOT);
-  await test.step(`write ${target.testId} renders`, () => writeRenders(page, renders, `accounts-${theme}-${target.testId}`, app, reference.png));
-  expect(size(app), `the ${theme} ${target.testId} size against its reference`).toBe(size(reference.png));
-  await expect.soft(element, `the app's ${theme} ${target.testId} against its reference`).toHaveScreenshot(name, MATCH);
-  expect(await lines(element), `the ${theme} ${target.testId} text, line by line`).toEqual(reference.text);
+  await test.step(`write ${as} renders`, () => writeRenders(page, renders, `accounts-${theme}-${as}`, app, reference.png));
+  expect(size(app), `the ${theme} ${as} size against its reference`).toBe(size(reference.png));
+  await expect.soft(element, `the app's ${theme} ${as} against its reference`).toHaveScreenshot(name, MATCH);
+  expect(await lines(element), `the ${theme} ${as} text, line by line`).toEqual(reference.text);
 }
 
-function keepReference(theme: Theme, target: Target, reference: Buffer): string {
-  return snapshotOf(renders, `accounts-${theme}-${target.testId}.png`, reference);
+function keepReference(theme: Theme, as: string, reference: Buffer): string {
+  return snapshotOf(renders, `accounts-${theme}-${as}.png`, reference);
 }
+
+const DIALOG_CONTROLS: [string, (modal: Locator) => Promise<void>][] = [
+  [
+    "its muted text set to the accent colour",
+    (modal) =>
+      modal.evaluate(() => {
+        const root = document.documentElement;
+        root.style.setProperty("--set-muted", getComputedStyle(root).getPropertyValue("--set-accent"));
+      }),
+  ],
+  [
+    "its Label field 2 px lower",
+    (modal) =>
+      modal.locator("label").first().evaluate((element) => {
+        (element as HTMLElement).style.paddingTop = "2px";
+      }),
+  ],
+];
 
 const MATCH = { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS };
 
@@ -288,21 +383,81 @@ for (const theme of ["dark", "light"] as const) {
     await openAccounts(page, guard, theme);
     for (const target of TARGETS) await compare(page, theme, target, shots.get(target)!);
   });
-
-  test(`${theme}: the Add account modal with foundry-w5 picked matches the reference`, async ({ page, guard }) => {
-    const shot = await insideShot(page, guard, theme, "add-account", PICK);
-    const modal = await openPick(page, guard, theme);
-    await inside(modal, `the app's ${theme} ${PICK.testId}`);
-    await compare(page, theme, PICK, shot);
-  });
-
-  test(`${theme}: the Signed in modal matches the reference`, async ({ page, guard }) => {
-    const shot = await insideShot(page, guard, theme, "add-account", SIGNED_IN);
-    await signIn(page, guard, theme, SIGNED_IN);
-    await inside(page.getByTestId(SIGNED_IN.testId), `the app's ${theme} ${SIGNED_IN.testId}`);
-    await compare(page, theme, SIGNED_IN, shot);
-  });
 }
+
+test.describe("the dialog that adds an account or signs one in", () => {
+  test.use({ viewport: { width: 1440, height: 1024 }, snapshot: WITH_GROK });
+
+  for (const theme of ["dark", "light"] as const) {
+    for (const drawn of DRAWN) {
+      test(`${theme}: the dialog matches the ${drawn.board} reference`, async ({ page, guard }) => {
+        const shot = await drawnShot(page, guard, theme, drawn);
+        const modal = await openDrawn(page, guard, theme, drawn);
+        await inside(modal, `the app's ${theme} ${drawn.board}`);
+        await compare(page, theme, drawn, shot, drawn.board);
+      });
+    }
+  }
+
+  for (const [change, apply] of DIALOG_CONTROLS) {
+    test(`negative control: the dialog comparison fails with ${change}`, async ({ page, guard }) => {
+      const drawn = DRAWN[0];
+      const reference = await drawnShot(page, guard, "dark", drawn);
+      const name = keepReference("dark", drawn.board, reference.png);
+      const element = await openDrawn(page, guard, "dark", drawn);
+      await apply(element);
+      await settle(page, guard);
+      const shot = await element.screenshot(SHOT);
+      const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
+      test.info().annotations.push({ type: "diff pixels", description: `${change}: ${count}` });
+      console.log(`negative control, ${change}: ${count} diff pixels`);
+      await expect(element, `the dialog with ${change}`).not.toHaveScreenshot(name, MATCH);
+    });
+  }
+});
+
+test.describe("the dialog's machine menu with more machines than fit", () => {
+  test.use({ viewport: { width: 1440, height: 600 }, snapshot: WITH_MANY });
+
+  test("scrolls with the wheel to its last machine, which can be picked", async ({ page, guard }) => {
+    await openAccounts(page, guard, "dark");
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    const field = page.getByTestId("add-account-modal").getByRole("button", { name: "Machine" });
+    await field.click();
+    const menu = page.getByRole("menu", { name: "Machine" });
+    const last = menu.getByRole("menuitemradio").last();
+    await expect(last).not.toBeInViewport();
+    const box = (await menu.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 5000);
+    await expect(last).toBeInViewport({ timeout: 5_000 });
+    const name = (await last.locator("span").nth(1).textContent())!;
+    await last.click();
+    await expect(field).toContainText(name);
+  });
+
+  test.describe("on a phone", () => {
+    test.use({ viewport: { width: 390, height: 600 }, hasTouch: true });
+
+    test("scrolls with a swipe", async ({ page, guard }) => {
+      await page.goto(`${appUrl()}/settings/accounts`);
+      await page.addStyleTag({ content: TEST_CSS });
+      await page.getByRole("button", { name: "Add account", exact: true }).click();
+      await page.getByTestId("add-account-modal").getByRole("button", { name: "Machine" }).click();
+      await settle(page, guard);
+      const menu = page.getByRole("menu", { name: "Machine" });
+      const box = (await menu.boundingBox())!;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height - 15;
+      expect(await menu.evaluate((element) => element.scrollTop)).toBe(0);
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let moved = 10; moved <= 100; moved += 10) await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - moved }] });
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(50);
+    });
+  });
+});
 
 for (const theme of ["dark", "light"] as const) {
   test.describe("with the picker above its button", () => {
@@ -332,7 +487,7 @@ for (const theme of ["dark", "light"] as const) {
 
 test("negative control: the picker comparison fails with the model options set in the accent colour", async ({ page, guard }) => {
   const reference = (await referenceShots(page, guard, "dark", "new-session", [PICKER])).get(PICKER)!;
-  const name = keepReference("dark", PICKER, reference.png);
+  const name = keepReference("dark", PICKER.testId, reference.png);
   await openPicker(page, guard, "dark");
   const element = page.getByTestId(PICKER.testId);
   await element.getByRole("group", { name: "Models" }).getByRole("button").evaluateAll((nodes) => nodes.forEach((node) => {
@@ -345,19 +500,6 @@ test("negative control: the picker comparison fails with the model options set i
   test.info().annotations.push({ type: "diff pixels", description: `picker option restyled: ${count}` });
   console.log(`negative control, picker option restyled: ${count} diff pixels`);
   await expect(element, "the picker with a restyled option").not.toHaveScreenshot(name, MATCH);
-});
-
-test.describe("a sign-in the machine already holds", () => {
-  test.use({ api: DUPLICATE });
-
-  for (const theme of ["dark", "light"] as const) {
-    test(`${theme}: the Already signed in modal matches the reference`, async ({ page, guard }) => {
-      const shot = await insideShot(page, guard, theme, "add-account", ALREADY);
-      await signIn(page, guard, theme, ALREADY);
-      await inside(page.getByTestId(ALREADY.testId), `the app's ${theme} ${ALREADY.testId}`);
-      await compare(page, theme, ALREADY, shot);
-    });
-  }
 });
 
 const CONTROLS: [string, (page: Page) => Promise<void>][] = [
@@ -392,26 +534,10 @@ const CONTROLS: [string, (page: Page) => Promise<void>][] = [
   ],
 ];
 
-test("negative control: the modal comparison fails with the modal text set to the accent colour", async ({ page, guard }) => {
-  const reference = (await referenceShots(page, guard, "dark", "add-account", [PICK])).get(PICK)!;
-  const name = keepReference("dark", PICK, reference.png);
-  const element = await openPick(page, guard, "dark");
-  await page.evaluate(() => {
-    const root = document.documentElement;
-    root.style.setProperty("--set-muted", getComputedStyle(root).getPropertyValue("--set-accent"));
-  });
-  await settle(page, guard);
-  const shot = await element.screenshot(SHOT);
-  const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
-  test.info().annotations.push({ type: "diff pixels", description: `modal text in the accent colour: ${count}` });
-  console.log(`negative control, modal text in the accent colour: ${count} diff pixels`);
-  await expect(element, "the modal with its text in the accent colour").not.toHaveScreenshot(name, MATCH);
-});
-
 for (const [change, apply] of CONTROLS) {
   test(`negative control: the comparison fails with ${change}`, async ({ page, guard }) => {
     const reference = (await referenceShots(page, guard, "dark")).get(MAIN)!;
-    const name = keepReference("dark", MAIN, reference.png);
+    const name = keepReference("dark", MAIN.testId, reference.png);
     await openAccounts(page, guard, "dark");
     await apply(page);
     await settle(page, guard);
@@ -438,7 +564,7 @@ test.describe("a start refused because the account is at its usage limit", () =>
 
   test("negative control: the refused dialog comparison fails with the notice outlined in the error colour", async ({ page, guard }) => {
     const reference = (await referenceShots(page, guard, "dark", "start-refused", [DIALOG])).get(DIALOG)!;
-    const name = keepReference("dark", DIALOG, reference.png);
+    const name = keepReference("dark", DIALOG.testId, reference.png);
     const element = await refuse(page, guard, "dark", "alex.personal@gmail.com", "usage-limit-notice");
     await page.evaluate(() => {
       const root = document.documentElement;
@@ -480,7 +606,7 @@ test.describe("a machine with its gateway on", () => {
 
   test("negative control: the gateway comparison fails with the gateway warning's text one word longer", async ({ page, guard }) => {
     const reference = (await referenceShots(page, guard, "dark", "machine-gateway", [GATEWAY])).get(GATEWAY)!;
-    const name = keepReference("dark", GATEWAY, reference.png);
+    const name = keepReference("dark", GATEWAY.testId, reference.png);
     const element = await openGateway(page, guard, "dark");
     const warning = element.getByText("Foundry does not check what is behind it.", { exact: false });
     await expect(warning).toHaveCount(1);

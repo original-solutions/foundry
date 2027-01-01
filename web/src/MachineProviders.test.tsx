@@ -5,7 +5,7 @@ import { INSTALL_CLI_SINCE, INSTALL_GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { MachineProviders } from "./MachineProviders";
 import { ME, OTHER, settings } from "./test-fixtures";
-import { json, mockFetch, renderApp } from "./test-utils";
+import { json, mockFetch, pickedIn, renderApp } from "./test-utils";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -36,7 +36,7 @@ function show({ accounts = [], agents = [], protocol = INSTALL_GROK_SINCE, onlin
 const unfold = (provider: string) => fireEvent.keyDown(screen.getByRole("button", { name: new RegExp(`: ${provider}$`) }), { key: "Enter" });
 const item = (name: string) => screen.getByRole("menuitem", { name });
 const install = (provider: string) => screen.getByRole<HTMLButtonElement>("button", { name: `Install ${provider}` });
-const picked = () => within(within(screen.getByRole("dialog")).getByRole("radiogroup", { name: "Machine" })).getAllByRole("radio").find((r) => r.getAttribute("aria-checked") === "true")?.textContent;
+const picked = () => pickedIn("Machine").map((option) => option.textContent).join();
 
 describe("MachineProviders", () => {
   it.each([
@@ -49,7 +49,7 @@ describe("MachineProviders", () => {
     fireEvent.click(item("Sign in ann@acme.dev again"));
     expect(screen.getByRole("dialog", { name: "Sign in as ann@acme.dev" })).toBeDefined();
     expect(picked()).toContain("laptop");
-    fireEvent.click(screen.getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Open terminal" }));
     await waitFor(() => expect(calls).toEqual([{ url: expect.stringContaining(`/api/machines/${OTHER}/`), method: "POST", body }]));
   });
 
@@ -71,7 +71,7 @@ describe("MachineProviders", () => {
   it("installs an agent through its sign-in on this machine", async () => {
     await show();
     fireEvent.click(install("Codex"));
-    expect(screen.getByRole("dialog", { name: "Add account" })).toBeDefined();
+    expect(screen.getByRole("dialog", { name: "Sign in to Codex" })).toBeDefined();
     expect(picked()).toContain("laptop");
   });
 
