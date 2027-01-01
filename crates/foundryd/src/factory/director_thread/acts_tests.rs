@@ -1689,6 +1689,47 @@ mod comments_and_closes {
     }
 
     #[test]
+    fn an_action_on_a_run_waits_behind_its_projects_comment() {
+        for (button, act) in [
+            ("/retry", json!({ "do": "retry", "run": run(5) })),
+            (
+                "/resume",
+                json!({ "do": "resume", "run": run(5), "message": "go on" }),
+            ),
+            (
+                "/send",
+                json!({ "do": "answer", "run": run(5), "text": "yes" }),
+            ),
+            ("/stop", json!({ "do": "stop", "run": run(5) })),
+        ] {
+            let (_first, mut next) = begun_of(&json!([comment("Use the old name."), act]));
+            *next.cards.says.lock().unwrap() = no_lease();
+            for _ in 0..3 {
+                next.acting.turn().unwrap();
+            }
+            let held = next.presses();
+            assert!(!held.is_empty());
+            assert!(
+                held.iter()
+                    .all(|(path, _)| path.ends_with("/director-comment")),
+                "{act}: {held:?}"
+            );
+            assert_eq!(next.states(), [DirectorActionState::Asked]);
+
+            *next.cards.says.lock().unwrap() = no();
+            next.settle();
+            assert_eq!(
+                next.states(),
+                [DirectorActionState::Done, DirectorActionState::Done]
+            );
+            let pressed = next.presses().split_off(held.len());
+            assert_eq!(pressed.len(), 2, "{pressed:?}");
+            assert!(pressed[0].0.ends_with("/director-comment"), "{pressed:?}");
+            assert!(pressed[1].0.ends_with(button), "{pressed:?}");
+        }
+    }
+
+    #[test]
     fn a_takeover_refused_for_another_reason_is_unknown() {
         for item in [comment("Use the old name."), close()] {
             let (_first, mut next) = begun(item);
