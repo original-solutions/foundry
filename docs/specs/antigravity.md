@@ -18,7 +18,7 @@ A person who has only a Google plan cannot start a session in Foundry. They can 
 ## Out
 
 - Council seats, factory builds, scheduled tasks and any other start that no person makes. S7 and S8 of the shape are still `unknown` for `agy`, and that is what keeps these out. A session that a person starts runs without asking (AG5), so it can go on with nobody at the terminal. That does not open these. AP-Q2, whether Google's words permit `agy` on a personal plan with nobody at the terminal, is not confirmed, and it is a question about both ("Google's terms").
-- More than one Google account on a machine (AG1).
+- More than one Google account on a machine (AG1). [antigravity-accounts.md](antigravity-accounts.md) is a draft that adds them.
 - A Gemini API key as an account.
 - Gemini CLI. Foundry does not support it.
 - At limit and Failed for a Google account. `agy` shows its own message in the terminal.
