@@ -156,7 +156,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
   const listed = texts.account !== "" && offeredModels(texts, fleet.state, fleet.machines).length > 0;
   const accounts = (
     <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? `mr-[5px] -mt-px flex items-center gap-2.5 rounded-sm text-[12px] font-semibold text-(--set-accent-text) ${focusRing}` : `mt-8 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}>
-      {roomy ? "AI accounts" : "Manage AI accounts"}
+      {roomy ? <span className="min-w-[71px]">AI accounts</span> : "Manage AI accounts"}
       {roomy ? <ArrowUpRightSmallIcon className="-mt-px" /> : <ChevronRightIcon className="text-(--set-muted)" />}
     </Link>
   );
@@ -288,7 +288,7 @@ function Example() {
             <li key={at} className="flex h-10 w-[166px] min-w-0 items-center gap-[7px] rounded-[7px] bg-(--set-raised) px-3">
               <span className={`flex-1 truncate ${small}`}>Member {ordinal(at)}</span>
               <YesIcon className="shrink-0 text-(--set-accent-text)" />
-              <span className="-mt-0.5 text-[13px] leading-4 font-semibold text-(--set-accent-text)">Yes</span>
+              <span className="-mt-0.5 min-w-6 text-[13px] leading-4 font-semibold text-(--set-accent-text)">Yes</span>
             </li>
           ))}
         </ul>
@@ -449,7 +449,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
           </p>
         </div>
         <Link {...accountsLink} className={`mt-[17px] flex shrink-0 items-center gap-3.5 leading-4 ${accentLink}`}>
-          Connected accounts
+          <span className="min-w-[138px]">Connected accounts</span>
           <ArrowUpRightIcon />
         </Link>
       </section>
