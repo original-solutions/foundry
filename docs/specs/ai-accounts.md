@@ -46,27 +46,26 @@ Out:
 
 ## Targets
 
-The AI accounts page and the Add account dialog were redrawn on 2027-01-01. [settings-design.md](settings-design.md), "AI accounts", says how they are built. Until each is built, its row below is what the app and its test follow, and the issue that builds it removes that row, its references and its part of the test.
+The AI accounts page and the Add account dialog were redrawn on 2027-01-01. [settings-design.md](settings-design.md), "AI accounts", says how they are built. The dialog is built, so it has no row here: its references are in [settings-design/](settings-design/), and the same test compares it with them. Until the page is built, its row below is what the app and its test follow, and the issue that builds it removes that row, its references and its part of the test.
 
 The designs live in `~/Documents/foundry-ai-accounts.pen` (pen.dev), a copy of `foundry-board.pen` with ten frames added below the board. They are exported into [ai-accounts/](ai-accounts/) so a factory machine can read them. Each frame is 1440 × 1024, in a dark and a light version. The AI accounts page's HTML references are 1440 × 1260, so that the Antigravity and Grok sections are not cut off:
 
 | View | Frame in the .pen | Look (PNG) | Reference for the test (HTML) | Elements the pixel test compares |
 |------|-------------------|------------|-------------------------------|----------------------------------|
 | AI accounts page | `Settings · AI accounts (dark)` / `(light)` | `accounts-{dark,light}.png` | `accounts-{dark,light}.html` | `Settings Main`. `AI accounts Nav Item` is not compared: its picture draws the menu from before its groups had their own colours, and `web/e2e/settings-menu.spec.ts` checks the entry instead |
-| Add account | `Settings · AI accounts · Add account (dark)` / `(light)` | `add-account-{dark,light}.png` | `add-account-{dark,light}.html` | `Add account Modal`, `Signed in Modal`, `Already signed in Modal` |
 | New session picker | `New session · Account and model picker (dark)` / `(light)` | `new-session-{dark,light}.png` | `new-session-{dark,light}.html` | `New Session Dialog`, `Model Picker Popover`, `Account Menu` |
 | Start refused | `New session · Start refused (dark)` / `(light)` | `start-refused-{dark,light}.png` | `start-refused-{dark,light}.html` | `New Session Dialog`, `Signed out Notice` |
 | Machine gateway | `Settings · Machine foundry-w4 · Model gateway (dark)` / `(light)` | `machine-gateway-{dark,light}.png` | `machine-gateway-{dark,light}.html` | `Model gateway Section` |
 
 The HTML files are pen.dev's `html-css` export of the same frames, with each element's layer name as `data-pencil-name`. They hold every box, colour, padding, gap, radius, font size, weight and line height. The PNGs are for people.
 
-The test compares elements, not whole frames. The frames show states side by side that the app shows one at a time: three modal states in one frame, and the account menu in a callout beside the dialog. The backdrops (the Flow board behind the dialogs, the rest of the machine page) are context and are not compared. In the "Start refused" frame, the at-limit notice is inside `New Session Dialog`, and the signed-out variant is compared on its own as `Signed out Notice`.
+The test compares elements, not whole frames. The New session frame shows states side by side that the app shows one at a time: the account menu is in a callout beside the dialog. The backdrops (the Flow board behind the dialogs, the rest of the machine page) are context and are not compared. In the "Start refused" frame, the at-limit notice is inside `New Session Dialog`, and the signed-out variant is compared on its own as `Signed out Notice`.
 
-Strokes in the .pen. A stroke on some sides of a box only is set to inside on these layers: each `Modal Footer`'s top line and the machine rows' bottom lines in the Add account frames, and the `Modal Footer`, `Search Row` and `Effort Row` lines in the New session and Start refused frames. pen.dev exports a centred one as `box-sizing: content-box` at the box's full width without taking off its padding, which made each footer 40 px wider than its modal and cut off its buttons. An inside one exports as a `border-box` border, which adds 1 px to a box whose height fits its content, so the HTML's footers and bordered rows are 1 px taller than the PNG draws them. Keep this setting on those layers when a frame changes. The model picker's `Provider Rail` and the backdrop's bordered rows keep a centred stroke: the rail does not end past the popover's right edge, which the test checks, and the backdrop is not compared.
+Strokes in the .pen. A stroke on some sides of a box only is set to inside on these layers: the `Modal Footer`, `Search Row` and `Effort Row` lines in the New session and Start refused frames. pen.dev exports a centred one as `box-sizing: content-box` at the box's full width without taking off its padding, which made each footer 40 px wider than its modal and cut off its buttons. An inside one exports as a `border-box` border, which adds 1 px to a box whose height fits its content, so the HTML's footers and bordered rows are 1 px taller than the PNG draws them. Keep this setting on those layers when a frame changes. The model picker's `Provider Rail` and the backdrop's bordered rows keep a centred stroke: the rail does not end past the popover's right edge, which the test checks, and the backdrop is not compared.
 
 Where this spec and a reference disagree on looks, the reference wins. Where they disagree on behaviour, this spec wins. A reference that is wrong is fixed in the .pen, re-exported, and lands in its own pull request before the build that needs it. Each visible string in a compared element is the reference's string, filled from the fixture.
 
-One exception, approved by the owner on 2026-12-17 ([#1550](https://github.com/original-solutions/foundry/issues/1550)): the Add account frames were re-exported in the same pull request as the `AddAccount.tsx` change that matches them. A references-only pull request fails the pixel test against today's app, and the app change fails it against today's references, so the two can only pass together, as with #1469.
+One exception, approved by the owner on 2026-12-17 ([#1550](https://github.com/original-solutions/foundry/issues/1550)): the Add account frames, which [#2885](https://github.com/original-solutions/foundry/issues/2885) has since removed, were re-exported in the same pull request as the `AddAccount.tsx` change that matches them. A references-only pull request fails the pixel test against today's app, and the app change fails it against today's references, so the two can only pass together, as with #1469.
 
 The same exception, approved by the owner on 2026-12-17 ([#1702](https://github.com/original-solutions/foundry/issues/1702)): the New session and Start refused frames were re-exported in the same pull request as the `NewSession.tsx` change that matches them, for the same reason.
 
@@ -74,7 +73,7 @@ The same exception, approved by the owner on 2026-12-24 ([#2241](https://github.
 
 The same exception, approved by the owner on 2026-12-28 ([#2360](https://github.com/original-solutions/foundry/issues/2360)): the AI accounts HTML references draw the Antigravity section, and the New session HTML references draw the line "foundry-w4 runs an older Foundry, which cannot run Antigravity. Update it first.", in the same pull request that turned `ANTIGRAVITY_OPEN` to `true`, for the same reason. That constant held Antigravity back until it shipped, and is gone. The PNG exports show neither.
 
-The same exception, approved by the owner on 2026-12-29 ([#2370](https://github.com/original-solutions/foundry/issues/2370)), following #2360's: the AI accounts HTML references draw the Grok section, the Add account ones draw "Grok" in the Provider control, and the New session ones draw the line "foundry-w4 runs an older Foundry, which cannot run Grok. Update it first.", in the same pull request that turned `GROK_OPEN` to `true`, for the same reason. That constant held Grok back until it shipped, and is gone. The PNG exports show none of them.
+The same exception, approved by the owner on 2026-12-29 ([#2370](https://github.com/original-solutions/foundry/issues/2370)), following #2360's: the AI accounts HTML references draw the Grok section, the Add account ones, which [#2885](https://github.com/original-solutions/foundry/issues/2885) replaced with those in `docs/specs/settings-design/`, drew "Grok" in the Provider control, and the New session ones draw the line "foundry-w4 runs an older Foundry, which cannot run Grok. Update it first.", in the same pull request that turned `GROK_OPEN` to `true`, for the same reason. That constant held Grok back until it shipped, and is gone. The PNG exports show none of them.
 
 ## Terms this rests on
 
@@ -192,8 +191,6 @@ Claude Code's status line input has `rate_limits.five_hour` and `rate_limits.sev
 
 **App states.** Each compared element is shot in the app state it shows:
 - `Settings Main`: `/settings/accounts`.
-- `Add account Modal`: that page after "Add account", with Claude and a sign-in chosen and foundry-w5 selected.
-- `Signed in Modal` and `Already signed in Modal`: the modal after a sign-in the fixture answers as signed in, and as a duplicate.
 - `New Session Dialog`, `Model Picker Popover` and `Account Menu`: New Session on foundry-w4 with the picker open, then with the account menu open.
 - `New Session Dialog` with the notice: the start refused for `alex.personal@gmail.com` at its limit. `Signed out Notice`: the start refused for `ci@acme.dev`.
 - `Model gateway Section`: foundry-w4's page under `/settings/machines/` with the gateway on.
