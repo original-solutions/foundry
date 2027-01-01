@@ -1039,6 +1039,7 @@ mod tests {
                     id: project(id),
                     name: name.into(),
                     repo: format!("github.com/tom/{name}"),
+                    login: None,
                 });
                 settings.learnings.insert(
                     project(id),

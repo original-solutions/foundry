@@ -141,7 +141,8 @@ pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
 pub const COUNCIL_GATE_SINCE: u16 = 95;
-pub const DIRECTOR_MESSAGE_SINCE: u16 = 96;
+pub const PROJECT_LOGIN_SINCE: u16 = 96;
+pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2568,9 +2569,20 @@ mod council_gate {
     use super::*;
 
     #[test]
-    fn the_councils_gate_follows_a_projects_own_responses() {
+    fn the_councils_gate_follows_the_director_responses() {
         assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
         const { assert!(PROTOCOL >= COUNCIL_GATE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod project_login {
+    use super::*;
+
+    #[test]
+    fn a_projects_github_login_follows_the_councils_gate() {
+        assert_eq!(PROJECT_LOGIN_SINCE, COUNCIL_GATE_SINCE + 1);
+        const { assert!(PROTOCOL >= PROJECT_LOGIN_SINCE) };
     }
 }
 
@@ -2580,7 +2592,7 @@ mod director_message {
 
     #[test]
     fn the_directors_message_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_MESSAGE_SINCE, COUNCIL_GATE_SINCE + 1);
+        assert_eq!(DIRECTOR_MESSAGE_SINCE, PROJECT_LOGIN_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_MESSAGE_SINCE);
     }
 }

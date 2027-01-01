@@ -209,6 +209,21 @@ impl GitAuth {
         &self.login
     }
 
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
+    pub fn session_env(&self) -> [(String, String); 3] {
+        [
+            (GH_TOKEN_VAR.into(), self.token.clone()),
+            (
+                "GIT_ASKPASS".into(),
+                self.askpass.to_string_lossy().into_owned(),
+            ),
+            (TOKEN_VAR.into(), self.token.clone()),
+        ]
+    }
+
     /// Gives `command`, a git call with no arguments yet, the token and the hardening. The
     /// `-c` settings must come before the subcommand (after it, `git clone -c` would write
     /// them into the new repository's config), so a command that has an argument already is a
@@ -251,6 +266,12 @@ macro_rules! github_web {
 pub(crate) use github_web;
 
 pub const GITHUB_WEB: &str = github_web!();
+
+pub const REPO_URL_SHAPE: &str = concat!(github_web!(), "<owner>/<repo>");
+
+pub fn credential_key(name: &str) -> String {
+    format!("credential.{}.{name}", GITHUB_WEB.trim_end_matches('/'))
+}
 
 pub fn github_page(url: &str) -> bool {
     url.starts_with(GITHUB_WEB)

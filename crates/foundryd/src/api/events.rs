@@ -890,6 +890,7 @@ mod factory_events {
                 id: project(),
                 name: "softfac".into(),
                 repo: "https://github.com/rawphp/softfac".into(),
+                login: None,
             });
             store.apply_settings(settings).unwrap();
         }

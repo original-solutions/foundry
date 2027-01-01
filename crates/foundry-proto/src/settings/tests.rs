@@ -414,6 +414,7 @@ pub(crate) fn settings() -> SharedSettings {
             id: ProjectId::random(),
             name: "foundry".into(),
             repo: "https://github.com/original-solutions/foundry.git".into(),
+            login: None,
         }],
         limits: [(
             mac,
@@ -585,6 +586,7 @@ fn settings_read_from_their_wire_form() {
             id: ProjectId(project.parse().unwrap()),
             name: "p".into(),
             repo: "r".into(),
+            login: None,
         }],
         limits: [(
             mac,
@@ -2574,6 +2576,7 @@ fn settings_a_later_build_wrote() -> (String, SharedSettings) {
         id: ProjectId(uuid::Uuid::from_u128(6)),
         name: "web".into(),
         repo: "acme/web".into(),
+        login: None,
     };
     let key = SettingKey::Project(project.id);
     let stamp = Stamp { seq: 3, by };
@@ -4600,5 +4603,26 @@ mod the_gate_in_effect {
             held.council_gate = Some(own);
             assert_eq!(settings.council_gate(project), own);
         }
+    }
+}
+
+mod project_login {
+    use super::*;
+
+    const WITHOUT: &str = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"shop","repo":"https://github.com/acme/shop"}"#;
+    const WITH: &str = r#"{"id":"00000000-0000-0000-0000-000000000001","name":"shop","repo":"https://github.com/acme/shop","login":"alice"}"#;
+
+    #[test]
+    fn a_project_written_before_the_login_still_parses_and_is_written_as_it_was() {
+        let project: Project = serde_json::from_str(WITHOUT).unwrap();
+        assert_eq!(project.login, None);
+        assert_eq!(serde_json::to_string(&project).unwrap(), WITHOUT);
+    }
+
+    #[test]
+    fn a_projects_login_is_written_and_read_back() {
+        let project: Project = serde_json::from_str(WITH).unwrap();
+        assert_eq!(project.login.as_deref(), Some("alice"));
+        assert_eq!(serde_json::to_string(&project).unwrap(), WITH);
     }
 }

@@ -143,6 +143,7 @@ mod tests {
                 id: project,
                 name: "app".into(),
                 repo: "https://github.com/acme/app".into(),
+                login: None,
             });
             settings.project_factory.insert(
                 project,

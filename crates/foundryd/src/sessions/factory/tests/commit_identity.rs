@@ -34,7 +34,7 @@ impl Scripted {
         })
     }
 
-    fn calls(&self) -> usize {
+    pub(super) fn calls(&self) -> usize {
         self.asked.lock().unwrap().len()
     }
 }

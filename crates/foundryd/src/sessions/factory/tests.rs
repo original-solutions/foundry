@@ -6419,6 +6419,8 @@ mod issued_keys;
 
 mod commit_identity;
 
+mod project_login;
+
 mod whole_suite_elsewhere {
     use super::*;
 

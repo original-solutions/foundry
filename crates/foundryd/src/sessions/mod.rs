@@ -72,6 +72,7 @@ mod limit;
 pub(crate) mod links;
 pub mod message;
 mod opened;
+mod project_login;
 pub mod result_line;
 pub mod state;
 #[cfg(test)]
@@ -1036,8 +1037,26 @@ impl Inner {
             },
             text => (text.map(str::to_owned), None),
         };
-        let shared = match self.on_store(|store| store.settings_shared()).await {
-            Ok(shared) => shared,
+        let read = self
+            .on_store(move |store| Ok((store.settings_shared()?, store.workspace(workspace)?)))
+            .await;
+        let (shared, kept) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        let login = kept
+            .filter(|_| factory.is_none() && !scheduled)
+            .and_then(|kept| crate::workspaces::manual_login(&shared, kept.body.project))
+            .map(str::to_owned);
+        let git = match login {
+            Some(login) => self.login_env(login, worktree).await,
+            None => Ok(Vec::new()),
+        };
+        let git = match git {
+            Ok(git) => git,
             Err(error) => {
                 self.discard(id).await;
                 return Err(error);
@@ -1066,6 +1085,7 @@ impl Inner {
         let gh_token = factory
             .into_iter()
             .flat_map(|f| f.env.iter())
+            .chain(&git)
             .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
             .map(|(_, value)| value.clone());
         let key = gateway.as_ref().and_then(Credential::static_key);
@@ -1266,6 +1286,7 @@ impl Inner {
                 stage,
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 effort: choice.effort.clone(),
+                git,
             }),
         })
     }
@@ -3897,6 +3918,7 @@ mod names_an_update_drops {
             stage: None,
             conversation: None,
             effort: None,
+            git: Vec::new(),
         };
         let build = FactoryLaunch {
             builder: String::new(),

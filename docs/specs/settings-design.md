@@ -101,6 +101,6 @@ The pixel test leaves the buttons and switches of these rows out, and compares t
 
 `add-account`, `sign-in-codex` and `sign-in-grok` draw the form for an endpoint, a Codex sign-in and a Grok sign-in. The other kinds use the same fields in the same places. Each dialog follows `Modal backdrop` in its reference.
 
-- `Machine` takes several machines for a key or an endpoint, as today. With one chosen it shows that machine's name, as drawn, and with more `<n> machines`.
+- `Machine` takes several machines for a key or an endpoint, as today. With one chosen it shows that machine's name, as drawn, and with more `<n> machines`. A picked machine that can no longer be used says why in the closed field, such as `<machine> · Offline`, or `<n> machines · <n> offline`. An offline machine picked for a key can still be unticked.
 - The words about a provider's terms, the terminal, the check after it, the result for each machine, a refusal and an account that is already signed in stay, in the drawn dialog's style.
 - The key field is emptied after it is sent, and no text shows a key.

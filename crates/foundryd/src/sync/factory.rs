@@ -947,6 +947,7 @@ mod tests {
                 id: ProjectId::random(),
                 name: "foundry".into(),
                 repo: "https://github.com/o/foundry.git".into(),
+                login: None,
             };
             let mut settings = store.settings().unwrap();
             settings.projects.push(project.clone());
