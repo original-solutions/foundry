@@ -9,7 +9,7 @@ use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
     ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE,
     DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
+    PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
@@ -678,6 +678,9 @@ pub(super) fn with_copy_among(
     if speak < AWAY_SINCE {
         keep_schedule_limits(held, &mut copy);
     }
+    if speak < PROJECT_LOGIN_SINCE {
+        keep_logins(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     let mut merged = merge(held, &copy);
     if speak >= ALLOWED_MACHINES_SINCE {
@@ -888,6 +891,28 @@ fn keep_in_schedules(
             };
             if let (Some(SettingValue::Schedule(theirs)), Some(ours)) = (theirs, ours) {
                 keep(theirs, ours);
+            }
+        }
+    }
+}
+
+fn keep_logins(held: &SharedSettings, copy: &mut SharedSettings) {
+    for theirs in &mut copy.projects {
+        if let Some(ours) = held.project(theirs.id) {
+            fill_login(theirs, ours);
+        }
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::Project(id) = key else {
+            continue;
+        };
+        for (theirs, ours) in overwritten_sides(held, key, theirs) {
+            let ours = match ours {
+                Some(SettingValue::Project(ours)) => Some(ours),
+                _ => held.project(*id),
+            };
+            if let (Some(SettingValue::Project(theirs)), Some(ours)) = (theirs, ours) {
+                fill_login(theirs, ours);
             }
         }
     }
@@ -1310,13 +1335,13 @@ fn later_tracker_first(
 }
 
 fn share_login(one: &mut Project, other: &mut Project) {
-    if one.id != other.id || one.repo != other.repo {
-        return;
-    }
-    if one.login.is_none() {
-        one.login.clone_from(&other.login);
-    } else if other.login.is_none() {
-        other.login.clone_from(&one.login);
+    fill_login(one, other);
+    fill_login(other, one);
+}
+
+fn fill_login(missing: &mut Project, from: &Project) {
+    if missing.login.is_none() && missing.id == from.id && missing.repo == from.repo {
+        missing.login.clone_from(&from.login);
     }
 }
 
