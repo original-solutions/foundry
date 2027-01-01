@@ -204,5 +204,6 @@
 - [202. An issue is named by a key that can carry a prefix](0202-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)
 - [203. A note to the merge queue is held on its record](0203-a-note-to-the-merge-queue-is-held-on-its-record.md)
 - [204. The Credentials page sends the project default's spelling first](0204-the-credentials-page-sends-the-project-defaults-spelling-first.md)
-- [205. The factory follows the council's gate](0205-the-factory-follows-the-council-s-gate.md)
+- [205. A GitHub token is found whatever letter case its login is written in](0205-a-github-token-is-found-whatever-letter-case-its-login-is-written-in.md)
 - [206. A Director's comment counts by its record, and closing says why first](0206-a-directors-comment-counts-by-its-record.md)
+- [207. The factory follows the council's gate](0207-the-factory-follows-the-council-s-gate.md)
