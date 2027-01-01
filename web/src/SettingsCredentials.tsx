@@ -2,8 +2,8 @@ import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { CheckIcon, XIcon } from "./accountIcons";
-import { FieldLockIcon, KeyIcon, LockIcon, MinusIcon } from "./credentialIcons";
-import { LucideChevronRight } from "./flow/icons";
+import { KeyIcon, MinusIcon } from "./credentialIcons";
+import { LucideChevronRight, LucideLock } from "./flow/icons";
 import { useFactoryOverview } from "./factory";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
@@ -298,7 +298,7 @@ function AccountRow({ login, note, segments, count, current, disabled, phone, on
         <span className={`mt-[13px] whitespace-nowrap md:mt-3 ${small}`}>
           {count} of {segments.length}
         </span>
-        {phone && current ? <CheckIcon size={18} className={place} /> : <LucideChevronRight className={`size-[18px] ${place}`} />}
+        {phone && current ? <CheckIcon size={18} className={place} /> : <LucideChevronRight className={`size-[18px] [&_path]:fill-current ${place}`} />}
       </button>
     </li>
   );
@@ -386,10 +386,10 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
                 )}
                 <span className={`${machineWord} ${WORD[mark]}`}>{word}</span>
               </div>
-              {row.lock && <LockIcon className="mt-[21px] text-(--set-muted)" />}
+              {row.lock && <LucideLock className="mt-[21px] size-4 shrink-0 [&_path]:fill-current text-(--set-muted)" />}
               {!row.lock && mark !== "failed" && row.linked && (
                 <span data-open-machine="" className="mt-[19px]">
-                  <LucideChevronRight className="size-[18px] shrink-0 text-(--set-muted)" />
+                  <LucideChevronRight className="size-[18px] [&_path]:fill-current shrink-0 text-(--set-muted)" />
                 </span>
               )}
               {mark === "failed" && (
@@ -650,7 +650,7 @@ function TokenForm({
                   setToken(e.target.value);
                 }}
               />
-              <FieldLockIcon className="pointer-events-none absolute top-[13px] right-[15px] text-(--set-muted)" />
+              <LucideLock className="size-[17px] [&_path]:fill-current pointer-events-none absolute top-[13px] right-[15px] text-(--set-muted)" />
             </div>
           </div>
           {!phone && <p className={`mt-[17px] pl-px md:col-span-2 ${small}`}>{REPLACES}</p>}
@@ -684,7 +684,7 @@ function TokenForm({
                   </span>
                   {row.lock && (
                     <span data-lock="" className="mt-[21px]">
-                      <LockIcon className="text-(--set-muted)" />
+                      <LucideLock className="size-4 shrink-0 [&_path]:fill-current text-(--set-muted)" />
                     </span>
                   )}
                   {row.picked && !phone && (

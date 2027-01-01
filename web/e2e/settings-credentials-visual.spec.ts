@@ -267,6 +267,23 @@ test("the filled buttons brighten under the pointer", async ({ page, guard }) =>
   }
 });
 
+for (const theme of themes) {
+  test(`${theme}: every icon on the page is drawn in its own text colour`, async ({ page, guard }) => {
+    const drawnIn = (icon: Locator) => icon.evaluateAll((all) => all.map((svg) => [getComputedStyle(svg.querySelector("path")!).fill, getComputedStyle(svg).color]));
+    const matching = async (icons: Locator) => {
+      const colours = await drawnIn(icons);
+      expect(colours.length).toBeGreaterThan(0);
+      for (const [fill, text] of colours) expect(fill).toBe(text);
+    };
+    const pane = await choose(page, guard, theme);
+    const arrow = (login: string) => drawnIn(account(page, login).locator("svg"));
+    expect((await arrow(LOGIN))[0]![0]).not.toBe((await arrow(DEFAULT))[0]![0]);
+    await matching(pane.locator("svg"));
+    await pane.getByRole("button", { name: "Add token", exact: true }).click();
+    await matching(pane.locator("svg"));
+  });
+}
+
 for (const width of [320, 390, 1280]) {
   test(`at ${width} wide two long logins with the same start are each shown whole`, async ({ page, guard }) => {
     const long = ["eu", "us"].flatMap((end) => [`acme-platform-release-automation-bot-${end}`, `acmeplatformreleaseautomationbotfor${end}`]);
