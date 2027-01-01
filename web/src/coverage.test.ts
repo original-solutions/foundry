@@ -42,8 +42,18 @@ describe("coverage", () => {
     expect(coverage("  ", { a: held(["os-factory"]) }, machines)).toBeNull();
   });
 
-  it("matches a login by its case, as the daemon does", () => {
+  it("matches a login whatever its letter case", () => {
     const found = coverage("OS-Factory", { a: held(["os-factory"]) }, [machine("a")]);
+    expect(found).toEqual({ holding: ["a"], missing: [], unknown: [], none: false });
+  });
+
+  it("matches a held login written in capitals", () => {
+    const found = coverage("fm_bot", { a: held(["other", "FM_BOT"]) }, [machine("a")]);
+    expect(found).toEqual({ holding: ["a"], missing: [], unknown: [], none: false });
+  });
+
+  it("calls a login that differs by more than letter case missing", () => {
+    const found = coverage("OS-Factory", { a: held(["os_factory", "os-factory2", "os-factor"]) }, [machine("a")]);
     expect(found).toEqual({ holding: [], missing: ["a"], unknown: [], none: true });
   });
 });
