@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Project, ProjectFactory } from "./api";
 import { emptyState, type MachineView } from "./fleet";
@@ -42,10 +43,16 @@ async function show({ view = gateView(), read = () => json(200, view), save = ()
     "POST /api/review-gate/settings": save,
     ...Object.fromEntries(Object.entries(configs).map(([id, reply]) => [`GET /api/projects/${id}/factory-config`, reply])),
   });
-  const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: factories }) }, ...(protocols && { protocols, protocol: REVIEW_PERSONAS_SINCE }) };
-  await renderApp(<SettingsReviewGate {...pageProps({ state, machines, here: "me" })} />);
+  let put: (next: { shown?: boolean; seq?: number; factories?: Record<string, ProjectFactory> }) => void;
+  function Shell() {
+    const [now, setNow] = useState({ shown: true, seq: 1, factories });
+    put = (next) => setNow((was) => ({ ...was, ...next }));
+    const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: now.factories }), seq: now.seq }, ...(protocols && { protocols, protocol: REVIEW_PERSONAS_SINCE }) };
+    return now.shown && <SettingsReviewGate {...pageProps({ state, machines, here: "me" })} />;
+  }
+  await renderApp(<Shell />);
   await screen.findByRole("heading", { name: "Review Gate" });
-  return daemon;
+  return { ...daemon, put: (next: Parameters<typeof put>[0]) => act(async () => put(next)) };
 }
 
 async function ready(shown: Shown = {}) {
@@ -174,6 +181,15 @@ describe("the Review Gate page", () => {
     expect(personaSwitch("Security").checked).toBe(false);
   });
 
+  it("drops the last persona's refusal once another persona is switched on", async () => {
+    const others = gateView().personas.map((one) => one.id);
+    await ready({ view: gateView({ off: others.filter((id) => id !== "security") }), save: () => json(422, { error: "Keep at least one persona on.", field: "personas.security.on" }) });
+    fireEvent.click(personaSwitch("Security"));
+    await save();
+    fireEvent.click(personaSwitch("Test integrity"));
+    expect(screen.queryByText("Keep at least one persona on.")).toBeNull();
+  });
+
   it("locks the built-in switch with its reason while the daemon refuses to turn it on", async () => {
     await ready();
     const built = personaSwitch("Built-in review");
@@ -188,6 +204,45 @@ describe("the Review Gate page", () => {
     fireEvent.click(personaSwitch("Built-in review"));
     await save();
     expect(posted(daemon.reads)).toEqual([{ built_in: false }]);
+  });
+});
+
+describe("when the settings change elsewhere", () => {
+  const MOVED = "This changed elsewhere since you edited it.";
+
+  it("marks the edited row, keeps its text and asks for a look before it saves", async () => {
+    const theirs = gateView({ edited: { shared: "Theirs.", checker: "Their checker." } });
+    const daemon = await ready({ save: () => json(200, theirs) });
+    open("Shared rules");
+    open("Checker");
+    type("Shared rules", "Mine.");
+    daemon.answer("GET /api/review-gate/settings", () => json(200, theirs));
+    await daemon.put({ seq: 2 });
+    expect(await within(item("Shared rules")).findByText(MOVED)).toBeDefined();
+    expect(item("Shared rules").hasAttribute("data-moved")).toBe(true);
+    expect(box("Shared rules").value).toBe("Mine.");
+    expect(box("Checker").value).toBe("Their checker.");
+    expect(within(item("Checker")).queryByText(MOVED)).toBeNull();
+    await act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: "Look again" })));
+    expect(posted(daemon.reads)).toEqual([]);
+    await save();
+    expect(posted(daemon.reads)).toEqual([{ shared: "Mine." }]);
+  });
+
+  it("keeps the page and its edits when the new read fails, and reads again on demand", async () => {
+    const daemon = await ready();
+    open("Security");
+    type("Security", "Mine.");
+    daemon.answer("GET /api/review-gate/settings", () => json(500, { error: "disk is gone" }));
+    await daemon.put({ seq: 2 });
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is gone");
+    expect(box("Security").value).toBe("Mine.");
+    expect(change("Security prompt")).toMatch(/default.*edited, 5 characters/);
+    daemon.answer("GET /api/review-gate/settings", () => json(200, gateView({ edited: { checker: "Theirs." } })));
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await within(item("Checker")).findByText("Edited")).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(box("Security").value).toBe("Mine.");
   });
 });
 
@@ -225,6 +280,20 @@ describe("the projects the council replaced it for", () => {
     fireEvent.click(personaSwitch("Security"));
     await act(async () => fireEvent.click(link));
     expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks for each project's config once across visits, and again when its council setting changes", async () => {
+    const daemon = await ready({ projects: [project("a"), project("b")], factories: { a: factory(), b: factory() }, configs: { a: config("council"), b: config("review-gate") } });
+    const asked = () => daemon.reads.flatMap(({ url }) => /projects\/(.)\/factory-config/.exec(url)?.[1] ?? []);
+    await screen.findByRole("link", { name: "name-a" });
+    await daemon.put({ shown: false });
+    expect(panel()).toBeNull();
+    await daemon.put({ shown: true });
+    expect(await screen.findByRole("link", { name: "name-a" })).toBeDefined();
+    await act(async () => {});
+    expect(asked()).toEqual(["a", "b"]);
+    await daemon.put({ factories: { a: factory(), b: factory({ council_gate: "decides" }) } });
+    await waitFor(() => expect(asked()).toEqual(["a", "b", "b"]));
   });
 
   it("has no panel when the council decides nowhere", async () => {
