@@ -1,12 +1,13 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineHeld, Project } from "./api";
 import { useCreateWorkspace } from "./Composer";
+import { useComposerDrafts } from "./composerDraft";
 import type { MachineView } from "./fleet";
 import { Launchpad } from "./Launchpad";
 import { ME, OTHER, settings } from "./test-fixtures";
-import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Routes } from "./test-utils";
+import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet, type FakeDaemon, type Routes } from "./test-utils";
 
 vi.mock("@xterm/xterm", async () => (await import("./test-xterm")).xtermMock(1));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
@@ -21,14 +22,18 @@ const signedOut = () => json(200, { items: [{ id: "a1", kind: "claude_logged_out
 const loggedIn = () => json(200, { items: [] });
 const held = (logins: string[], gateway: MachineHeld["gateway"] = null): MachineHeld => ({ logins, skill: true, default: logins[0] ?? null, gateway, vims: null });
 
-type Extra = { logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: Project[]; routes?: Routes; lag?: boolean };
+type Extra = { logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: Project[]; routes?: Routes; lag?: boolean; typed?: string };
 
-async function show({ logins = [], gateway = null, projects = [], routes = {}, lag = false }: Extra = {}) {
+async function show({ logins = [], gateway = null, projects = [], routes = {}, lag = false, typed }: Extra = {}) {
   let arrive: () => void = () => {};
   const late: Project[] = [];
   function Screen() {
     const [list, setList] = useState(projects);
     const launch = useCreateWorkspace();
+    const drafts = useComposerDrafts();
+    useEffect(() => {
+      if (typed !== undefined) drafts.change("launch-task", { task: typed });
+    }, [drafts]);
     arrive = () => setList([...projects, ...late]);
     return <Launchpad projects={list} workspaces={[]} launch={launch} onCreated={() => {}} onMenu={() => {}} held={held(logins, gateway)} settings={settings({ projects: list })} />;
   }
@@ -50,6 +55,11 @@ async function show({ logins = [], gateway = null, projects = [], routes = {}, l
   const sent = (end: string) => fake.reads.filter((c) => c.method === "POST" && c.url.endsWith(end));
   return { fake, sent, arrive: () => act(() => arrive()) };
 }
+
+const attentionRead = async (fake: FakeDaemon) => {
+  await waitFor(() => expect(fake.reads.some((call) => call.url.startsWith("/api/attention"))).toBe(true));
+  await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+};
 
 const steps = () => within(screen.getByRole("list", { name: "Getting started" })).getAllByRole("listitem").filter((item) => within(item).queryAllByRole("heading").length > 0);
 const open = () => steps().filter((step) => step.getAttribute("aria-current") === "step").map((step) => within(step).getAllByRole("heading")[0].textContent);
@@ -73,8 +83,9 @@ describe("the four first-run steps", () => {
   });
 
   it("counts a gateway as signed in to Claude, and opens GitHub", async () => {
-    await show({ gateway: { url: "stored" } as MachineHeld["gateway"], routes: { "/api/attention": signedOut } });
-    await waitFor(() => expect(open()).toEqual([TITLES[1]]));
+    const { fake } = await show({ gateway: { url: "stored" } as MachineHeld["gateway"], routes: { "/api/attention": signedOut } });
+    await attentionRead(fake);
+    expect(open()).toEqual([TITLES[1]]);
     expect(ticked()).toEqual([TITLES[0]]);
     expect(within(steps()[0]).getByText(/gateway/)).toBeDefined();
     expect(screen.getByRole("button", { name: "Sign in with GitHub" })).toBe(document.activeElement);
@@ -88,8 +99,9 @@ describe("the four first-run steps", () => {
   });
 
   it("does not count another machine's signed-out Claude against this one", async () => {
-    await show({ routes: { "/api/attention": () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: OTHER, no_account: true, what: "Claude is signed out", todo: "Sign in" }] }) } });
-    await waitFor(() => expect(open()).toEqual([TITLES[1]]));
+    const { fake } = await show({ routes: { "/api/attention": () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: OTHER, no_account: true, what: "Claude is signed out", todo: "Sign in" }] }) } });
+    await attentionRead(fake);
+    expect(open()).toEqual([TITLES[1]]);
   });
 
   it("goes from the Claude sign-in to GitHub to the list, each dialog closing by itself", async () => {
@@ -149,6 +161,12 @@ describe("the four first-run steps", () => {
     await show({ logins: ["octo"], routes: { "POST /api/machines/:id/github/repo-config": () => json(200, config) } });
     await pick("acme/shop");
     expect((await task()).value).toBe("");
+  });
+
+  it("keeps a task typed before the pick over the setup task", async () => {
+    await show({ logins: ["octo"], typed: "My own words" });
+    await pick("acme/shop");
+    expect((await task()).value).toBe("My own words");
   });
 
   it("adds nothing for a repo with no commits", async () => {

@@ -131,6 +131,19 @@ describe("the repo dropdown", () => {
     expect(fake.reads.map((c) => (c.body as { page: number }).page)).toEqual([1, 2]);
   });
 
+  it("keeps the first row highlighted when a newer repo joins above it", async () => {
+    let second: (answer: Response) => void = () => {};
+    fakeDaemon({
+      [REPOS]: (init) => (bodyOf(init).login === "octo" ? json(200, { repos: [repo("a", "2026-09-01T00:00:00Z")], next: null }) : new Promise<Response>((resolve) => (second = resolve))),
+    });
+    await show(["octo", "hubot"]);
+    await waitFor(() => expect(highlighted()).toBe("octo/aocto"));
+
+    await act(async () => second(json(200, { repos: [repo("newer", "2026-09-09T00:00:00Z", "hubot")], next: null })));
+    await waitFor(() => expect(rows()).toEqual(["hubot/newerhubot", "octo/aocto"]));
+    expect(highlighted()).toBe("octo/aocto");
+  });
+
   it("reads on past an empty page that has another after it", async () => {
     fakeDaemon({ [REPOS]: (init) => (bodyOf(init).page === 1 ? json(200, { repos: [], next: 2 }) : json(200, { repos: [repo("found", null)], next: null })) });
     await show();
