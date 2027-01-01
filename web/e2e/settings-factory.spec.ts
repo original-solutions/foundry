@@ -145,3 +145,33 @@ test("Settings → Factory keeps an unsaved edit when the window is narrowed and
   }
   await bar(page).getByRole("button", { name: "Discard" }).click();
 });
+
+for (const [screen, width, last] of [["a phone", 390, "How every machine runs work."], ["a small laptop", 1024, "The exception is a new model or effort"], ["a wide screen", 1440, undefined]] as const) {
+  test.describe(`Settings → Factory scrolled to its end on ${screen}`, () => {
+    test.use({ viewport: { width, height: 500 } });
+
+    test("keeps the unsaved changes in view under every part of the page", async ({ page }) => {
+      await openFactory(page);
+      const content = page.getByTestId("settings-content");
+      const gates = page.getByRole("spinbutton", { name: "Max gates" });
+      await gates.fill("9");
+      const saveButton = bar(page).getByRole("button", { name: /^Save/ });
+      const end = last ? content.getByText(last) : content.getByRole("region", { name: "Status", exact: true });
+      await end.evaluate((one) => one.scrollIntoView({ block: "center" }));
+      await expect(gates).not.toBeInViewport();
+      await expect(end).toBeInViewport();
+      await expect(bar(page)).toBeInViewport({ ratio: 1 });
+      await expect(saveButton).toBeInViewport({ ratio: 1 });
+
+      await content.evaluate((pane) => {
+        for (let one: Element | null = pane; one; one = one.parentElement) one.scrollTop = one.scrollHeight;
+      });
+      await expect(bar(page)).toBeInViewport({ ratio: 1 });
+      await expect(saveButton).toBeInViewport({ ratio: 1 });
+      const [above, below] = await Promise.all([end.boundingBox(), bar(page).boundingBox()]);
+      expect(below!.y).toBeGreaterThanOrEqual(above!.y + above!.height);
+      await bar(page).getByRole("button", { name: "Discard" }).click();
+      await expect(bar(page)).toHaveCount(0);
+    });
+  });
+}

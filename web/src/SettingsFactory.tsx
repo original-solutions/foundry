@@ -1,7 +1,8 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Fragment, useId, useRef, useState, type FC, type ReactNode } from "react";
-import { outlined } from "./AccountDialog";
+import { createPortal } from "react-dom";
+import { outlined, usePhone } from "./AccountDialog";
 import { ArrowUpRightIcon, InfoIcon, LineChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
@@ -14,7 +15,7 @@ import type { AgentHeldModel } from "./generated/wire";
 import { hostOn } from "./factoryReadout";
 import { couldNot } from "./labels";
 import { useLanding } from "./landing";
-import { MD, useMediaQuery } from "./media";
+import { useMediaQuery, XL } from "./media";
 import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import { diff, type Refusal } from "./reviewDiff";
@@ -104,8 +105,6 @@ export function relatedSettings(pages: readonly { category: string }[]) {
   return RELATED.filter((link) => pages.some((page) => page.category === link.category));
 }
 
-const XL = "(min-width: 80rem)";
-
 const card = `bg-(--set-card) ${outlined}`;
 const phoneCard = "max-md:rounded-xl max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border)";
 
@@ -114,7 +113,8 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
   const access = settingAccess("factory", actingCoordinator(machines, here), state.protocols, state.protocol);
   const { data: overview, error } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   const wide = useMediaQuery(XL, true);
-  const phone = !useMediaQuery(MD, true);
+  const phone = usePhone();
+  const [foot, setFoot] = useState<HTMLElement | null>(null);
   const statuses = overview?.projects.map((p) => state.factory?.[p.id] ?? p.status ?? undefined);
   const now = statuses && rightNow(statuses);
   const room = overview && statuses ? slotRoom(overview.settings.max_runs, machines, statuses, overview.projects.some((p) => hostOn(state.settings, p.id))) : 0;
@@ -124,8 +124,22 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
       How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.
     </p>
   );
+  const side = (
+    <div className="flex flex-col gap-6 max-md:gap-[26px] xl:sticky xl:top-6 xl:w-[300px] xl:shrink-0 xl:gap-4">
+      <RightNowPanel now={now} settings={overview?.settings} room={room} />
+      <div className="flex flex-col gap-1.5 px-1 text-xs leading-[17px] text-(--set-dim)">
+        <p className="flex gap-2.5">
+          <InfoIcon size={14} />
+          Changes apply to the next run claimed. Runs already going keep the settings they started with.
+        </p>
+        <p className="pl-6">The exception is a new model or effort: a run already going uses it for its next review or gate session, and a run on Claude also uses a new effort for its next build round.</p>
+      </div>
+      {wide && <RelatedSettings />}
+      {phone && intro}
+    </div>
+  );
   return (
-    <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-intro`} className="flex flex-col gap-6 max-md:gap-[26px] xl:-mt-px xl:flex-row xl:items-start xl:gap-8">
+    <section aria-labelledby={`${id}-title`} aria-describedby={`${id}-intro`} className="xl:-mt-px xl:flex xl:items-start xl:gap-8">
       <div className="flex min-w-0 flex-col gap-6 max-md:gap-[26px] xl:flex-1">
         <header className="flex flex-col gap-1.5">
           <h2 id={`${id}-title`} className="text-[22px] leading-[normal] font-semibold text-(--set-text) max-md:-mb-[11px] max-md:text-[26px] max-md:font-normal">
@@ -139,21 +153,12 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
           </p>
         )}
         {!overview && !error && <p className="text-sm text-(--set-muted)">Loading…</p>}
-        {overview && now ? <Form saved={overview.settings} access={access} models={reportedModels("codex", state.held, machines)} now={now} room={room} related={related} /> : related}
+        {overview && now ? <Form saved={overview.settings} access={access} models={reportedModels("codex", state.held, machines)} now={now} room={room} related={related} foot={foot} /> : related}
         <SettingsFactoryStatus state={state} machines={machines} here={here} overview={overview} />
+        {!wide && side}
+        <div ref={setFoot} className="contents" />
       </div>
-      <div className="flex flex-col gap-6 max-md:gap-[26px] xl:sticky xl:top-6 xl:w-[300px] xl:shrink-0 xl:gap-4">
-        <RightNowPanel now={now} settings={overview?.settings} room={room} />
-        <div className="flex flex-col gap-1.5 px-1 text-xs leading-[17px] text-(--set-dim)">
-          <p className="flex gap-2.5">
-            <InfoIcon size={14} />
-            Changes apply to the next run claimed. Runs already going keep the settings they started with.
-          </p>
-          <p className="pl-6">The exception is a new model or effort: a run already going uses it for its next review or gate session, and a run on Claude also uses a new effort for its next build round.</p>
-        </div>
-        {wide && <RelatedSettings />}
-        {phone && intro}
-      </div>
+      {wide && side}
     </section>
   );
 };
@@ -214,7 +219,7 @@ function RightNowPanel({ now, settings, room }: { now: RightNow | undefined; set
 
 function Group({ title, sub, carded, children }: { title: string; sub?: string; carded: boolean; children: ReactNode }) {
   const id = useId();
-  const phone = !useMediaQuery(MD, true);
+  const phone = usePhone();
   const about = sub && (
     <p id={`${id}-sub`} className="text-xs leading-[normal] text-(--set-dim) max-md:mt-2 max-md:px-0.5">
       {sub}
@@ -231,18 +236,6 @@ function Group({ title, sub, carded, children }: { title: string; sub?: string; 
       <div className={carded ? phoneCard : ""}>{children}</div>
       {phone && about}
     </section>
-  );
-}
-
-function helpText({ help, aside }: FactoryField): ReactNode {
-  if (!aside) return help;
-  const [before, after] = help.split(aside);
-  return (
-    <>
-      {before}
-      <span>{aside}</span>
-      {after}
-    </>
   );
 }
 
@@ -290,7 +283,7 @@ function FactoryRow({ def, htmlFor, changed, stale, waits = false, note, childre
               <InfoIcon size={14} />
             </button>
             <p id={`${id}-help`} className={`mt-[3px] text-xs leading-[17px] text-(--set-dim) max-md:mb-1 max-md:w-full ${open ? "" : "max-md:hidden"}`}>
-              {helpText(def)}
+              {def.help}
             </p>
           </>
         )}
@@ -304,7 +297,7 @@ function FactoryRow({ def, htmlFor, changed, stale, waits = false, note, childre
   );
 }
 
-function Form({ saved, access, models, now: live, room, related }: { saved: FactorySettings; access: Access; models: CodexOffer; now: RightNow; room: number; related: ReactNode }) {
+function Form({ saved, access, models, now: live, room, related, foot }: { saved: FactorySettings; access: Access; models: CodexOffer; now: RightNow; room: number; related: ReactNode; foot: HTMLElement | null }) {
   const client = useQueryClient();
   const id = useId();
   const root = useRef<HTMLDivElement>(null);
@@ -449,7 +442,7 @@ function Form({ saved, access, models, now: live, room, related }: { saved: Fact
           </Fragment>
         ))}
       </div>
-      <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />
+      {foot && createPortal(<ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />, foot)}
     </>
   );
 }

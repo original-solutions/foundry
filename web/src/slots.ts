@@ -46,7 +46,8 @@ export function rightNow(statuses: (FactoryStatus | undefined)[]): RightNow {
 export function slotRoom(maxRuns: number, machines: Pick<MachineView, "id" | "listed" | "status" | "limits" | "paused">[], statuses: (FactoryStatus | undefined)[], hosted: boolean): number {
   const online = machines.flatMap((m) => (m.listed && m.status !== "offline" ? [{ id: m.id, cap: m.paused ? 0 : (m.limits?.max_sessions ?? NO_MAX_SESSIONS) }] : []));
   if (hosted || online.length === 0 || online.some((m) => m.cap === NO_MAX_SESSIONS)) return maxRuns;
-  const open = online.filter((m) => m.cap > 0);
-  const heldElsewhere = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true && (r.host !== undefined || !open.some((m) => m.id === r.machine))).length;
-  return Math.min(maxRuns, open.reduce((sum, m) => sum + m.cap, heldElsewhere));
+  const held = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true);
+  const heldOn = (id: string) => held.filter((r) => r.host === undefined && r.machine === id).length;
+  const heldElsewhere = held.filter((r) => r.host !== undefined || !online.some((m) => m.id === r.machine)).length;
+  return Math.min(maxRuns, online.reduce((sum, m) => sum + Math.max(m.cap, heldOn(m.id)), heldElsewhere));
 }

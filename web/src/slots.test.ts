@@ -166,6 +166,18 @@ describe("slotRoom", () => {
     expect(slotRoom(20, [machine(6)], [status([here, vims])], false)).toBe(7);
   });
 
+  it("counts every run held on a machine whose limit was lowered under them, and the room left on the others", () => {
+    const there = Array.from({ length: 8 }, (_, at) => run(at + 2, { machine: OTHER }));
+    const runs = [status([run(1), ...there])];
+    expect(slotRoom(20, [machine(6), machine(2, { id: OTHER })], runs, false)).toBe(14);
+    expect(slotRoom(20, [machine(6), machine(0, { id: OTHER })], runs, false)).toBe(14);
+    expect(slotRoom(20, [machine(6), machine(8, { id: OTHER })], runs, false)).toBe(14);
+    expect(slotRoom(20, [machine(6), machine(10, { id: OTHER })], runs, false)).toBe(16);
+    const vims = run(10, { machine: OTHER, host: { kind: "vims", workspace: "fac-10", unreachable: false } });
+    expect(slotRoom(20, [machine(6), machine(10, { id: OTHER })], [status([vims])], false)).toBe(17);
+    expect(slotRoom(20, [machine(6), machine(0, { id: OTHER })], [status([vims])], false)).toBe(7);
+  });
+
   it("is Runs at once when no machine is known, one has no limit, or builds can go to Vims", () => {
     expect(slotRoom(20, [], [], false)).toBe(20);
     expect(slotRoom(20, [machine(4), machine(NO_MAX_SESSIONS)], [], false)).toBe(20);

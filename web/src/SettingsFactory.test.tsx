@@ -640,6 +640,23 @@ describe("SettingsFactory", () => {
       expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
     });
 
+    it("is not amber while a machine has room, though another holds more runs than its lowered limit", async () => {
+      const limits = (max_sessions: number) => ({ max_sessions, max_load_per_core: 2, min_free_disk: 0 });
+      const given = settings({
+        machines: [
+          { id: ME, name: "studio", address: "", key: "" },
+          { id: OTHER, name: "laptop", address: "", key: "" },
+        ],
+        limits: { [ME]: limits(2), [OTHER]: limits(1) },
+      });
+      const runs = [run(1), ...[2, 3, 4].map((n) => run(n, { machine: OTHER }))];
+      mockFetch(json(200, { settings: { ...saved, max_runs: 9 }, projects: [project(busy(runs))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given).map((m) => ({ ...m, status: "online" as const })) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("4/5");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
+    });
+
     it("counts Runs at once, not the machines' room, while a project can build on Vims", async () => {
       const limits = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 };
       const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], limits: { [ME]: limits }, project_host: { p1: { kind: "vims", on: true, paused: false, login: "", template: "t", gate_template: "" } } });
@@ -663,6 +680,46 @@ describe("SettingsFactory", () => {
       await showBusy(quiet, {}, busy([run(1)]));
       expect(fact("Slots").textContent).toBe("1/3");
       expect(row("Runs at once").textContent).toContain("1 going now");
+    });
+  });
+
+  describe("below a wide screen", () => {
+    const narrow = (px: number) =>
+      vi.stubGlobal("matchMedia", (media: string) => ({ matches: px >= (media.includes("rem") ? 16 : 1) * Number(/[\d.]+/.exec(media)![0]), media, addEventListener: () => {}, removeEventListener: () => {} }));
+    const follows = (first: Element, next: Element) => !!(first.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING);
+    const INTRO = "How every machine runs work. Shared by the whole fleet, so a change here applies everywhere.";
+    const about = (name: string) => {
+      const group = screen.getByRole("region", { name });
+      return document.getElementById(group.getAttribute("aria-describedby")!)!;
+    };
+
+    it.each([390, 1024])("keeps one Related settings with both links at %i wide when the factory cannot be read", async (px) => {
+      narrow(px);
+      mockFetch(json(500, { error: "the factory could not be read" }));
+      await renderApp(<SettingsFactory {...pageProps()} />);
+      await screen.findByRole("alert");
+      const related = screen.getByRole("region", { name: "Related settings" });
+      expect(within(related).getAllByRole("link").map((a) => a.textContent)).toEqual(["Project overrides", "Machine limits"]);
+    });
+
+    it("puts the intro after Right now and each group's line after its rows on a phone", async () => {
+      narrow(390);
+      await show();
+      const intro = screen.getByText(INTRO);
+      expect(follows(panel(), intro)).toBe(true);
+      expect(screen.getByRole("region", { name: "Factory" }).getAttribute("aria-describedby")).toBe(intro.id);
+      expect(about("Runs").textContent).toBe("What each run starts with, and how many run at once");
+      expect(follows(row("Gates at once"), about("Runs"))).toBe(true);
+      expect(about("Build agent").textContent).toBe("The Director always uses fable.");
+      expect(follows(row("Build agent"), about("Build agent"))).toBe(true);
+    });
+
+    it.each([390, 1024, 1440])("puts the unsaved changes after the page's last part at %i wide", async (px) => {
+      narrow(px);
+      await show();
+      type("Gates at once", "4");
+      expect(follows(screen.getByRole("region", { name: "Status" }), bar()!)).toBe(true);
+      expect(follows(panel(), bar()!)).toBe(px < 1280);
     });
   });
 

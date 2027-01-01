@@ -1,8 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Locator } from "@playwright/test";
-import { compareSettings, leaveOut, openReference, openSettings, settingsTest, themes } from "./settings-visual";
-import type { Api, Snapshot } from "./visual";
+import { expect, type Locator, type Page } from "@playwright/test";
+import { compareSettings, leaveOut, openReference, openSettings, settingsTest, themes, type Theme } from "./settings-visual";
+import type { Api, Guard, Snapshot } from "./visual";
 
 interface Named {
   id: string;
@@ -19,7 +19,7 @@ const run = (issue: number, over: object = {}) => ({
   run: `example__acme-web__${issue}__1`,
   title: `Task ${issue}`,
   step: "building",
-  machine: me,
+  machine: machines[(issue - 1) % machines.length]!.id,
   gate_retries_used: 0,
   minutes_used: 52,
   workspaces: [],
@@ -71,18 +71,32 @@ const reference = {
   remove: ["Build agent  →#1 of 2", "Related settings/Review Gate", "Related settings/arrow-up-right#3 of 3"],
   blank: ["Segmented"],
 };
+
+const ADDED = ", or none is enabled";
+const openFactory = async (page: Page, guard: Guard, theme: Theme) => {
+  const pane = await openSettings(page, guard, theme, "/settings/factory");
+  await pane.getByText(ADDED).evaluate((help, added) => {
+    const words = help.firstChild as Text;
+    const range = document.createRange();
+    range.setStart(words, words.data.indexOf(added));
+    range.setEnd(words, words.data.indexOf(added) + added.length);
+    range.surroundContents(document.createElement("span"));
+  }, ADDED);
+  return pane;
+};
+
 const app = (pane: Locator) => ({
-  remove: [pane.getByRole("region", { name: "Build agent" }), pane.getByRole("region", { name: "Status" }), pane.getByText("The exception is a new model or effort"), pane.getByText(", or none is enabled", { exact: true })],
+  remove: [pane.getByRole("region", { name: "Build agent" }), pane.getByRole("region", { name: "Status" }), pane.getByText("The exception is a new model or effort"), pane.getByText(ADDED, { exact: true })],
   blank: [pane.getByRole("radiogroup", { name: "Effort" })],
 });
 
 for (const theme of themes) {
   on(`${theme}: Settings → Factory matches the drawn one`, async ({ page, guard }) => {
-    await compareSettings(page, guard, { theme, frame: "factory", open: "/settings/factory", reference, app });
+    await compareSettings(page, guard, { theme, frame: "factory", open: openFactory, reference, app });
   });
 
   off(`${theme}: Settings → Factory with claiming off matches the drawn one`, async ({ page, guard }) => {
-    await compareSettings(page, guard, { theme, frame: "factory-off", open: "/settings/factory", reference, app });
+    await compareSettings(page, guard, { theme, frame: "factory-off", open: openFactory, reference, app });
   });
 
   on(`${theme}: the five effort levels keep the drawn control's height and type`, async ({ page, guard }) => {
