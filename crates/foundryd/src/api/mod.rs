@@ -211,6 +211,7 @@ mod review_round;
 pub(crate) mod review_try;
 pub mod schedules;
 pub mod search;
+mod seat_turns;
 mod session_job;
 pub mod shares;
 pub mod skills;
