@@ -3,6 +3,7 @@ use super::finding::{Earlier, Finding, Severity, Site, State};
 
 mod answers;
 mod marks;
+mod material;
 mod patch;
 mod prompts;
 mod rules;
