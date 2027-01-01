@@ -120,3 +120,17 @@ test("text typed in Factory config stays when the window crosses between the two
     await expect(config).toHaveValue("typed: true");
   }
 });
+
+test("the open menu and the new name typed in it stay when the window crosses between the two layouts", async ({ page, guard }) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const pane = await openSettings(page, guard, "light", OPEN);
+  await pane.getByRole("button", { name: /^More for / }).click();
+  await page.getByRole("button", { name: /^Rename / }).click();
+  const typed = page.getByRole("textbox", { name: /name/i });
+  await typed.fill("a new name");
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 1100 });
+    await expect(typed).toBeVisible();
+    await expect(typed).toHaveValue("a new name");
+  }
+});

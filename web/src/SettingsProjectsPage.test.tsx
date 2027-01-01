@@ -430,11 +430,22 @@ describe("the phone pages", () => {
   });
 });
 
+const resizable = () => {
+  const heard = new Set<() => void>();
+  const media = { matches: true, addEventListener: (_: string, listener: () => void) => void heard.add(listener), removeEventListener: (_: string, listener: () => void) => void heard.delete(listener) };
+  vi.stubGlobal("matchMedia", () => media);
+  return (wide: boolean) =>
+    act(() => {
+      media.matches = wide;
+      heard.forEach((listener) => listener());
+    });
+};
+
 describe("a project with no factory config", () => {
   const TASK = "Add .dw/config.yml to o/foundry.";
   const status = (project: string, extra: object): FactoryStatus => ({ project, pass: 1, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "app", slug: "bot" }, ...extra });
 
-  const list = async (extra: object) => {
+  const list = async (extra: object, answer?: Promise<void>) => {
     const factory = { p1: working, p2: working };
     const daemon = fakeDaemon({
       "GET /api/factory": () =>
@@ -442,7 +453,10 @@ describe("a project with no factory config", () => {
           settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high", pool: "ignore" },
           projects: projects.map(({ id, name }) => ({ id, name, factory: working, writer: ME, status: status(id, id === "p2" ? extra : {}) })),
         }),
-      [`POST /api/machines/${ME}/github/repo-config`]: () => json(200, { state: "absent", default_branch: "main", setup_task: TASK }),
+      [`POST /api/machines/${ME}/github/repo-config`]: async () => {
+        await answer;
+        return json(200, { state: "absent", default_branch: "main", setup_task: TASK });
+      },
     });
     const onNewTask = vi.fn();
     const state = { ...emptyState, synced: true, settings: settings({ projects, factory: seeded }), held: { [ME]: held(["bot"]).m1! } };
@@ -474,6 +488,37 @@ describe("a project with no factory config", () => {
     expect(daemon.reads.filter((call) => call.method === "POST")).toEqual([{ url: `/api/machines/${ME}/github/repo-config`, method: "POST", body: { login: "bot", owner: "o", name: "foundry" } }]);
   });
 
+  const checking = async () => {
+    const resize = resizable();
+    let answer = () => {};
+    const shown = await list(missing, new Promise<void>((done) => (answer = done)));
+    fireEvent.click(await screen.findByRole("button", { name: "Add config" }));
+    return { ...shown, resize, answer: () => act(async () => answer()) };
+  };
+  const checks = (daemon: Awaited<ReturnType<typeof list>>["daemon"]) => daemon.reads.filter((call) => call.method === "POST").length;
+
+  it("keeps a check going when the window crosses between the two layouts", async () => {
+    const { daemon, onNewTask, resize, answer } = await checking();
+    for (const wide of [false, true, false]) {
+      resize(wide);
+      expect((screen.getByRole("button", { name: "Checking…" }) as HTMLButtonElement).disabled).toBe(true);
+    }
+    await answer();
+    await waitFor(() => expect(onNewTask).toHaveBeenCalledWith({ project: "p2", task: TASK, name: "" }));
+    expect([onNewTask.mock.calls.length, checks(daemon)]).toEqual([1, 1]);
+    expect(screen.getByRole("button", { name: "Create the config" })).toBeDefined();
+  });
+
+  it("stops a check when a project opens, and offers it again", async () => {
+    const { onNewTask, answer } = await checking();
+    fireEvent.click(screen.getByRole("button", { name: "Edit demo" }));
+    const again = await screen.findByRole("button", { name: "Add config", hidden: true });
+    await answer();
+    expect((again as HTMLButtonElement).disabled).toBe(false);
+    expect(onNewTask).not.toHaveBeenCalled();
+    expect(screen.queryByText(/abort/i)).toBeNull();
+  });
+
   it("says Stopped on a phone only for what stops the factory", async () => {
     vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
     await list({ owner_ignored: true });
@@ -487,17 +532,6 @@ describe("a project with no factory config", () => {
 });
 
 describe("a window that crosses between the two layouts", () => {
-  const resizable = () => {
-    const heard = new Set<() => void>();
-    const media = { matches: true, addEventListener: (_: string, listener: () => void) => void heard.add(listener), removeEventListener: (_: string, listener: () => void) => void heard.delete(listener) };
-    vi.stubGlobal("matchMedia", () => media);
-    return (wide: boolean) =>
-      act(() => {
-        media.matches = wide;
-        heard.forEach((listener) => listener());
-      });
-  };
-
   it("keeps the Factory config text being written", async () => {
     const resize = resizable();
     fakeDaemon({ "GET /api/projects/p1/factory-config": () => json(200, { text: "factory:\n", head: "abc", branch: "main", errors: [], gate: { commands: 1, in_ci: false }, review: "review-gate" }) });
@@ -521,6 +555,43 @@ describe("a window that crosses between the two layouts", () => {
       const dialog = within(screen.getByRole("dialog", { name: "Add project" }));
       expect((dialog.getByPlaceholderText("https://github.com/org/repo") as HTMLInputElement).value).toBe("https://github.com/o/new");
       expect((dialog.getByPlaceholderText("foundry") as HTMLInputElement).value).toBe("fresh");
+    }
+  });
+
+  it("keeps the menu open with the new name being typed, until another page of the settings shows", async () => {
+    const resize = resizable();
+    await show({ path: "/settings/projects#project:p1" });
+    const trigger = () => screen.getByRole("button", { name: "More for demo" });
+    fireEvent.pointerDown(trigger());
+    fireEvent.click(trigger());
+    const menu = () => within(screen.getByRole("dialog", { name: "More for demo" }));
+    for (const wide of [false, true]) {
+      resize(wide);
+      expect(menu().getByRole("button", { name: "Rename demo" })).toBeDefined();
+    }
+    fireEvent.click(menu().getByRole("button", { name: "Rename demo" }));
+    fireEvent.change(menu().getByLabelText("Name for demo"), { target: { value: "renamed" } });
+    for (const wide of [false, true]) {
+      resize(wide);
+      expect((menu().getByLabelText("Name for demo") as HTMLInputElement).value).toBe("renamed");
+    }
+    fireEvent.click(menu().getByRole("button", { name: "Cancel" }));
+    fireEvent.click(menu().getByRole("button", { name: "Rename demo" }));
+    expect((menu().getByLabelText("Name for demo") as HTMLInputElement).value).toBe("demo");
+    fireEvent.click(screen.getByRole("button", { name: "All projects" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Edit demo" }));
+    await screen.findByRole("button", { name: "More for demo" });
+    expect(screen.queryByRole("dialog", { name: "More for demo" })).toBeNull();
+  });
+
+  it("does not land a Build workflow link a second time", async () => {
+    const resize = resizable();
+    await show({ path: "/settings/projects#project:p1/build-workflow" });
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Build workflow for demo"));
+    (document.activeElement as HTMLElement).blur();
+    for (const wide of [false, true]) {
+      resize(wide);
+      expect(document.activeElement).toBe(document.body);
     }
   });
 });

@@ -194,8 +194,9 @@ export type Removal = ReturnType<typeof useRemoval>;
 
 export function useRenaming() {
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [name, setName] = useState("");
   const rename = useMutation({ mutationFn: ({ id, name }: { id: string; name: string }) => renameProject(id, name), onSuccess: () => setRenaming(null) });
-  return { renaming, setRenaming, rename };
+  return { renaming, setRenaming, name, setName, rename };
 }
 
 export type Renaming = ReturnType<typeof useRenaming>;

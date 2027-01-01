@@ -6,7 +6,7 @@ import { factoryOverview, type FactoryStatus, type Project, type ProjectFactory 
 import { CheckIcon, PlusIcon } from "./accountIcons";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { useComposerDrafts } from "./composerDraft";
-import { CreateConfig } from "./CreateConfig";
+import { ConfigButton, useConfigChecks } from "./CreateConfig";
 import { factoryKey, useProjectFactory } from "./factory";
 import { readFactory, type Shown } from "./factoryReadout";
 import type { MachineView } from "./fleet";
@@ -14,14 +14,14 @@ import { FACTORY_DEFAULTS } from "./generated/limits";
 import { onGithub } from "./integrations";
 import { projectSpot, readProject, readProjectPart, useLanding } from "./landing";
 import { useWidth } from "./media";
-import { button, Modal } from "./Modal";
+import { button, compactButton, linkButton, Modal, tallButton } from "./Modal";
 import { useRemoval, useRenaming, type Removal, type Renaming } from "./projectApi";
 import { ProjectChip } from "./ProjectChip";
 import { ActsAsLine, CoverageLine, DefaultControl, LoginHint, Machines, OverrideControl } from "./ProjectControls";
 import { FactoryConfigBlock } from "./ProjectFactoryConfig";
 import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, heldLogins, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, machinesWithoutBuilder, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, SETTINGS, splitIds } from "./projectFields";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
-import { ArrowIcon16, BackIcon17, BranchIcon14, BranchIcon15, BranchIcon20, GitHubIcon17, InfoIcon16, InheritIcon15, InheritIcon16, LayersIcon20, MoreIcon18, OutIcon16, ResetIcon14, RightIcon15, RightIcon16 } from "./projectIcons";
+import { ArrowIcon16, BranchIcon, GitHubIcon17, InfoIcon16, InheritIcon, LayersIcon20, MoreIcon18, ResetIcon14 } from "./projectIcons";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
 import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
@@ -35,6 +35,7 @@ import { TodoLine } from "./SettingsFactoryStatus";
 import { SettingInput, SettingSelect } from "./SettingSelect";
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { useProjectsDraft, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
+import { ArrowLeftIcon, ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
 const HELP = {
   director:
@@ -45,8 +46,7 @@ const HELP = {
 const PRIORITY_LINE = "Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.";
 const PHONE_BELOW = 640;
 const card = `rounded-xl bg-(--set-card) ${outlined}`;
-const plainButton = `flex h-[34px] items-center justify-between rounded-[7px] bg-(--set-card) px-3 text-[13px] font-medium whitespace-nowrap text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`;
-const phoneButton = `flex h-[46px] w-full items-center justify-center rounded-[9px] bg-(--set-card) text-sm font-semibold text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`;
+const plainButton = `${compactButton} px-[11px]! text-[13px]! ${focusRing}`;
 const phoneTitle = "text-[17px] text-(--set-text)";
 const listGrid = "[--add-right:calc(var(--tail)+4*var(--col)+12px)] [--col:112px] [--pick:104px] [--tail:32px] @min-[62.5rem]:[--col:160px] @min-[62.5rem]:[--pick:134px] @min-[62.5rem]:[--tail:70px]";
 const listColumns = "grid grid-cols-[minmax(0,1fr)_repeat(4,var(--col))_var(--tail)]";
@@ -62,18 +62,20 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const open = projects.find((p) => projectSpot(p.id) === spot);
   const removal = useRemoval();
   const renaming = useRenaming();
-  const menu = small && open;
+  const [menuOf, setMenuOf] = useState<string | null>(null);
+  if (menuOf !== null && menuOf !== open?.id) setMenuOf(null);
+  const menu = open && <ProjectMenu project={open} removal={removal} renaming={renaming} open={menuOf === open.id} setOpen={(opened) => setMenuOf(opened ? open.id : null)} />;
   const [adding, setAdding] = useState(false);
   const add = <AddButton small={small} adding={adding} onAdd={() => setAdding(true)} />;
   return (
     <div ref={body} className={small ? "[&_h2]:text-[26px] [&_h2]:font-normal" : "-mt-px"}>
       <Page
-        title={menu ? open.name : "Projects"}
+        title={small && open ? open.name : "Projects"}
         intro={small ? undefined : "Set defaults for current and future projects. Select a project to override individual settings."}
-        action={menu ? <ProjectMenu project={open} removal={removal} renaming={renaming} /> : small && projects.length > 0 ? undefined : add}
+        action={small && open ? menu : small && projects.length > 0 ? undefined : add}
       >
         {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
-        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} selected={open} spot={spot} add={add} removal={removal} renaming={renaming} />
+        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} selected={open} spot={spot} add={add} menu={menu} removal={removal} renaming={renaming} />
       </Page>
       <AddProject adding={adding} setAdding={setAdding} />
     </div>
@@ -122,14 +124,16 @@ interface BlocksProps extends ProjectsDraftProps {
   selected: Project | undefined;
   spot: string | undefined;
   add: ReactNode;
+  menu: ReactNode;
   removal: Removal;
   renaming: Renaming;
 }
 
-function Blocks({ small, selected, spot, add, removal, renaming, ...props }: BlocksProps) {
+function Blocks({ small, selected, spot, add, menu, removal, renaming, ...props }: BlocksProps) {
   const { projects, context, state, machines, here } = props;
   const draft = useProjectsDraft(props);
   const { fleetRefusal, nameOf, seeded, savedOf, now, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
+  const checks = useConfigChecks(selected?.id);
   const navigate = useNavigate();
   const openProject = (projectId: string | undefined) => void navigate({ to: ".", search: (s) => s, hash: projectId === undefined ? "" : projectSpot(projectId) });
   const heading = useRef<HTMLElement>(null);
@@ -152,7 +156,7 @@ function Blocks({ small, selected, spot, add, removal, renaming, ...props }: Blo
 
   const configOf = (p: Project) => {
     const shown = shownBy(p);
-    return shown && lacksConfig(shown) ? <CreateConfig shown={shown} fleet={fleet} place={small ? "block" : "row"} /> : undefined;
+    return shown && lacksConfig(shown) ? <ConfigButton shown={shown} fleet={fleet} checks={checks} place={small ? "block" : "row"} /> : undefined;
   };
   const rowOf = (p: Project, chosen?: boolean) => <ProjectRow key={p.id} project={p} chosen={chosen === true} compact={chosen !== undefined} onPick={() => openProject(p.id)} words={wordsOf(p)} config={configOf(p)} draft={draft} />;
   const loginHint = seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} machines={machines} />;
@@ -168,11 +172,11 @@ function Blocks({ small, selected, spot, add, removal, renaming, ...props }: Blo
       )}
     </>
   );
-  const parts = selected && { project: selected, shown: shownBy(selected), draft, state, machines, logins, removal, renaming };
+  const parts = selected && { project: selected, shown: shownBy(selected), draft, state, machines, logins, menu, removal, renaming };
 
   const allProjects = (
     <button type="button" onClick={() => openProject(undefined)} className={`flex shrink-0 items-center gap-2 font-medium text-(--set-accent-text) hover:underline ${focusRing}`}>
-      <BackIcon17 />
+      <ArrowLeftIcon size={17} />
       All projects
     </button>
   );
@@ -230,11 +234,11 @@ function Blocks({ small, selected, spot, add, removal, renaming, ...props }: Blo
           </div>
           <div className="mt-[21px] flex flex-wrap items-center gap-x-[33px] gap-y-2 text-xs font-medium text-(--set-muted)">
             <span className="flex items-center gap-2">
-              <InheritIcon15 className="-mt-px text-(--set-rail)" />
+              <InheritIcon size={15} className="-mt-px text-(--set-rail)" />
               Uses default
             </span>
             <span className="flex items-center gap-2">
-              <BranchIcon15 className="-mt-px text-(--set-accent-text)" />
+              <BranchIcon size={15} className="-mt-px text-(--set-accent-text)" />
               Project override
             </span>
           </div>
@@ -306,7 +310,7 @@ function PageLink({ category, children }: { category: "director" | "credentials"
   return (
     <Link to="/settings/$category" params={{ category }} className={`flex items-center justify-between gap-2 text-[13px] leading-4 font-semibold text-(--set-accent-text) hover:underline ${focusRing} ${LINK_WIDTH[category]}`}>
       {children}
-      <OutIcon16 />
+      <ArrowUpRightIcon size={16} />
     </Link>
   );
 }
@@ -315,7 +319,7 @@ function ProjectRow({ project: p, chosen, compact, onPick, words, config, draft 
   const { savedOf, hasDefault, shownOf } = draft;
   const saved = savedOf(p.id);
   const described = `${p.id}-about`;
-  const Arrow = chosen ? ArrowIcon16 : RightIcon16;
+  const Arrow = chosen ? ArrowIcon16 : ChevronRightIcon;
   return (
     <div className={`relative border-t border-(--set-border) ${chosen ? "bg-(--set-accent-wash)" : ""}`}>
       <button
@@ -363,7 +367,7 @@ function Mark({ shown, plain }: { shown: string | undefined; plain: boolean }) {
         ) : (
           <span className="relative -top-px max-w-full border-y-5 border-(--set-card) bg-(--set-card)">
             <span className={`flex h-[30px] min-w-[74px] items-center gap-2 rounded-md px-2.5 text-[13px] font-semibold ${outlined} ${plain ? "text-(--set-text)" : "bg-(--set-accent-wash) text-(--set-accent-text) outline-(--set-accent-line)!"}`}>
-              {!plain && <BranchIcon14 />}
+              {!plain && <BranchIcon size={14} />}
               <span className="truncate pt-px" title={shown}>
                 {shown}
               </span>
@@ -383,6 +387,7 @@ interface ProjectParts {
   state: PageProps["state"];
   machines: MachineView[];
   logins: string[];
+  menu: ReactNode;
   removal: Removal;
   renaming: Renaming;
 }
@@ -394,8 +399,10 @@ const overrideCount = ({ savedOf, hasDefault, overridesOf, values }: ProjectsDra
 
 function OpenProject({ small, ...parts }: ProjectParts & { small: boolean }) {
   const { project: p } = parts;
+  const section = useRef<HTMLElement>(null);
+  useLanding(section, "build-workflow", readProjectPart);
   return (
-    <section aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-3 min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
+    <section ref={section} aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-3 min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
       {small ? <PhoneProject {...parts} /> : <ProjectCard {...parts} />}
       <div className={small ? "" : "col-span-full min-w-0"}>
         {!small && <ProjectLinks project={p} />}
@@ -406,7 +413,7 @@ function OpenProject({ small, ...parts }: ProjectParts & { small: boolean }) {
 }
 
 function ProjectCard(parts: ProjectParts) {
-  const { project: p, heading, draft, removal, renaming } = parts;
+  const { project: p, heading, draft, menu } = parts;
   const { savedOf, resetLock, resetAll } = draft;
   const saved = savedOf(p.id);
   const count = overrideCount(draft, p.id);
@@ -427,7 +434,7 @@ function ProjectCard(parts: ProjectParts) {
             <span className="pt-0.5">Reset all to defaults</span>
             <ResetIcon14 className="text-(--set-muted)" />
           </button>
-          <ProjectMenu project={p} removal={removal} renaming={renaming} />
+          {menu}
         </div>
       </header>
       <Notices {...parts} className="border-t border-(--set-border) px-6 pb-4" />
@@ -475,7 +482,7 @@ function ProjectLinks({ project: p }: { project: Project }) {
       <div className="mt-6 flex flex-wrap items-center gap-x-[35px] [&>a:not(:last-child)]:mt-1 gap-y-3">
         <PageLink category="credentials">GitHub logins</PageLink>
         <PageLink category="factory">Factory settings</PageLink>
-        <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`ml-auto flex h-[34px] w-48 items-center justify-center gap-2 rounded-md bg-(--set-card) text-[13px] font-semibold text-(--set-text) hover:bg-(--set-raised) ${outlined} ${focusRing}`}>
+        <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${linkButton} ml-auto w-48 gap-2! leading-[inherit]! text-(--set-text) ${focusRing}`}>
           <span className="pt-0.5">
             Workflow<span aria-hidden="true"> →</span>
           </span>
@@ -513,7 +520,7 @@ function PhoneProject(parts: ProjectParts) {
         <>
           {group("GitHub login", ["login"])}
           {group("Factory runs", COLUMNS, <PhoneBuilder project={p} draft={draft} state={state} machines={machines} />)}
-          <button type="button" disabled={count.own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={`mt-3 ${phoneButton}`}>
+          <button type="button" disabled={count.own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={`mt-3 ${tallButton} ${focusRing}`}>
             Reset all to defaults
           </button>
         </>
@@ -579,27 +586,27 @@ function SettingRow({ saved, setting, ...parts }: ProjectParts & { saved: Projec
           <p className="mt-2 max-w-[194px] text-[13px] leading-[18px] font-medium text-(--set-muted)">{SETTING_HELP[setting]}</p>
         </td>
         <td className="relative pr-[15px] pb-px">
-          <span title={byDefault} className={`block truncate font-medium ${setting === "login" ? "w-[88px] text-[13px]" : "w-[61px] text-sm"} ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>
+          <span title={byDefault} className={`block truncate font-medium ${setting === "login" ? "w-[88px] text-[13px]" : "w-[66px] text-sm"} ${inherited ? "text-(--set-text)" : "text-(--set-muted)"}`}>
             {byDefault}
           </span>
           <span aria-hidden className={`absolute top-1/2 -mt-[0.5px] h-px bg-(--set-border) ${setting === "login" ? `left-[91px] ${overridden ? "w-[13px]" : "w-11"}` : `left-[63px] ${overridden ? "w-[22px]" : "w-[74px]"}`}`} />
           {overridden && <span aria-hidden className={`absolute top-1/2 -mt-[0.5px] h-px bg-(--set-accent-text) ${setting === "login" ? "left-[122px] w-[13px]" : "left-[115px] w-[22px]"}`} />}
           {inherited ? (
-            <InheritIcon16 className={`absolute top-1/2 -mt-[0.5px] -translate-y-1/2 text-(--set-rail) ${setting === "login" ? "left-[102px]" : "left-[90px]"}`} />
+            <InheritIcon className={`absolute top-1/2 -mt-[0.5px] -translate-y-1/2 text-(--set-rail) ${setting === "login" ? "left-[102px]" : "left-[90px]"}`} />
           ) : (
-            overridden && <BranchIcon20 className="absolute top-1/2 -mt-[0.5px] left-[90px] -translate-y-1/2 text-(--set-accent-text)" />
+            overridden && <BranchIcon className="absolute top-1/2 -mt-[0.5px] left-[90px] -translate-y-1/2 text-(--set-accent-text)" />
           )}
-          <RightIcon15 className={`absolute top-[38.5px] right-[5px] ${overridden ? "text-(--set-accent-text)" : "text-(--set-muted)"}`} />
+          <ChevronRightIcon size={15} className={`absolute top-[38.5px] right-[5px] ${overridden ? "text-(--set-accent-text)" : "text-(--set-muted)"}`} />
         </td>
         <td className={inherited ? "pr-4 pb-[3px]" : "pr-4 pb-px"}>{inherited ? <span className="text-[13px] font-medium text-(--set-muted)">Inherited</span> : <OverrideControl project={p} setting={setting} draft={draft} logins={logins} />}</td>
         <td className="pr-6 pb-px">
           {inherited ? (
-            <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Override ${SETTING_LABEL[setting]}`} onClick={() => override(p, setting)} className={`${plainButton} w-full pt-[1.5px] pr-1.5! [&>svg]:-mt-[1.5px]`}>
+            <button type="button" disabled={!!lockOf(setting, false)} aria-label={`Override ${SETTING_LABEL[setting]}`} onClick={() => override(p, setting)} className={`${plainButton} w-full pt-[1.5px] pr-[5px]! [&>svg]:-mt-[1.5px]`}>
               Override
-              <BranchIcon14 className="text-(--set-muted)" />
+              <BranchIcon size={14} className="text-(--set-muted)" />
             </button>
           ) : (
-            <UseDefault label={SETTING_LABEL[setting]} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={`${plainButton} w-full pt-[1.5px] pr-1.5! [&>svg]:-mt-[1.5px]`} icon={<ResetIcon14 className="text-(--set-muted)" />} />
+            <UseDefault label={SETTING_LABEL[setting]} disabled={!!followLock(setting)} onUse={() => toDefault(p, setting)} className={`${plainButton} w-full pt-[1.5px] pr-[5px]! [&>svg]:-mt-[1.5px]`} icon={<ResetIcon14 className="text-(--set-muted)" />} />
           )}
         </td>
       </tr>
@@ -618,12 +625,10 @@ type BuilderParts = Pick<ProjectParts, "project" | "draft" | "state" | "machines
 
 function BuilderRow(parts: BuilderParts) {
   const { project: p, draft } = parts;
-  const row = useRef<HTMLTableRowElement>(null);
-  useLanding(row, "build-workflow", readProjectPart);
   const key = keyBuilder(p.id);
   const mark = draft.markOf(key);
   return (
-    <tr ref={row} {...mark.attributes} className={`border-t border-t-(--set-border) ${draft.values[key] === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
+    <tr {...mark.attributes} className={`border-t border-t-(--set-border) ${draft.values[key] === "" ? "" : "bg-(--set-accent-wash)"} ${mark.className}`}>
       <td className="py-3.5 pr-4 pl-[23px] align-top">
         <p className="text-base leading-5 font-semibold text-(--set-text)">{BUILDER_LABEL}</p>
         <p className="mt-2 text-[13px] leading-[18px] font-medium text-(--set-muted)">{BUILDER_HELP}</p>
@@ -640,12 +645,10 @@ function BuilderRow(parts: BuilderParts) {
 
 function PhoneBuilder(parts: BuilderParts) {
   const { project: p, draft } = parts;
-  const row = useRef<HTMLDivElement>(null);
-  useLanding(row, "build-workflow", readProjectPart);
   const key = keyBuilder(p.id);
   const mark = draft.markOf(key);
   return (
-    <div ref={row} {...mark.attributes} className={`relative pr-[15px] pl-[13px] py-3 before:left-[15px] ${phoneLined} ${mark.className}`}>
+    <div {...mark.attributes} className={`relative pr-[15px] pl-[13px] py-3 before:left-[15px] ${phoneLined} ${mark.className}`}>
       <p className="text-[15px] text-(--set-text)">{BUILDER_LABEL}</p>
       <p className="mt-0.5 mb-2.5 text-[12.5px] text-(--set-muted)">{BUILDER_HELP}</p>
       <div data-land={projectSpot(p.id, "build-workflow")}>
@@ -786,11 +789,13 @@ function ProjectSections({ project: p, draft, state, machines, className }: Proj
   );
 }
 
-function ProjectMenu({ project: p, removal, renaming }: { project: Project; removal: Removal; renaming: Renaming }) {
+function ProjectMenu({ project: p, removal, renaming, open, setOpen }: { project: Project; removal: Removal; renaming: Renaming; open: boolean; setOpen: (open: boolean) => void }) {
   return (
     <Popover.Root
       modal={false}
+      open={open}
       onOpenChange={(opened) => {
+        setOpen(opened);
         if (!opened) return;
         removal.setConfirming(null);
         renaming.setRenaming(null);
@@ -810,6 +815,7 @@ function ProjectMenu({ project: p, removal, renaming }: { project: Project; remo
                 onClick={() => {
                   renaming.rename.reset();
                   removal.setConfirming(null);
+                  renaming.setName(p.name);
                   renaming.setRenaming(p.id);
                 }}
                 disabled={renaming.rename.isPending}

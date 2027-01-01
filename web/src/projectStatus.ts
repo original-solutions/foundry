@@ -1,5 +1,5 @@
 import type { FactoryStatus, Project, ProjectFactory } from "./api";
-import { inRepo, inReview, issueShown, readyBlocked, runParts, upNext } from "./factory";
+import { IDLE_LEAD, inRepo, inReview, issueShown, readyBlocked, runParts, upNext } from "./factory";
 import { needsActionOnProject, stopsFactory, type Problem, type Shown } from "./factoryReadout";
 import { followed, followValue, keyVims, NOT_SET, settingKey, settingText, type Setting } from "./projectFields";
 import { keyFollows, keyOn, type Values } from "./projectSavePlan";
@@ -11,10 +11,10 @@ export type StatusTone = "busy" | "quiet" | "stopped" | "problem";
 export interface StatusWords {
   lead?: string;
   line: string;
+  detail?: string;
+  more?: string[];
   tone: StatusTone;
 }
-
-const IDLE = "Idle: ";
 
 export const claimsWork = (saved: ProjectFactory, now: Values, id: string) => now[keyOn(id)] === true || (!saved.on && now[keyVims(id)] === true);
 
@@ -27,13 +27,16 @@ function workWords(status: FactoryStatus | undefined): StatusWords {
   const { building, gates, waiting, blocked } = rightNow([status]);
   const working = building + gates > 0;
   const held = upNext(status).filter(readyBlocked);
+  const review = status.runs.filter(inReview).length;
+  const attention = status.held_up.length;
+  const more = [...(review > 0 ? [`${review} in review`] : []), ...(attention > 0 ? [`${attention} ${attention === 1 ? "needs" : "need"} attention`] : [])];
   if (!working && waiting === 0 && blocked > 0) {
     const [first] = held;
     const on = (first.blocked_by ?? []).map(({ repo, number }) => inRepo(repo, number)).join(", ");
-    return { line: blocked === 1 ? `idle · ${issueShown(first.issue)} waits on ${on}` : `idle · ${blocked} blocked`, tone: "quiet" };
+    return { line: blocked === 1 ? `idle · ${issueShown(first.issue)} waits on ${on}` : `idle · ${blocked} blocked`, more, tone: "quiet" };
   }
   const only = building === 1 && gates + waiting + blocked === 0 ? status.runs.find((run) => run.holds_slot === true) : undefined;
-  if (only && runParts(only)?.attempt === 1) return { line: "1 building, first attempt", tone: "busy" };
+  if (only && runParts(only)?.attempt === 1) return { line: "1 building", detail: "first attempt", more, tone: "busy" };
   const counted: [number, string][] = [
     [building, "building"],
     [gates, "in the gate"],
@@ -41,11 +44,8 @@ function workWords(status: FactoryStatus | undefined): StatusWords {
     [blocked, "blocked"],
   ];
   const parts = counted.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
-  if (parts.length > 0) return { line: parts.join(" · "), tone: working ? "busy" : "quiet" };
-  const review = status.runs.filter(inReview).length;
-  const attention = status.held_up.length;
-  const open = [...(review > 0 ? [`${review} in review`] : []), ...(attention > 0 ? [`${attention} ${attention === 1 ? "needs" : "need"} attention`] : [])];
-  if (open.length > 0) return { line: open.join(" · "), tone: "quiet" };
+  if (parts.length > 0) return { line: parts.join(" · "), more, tone: working ? "busy" : "quiet" };
+  if (more.length > 0) return { line: more.join(" · "), tone: "quiet" };
   if (status.runs.length > 0) return { line: "nothing ready", tone: "quiet" };
   return status.idle ? { line: "idle", tone: "quiet" } : { lead: "done for now", line: "nothing ready", tone: "quiet" };
 }
@@ -54,7 +54,7 @@ function problemWords(problem: Problem, stops: boolean): StatusWords {
   if (!stops) return { line: problem.line ?? "", tone: "problem" };
   if (problem.createConfig) return { lead: "stopped", line: ".dw/config.yml is missing", tone: "stopped" };
   const line = problem.line ?? "";
-  return line.startsWith(IDLE) ? { lead: "stopped", line: line.slice(IDLE.length), tone: "stopped" } : { line, tone: "stopped" };
+  return line.startsWith(IDLE_LEAD) ? { lead: "stopped", line: line.slice(IDLE_LEAD.length), tone: "stopped" } : { line, tone: "stopped" };
 }
 
 export function projectStatus({ project: p, saved, now, shown, status, unread }: { project: Project; saved: ProjectFactory | undefined; now: Values; shown: Shown | undefined; status: FactoryStatus | undefined; unread: string | undefined }): StatusWords | undefined {
@@ -67,7 +67,9 @@ export function projectStatus({ project: p, saved, now, shown, status, unread }:
   return unread ? { line: unread, tone: "quiet" } : workWords(status);
 }
 
-export const statusLine = ({ lead, line }: StatusWords) => (lead ? `${lead} · ${line}` : line);
+export const statusLine = ({ lead, line, detail, more = [] }: StatusWords) => [...(lead ? [lead] : []), detail ? `${line}, ${detail}` : line, ...more].join(" · ");
+
+export const phoneStatusLine = ({ line, detail, more = [] }: StatusWords) => [`${line.charAt(0).toUpperCase()}${line.slice(1)}`, ...(detail ? [detail] : []), ...more].join(" · ");
 
 export function settingOn({ values, defaults, hasDefault, followsIn }: ProjectsDraft, id: string, setting: Setting) {
   const inherited = followsIn(id, setting, values);

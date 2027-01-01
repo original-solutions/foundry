@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { FactoryStatus, Project, ProjectFactory } from "./api";
+import { IDLE_LEAD } from "./factory";
 import type { Shown } from "./factoryReadout";
 import { projectStatus, statusLine } from "./projectStatus";
 import { keyOn } from "./projectSavePlan";
@@ -26,6 +27,12 @@ describe("a project's status words", () => {
     ["counts what needs attention, not done for now", { held_up: [{}] }, "1 needs attention", "quiet"],
     ["counts both", { runs: [run(1, { step: "pr-open", holds_slot: false })], held_up: [{}, {}] }, "1 in review · 2 need attention", "quiet"],
     ["counts several blocked issues", { ready: [queued(97, 73), queued(98, 73)] }, "idle · 2 blocked", "quiet"],
+    ["says nothing is ready while an earlier run is still listed", { runs: [run(1, { holds_slot: false })] }, "nothing ready", "quiet"],
+    ["adds what needs attention to a blocked issue", { ready: [queued(97, 73)], held_up: [{}] }, "idle · #97 waits on #73 · 1 needs attention", "quiet"],
+    ["adds what needs attention to several blocked issues", { ready: [queued(97, 73), queued(98, 73)], held_up: [{}, {}] }, "idle · 2 blocked · 2 need attention", "quiet"],
+    ["adds what needs attention to a ready issue", { ready: [queued(51)], held_up: [{}] }, "1 ready · 1 needs attention", "quiet"],
+    ["adds what needs attention to a first attempt", { runs: [run(1)], held_up: [{}] }, "1 building, first attempt · 1 needs attention", "busy"],
+    ["adds what is in review to the builds", { runs: [run(2), run(1, { step: "pr-open", holds_slot: false })], held_up: [{}] }, "1 building · 1 in review · 1 needs attention", "busy"],
   ])("%s", (_, over, line, tone) => {
     expect([statusLine(words(over)), words(over).tone]).toEqual([line, tone]);
   });
@@ -35,7 +42,7 @@ describe("a project's status words", () => {
   });
 
   it.each([
-    ["an idle reason", { line: "Idle: no machine can build it" }, "stopped · no machine can build it"],
+    ["an idle reason", { line: `${IDLE_LEAD}no machine can build it` }, "stopped · no machine can build it"],
     ["a missing config", { line: "no config", createConfig: true as const }, "stopped · .dw/config.yml is missing"],
     ["any other problem in its own words", { line: "the token is refused" }, "the token is refused"],
   ])("leads with %s", (_, problem, line) => {

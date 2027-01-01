@@ -6,11 +6,11 @@ import { faceOf } from "./face";
 import { projectSpot } from "./landing";
 import { DefaultControl, OverrideControl } from "./ProjectControls";
 import { COLUMNS, type Setting, SETTING_LABEL, SETTINGS } from "./projectFields";
-import { RightIcon16 } from "./projectIcons";
-import { counted, settingOn, statusLine, type StatusWords } from "./projectStatus";
+import { counted, phoneStatusLine, settingOn, statusLine, type StatusWords } from "./projectStatus";
 import { UseDefault } from "./SettingsFactory";
 import { changeMark } from "./SettingsRow";
 import type { ProjectsDraft } from "./useProjectsDraft";
+import { ChevronRightIcon } from "./workflowIcons";
 
 const card = `overflow-hidden rounded-xl bg-(--set-card) ${outlined}`;
 const title = "text-[17px] leading-[22px] text-(--set-text)";
@@ -28,8 +28,6 @@ interface ListProps {
   notices: ReactNode;
   priority: string;
 }
-
-const phoneLine = ({ line }: StatusWords) => `${line.charAt(0).toUpperCase()}${line.slice(1).replace(", first attempt", " · first attempt")}`;
 
 export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf, configOf, onPick, add, notices, priority }: ListProps) {
   const { overridden, overridesOf, values } = draft;
@@ -112,7 +110,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
           </span>
           {words && (
             <span id={`${described}-status`} className={`mt-1 block truncate text-[12.5px] leading-4 ${words.tone === "problem" ? "text-(--set-err)" : "text-(--set-muted)"}`} title={statusLine(words)}>
-              {phoneLine(words)}
+              {phoneStatusLine(words)}
             </span>
           )}
           {saved && (
@@ -123,7 +121,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
         </span>
         {own.length > 0 && <span className={`max-w-[40%] shrink-0 self-start truncate pt-[13px] leading-4 text-sm ${overriding ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>{own.join(", ")}</span>}
         {stopped && <span className="shrink-0 self-start pt-[13px] text-sm leading-4 text-(--set-err)">Stopped</span>}
-        <RightIcon16 className="text-(--set-muted)" />
+        <ChevronRightIcon className="text-(--set-muted)" />
       </button>
       {config && <div className="pr-3 pb-3 pl-[38px]">{config}</div>}
     </div>
@@ -134,7 +132,7 @@ type Category = "director" | "credentials" | "factory";
 
 export function PhoneLinks({ links, workflow, className }: { links: [Category, string][]; workflow?: string; className: string }) {
   const row = `relative flex min-h-[54px] items-center justify-between gap-3 px-[15px] text-[15px] text-(--set-text) before:left-[15px] ${phoneLined} ${focusRing} -outline-offset-2`;
-  const chevron = <RightIcon16 className="text-(--set-muted)" />;
+  const chevron = <ChevronRightIcon className="text-(--set-muted)" />;
   return (
     <nav aria-label="Related settings" className={`${card} ${className}`}>
       {workflow !== undefined && (
@@ -173,7 +171,7 @@ export function PhoneSetting({ project: p, setting, draft, logins, notes }: { pr
         {inherited ? (
           <button type="button" aria-label={`Override ${label}`} disabled={!!lockOf(setting, false)} onClick={() => override(p, setting)} className={`-mr-0.5 flex shrink-0 items-center gap-1.5 self-stretch text-sm text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
             <span className="self-start pt-[13px] leading-4">Override</span>
-            <RightIcon16 className="text-(--set-muted)" />
+            <ChevronRightIcon className="text-(--set-muted)" />
           </button>
         ) : (
           <div className="max-w-[45%] min-w-0 shrink-0 self-start -mt-px [&>button]:h-11">
