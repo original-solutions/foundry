@@ -342,7 +342,7 @@ async fn a_sign_in_again_that_is_not_ready_changes_nothing() {
         let begun = rig.begins().await;
 
         assert_eq!(rig.exits(begun).await, failed(why));
-        assert_eq!(rig.records(), [record.clone()]);
+        assert_eq!(rig.records(), std::slice::from_ref(&record));
         assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
     }
 }
@@ -368,7 +368,7 @@ async fn a_cancelled_or_late_sign_in_again_changes_nothing() {
             ANTIGRAVITY_NOT_SIGNED_IN
         };
         assert_eq!(rig.outcome(id).await, failed(why));
-        assert_eq!(rig.records(), [record.clone()]);
+        assert_eq!(rig.records(), std::slice::from_ref(&record));
         assert_eq!(rig.folders(), [PathBuf::from(&record.directory)]);
     }
 }
