@@ -110,8 +110,9 @@ describe("the agent a task for another machine starts on", () => {
     ["an API key", added("ready", { kind: "api_key" })],
     ["an endpoint", added("ready", { kind: "endpoint" })],
     ["one written before accounts had kinds", added()],
-    ["one that is signed out", added("signed_out")],
-  ])("is Claude where it has another Claude account: %s", (_, other) => {
+    ["one at its limit", added("at_limit")],
+    ["one not checked yet", added("unknown")],
+  ])("is Claude where it has another Claude account that can start: %s", (_, other) => {
     expect(elsewhere([login("signed_out"), other])).toBe("claude");
     expect(elsewhere([other])).toBe("claude");
   });
@@ -122,9 +123,19 @@ describe("the agent a task for another machine starts on", () => {
     expect(elsewhere([added("ready", { kind: "unknown" })])).toBe("codex");
   });
 
-  it("is Claude where a Claude account there is disabled, as the machine itself reads it", () => {
-    expect(elsewhere([added()], claudes({ disabled: ["claude/added"] }))).toBe("claude");
-    expect(elsewhere([login("signed_out")], claudes({ disabled: ["claude/work"] }))).toBe("claude");
+  it.each<[string, AccountRecord, Given]>([
+    ["signed out", added("signed_out"), {}],
+    ["failed", added("failed", { kind: "api_key" }), {}],
+    ["disabled", added(), claudes({ disabled: ["claude/added"] })],
+  ])("is the rule's agent where its only other Claude account is %s", (_, other, given) => {
+    expect(elsewhere([login("signed_out"), other], given)).toBe("codex");
+    expect(elsewhere([other], given)).toBe("codex");
+    expect(elsewhere([login(), other], given)).toBe("claude");
+    expect(elsewhere([other, added("ready", { id: "claude-3", identity: "claude/third" })], given)).toBe("claude");
+  });
+
+  it("is the rule's agent where its default login is signed out and disabled", () => {
+    expect(elsewhere([login("signed_out")], claudes({ disabled: ["claude/work"] }))).toBe("codex");
     expect(elsewhere([login("signed_out")], claudes({ disabled: ["claude/work"], removed: ["claude/work"] }))).toBe("codex");
   });
 
