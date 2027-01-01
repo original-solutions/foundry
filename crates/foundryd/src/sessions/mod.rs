@@ -973,7 +973,12 @@ impl Inner {
             ..
         } = parts;
         let scheduled = choice.origin.is_some();
-        let gateway = self.issue_now(id).await?;
+        let named = factory.and_then(|launch| launch.account.as_ref());
+        let gateway = if past_the_gateway(named, resume) {
+            None
+        } else {
+            self.issue_now(id).await?
+        };
         let chosen = async {
             Ok::<_, SessionError>(match (&gateway, resume) {
                 (Some(_), _) => (None, None),
@@ -990,10 +995,14 @@ impl Inner {
                 }
                 (None, None) => self
                     .login
-                    .choose(choice.account.as_ref(), choice.try_again)
+                    .choose(named.or(choice.account.as_ref()), choice.try_again)
                     .await?
                     .map_or((None, None), |chosen| {
-                        (Some(chosen.account), chosen.config_dir)
+                        let account = SessionAccount {
+                            past_gateway: named.is_some(),
+                            ..chosen.account
+                        };
+                        (Some(account), chosen.config_dir)
                     }),
             })
         }
@@ -1278,8 +1287,9 @@ impl Inner {
                 ));
             }
             None if parts.factory.is_some() => {
+                let named = parts.factory.and_then(|launch| launch.account.as_ref());
                 self.login
-                    .choose_codex_for_factory_work(choice.try_again)
+                    .choose_codex_for_factory_work(named, choice.try_again)
                     .await?
             }
             None => {
@@ -1715,7 +1725,10 @@ impl Inner {
                     "this Grok session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
-            None if parts.factory.is_some() => self.login.choose_grok_for_a_seat().await?,
+            None if parts.factory.is_some() => {
+                let named = parts.factory.and_then(|launch| launch.account.as_ref());
+                self.login.choose_grok_for_a_seat(named).await?
+            }
             None => {
                 self.ready_grok(id, &shared.machine_name(self.me)).await?;
                 self.login
@@ -3088,6 +3101,13 @@ async fn end_keys(keys: Option<Arc<SessionKeys>>, id: SessionId) {
     }
 }
 
+fn past_the_gateway(named: Option<&IdentityKey>, resume: Option<&Resume>) -> bool {
+    named.is_some()
+        || resume
+            .and_then(|resume| resume.account.as_ref())
+            .is_some_and(|account| account.past_gateway)
+}
+
 async fn remove_files(dir: &Path, secrets: Option<&dyn Secrets>, id: SessionId) {
     if let Some(secrets) = secrets {
         secrets.release(&id.to_string());
@@ -3882,6 +3902,7 @@ mod names_an_update_drops {
             hub: None,
             run: None,
             suite_elsewhere: false,
+            account: None,
         };
         let (argv, env) = launch.command(&cli(), "opus", Some(&build));
         let mut names = dropped_by(&argv);
@@ -3901,6 +3922,7 @@ mod names_an_update_drops {
                 account: SessionAccount {
                     identity: foundry_proto::factory::IdentityKey::new("org", "a@example.com"),
                     directory: "/accounts/a".into(),
+                    past_gateway: false,
                 },
                 key: None,
             },

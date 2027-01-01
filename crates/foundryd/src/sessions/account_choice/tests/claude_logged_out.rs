@@ -49,6 +49,8 @@ impl Fake {
 
 const LOGGED_OUT: &str = r#"{"loggedIn": false}"#;
 const LOGGED_IN: &str = r#"{"loggedIn": true}"#;
+const NAMED: &str =
+    r#"{"loggedIn": true, "email": "a@a.dev", "orgId": "org", "subscriptionType": "max"}"#;
 
 async fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -158,6 +160,46 @@ async fn a_check_that_began_earlier_never_overwrites_a_later_ones_answer() {
     assert_eq!(login.logged_out(), None);
 }
 
+#[tokio::test]
+async fn a_login_that_names_no_account_is_kept_until_it_names_one_or_is_out() {
+    let fake = Fake::new(LOGGED_IN);
+    let login = fake.login(None);
+    assert_eq!(login.signed_in_unnamed(), None);
+
+    login.round().await;
+    assert_eq!(login.signed_in_unnamed(), Some(true));
+
+    fake.answer(NAMED);
+    login.round().await;
+    assert_eq!(login.signed_in_unnamed(), Some(false));
+
+    fake.answer(LOGGED_IN);
+    login.round().await;
+    assert_eq!(login.signed_in_unnamed(), Some(true));
+
+    fake.answer(LOGGED_OUT);
+    login.round().await;
+    assert_eq!(login.signed_in_unnamed(), Some(false));
+}
+
+#[tokio::test]
+async fn a_check_that_gave_no_answer_leaves_what_the_last_one_said_of_the_account() {
+    for (answer, said) in [(LOGGED_IN, true), (NAMED, false)] {
+        let fake = Fake::new("not json");
+        let login = fake.login(None);
+        login.round().await;
+        assert_eq!(login.signed_in_unnamed(), None);
+
+        fake.answer(answer);
+        login.round().await;
+        fake.answer("not json");
+        login.round().await;
+
+        assert_eq!(login.logged_out(), Some(LoggedOut::Unchecked));
+        assert_eq!(login.signed_in_unnamed(), Some(said));
+    }
+}
+
 mod stored_gateway_url {
     use super::*;
     use crate::secrets::{Edit, GATEWAY_URL, MemorySecrets, SecretsError};
@@ -182,6 +224,21 @@ mod stored_gateway_url {
         fn last_gateway_url(&self) -> Option<Option<String>> {
             self.0.map(|last| last.map(str::to_owned))
         }
+    }
+
+    #[tokio::test]
+    async fn a_stored_url_forgets_a_login_that_names_no_account() {
+        let fake = Fake::new(LOGGED_IN);
+        let login = fake.login(None);
+        let secrets = Arc::new(MemorySecrets::default());
+        login.set_secrets(secrets.clone());
+
+        login.round().await;
+        assert_eq!(login.signed_in_unnamed(), Some(true));
+
+        secrets.set(GATEWAY_URL, STORED).unwrap();
+        login.round().await;
+        assert_eq!(login.signed_in_unnamed(), Some(false));
     }
 
     #[tokio::test]
@@ -221,13 +278,30 @@ mod stored_gateway_url {
 
     #[tokio::test]
     async fn a_store_that_cannot_be_read_and_last_held_a_url_or_was_never_read_asks_nothing() {
-        for last in [Some(Some(STORED)), None] {
+        for (last, unnamed) in [(Some(Some(STORED)), Some(false)), (None, None)] {
             let fake = Fake::new(LOGGED_OUT);
             let login = fake.login(None);
             login.set_secrets(Arc::new(UrlFails(last)));
 
             login.round().await;
             assert_eq!(fake.asked(), 0, "auth status was asked");
+            assert_eq!(login.logged_out(), None);
+            assert_eq!(login.signed_in_unnamed(), unnamed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_store_that_cannot_be_read_and_was_never_read_keeps_what_the_last_check_said() {
+        for (body, said) in [(LOGGED_IN, true), (LOGGED_OUT, false)] {
+            let fake = Fake::new(body);
+            let login = fake.login(None);
+            login.round().await;
+            assert_eq!(login.signed_in_unnamed(), Some(said));
+
+            login.set_secrets(Arc::new(UrlFails(None)));
+            login.round().await;
+            assert_eq!(fake.asked(), 1, "auth status was asked");
+            assert_eq!(login.signed_in_unnamed(), Some(said));
             assert_eq!(login.logged_out(), None);
         }
     }

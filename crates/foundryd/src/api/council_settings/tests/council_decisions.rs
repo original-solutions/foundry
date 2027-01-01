@@ -1,5 +1,8 @@
-use foundry_proto::factory::IdentityKey;
-use foundry_proto::ids::LensId;
+use foundry_proto::factory::{
+    AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, ClaudeCode, FactoryBody,
+    GatewayKeys, GatewayUrlSource, IdentityKey, MachineHeld, Plan,
+};
+use foundry_proto::ids::{AccountId, LensId};
 use foundry_proto::settings::{AddedLens, CouncilGate};
 use serde_json::json;
 
@@ -83,6 +86,56 @@ async fn saved(served: &Served, body: Value) -> CouncilSettings {
 
 fn message(text: &str, field: &str) -> (String, Value) {
     (text.to_owned(), json!(field))
+}
+
+fn able(served: &Served, grok_accounts: &[&str]) {
+    let mut store = served.store.lock().unwrap();
+    let me = store.settings().unwrap().machines[0].id;
+    let agent = AgentHeld {
+        provider: Provider::Grok,
+        version: Some("9.0.0".into()),
+        models: Vec::new(),
+        seat: AgentCan {
+            can: true,
+            ..AgentCan::default()
+        },
+        build: AgentCan::default(),
+        signed_in: None,
+        accounts: false,
+    };
+    let held = MachineHeld {
+        agents: vec![agent],
+        sandbox: Some(true),
+        claude: Some(ClaudeCode {
+            version: Some("9.0.0".into()),
+        }),
+        gateway: Some(GatewayKeys {
+            key: true,
+            management: false,
+            url: GatewayUrlSource::Stored,
+        }),
+        ..MachineHeld::default()
+    };
+    let signed = grok_accounts.iter().map(|email| {
+        let id = AccountId::random();
+        FactoryBody::Account(AccountRecord {
+            id,
+            owner: me,
+            provider: Provider::Grok,
+            kind: AccountKind::Subscription,
+            identity: IdentityKey::new("org-1", email),
+            email: (*email).to_owned(),
+            plan: Plan::default(),
+            directory: format!("/accounts/{id}"),
+            default_login: false,
+            status: AccountStatus::Ready,
+            at_limit: None,
+            removed: false,
+        })
+    });
+    for body in std::iter::once(FactoryBody::Held(held)).chain(signed) {
+        store.write_own_factory(me, body).unwrap();
+    }
 }
 
 mod members {
@@ -398,18 +451,22 @@ mod lenses {
     }
 
     #[tokio::test]
-    async fn a_seat_on_an_added_lens_is_refused_until_reviews_can_run_one() {
+    async fn a_seat_sits_on_a_lens_the_council_holds_and_on_no_other() {
         let served = Served::new().await;
         served.hold(whole_council());
         let id = served.settings().council.lenses[0].id;
+        let mut second = grok();
+        second["lens"] = json!(id);
+        let both = json!({ "seats": [{ "lens": "intent" }, second, { "lens": id }] });
+        let council = saved(&served, both).await;
+        let on = |lens: CouncilLens, seat: CouncilSeat| LensSeat { lens, seat };
         assert_eq!(
-            served
-                .refused(json!({ "seats": [{ "lens": "intent" }, { "lens": id }] }))
-                .await,
-            message(
-                "A seat on an added lens is not available in this version yet.",
-                "seats_1_lens"
-            )
+            council.seats(),
+            [
+                on(CouncilLens::Intent, CouncilSeat::default()),
+                on(CouncilLens::Added(id), on_grok()),
+                on(CouncilLens::Added(id), CouncilSeat::default()),
+            ]
         );
         assert_eq!(
             served
@@ -420,6 +477,10 @@ mod lenses {
                 "seats_0_lens"
             )
         );
+        let (_, field) = served
+            .refused(json!({ "seats": [{ "lens": LensId::random() }] }))
+            .await;
+        assert_eq!(field, json!("seats_0_lens"));
     }
 }
 
@@ -427,16 +488,12 @@ mod gate {
     use super::*;
 
     #[tokio::test]
-    async fn off_is_always_taken_and_no_other_default_is() {
+    async fn off_is_always_taken_and_a_default_is_never_decides_or_another_word() {
         let served = Served::new().await;
         for off in [json!("off"), json!(""), json!(null)] {
             assert!(saved(&served, json!({ "gate": off })).await.gate.is_off());
         }
         for (gate, words) in [
-            (
-                json!("advises"),
-                "The council's gate cannot be turned on in this version yet.",
-            ),
             (
                 json!("decides"),
                 "The default cannot be Decides. Choose it on a project.",
@@ -459,6 +516,67 @@ mod gate {
     }
 
     #[tokio::test]
+    async fn advises_is_refused_while_the_council_cannot_answer_and_names_what_is_missing() {
+        let served = Served::new().await;
+        let advises = json!({ "gate": "advises" });
+        assert_eq!(
+            served.refused(advises.clone()).await,
+            message(
+                "The council cannot answer questions: it needs at least two members on different models.",
+                "gate"
+            )
+        );
+        served.hold(whole_council());
+        able(&served, &[]);
+        assert_eq!(
+            served.refused(advises.clone()).await,
+            message(
+                "The council cannot answer questions: no Grok account is signed in.",
+                "gate"
+            )
+        );
+        assert!(served.settings().council.gate.is_off());
+        able(&served, &["one@example.com"]);
+        assert_eq!(saved(&served, advises).await.gate, CouncilGate::Advises);
+    }
+
+    #[tokio::test]
+    async fn advises_is_refused_while_no_machine_can_run_the_seats() {
+        let served = Served::new().await;
+        able(&served, &["one@example.com"]);
+        let other = IdentityKey::new("org-1", "two@example.com");
+        let mut council = whole_council().with(
+            CouncilLens::Intent,
+            CouncilSeat {
+                account: Some(other.clone()),
+                ..on_grok()
+            },
+        );
+        served.hold(council.clone());
+        assert_eq!(
+            served.refused(json!({ "gate": "advises" })).await,
+            message(
+                "No machine can run the council's seats: two@example.com is not signed in.",
+                "gate"
+            )
+        );
+
+        council.gate = CouncilGate::Advises;
+        served.hold(council);
+        let kept = saved(&served, json!({ "gate": "advises", "members": [] })).await;
+        assert_eq!(kept.gate, CouncilGate::Advises);
+        assert!(saved(&served, json!({ "gate": "off" })).await.gate.is_off());
+    }
+
+    #[tokio::test]
+    async fn advises_is_checked_against_the_seats_and_members_saved_with_it() {
+        let served = Served::new().await;
+        able(&served, &["one@example.com"]);
+        let all = json!({ "gate": "advises", "members": [{ "model": "opus" }, grok()] });
+        assert_eq!(saved(&served, all).await.gate, CouncilGate::Advises);
+    }
+
+    #[tokio::test]
     async fn a_left_out_gate_stays_and_an_explicit_empty_one_clears_it() {
         let served = Served::new().await;
         let mut held = whole_council();
@@ -476,30 +594,23 @@ mod gate {
 mod accounts {
     use super::*;
 
-    const NOT_YET: &str = "An account for one seat is not available in this version yet.";
-    const NOT_YET_MEMBER: &str = "An account for one member is not available in this version yet.";
-
     #[tokio::test]
-    async fn an_account_on_a_seat_or_a_member_is_refused_until_a_seat_can_run_on_it() {
+    async fn a_seat_and_a_member_keep_the_account_they_name() {
         let served = Served::new().await;
         let mut seat = grok();
         seat["account"] = json!(account());
         let member = seat.clone();
         seat["lens"] = json!("intent");
-        assert_eq!(
-            served.refused(json!({ "seats": [seat] })).await,
-            message(NOT_YET, "seats_0_account")
-        );
-        assert_eq!(
-            served.refused(json!({ "members": [member] })).await,
-            message(NOT_YET_MEMBER, "members_0_account")
-        );
         let mut each = whole();
         each["intent"] = json!({ "account": account() });
         assert_eq!(
-            served.refused(each).await,
-            message(NOT_YET, "intent_account")
+            saved(&served, each).await.seats()[2].seat,
+            with_account(CouncilSeat::default())
         );
+        served.hold(CouncilSettings::default());
+        let council = saved(&served, json!({ "seats": [seat], "members": [member] })).await;
+        assert_eq!(council.seats()[0].seat, with_account(on_grok()));
+        assert_eq!(council.members, [with_account(on_grok())]);
         let (_, field) = served
             .refused(json!({ "members": [{ "account": 7 }] }))
             .await;
@@ -580,13 +691,11 @@ mod accounts {
         let council = saved(&served, each).await;
         assert_eq!(council.seats()[2].seat, CouncilSeat::default());
 
-        served.hold(held);
+        served.hold(held.clone());
         let mut same = grok();
         same["account"] = json!(account());
-        assert_eq!(
-            served.refused(json!({ "members": [same] })).await,
-            message(NOT_YET_MEMBER, "members_0_account")
-        );
+        let council = saved(&served, json!({ "members": [same] })).await;
+        assert_eq!(council.members, held.members);
     }
 }
 

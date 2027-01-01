@@ -140,7 +140,8 @@ pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
-pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 95;
+pub const COUNCIL_GATE_SINCE: u16 = 95;
+pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1563,6 +1564,7 @@ mod tests {
             held: MachineHeld {
                 agents: Vec::new(),
                 unread_agents: Vec::new(),
+                claude_unnamed: false,
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,
@@ -2403,7 +2405,7 @@ mod issue_keys {
     use super::*;
 
     #[test]
-    fn an_issues_key_with_a_prefix_is_the_newest_thing_this_build_speaks() {
+    fn an_issues_key_with_a_prefix_came_after_the_directors_actions() {
         assert_eq!(ISSUE_KEYS_SINCE, DIRECTOR_ACTS_SINCE + 1);
         const { assert!(PROTOCOL >= ISSUE_KEYS_SINCE) };
     }
@@ -2522,7 +2524,7 @@ mod director_acts {
     }
 
     #[test]
-    fn the_directors_comments_are_the_newest_thing_this_build_speaks() {
+    fn the_directors_comments_follow_a_note_to_the_merge_queue() {
         assert_eq!(DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE + 1);
         const { assert!(PROTOCOL >= DIRECTOR_COMMENTS_SINCE) };
     }
@@ -2562,12 +2564,23 @@ mod review_personas {
 }
 
 #[cfg(test)]
+mod council_gate {
+    use super::*;
+
+    #[test]
+    fn the_councils_gate_follows_the_director_responses() {
+        assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
+        const { assert!(PROTOCOL >= COUNCIL_GATE_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod antigravity_accounts {
     use super::*;
 
     #[test]
     fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, COUNCIL_GATE_SINCE + 1);
         assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }

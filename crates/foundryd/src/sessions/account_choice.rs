@@ -201,7 +201,7 @@ fn place(settings: &SharedSettings, provider: Provider, identity: &IdentityKey) 
     held.order.iter().position(|key| key == identity)
 }
 
-fn last_resort(record: &AccountRecord, settings: &SharedSettings) -> bool {
+pub(crate) fn last_resort(record: &AccountRecord, settings: &SharedSettings) -> bool {
     !record.kind.is_subscription() && place(settings, Provider::Claude, &record.identity).is_none()
 }
 
@@ -217,15 +217,29 @@ fn chosen<'a>(
     })
 }
 
+fn factory_account<'a>(
+    records: &'a [AccountRecord],
+    settings: &SharedSettings,
+    machine: MachineId,
+    provider: Provider,
+    pick: Option<&IdentityKey>,
+) -> Option<&'a AccountRecord> {
+    first_usable(records, settings, machine, provider, |record| {
+        takes_factory_work(provider, record) && pick.is_none_or(|pick| *pick == record.identity)
+    })
+}
+
+pub(crate) fn takes_factory_work(provider: Provider, record: &AccountRecord) -> bool {
+    provider != Provider::Codex || !record.kind.is_subscription()
+}
+
 pub(crate) fn factory_candidate<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     machine: MachineId,
     provider: Provider,
 ) -> Option<&'a AccountRecord> {
-    first_usable(records, settings, machine, provider, |record| {
-        provider != Provider::Codex || !record.kind.is_subscription()
-    })
+    factory_account(records, settings, machine, provider, None)
 }
 
 pub(crate) fn usable<'a, 's>(
@@ -323,8 +337,10 @@ pub(crate) fn grok_seat_account<'a>(
     records: &'a [AccountRecord],
     settings: &SharedSettings,
     me: MachineId,
+    pick: Option<&IdentityKey>,
 ) -> Result<&'a AccountRecord, (Refusal, String)> {
     let record = usable(records, settings, me, Provider::Grok)
+        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
         .min_by_key(|record| {
             (
                 record.status != AccountStatus::Ready,
@@ -632,6 +648,19 @@ async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
     }
 }
 
+#[derive(Default)]
+struct LastAnswer {
+    began: u64,
+    out: Option<LoggedOut>,
+    unnamed: Option<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum Through {
+    OwnLogin,
+    Gateway,
+}
+
 pub struct Login {
     claude: Vec<String>,
     codex: OnceLock<Vec<String>>,
@@ -640,7 +669,7 @@ pub struct Login {
     secrets: OnceLock<Arc<dyn Secrets>>,
     every: Duration,
     began: AtomicU64,
-    last: Mutex<(u64, Option<LoggedOut>)>,
+    last: Mutex<LastAnswer>,
     held: OnceLock<Held>,
     keys: OnceLock<Arc<Keys>>,
 }
@@ -655,7 +684,7 @@ impl Login {
             secrets: OnceLock::new(),
             every: LOGIN_EVERY,
             began: AtomicU64::new(0),
-            last: Mutex::new((0, None)),
+            last: Mutex::default(),
             held: OnceLock::new(),
             keys: OnceLock::new(),
         }
@@ -695,18 +724,22 @@ impl Login {
         answer
     }
 
-    async fn own_login(&self) -> bool {
+    async fn goes_through(&self) -> Option<Through> {
         if self.install.is_some() {
-            return false;
+            return Some(Through::Gateway);
         }
         let Some(secrets) = self.secrets.get().cloned() else {
-            return true;
+            return Some(Through::OwnLogin);
         };
-        matches!(
-            tokio::task::spawn_blocking(move || crate::gateway::url_now(None, Some(&*secrets)))
-                .await,
-            Ok(Ok(None))
+        tokio::task::spawn_blocking(
+            move || match crate::gateway::url_now(None, Some(&*secrets)) {
+                Ok(None) => Some(Through::OwnLogin),
+                Ok(Some(_)) => Some(Through::Gateway),
+                Err(_) => secrets.last_gateway_url().map(|_| Through::Gateway),
+            },
         )
+        .await
+        .unwrap_or_default()
     }
 
     pub fn hold(&self, me: MachineId, store: Arc<Mutex<Store>>, default_dir: Option<PathBuf>) {
@@ -776,15 +809,27 @@ impl Login {
     }
 
     pub fn logged_out(&self) -> Option<LoggedOut> {
-        lock(&self.last).1
+        lock(&self.last).out
+    }
+
+    pub(crate) fn signed_in_unnamed(&self) -> Option<bool> {
+        lock(&self.last).unnamed
     }
 
     async fn ask(&self) -> Answer {
         let began = self.began.fetch_add(1, Ordering::SeqCst) + 1;
         let answer = logged_in(&self.claude, None).await;
         let mut last = lock(&self.last);
-        if began > last.0 {
-            *last = (began, answer.as_ref().err().copied());
+        if began > last.began {
+            *last = LastAnswer {
+                began,
+                out: answer.as_ref().err().copied(),
+                unnamed: match &answer {
+                    Ok(sign_in) => Some(sign_in.is_err()),
+                    Err(LoggedOut::NotLoggedIn) => Some(false),
+                    Err(LoggedOut::Unchecked) => last.unnamed,
+                },
+            };
         }
         answer
     }
@@ -842,6 +887,7 @@ impl Login {
             account: SessionAccount {
                 identity: candidate.identity.clone(),
                 directory: candidate.directory.clone(),
+                past_gateway: false,
             },
         };
         if !candidate.kind.is_subscription() {
@@ -892,12 +938,14 @@ impl Login {
         let account = SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+            past_gateway: false,
         };
         self.with_codex_key(account).await
     }
 
     pub(super) async fn choose_codex_for_factory_work(
         &self,
+        pick: Option<&IdentityKey>,
         try_again: bool,
     ) -> Result<codex::Account, SessionError> {
         let none = Refusal::NoFactoryKey;
@@ -906,13 +954,14 @@ impl Login {
         };
         let (records, settings) = held.read().await?;
         let machine = machine_name(&settings, held.me);
-        let candidate = factory_candidate(&records, &settings, held.me, Provider::Codex)
+        let candidate = factory_account(&records, &settings, held.me, Provider::Codex, pick)
             .ok_or_else(|| none.refused("", &machine))?;
         judged(candidate, try_again)
             .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
         self.with_codex_key(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+            past_gateway: false,
         })
         .await
     }
@@ -957,22 +1006,27 @@ impl Login {
         Ok(SessionAccount {
             identity: candidate.identity.clone(),
             directory: candidate.directory.clone(),
+            past_gateway: false,
         })
     }
 
-    pub(super) async fn choose_grok_for_a_seat(&self) -> Result<SessionAccount, SessionError> {
+    pub(super) async fn choose_grok_for_a_seat(
+        &self,
+        pick: Option<&IdentityKey>,
+    ) -> Result<SessionAccount, SessionError> {
         let Some(held) = self.held.get() else {
             return Err(Refusal::NoAccount(Provider::Grok).refused("", "this machine"));
         };
-        held.look_at_grok(None).await?;
+        held.look_at_grok(pick).await?;
         let (records, settings) = held.read().await?;
         let account =
-            grok_seat_account(&records, &settings, held.me).map_err(|(refusal, email)| {
+            grok_seat_account(&records, &settings, held.me, pick).map_err(|(refusal, email)| {
                 refusal.refused(&email, &machine_name(&settings, held.me))
             })?;
         Ok(SessionAccount {
             identity: account.identity.clone(),
             directory: account.directory.clone(),
+            past_gateway: false,
         })
     }
 
@@ -1144,13 +1198,19 @@ impl Login {
     }
 
     pub(crate) async fn round(&self) {
-        if self.own_login().await {
-            let answer = self.ask().await;
-            if let Some(held) = self.held.get() {
-                held.default_answer(answer).await;
+        match self.goes_through().await {
+            Some(Through::OwnLogin) => {
+                let answer = self.ask().await;
+                if let Some(held) = self.held.get() {
+                    held.default_answer(answer).await;
+                }
             }
-        } else {
-            lock(&self.last).1 = None;
+            Some(Through::Gateway) => {
+                let mut last = lock(&self.last);
+                last.out = None;
+                last.unnamed = Some(false);
+            }
+            None => lock(&self.last).out = None,
         }
         let Some(held) = self.held.get() else {
             return;
@@ -1305,6 +1365,7 @@ mod antigravity {
             let on = SessionAccount {
                 identity: record.identity.clone(),
                 directory: record.directory.clone(),
+                past_gateway: false,
             };
             let by = AtLimit {
                 session: SessionId::random(),
