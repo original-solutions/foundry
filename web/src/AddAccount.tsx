@@ -193,7 +193,7 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
       <Foot>
         <Dialog.Close className={cancelButton}>Cancel</Dialog.Close>
         {provider === "codex" ? (
-          <button type="submit" disabled={blocked} title={missing} className={primaryButton}>
+          <button type="submit" disabled={blocked} title={missing} className={`${primaryButton} max-md:min-w-max`}>
             Sign in with a device code
           </button>
         ) : (
