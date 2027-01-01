@@ -38,14 +38,6 @@ export function PlusIcon({ className }: { className?: string }) {
   );
 }
 
-export function MinusIcon({ className }: { className?: string }) {
-  return (
-    <svg viewBox="0 0 13 13" aria-hidden="true" className={`shrink-0 ${className ?? ""}`} style={{ width: 13, height: 13, overflow: "visible" }}>
-      <path d="M2.536 5.992q-.222 .08-.321 .302-.095 .219-.006 .428 .054 .089 .13 .168 .079 .077 .172 .118l.088 .025h7.802l.089-.025q.092-.041 .168-.118 .079-.079 .124-.174 .047-.099 .047-.216 0-.117-.038-.222-.092-.181-.273-.273l-.079-.038h-3.926q-3.926 0-3.977 .025z" fill="currentColor" />
-    </svg>
-  );
-}
-
 export function ArrowUpRightIcon({ className }: { className?: string }) {
   return (
     <svg viewBox="0 0 16 16" aria-hidden="true" className={`shrink-0 ${className ?? ""}`} style={{ width: 16, height: 16, overflow: "visible" }}>

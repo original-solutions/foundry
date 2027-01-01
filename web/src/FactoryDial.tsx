@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { outlined } from "./AccountDialog";
-import { MinusIcon, PlusIcon } from "./accountIcons";
+import { PlusIcon } from "./accountIcons";
 import { inUnits, numberIn, stepped } from "./dial";
+import { MinusIcon } from "./machineIcons";
 import { rove } from "./roving";
 import { changeMark } from "./SettingsRow";
 import { Switch } from "./Switch";
@@ -132,13 +133,23 @@ const ruled = "divide-x divide-(--set-border) border border-(--set-border)";
 const phoneStep = "bg-(--set-card) max-sm:h-11 max-sm:w-11";
 
 const stepLook = {
-  regular: { box: `flex rounded-lg ${ruled}`, button: `h-9 w-10 ${phoneStep}`, label: "h-9 justify-center bg-(--set-card) px-2 max-sm:h-11", input: "text-sm", unit: "text-xs", lower: "−", raise: "+" },
-  compact: { box: `inline-flex justify-self-start rounded-md ${ruled}`, button: `h-[30px] w-[31px] ${phoneStep}`, label: "h-[30px] justify-center bg-(--set-card) px-2.5 max-sm:h-11", input: "text-[13px] font-medium", unit: "text-xs", lower: "−", raise: "+" },
+  regular: { box: `flex rounded-lg ${ruled}`, button: `h-9 w-10 ${phoneStep}`, raiseEdge: "", label: "h-9 justify-center bg-(--set-card) px-2 max-sm:h-11", input: "text-center text-sm", unit: "text-xs", lower: "−", raise: "+" },
+  compact: {
+    box: "inline-flex justify-self-start rounded-md outline-1 -outline-offset-[0.5px] outline-(--set-border)",
+    button: `h-8 w-8 ${phoneStep}`,
+    raiseEdge: "border-l border-(--set-border) pr-px",
+    label: "-mx-[0.5px] h-8 justify-center bg-(--set-card) max-sm:h-11 border-l border-(--set-border) px-3",
+    input: "text-left text-[13px] font-medium",
+    unit: "-mr-px min-w-[17px] text-[11px]",
+    lower: <MinusIcon />,
+    raise: <PlusIcon />,
+  },
   drawn: {
     box: `flex rounded-md ${outlined}`,
     button: "h-8 w-8 max-md:h-11 max-md:w-11",
+    raiseEdge: "",
     label: "-mx-[0.5px] h-8 border-x border-(--set-border) px-3 max-md:h-11 w-[calc-size(max-content,round(down,size_-_0.3px,1px))]",
-    input: "text-[13px] font-medium",
+    input: "text-center text-[13px] font-medium",
     unit: "text-[11px] leading-[normal] [text-rendering:geometricPrecision]",
     lower: <MinusIcon />,
     raise: <PlusIcon />,
@@ -197,12 +208,12 @@ export function StepBox({
           onChange={(e) => onType(e.target.value)}
           onBlur={onLeave}
           aria-label={name}
-          style={{ width: `${width}ch` }}
-          className={`h-full appearance-none bg-transparent text-center font-flow-mono tabular-nums text-(--set-text) outline-none [appearance:textfield] placeholder:font-normal placeholder:text-(--set-dim) disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none ${look.input}`}
+          style={{ width: compact ? `round(up, ${width}ch, 1px)` : `${width}ch` }}
+          className={`h-full appearance-none bg-transparent font-flow-mono tabular-nums text-(--set-text) outline-none [appearance:textfield] placeholder:font-normal placeholder:text-(--set-dim) disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none ${look.input}`}
         />
-        {unit && <span className={`text-(--set-dim) ${look.unit}`}>{unit}</span>}
+        {unit && <span className={`${look.unit} text-(--set-dim)`}>{unit}</span>}
       </label>
-      <button type="button" data-step="" aria-label={`Raise ${name}`} disabled={disabled} onClick={() => onStep(1)} className={`${stepButton} ${look.button}`}>
+      <button type="button" data-step="" aria-label={`Raise ${name}`} disabled={disabled} onClick={() => onStep(1)} className={`${stepButton} ${look.button} ${look.raiseEdge}`}>
         {look.raise}
       </button>
     </div>

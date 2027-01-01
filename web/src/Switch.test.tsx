@@ -1,6 +1,6 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { PowerSwitch, Switch, SwitchTrack } from "./Switch";
+import { PowerSwitch, Switch, SwitchTrack, type SwitchTone } from "./Switch";
 
 const track = (el: HTMLElement) => el.parentElement!.querySelector<HTMLElement>("[data-switch-track]")!;
 
@@ -76,6 +76,29 @@ describe("Switch", () => {
       </>,
     );
     expect((screen.getByLabelText("Pause claims") as HTMLInputElement).checked).toBe(false);
+  });
+});
+
+describe("the experiment tone", () => {
+  const drawn = (checked: boolean, tone: SwitchTone) => {
+    const { container } = render(<SwitchTrack checked={checked} tone={tone} />);
+    return container.querySelector<HTMLElement>("[data-switch-track]")!;
+  };
+
+  it("is green while on and plain while off", () => {
+    const on = drawn(true, "experiment");
+    expect(on.className).toContain("border-(--set-ok-text)");
+    expect(on.firstElementChild!.className).toContain("bg-(--set-ok)");
+    const off = drawn(false, "experiment");
+    expect(off.className).toContain("border-(--set-dim)");
+    expect(off.firstElementChild!.className).toContain("bg-(--set-muted)");
+  });
+
+  it("keeps one size on a phone, as the solid and status tones do, where the accent tone grows", () => {
+    for (const tone of ["experiment", "solid", "status"] as const) expect(drawn(true, tone).outerHTML).not.toContain("max-sm:");
+    const grows = drawn(true, "accent");
+    expect(grows.className).toContain("max-sm:h-8 max-sm:w-14");
+    expect(grows.firstElementChild!.className).toContain("max-sm:translate-x-6");
   });
 });
 

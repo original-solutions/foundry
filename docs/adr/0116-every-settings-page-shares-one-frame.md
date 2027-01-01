@@ -15,6 +15,7 @@ The AI accounts page was built to a design under a pixel test: a left-aligned pa
 - `SettingsPage` sets each page but AI accounts in a left-aligned column at the accounts page's inset, in the Inter face. Factory, Projects and Machines fill the settings pane, since their cards and tables use the width. The others are no wider than the settings main area at the pixel test's size. AI accounts keeps its own frame, so the pixel test is untouched. A project's Workflow page fills the pane as Projects does and draws its own head, the project's name with a trail under it and a link back, since it is drawn to its own pixel design.
 - The menu is 260.5px wide, its border included, and overlaps the page by half a pixel, so that at 1440 the page is the 1180px its design frames draw. `web/e2e/settings-visual.ts` compares a page at that size.
 - Below 720px the menu is hidden and `SettingsBack` is a row that stays above the scrolling page. On a category's page it opens the list of all settings. On a machine's page, an open project, its Workflow page and When nobody is watching it goes to the parent, and the sliders icon beside it, named All settings, opens the list, so every category stays within two presses.
+- Labs keeps `Page`'s head and sets that head's heading and sentence at its own frame's sizes, 26px and 15px, from `SettingsLabs.tsx`. The heading is bold at every width, also on a phone, where `Page`'s own heading is regular weight. Its phone frame draws the sentence at 14px. Its switch takes the `experiment` tone of `Switch`, green while on, which keeps its drawn size on a phone, as `solid` does, where the `accent` and `status` tones grow.
 
 ## Code
 
@@ -24,6 +25,7 @@ The AI accounts page was built to a design under a pixel test: a left-aligned pa
 - `web/src/SettingsFactory.tsx`: `SettingsFactory`
 - `web/src/SettingsCredentials.tsx`: `SettingsCredentials`
 - `web/src/SettingsLabs.tsx`: `SettingsLabs`
+- `web/src/Switch.tsx`: `SwitchTrack`
 - `web/src/SkillFinder.tsx`: `FindSkill`
 - `web/src/CouncilMembers.tsx`: `CouncilMembers`
 - `web/src/ProjectWorkflow.tsx`: `Frame`
