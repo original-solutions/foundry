@@ -54,6 +54,7 @@ async function dialogOf(first: Fleet, { items = [loggedOut], replies = [json(201
   return { dialog, calls };
 }
 const trigger = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: /^(Claude|Codex|Antigravity|Grok)( · |$)/ });
+const accountButton = (dialog: HTMLElement) => within(dialog).getByRole("button", { name: /^Account/ });
 async function sent(dialog: HTMLElement, calls: { body?: unknown }[]) {
   fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
   await waitFor(() => expect(calls).toHaveLength(1));
@@ -118,6 +119,43 @@ describe("the agent the New session form starts on", () => {
     expect(before).toContain(name);
     act(() => update({ agents: [codex, antigravity], accounts: [account("codex")] }));
     expect(trigger(dialog).textContent).toBe(before);
+  });
+
+  it("picks the Grok account that can start when Grok is picked again", async () => {
+    const failed = account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" });
+    const { dialog, calls } = await dialogOf({ agents: [grok], accounts: [failed, account("grok")] });
+    await pick(dialog, "Claude");
+    expect(trigger(dialog).textContent).toContain("Claude · ");
+    await pick(dialog, "Grok");
+    expect(await sent(dialog, calls)).toEqual({ provider: "grok", model: "", account: "grok/work" });
+  });
+
+  it("stays on Grok and the account once only the account is picked", async () => {
+    const accounts = [account("grok", { id: "r-a", identity: "grok/a", email: "a" }), account("grok")];
+    const { dialog, calls } = await dialogOf({ agents: [{ ...antigravity, signed_in: false }, grok], accounts });
+    fireEvent.keyDown(accountButton(dialog), { key: "Enter" });
+    fireEvent.click(within(await screen.findByTestId("account-menu")).getByRole("menuitemradio", { name: /^work/ }));
+    act(() => update({ agents: [antigravity, grok], accounts }));
+    expect(await sent(dialog, calls)).toEqual({ provider: "grok", model: "", account: "grok/work" });
+  });
+
+  it("stays on the Grok account a start was refused on when that account then fails", async () => {
+    const other = account("grok", { id: "r-z", identity: "grok/z", email: "z" });
+    const { dialog } = await dialogOf({ agents: [grok], accounts: [account("grok"), other] }, { items: [], replies: [json(409, { error: "work failed.", reason: "account_failed" })] });
+    await pick(dialog, "Grok");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
+    await within(dialog).findByText("work failed.");
+    act(() => update({ agents: [grok], accounts: [account("grok", { status: "failed" }), other] }));
+    expect(accountButton(dialog).textContent).toContain("work");
+  });
+
+  it("reads no attention items where no other agent is installed", async () => {
+    const { reads } = fakeDaemon({ "/api/attention": () => json(200, { items: [loggedOut] }) });
+    await renderApp(<Page first={{ agents: [] }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    await screen.findByRole("dialog");
+    await act(() => new Promise((done) => setTimeout(done, 50)));
+    expect(reads.filter((c) => c.url.endsWith("/api/attention"))).toEqual([]);
   });
 
   it("applies the rule again when it is opened again", async () => {

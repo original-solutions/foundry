@@ -25,7 +25,7 @@ const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", e
 const antigravity: AgentHeld = { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-high" }], signed_in: true };
 const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
 const account = (provider: "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
-const loggedOut = (machine = "m1") => ({ id: `claude_logged_out:${machine}`, kind: "claude_logged_out", project: null, machine, machine_name: "studio", what: "not logged in", todo: "log in", terminal: null, issue_url: null, pr_url: null, retryable: false, no_account: true });
+const loggedOut = { id: "claude_logged_out:m1", kind: "claude_logged_out", project: null, machine: "m1", machine_name: "studio", what: "not logged in", todo: "log in", terminal: null, issue_url: null, pr_url: null, retryable: false, no_account: true };
 
 interface Fleet {
   agents?: AgentHeld[];
@@ -52,7 +52,7 @@ function Box({ first, schedulable }: { first: Fleet; schedulable: boolean }) {
   });
 }
 
-async function show(first: Fleet, { items = [loggedOut()], schedulable = false } = {}) {
+async function show(first: Fleet, { items = [loggedOut], schedulable = false } = {}) {
   const { reads } = fakeDaemon({
     "/api/machines": () => json(200, { me: "m1", machines }),
     "/api/attention": () => json(200, { items }),
@@ -73,9 +73,9 @@ async function started(reads: { url: string; method: string; body: unknown }[]) 
   await waitFor(() => expect(session()).toBeDefined());
   return session()?.body;
 }
-async function pick(agent: string) {
+async function pick(name: string) {
   if (screen.queryByTestId("model-picker-popover") === null) fireEvent.click(screen.getByRole("button", { name: /^Model/ }));
-  fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: agent }));
+  fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name }));
 }
 const moveTo = async (machine: string) => fireEvent.change(await screen.findByRole("combobox", { name: "Machine" }), { target: { value: machine } });
 
@@ -143,15 +143,50 @@ describe("the agent the new task form starts on", () => {
     expect(screen.queryByText(NOTICE) !== null).toBe(agent === "Claude");
   });
 
-  it("applies the rule to the machine it is moved to, and is Claude while none is chosen", async () => {
-    await show({ agents: [codex], accounts: [account("codex")], elsewhere: [antigravity] }, { items: [loggedOut(), loggedOut("m2")] });
+  it("is Claude on a machine whose Claude sign-in this page cannot tell, and the rule's agent again back here", async () => {
+    await show({ agents: [codex], accounts: [account("codex")], elsewhere: [antigravity] });
     await modelButton("gpt-5-codex");
     await moveTo("m2");
-    await modelButton("gemini-4-neon-high");
+    await modelButton("opus");
     await moveTo("choose");
-    expect(screen.queryByRole("button", { name: /^Model (gpt|gemini)/ })).toBeNull();
+    await modelButton("opus");
     await moveTo("");
     await modelButton("gpt-5-codex");
+  });
+
+  it.each([
+    ["the rule's agent", undefined],
+    ["the picked agent", "Antigravity"],
+  ])("returns to %s after a model is picked with no machine chosen", async (_, agent) => {
+    await show({ agents: [codex, antigravity], accounts: [account("codex")] });
+    await modelButton("gpt-5-codex");
+    if (agent) await pick(agent);
+    await moveTo("choose");
+    await modelButton("opus");
+    await pick("sonnet");
+    await modelButton("sonnet");
+    await moveTo("");
+    await modelButton(agent ? "gemini-4-neon-high" : "gpt-5-codex");
+  });
+
+  it("picks the Grok account that can start when Grok is picked again", async () => {
+    const failed = account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" });
+    const reads = await show({ agents: [grok], accounts: [failed, account("grok")] });
+    await modelButton("Grok's own default");
+    await pick("Claude");
+    await modelButton("opus");
+    await pick("Grok");
+    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Account" }).value).toBe("grok/work");
+    expect(await started(reads)).toMatchObject({ provider: "grok", account: "grok/work" });
+  });
+
+  it("stays on Grok and the account once only the account is picked", async () => {
+    const accounts = [account("grok", { id: "r-a", identity: "grok/a", email: "a" }), account("grok")];
+    const reads = await show({ agents: [{ ...antigravity, signed_in: false }, grok], accounts });
+    await modelButton("Grok's own default");
+    fireEvent.change(screen.getByRole("combobox", { name: "Account" }), { target: { value: "grok/work" } });
+    act(() => update({ agents: [antigravity, grok], accounts }));
+    expect(await started(reads)).toMatchObject({ provider: "grok", account: "grok/work" });
   });
 
   it("keeps the agent a model was picked from", async () => {
