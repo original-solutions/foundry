@@ -120,7 +120,7 @@ test("a repo git cannot read is added by address only on Add anyway, then that s
     await page.getByRole("button", { name: "Use a repo address instead", exact: true }).click();
     const repo = steps(page).nth(2);
     const releaseAdd = await hold(page, "**/api/projects");
-    await repo.getByRole("textbox", { name: "Repo URL" }).fill(`https://github.com/${LONG.owner}/${LONG.name}`);
+    await repo.getByRole("textbox", { name: "Repo URL" }).fill(`https://github.com/you/${LONG.name}`);
     await repo.getByRole("button", { name: "Add", exact: true }).click();
     await expect(repo.getByText(`Adding ${LONG.name} to the fleet…`)).toBeVisible();
     await expectFitsAPhone(page);
