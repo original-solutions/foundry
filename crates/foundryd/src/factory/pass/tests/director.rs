@@ -3913,14 +3913,16 @@ mod sending {
 
     mod a_ticket_s_draft {
         use super::*;
-        use crate::factory::tests::tickets::{BODY, TITLE, Tickets, ticket};
+        use crate::factory::tests::tickets::{BODY, EDITED, EDITED_TITLE, TITLE, Tickets, ticket};
 
-        fn sent(title: &str, body: &str) -> Result<(), String> {
+        fn sent(edited: bool, title: &str, body: &str) -> (Result<(), String>, usize) {
             let mut rig = Rig::new();
             rig.shared.director.needs_info = NeedsInfoMode::Draft;
             rig.fleet_settings(|f| f.max_gates = 0);
             let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
-            tickets.edited();
+            if edited {
+                tickets.edited();
+            }
             tickets.comments(LOGIN, &questions_stop("1. Which?"));
             rig.hub.issue(ticket().number(), &["factory:needs-info"]);
             let hub = rig.hub.clone();
@@ -3947,19 +3949,31 @@ mod sending {
                     ..held(&run, 1, DirectorState::Drafted)
                 },
             );
-            at_desk_of(&rig, &run, |desk, events| {
+            let sent = at_desk_of(&rig, &run, |desk, events| {
                 said(
                     desk.send(&run, events, me(), "studio")
                         .expect("the lease is held"),
                 )
-            })
+            });
+            (sent, director_comments(&rig).len())
         }
 
         #[test]
-        fn is_checked_against_the_claimed_text_and_not_the_edited_one() {
-            assert_eq!(sent(TITLE, BODY), Ok(()));
-            assert_eq!(sent(TITLE, "Another body."), Err(TEXT_CHANGED.into()));
-            assert_eq!(sent("Another title", BODY), Err(TEXT_CHANGED.into()));
+        fn is_sent_while_the_ticket_still_reads_as_it_was_claimed() {
+            assert_eq!(sent(false, TITLE, BODY), (Ok(()), 1));
+        }
+
+        #[test]
+        fn is_not_posted_once_the_ticket_reads_differently() {
+            let changed = (Err(TEXT_CHANGED.to_owned()), 0);
+            assert_eq!(sent(true, TITLE, BODY), changed);
+            assert_eq!(sent(false, TITLE, "Another body."), changed);
+            assert_eq!(sent(false, "Another title", BODY), changed);
+        }
+
+        #[test]
+        fn is_judged_on_the_live_text_the_next_claim_compares() {
+            assert_eq!(sent(true, EDITED_TITLE, EDITED), (Ok(()), 1));
         }
     }
 

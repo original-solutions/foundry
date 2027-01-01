@@ -75,6 +75,7 @@ use crate::factory::merged_hold::{self, Judged};
 use crate::factory::messages::{self, CUT_SHORT_COMMENT, Message, ResumeFrom};
 use crate::factory::pass::{FROM_TEXT, POSTPONED_WAIT, blocked_by, postponed};
 use crate::factory::placing;
+use crate::factory::run_issue::keeps_claimed_text;
 use crate::factory::text;
 use crate::factory::worker::Target;
 use crate::sessions::factory::BODY_PATH;
@@ -1804,7 +1805,7 @@ fn existing_pull_request(
             }
         }
     }
-    if issue.plain().is_none() {
+    if keeps_claimed_text(issue) {
         return Ok(None);
     }
     let pulls = ctx

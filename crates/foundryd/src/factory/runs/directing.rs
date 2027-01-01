@@ -22,7 +22,7 @@ use crate::factory::github::{
 };
 use crate::factory::ledger::Ledger;
 use crate::factory::ledger::events::causes;
-use crate::factory::run_issue::RunIssue;
+use crate::factory::run_issue::{RunIssue, keeps_claimed_text};
 use crate::factory::stuck_rounds::{self, Ending};
 use crate::factory::worker::{Guard, LeaseLost, Target};
 use crate::lock::lock;
@@ -761,7 +761,7 @@ impl Director<'_> {
     fn text(&self, run: &RunId) -> Option<(String, String)> {
         let issue = run.issue();
         let snapped = self.snapshot.and_then(|snapshot| snapshot.issue(issue));
-        if let Some(snapped) = snapped.filter(|_| issue.plain().is_some()) {
+        if let Some(snapped) = snapped.filter(|_| !keeps_claimed_text(issue)) {
             return Some((snapped.title.clone(), snapped.body.clone()));
         }
         match RunIssue::new(self.tracker, &self.project.repo, issue).text() {

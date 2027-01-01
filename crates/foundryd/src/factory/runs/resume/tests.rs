@@ -8168,8 +8168,7 @@ mod a_ticket_s_text {
     use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
     use std::sync::Arc;
 
-    #[test]
-    fn a_session_started_again_gets_the_claimed_text_last_in_its_brief() {
+    fn ready_to_start() -> (Rig, RunId, Arc<Tickets>) {
         let mut rig = Rig::on_fake();
         let run = RunId::new(REPO, ticket(), 1).unwrap();
         building(&rig, &run);
@@ -8193,6 +8192,33 @@ mod a_ticket_s_text {
             panic!("no workspace was asked for");
         };
         rig.view = with_resume_workspace(&request.name, None).build();
+        (rig, run, tickets)
+    }
+
+    #[test]
+    fn a_ticket_that_cannot_be_read_holds_the_resume_until_it_can() {
+        for fail in [Tickets::fail_text, Tickets::fail_comments] {
+            let (mut rig, run, tickets) = ready_to_start();
+            let before = event_count(&rig, &run);
+            fail(&tickets, 1);
+            assert!(advance(&rig.ctx(), &run).is_err());
+            assert_eq!(event_count(&rig, &run), before);
+            assert!(start_calls(&rig).is_empty());
+            assert!(matches!(
+                resumed(&mut rig, &run),
+                ResumeStep::Started { .. }
+            ));
+            let Some(Call::StartSession { first, .. }) = start_calls(&rig).pop() else {
+                panic!("no session was started");
+            };
+            let body = first.body.unwrap();
+            assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_session_started_again_gets_the_claimed_text_last_in_its_brief() {
+        let (mut rig, run, _) = ready_to_start();
         assert!(matches!(
             resumed(&mut rig, &run),
             ResumeStep::Started { .. }

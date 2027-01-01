@@ -1,10 +1,12 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use foundry_proto::factory::IssueKey;
 
 use crate::factory::github::fake::{FakeGitHub, FakeIssue, approval_history};
 use crate::factory::github::{
-    CodeHost, Hosts, IssueHost, IssueText, Retried, TrackerError, forward_tracker,
+    Activity, CodeHost, Hosts, InstructorComments, IssueHost, IssueText, OtherKind, Retried,
+    TrackerError, forward_tracker,
 };
 use crate::factory::lifecycle::approval::TextCheck;
 
@@ -24,6 +26,21 @@ pub struct Tickets {
     host: FakeGitHub,
     repo: String,
     claimed: IssueText,
+    failing_texts: AtomicUsize,
+    failing_comments: AtomicUsize,
+}
+
+fn failing(left: &AtomicUsize, what: &str) -> Result<(), TrackerError> {
+    let taken = left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+        left.checked_sub(1)
+    });
+    match taken {
+        Ok(_) => Err(TrackerError::Other {
+            kind: OtherKind::Parse,
+            message: format!("the ticket's {what} could not be read"),
+        }),
+        Err(_) => Ok(()),
+    }
 }
 
 impl Tickets {
@@ -57,7 +74,21 @@ impl Tickets {
                 title: TITLE.into(),
                 body: BODY.into(),
             },
+            failing_texts: AtomicUsize::new(0),
+            failing_comments: AtomicUsize::new(0),
         }
+    }
+
+    pub fn fail_text(&self, times: usize) {
+        self.failing_texts.store(times, Ordering::SeqCst);
+    }
+
+    pub fn fail_comments(&self, times: usize) {
+        self.failing_comments.store(times, Ordering::SeqCst);
+    }
+
+    pub fn activity(&self, activity: Activity) {
+        self.host.set_activity(&self.repo, ticket(), activity);
     }
 
     pub fn with_body(mut self, body: &str) -> Self {
@@ -89,7 +120,7 @@ impl Tickets {
 }
 
 impl IssueHost for Tickets {
-    forward_tracker!(live => ISSUES except issue_text, text_check, text_edited_since);
+    forward_tracker!(live => ISSUES except issue_text, instructor_comments, text_check, text_edited_since);
 
     fn retry_stuck(&self, _: &str, issue: IssueKey, _: &str) -> Result<Retried, TrackerError> {
         panic!("{issue} is not stuck")
@@ -97,7 +128,18 @@ impl IssueHost for Tickets {
 
     fn issue_text(&self, _: &str, issue: IssueKey) -> Result<IssueText, TrackerError> {
         assert_eq!(issue, self.claimed.key);
+        failing(&self.failing_texts, "text")?;
         Ok(self.claimed.clone())
+    }
+
+    fn instructor_comments(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+        instructors: &[String],
+    ) -> Result<InstructorComments, TrackerError> {
+        failing(&self.failing_comments, "comments")?;
+        self.host.instructor_comments(repo, issue, instructors)
     }
 
     fn text_check(

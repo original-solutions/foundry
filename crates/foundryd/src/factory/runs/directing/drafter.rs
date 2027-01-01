@@ -24,7 +24,7 @@ use crate::factory::github::{Commenting, TrackerError};
 use crate::factory::job_failure::JobFailure;
 use crate::factory::placing;
 use crate::factory::receipt;
-use crate::factory::run_issue::RunIssue;
+use crate::factory::run_issue::{RunIssue, keeps_claimed_text};
 use crate::factory::text::sha256;
 use crate::factory::worker::{
     DirectorCitation as Cited, DirectorComment, DirectorPullRequest, DirectorRequest,
@@ -478,7 +478,7 @@ impl Drafter<'_> {
         of_run: &RunIssue<'_>,
         issue: IssueKey,
     ) -> Result<Vec<DirectorComment>, TrackerError> {
-        if issue.plain().is_none() {
+        if keeps_claimed_text(issue) {
             let instructing = of_run.comments(self.instructors)?.comments;
             return Ok(instructing
                 .into_iter()

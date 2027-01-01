@@ -32,7 +32,6 @@ use crate::factory::ledger::events::{Event, names};
 use crate::factory::ledger::steps::Step;
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
-use crate::factory::run_issue::RunIssue;
 use crate::factory::text::sha256;
 use crate::factory::worker::{Guard, LeaseLost};
 use crate::lock::lock;
@@ -796,14 +795,9 @@ impl Desk<'_> {
         {
             return Ok(Read::Dead(COMMENTED));
         }
-        let claimed = RunIssue::new(self.tracker, self.repo, issue)
-            .claimed()
-            .map_err(hidden)?;
-        let (title, body) = match &claimed {
-            Some(claimed) => (&claimed.title, &claimed.body),
-            None => (&detail.title, &detail.body),
-        };
-        if sha256(title) != record.title_digest || sha256(body) != record.body_digest {
+        if sha256(&detail.title) != record.title_digest
+            || sha256(&detail.body) != record.body_digest
+        {
             return Ok(Read::Dead(TEXT_CHANGED));
         }
         let check = self

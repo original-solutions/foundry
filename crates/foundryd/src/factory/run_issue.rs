@@ -12,6 +12,10 @@ const BODY_CUT: &str =
 const COMMENT_CUT: &str =
     "The factory cut this comment to fit its message. Read the rest at the address above.";
 
+pub fn keeps_claimed_text(issue: IssueKey) -> bool {
+    issue.plain().is_none()
+}
+
 pub struct RunIssue<'a> {
     host: &'a dyn IssueHost,
     repo: &'a str,
@@ -28,10 +32,10 @@ impl<'a> RunIssue<'a> {
     }
 
     pub fn claimed(&self) -> Result<Option<IssueText>, TrackerError> {
-        match self.issue.plain() {
-            Some(_) => Ok(None),
-            None => self.text().map(Some),
+        if !keeps_claimed_text(self.issue) {
+            return Ok(None);
         }
+        self.text().map(Some)
     }
 
     pub fn comments(&self, instructors: &[String]) -> Result<InstructorComments, TrackerError> {

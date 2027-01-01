@@ -3990,25 +3990,64 @@ mod project_builder {
 mod a_ticket_s_text {
     use super::*;
     use crate::factory::github::Hiding;
+    use crate::factory::ledger::steps::QueueSentBack;
+    use crate::factory::runs::RUN_READS_BACKSTOP;
     use crate::factory::tests::tickets::{SECTION, TITLE, Tickets, ticket};
     use std::sync::Arc;
 
-    fn asked(feedback: &str) -> String {
-        let mut rig = Rig::on_fake();
-        rig.view = fleet().build();
+    const CUT: &str =
+        "[The factory cut this body to fit its message. Read the rest at the address above.]";
+
+    fn labelled(label: &str) -> Tickets {
+        Tickets::new(REPO, LOGIN, label, LABELED_AT)
+    }
+
+    fn over(mut rig: Rig, tickets: Tickets) -> (World, Arc<Tickets>) {
         let run = RunId::new(REPO, ticket(), 1).unwrap();
-        pr_open_at(&rig, &run, &[], "main", &Target::Machine(m1()));
-        let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:pr-open", LABELED_AT));
-        tickets.edited();
+        let tickets = Arc::new(tickets);
         rig.tracker = Hiding::new(
             tickets.over(rig.fake.clone()),
             Arc::new(|text: &str| text.to_owned()),
         );
-        let mut world = World::of(rig, run);
+        (World::of(rig, run), tickets)
+    }
+
+    fn open(tickets: Tickets) -> (World, Arc<Tickets>) {
+        let mut rig = Rig::on_fake();
+        rig.view = fleet().build();
+        let run = RunId::new(REPO, ticket(), 1).unwrap();
+        pr_open_at(&rig, &run, &[], "main", &Target::Machine(m1()));
+        over(rig, tickets)
+    }
+
+    fn built() -> (World, Arc<Tickets>) {
+        let mut rig = Rig::on_fake();
+        rig.view = building_view(SessionState::Idle, Some((1, 1)));
+        let run = RunId::new(REPO, ticket(), 1).unwrap();
+        started(&rig, &run, "main");
+        rig.step(&run, "turn-read 1");
+        over(rig, labelled("factory:building"))
+    }
+
+    fn happened(comments: Vec<Comment>) -> Activity {
+        Activity {
+            comments,
+            body_edit: Some(edit(EDITED, "tom", "EDITED-TEXT")),
+            dropped: vec![],
+        }
+    }
+
+    fn asked(feedback: &str) -> String {
+        let (mut world, tickets) = open(labelled("factory:pr-open"));
+        tickets.edited();
         let mut said = review(11, "2026-10-04T11:00:00Z");
         feedback.clone_into(&mut said.body);
         world.set_feedback(vec![said]);
         assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+        first_message(&mut world)
+    }
+
+    fn first_message(world: &mut World) -> String {
         world.rig.worker.on_create(Ok(fresh()));
         assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
         let Call::Create { request, .. } = world.creates().remove(0) else {
@@ -4049,5 +4088,94 @@ mod a_ticket_s_text {
         let body = asked(&"🦀".repeat(20_000));
         assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
         assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+    }
+
+    #[test]
+    fn a_comment_reaches_the_live_session_and_a_body_edit_does_not() {
+        let (world, tickets) = built();
+        tickets.activity(happened(vec![bare_comment("101", "tom", "one")]));
+        allow(&world, 2);
+        assert_eq!(forward_in(&world), outcome(1, false));
+        assert_eq!(forward_in(&world), outcome(0, false));
+        let sent = format!("{:?}", world.rig.worker.calls());
+        assert!(sent.contains("one"), "{sent}");
+        assert!(!sent.contains("EDITED-TEXT"), "{sent}");
+    }
+
+    #[test]
+    fn a_body_edit_alone_starts_no_feedback_round_and_a_comment_does() {
+        let (world, tickets) = open(labelled("factory:pr-open"));
+        tickets.activity(happened(vec![]));
+        let step = world.go();
+        assert!(!matches!(step, FeedbackStep::Decided { .. }), "{step:?}");
+        world.rig.clock.advance(RUN_READS_BACKSTOP);
+        tickets.activity(happened(vec![bare_comment("101", "tom", "one")]));
+        let step = world.go();
+        assert!(
+            matches!(step, FeedbackStep::Decided { items: 1, .. }),
+            "{step:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_ticket_is_cut_and_the_feedback_and_the_queue_s_words_are_not() {
+        let long = "CLAIMED-TEXT ".repeat(messages::BODY_LIMIT / 13);
+        for (sent_back, words) in [
+            (
+                QueueSentBack::Conflict,
+                messages::resolve_conflicts_text("main"),
+            ),
+            (
+                QueueSentBack::Checks {
+                    names: "lint".into(),
+                    run: None,
+                },
+                messages::queue_checks_text("main", "lint", None),
+            ),
+        ] {
+            let (mut world, _) = open(labelled("factory:pr-open").with_body(&long));
+            world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+            let step = Step::QueueSentBack {
+                head: SHA.into(),
+                why: sent_back,
+            };
+            world.rig.step(&world.run, &step.to_string());
+            world.rig.step(&world.run, "resolve-conflicts-asked");
+            assert!(matches!(world.go(), FeedbackStep::Decided { items: 2, .. }));
+            let body = first_message(&mut world);
+            assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
+            assert!(body.contains(&words), "{body}");
+            assert!(body.contains("Please rename it."), "{body}");
+            assert!(body.contains(CUT), "{body}");
+            assert!(body.contains("Do it in Rust."), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_ticket_that_cannot_be_read_holds_the_round_until_it_can() {
+        for fail in [Tickets::fail_text, Tickets::fail_comments] {
+            let (mut world, tickets) = open(labelled("factory:pr-open"));
+            world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+            fail(&tickets, 1);
+            assert!(world.try_go().is_err());
+            let steps = world.steps();
+            assert!(
+                !steps.iter().any(|step| {
+                    step.starts_with("feedback-requested") || step.starts_with("feedback-sending")
+                }),
+                "{steps:?}"
+            );
+            assert!(world.creates().is_empty());
+            assert!(world.starts().is_empty());
+            world.rig.clock.advance(RUN_READS_BACKSTOP);
+            let step = world.go();
+            assert!(
+                matches!(step, FeedbackStep::Decided { .. }),
+                "{step:?} {:?}",
+                world.steps()
+            );
+            let body = first_message(&mut world);
+            assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+        }
     }
 }

@@ -1,5 +1,5 @@
 use super::council::{self, Flow, checks, done_with, found, passed, poster, verdict};
-use super::gate_sessions::gate_session_in_ci::{receipt_on, view_at};
+use super::gate_sessions::gate_session_in_ci::{gsession, receipt_on, view_at};
 use super::recovery::a_failure_owed_to_a_session_that_has_ended::{firsts, placed};
 use super::review_sessions::review_session::result;
 use super::*;
@@ -65,29 +65,24 @@ fn publish(rig: &Rig, branch: &str) {
     checks(&rig.fake, HEAD, CheckState::Passed);
 }
 
-impl Played {
-    fn on(review: Review) -> Self {
-        Self::of(
-            review,
-            Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT),
-            |_| {},
-        )
-    }
+struct Claimed {
+    rig: Rig,
+    run: RunId,
+    tickets: Arc<Tickets>,
+}
 
-    fn of(review: Review, tickets: Tickets, once_claimed: impl FnOnce(&Tickets)) -> Self {
+impl Claimed {
+    fn of(review: Review, tickets: Tickets, hide: fn(&str) -> String) -> Self {
         let mut rig = Rig::on_fake();
         for op in GITHUB_ISSUE_CALLS {
             rig.fake.fail(op, usize::MAX);
         }
         rig.fake.set_tip(REPO, "release", BASE_TIP);
         let tickets = Arc::new(tickets);
-        rig.tracker = Hiding::new(
-            tickets.over(rig.fake.clone()),
-            Arc::new(|text: &str| text.to_owned()),
-        )
-        .with_poster(poster())
-        .with_council_poster(rig.fake.council_posting())
-        .with_arbiter_poster(poster());
+        rig.tracker = Hiding::new(tickets.over(rig.fake.clone()), Arc::new(hide))
+            .with_poster(poster())
+            .with_council_poster(rig.fake.council_posting())
+            .with_arbiter_poster(poster());
         council::configure(&mut rig, review);
         rig.config.gate_in_ci = true;
         rig.config.required_checks = vec!["lint".into(), "test".into()];
@@ -103,9 +98,11 @@ impl Played {
         let ClaimOutcome::Claimed { run } = claimed else {
             panic!("{claimed:?}");
         };
-        once_claimed(&tickets);
-        start::advance(&rig.ctx(), &run, &shared()).unwrap();
-        let branch = rig
+        Self { rig, run, tickets }
+    }
+
+    fn branch(&self) -> String {
+        self.rig
             .worker
             .calls()
             .into_iter()
@@ -113,20 +110,48 @@ impl Played {
                 Call::Create { request, .. } => Some(request.name),
                 _ => None,
             })
-            .unwrap();
-        rig.view = StoreView::builder()
-            .online(rig.machine)
-            .workspace(workspace_record(rig.machine, workspace(), &branch))
+            .unwrap()
+    }
+
+    fn prepares(&mut self) {
+        let Self { rig, run, .. } = self;
+        start::advance(&rig.ctx(), run, &shared()).unwrap();
+        let branch = self.branch();
+        self.rig.view = StoreView::builder()
+            .online(self.rig.machine)
+            .workspace(workspace_record(self.rig.machine, workspace(), &branch))
             .build();
+    }
+
+    fn starts(self) -> Played {
+        let branch = self.branch();
+        let Self { rig, run, tickets } = self;
         assert_eq!(
             start::advance(&rig.ctx(), &run, &shared()).unwrap(),
             StartStep::Started { session: session() }
         );
         publish(&rig, &branch);
-        Self {
+        Played {
             flow: Flow::playing(rig, run),
             tickets,
         }
+    }
+}
+
+impl Played {
+    fn on(review: Review) -> Self {
+        Self::of(
+            review,
+            Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT),
+            |_| {},
+        )
+    }
+
+    fn of(review: Review, tickets: Tickets, once_claimed: impl FnOnce(&Tickets)) -> Self {
+        let mut claimed = Claimed::of(review, tickets, |text| text.to_owned());
+        once_claimed(&claimed.tickets);
+        claimed.prepares();
+        claimed.starts()
     }
 
     fn builds(&mut self) {
@@ -360,8 +385,47 @@ fn a_ticket_edited_half_way_is_ruled_on_by_the_arbiter_on_its_claimed_text() {
 }
 
 #[test]
-fn a_long_review_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resumed_session() {
-    let mut played = Played::on(Review::Council);
+fn a_ticket_that_cannot_be_read_holds_the_launch_until_it_can() {
+    for fail in [Tickets::fail_text, Tickets::fail_comments] {
+        let tickets = Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT);
+        let mut claimed = Claimed::of(Review::Off, tickets, |text| text.to_owned());
+        claimed.prepares();
+        fail(&claimed.tickets, 1);
+        let held = start::advance(&claimed.rig.ctx(), &claimed.run, &shared());
+        assert!(held.is_err(), "{held:?}");
+        let steps = claimed.rig.steps(&claimed.run);
+        assert!(
+            !steps.iter().any(|step| step.starts_with("launch-sending")),
+            "{steps:?}"
+        );
+        let calls = claimed.rig.worker.calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, Call::StartSession { .. })),
+            "{calls:?}"
+        );
+        let body = claimed.starts().first().body.unwrap();
+        assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+    }
+}
+
+#[test]
+fn a_secret_in_a_ticket_s_body_or_comment_is_hidden_in_the_brief() {
+    let tickets = Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT)
+        .with_body("The body has hunter-2-key in it.");
+    tickets.comments("tom", "The comment has hunter-2-key in it.");
+    let mut claimed = Claimed::of(Review::Off, tickets, |text| {
+        text.replace("hunter-2-key", "[hidden]")
+    });
+    claimed.prepares();
+    let body = claimed.starts().first().body.unwrap();
+    assert!(!body.contains("hunter-2-key"), "{body}");
+    assert!(body.contains("The body has [hidden] in it."), "{body}");
+    assert!(body.contains("The comment has [hidden] in it."), "{body}");
+}
+
+fn resumed_after_a_long_review(mut played: Played) -> String {
     played.builds();
     played.flow.started();
     let faults = (1..=1500)
@@ -378,6 +442,10 @@ fn a_long_review_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resumed_sessio
     )));
     view_at(rig, run, SessionState::Finished, None, None, *turn);
     assert_eq!(go(rig, run), GateStep::Resuming { attempt: 1 });
+    resumed_brief(rig, run)
+}
+
+fn resumed_brief(rig: &mut Rig, run: &RunId) -> String {
     placed(rig, run);
     assert!(matches!(
         resume::advance(&rig.ctx(), run).unwrap(),
@@ -386,8 +454,70 @@ fn a_long_review_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resumed_sessio
     let [(_, first)] = &firsts(rig)[..] else {
         panic!("{:?}", rig.steps(run));
     };
-    let body = first.body.as_deref().unwrap();
+    let body = first.body.clone().unwrap();
     assert!(body.len() <= messages::BODY_LIMIT, "{}", body.len());
+    body
+}
+
+#[test]
+fn a_long_review_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resumed_session() {
+    let body = resumed_after_a_long_review(Played::on(Review::Council));
     assert!(body.contains("c1 | "), "{body}");
+    assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
+}
+
+#[test]
+fn a_long_review_and_a_long_ticket_both_reach_a_resumed_session() {
+    let tickets = Tickets::new(REPO, LOGIN, "factory:ready", LABELED_AT).with_body(&format!(
+        "## Acceptance criteria\n\n- [ ] It works.\n\n{}",
+        "CLAIMED-TEXT ".repeat(messages::BODY_LIMIT / 13)
+    ));
+    let body = resumed_after_a_long_review(Played::of(Review::Council, tickets, |_| {}));
+    assert!(body.contains("c1 | "), "{body}");
+    assert!(body.contains("CLAIMED-TEXT"), "{body}");
+    assert!(
+        body.contains(
+            "[The factory cut this body to fit its message. Read the rest at the address above.]"
+        ),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_long_receipt_failure_leaves_the_ticket_s_text_whole_in_the_brief_of_a_resumed_session() {
+    let mut played = Played::on(Review::ReviewGate);
+    let opening = played.first().body.unwrap();
+    let opening = opening.lines().next().unwrap().to_owned();
+    played.builds();
+    let flow = &mut played.flow;
+    flow.k = flow.last_k() + 1;
+    let k = flow.k;
+    flow.rig.worker.on_create(Ok(gate_ws(k)));
+    flow.rig.worker.on_start_session(Ok(gsession(k)));
+    assert_eq!(flow.go(), GateStep::Running, "{:?}", flow.steps());
+    flow.gate_is(SessionState::Working);
+    let failing = format!("criterion: It works.\n{}", "it breaks\n".repeat(8_000));
+    flow.rig
+        .worker
+        .on_factory_file(Ok(receipt_on(&failing, HEAD)));
+    let Flow { rig, run, turn, .. } = flow;
+    view_at(
+        rig,
+        run,
+        SessionState::Finished,
+        Some((k, SessionState::Idle)),
+        None,
+        *turn,
+    );
+    let step = go(rig, run);
+    assert_eq!(
+        step,
+        GateStep::Resuming { attempt: 1 },
+        "{:?}",
+        rig.steps(run)
+    );
+    let body = resumed_brief(rig, run);
+    assert!(body.starts_with(&opening), "{body}");
+    assert!(body.contains("it breaks"), "{body}");
     assert!(body.ends_with(&format!("\n\n{SECTION}")), "{body}");
 }

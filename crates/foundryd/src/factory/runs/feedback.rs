@@ -708,9 +708,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         leave_unseen(ctx, run, &seen, last_seen)?;
         return Ok(done(0, false, false));
     }
-    let activity =
-        ctx.tracker()?
-            .activity_since(ctx.repo(), issue, &since, &ctx.config.instructors)?;
+    let activity = ctx.activity_since(issue, &since)?;
     if let Some(edit) = &activity.body_edit
         && !is_utc_second(&edit.edited_at)
     {
@@ -1808,12 +1806,7 @@ fn new_feedback(
         window.floor,
         instructors,
     )?;
-    let activity = ctx.tracker()?.activity_since(
-        ctx.repo(),
-        run.issue(),
-        window.from(window.since),
-        instructors,
-    )?;
+    let activity = ctx.activity_since(run.issue(), window.from(window.since))?;
     let wanted = |item: &Item, start: &str| {
         window.left_since.is_none()
             || item.created_at.as_str() > start

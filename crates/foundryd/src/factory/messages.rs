@@ -1064,13 +1064,13 @@ pub fn gate_failure_room(launch: &Message) -> usize {
     )
 }
 
-pub fn with_gate_failure(launch: Message, failure: Message) -> Message {
+pub fn with_gate_failure(launch: Message, failure: Message, room: usize) -> Message {
     let head = format!(
         "{}\n\n{GATE_FAILED_AFTER_END}\n\n",
         launch.body.unwrap_or_default()
     );
     let failure = failure.body.unwrap_or_default();
-    let kept = tail_bytes(&failure, BODY_LIMIT.saturating_sub(head.len()));
+    let kept = tail_bytes(&failure, room);
     Message::new(launch.line, format!("{head}{kept}"))
 }
 
@@ -5290,7 +5290,8 @@ mod tests {
                 "/body.md",
                 gate_failure_room(&launched()),
             );
-            let first = with_gate_failure(launched(), failure.clone());
+            let first =
+                with_gate_failure(launched(), failure.clone(), gate_failure_room(&launched()));
             assert_eq!(first.line, launched().line);
             assert_eq!(
                 first.body.unwrap(),
@@ -5317,7 +5318,9 @@ mod tests {
                 "/body.md",
                 gate_failure_room(&launch),
             );
-            let body = with_gate_failure(launch, owed).body.unwrap();
+            let body = with_gate_failure(launch, owed, gate_failure_room(&launched()))
+                .body
+                .unwrap();
             assert!(body.len() <= BODY_LIMIT);
             assert!(body.starts_with(&launched().body.unwrap()));
             assert!(body.contains(END_WITH_DONE));
@@ -5345,10 +5348,26 @@ mod tests {
         #[test]
         fn a_failure_longer_than_its_room_is_cut_from_its_start_and_the_launch_is_kept_whole() {
             let failure = Message::new("x".into(), format!("{}end", "y".repeat(BODY_LIMIT)));
-            let body = with_gate_failure(launched(), failure).body.unwrap();
+            let body = with_gate_failure(launched(), failure, gate_failure_room(&launched()))
+                .body
+                .unwrap();
             assert_eq!(body.len(), BODY_LIMIT);
             assert!(body.starts_with(&launched().body.unwrap()));
             assert!(body.ends_with("yend"));
+        }
+
+        #[test]
+        fn a_failure_keeps_to_the_room_it_is_given() {
+            let failure = Message::new("x".into(), format!("{}end", "y".repeat(BODY_LIMIT)));
+            let body = with_gate_failure(launched(), failure, 100).body.unwrap();
+            assert_eq!(
+                body,
+                format!(
+                    "{}\n\n{GATE_FAILED_AFTER_END}\n\n{}end",
+                    launched().body.unwrap(),
+                    "y".repeat(97)
+                )
+            );
         }
     }
 
