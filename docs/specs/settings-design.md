@@ -27,7 +27,7 @@ The frames are in `~/Documents/foundry-board.pen`. Each is exported to [settings
 | This browser, and When nobody is watching | `browser`, `away` |
 | Labs | `labs`, `labs-on` |
 
-Council, Council Review Gate and Review Gate are drawn in [council-decisions/](council-decisions/), and their rules are in [council-decisions.md](council-decisions.md). AI accounts is redrawn as a matrix of accounts and machines, which Tom approved on 2027-01-01. [AI accounts](#ai-accounts) below says how it is built. The top bar belongs to the whole app and [flow-board.md](flow-board.md), so it stays as it is and no test here compares it.
+Council and Council Review Gate are drawn in [council-decisions/](council-decisions/), and their rules are in [council-decisions.md](council-decisions.md). Review Gate is drawn in [review-gate/](review-gate/), with its rules in [review-gate.md](review-gate.md). AI accounts is redrawn as a matrix of accounts and machines, which Tom approved on 2027-01-01. [AI accounts](#ai-accounts) below says how it is built. The top bar belongs to the whole app and [flow-board.md](flow-board.md), so it stays as it is and no test here compares it.
 
 A frame named `mobile-<name>` is the same page at 390 wide. As in council-decisions.md, phone frames are looks only and have no pixel test: the page follows the frame's order, sizes and grouping, and the pull request shows a picture of it beside the frame.
 
@@ -35,7 +35,7 @@ A frame named `mobile-<name>` is the same page at 390 wide. As in council-decisi
 
 pen.dev exports a box that has a border as `box-sizing: content-box` and leaves its padding inside its width and height, so the box renders too large. The Settings menu is 284.5px wide in a raw export and 260.5px on the board. `node docs/specs/settings-design/prepare.mjs <file>...` takes the padding off again. Run it once on each new export. It skips a file it has already prepared. The references in `council-decisions/` are prepared the same way. Those in `ai-accounts/` and for the Workflow page are not, and their tests pass against them as they are.
 
-The script also adds a transparent layer named `Page` over the part of a frame that belongs to the page itself. On a desktop frame that is everything right of the menu and below the top bar, 1180px wide. On a phone frame it starts below the back link and ends at the tab bar. Some frames place their parts directly on the board and have no one layer that holds the page, so a screenshot of `Page` is the way to compare any of them.
+The script also adds a transparent layer named `Page` over the part of a frame that belongs to the page itself. On a desktop frame that is everything right of the menu and below the top bar, 1180px wide. On a phone frame it starts below the back link and ends at the tab bar. On a desktop frame with no Settings menu, such as a Flow frame, it is everything below the top bar. Some frames place their parts directly on the board and have no one layer that holds the page, so a screenshot of `Page` is the way to compare any of them.
 
 A reference that is wrong is fixed in the .pen and exported again. Nobody edits one by hand to make a test pass.
 
