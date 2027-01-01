@@ -11,7 +11,6 @@ type Held = Record<string, { gateway: { key: boolean; management: boolean; url?:
 type State = {
   records: { kind: string; deleted: boolean; body: { id: string; project?: string } }[];
   settings: { projects: { id: string; name: string; login?: string }[] };
-  held?: Record<string, { logins?: string[] } | null>;
   accounts?: { email: string; identity: string; removed?: boolean }[];
 };
 
@@ -61,12 +60,6 @@ async function signIn(page: Page) {
 const gettingStarted = (page: Page) => page.getByRole("list", { name: "Getting started" });
 
 const steps = (page: Page) => gettingStarted(page).locator(":scope > li");
-
-async function signOutOfGithub(request: APIRequestContext) {
-  const { me } = (await (await request.get(api("/api/machines"))).json()) as { me: string };
-  await request.post(api(`/api/machines/${me}/secrets/clear`), { data: { name: "github:first-run" } });
-  await expect.poll(async () => (await state(request)).held?.[me]?.logins ?? [], { timeout: 60_000 }).toEqual([]);
-}
 
 test("a fresh app's home page is the first-run list, asking for the Claude sign-in first", async ({ page }) => {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
@@ -205,6 +198,5 @@ test("signed out of both, the four steps end in a Working session on the picked 
   } finally {
     await removeProject(request, "shop");
     await signOut(request);
-    await signOutOfGithub(request);
   }
 });
