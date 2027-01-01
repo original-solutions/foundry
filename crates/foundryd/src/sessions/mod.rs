@@ -185,6 +185,8 @@ pub enum SessionError {
     GitSetup(#[from] factory::GitRefused),
     #[error("sessions: a step run apart from its caller did not finish: {0}")]
     Interrupted(#[from] tokio::task::JoinError),
+    #[error("the session is kept, because its transcript was not deleted: {0}")]
+    TranscriptKept(String),
     #[error("a scheduled session never starts with factory options")]
     ScheduledFactory,
 }

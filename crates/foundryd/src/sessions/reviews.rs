@@ -1,17 +1,19 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, ReviewSession, Session};
 
-use super::expiry::past_window;
-use super::transcripts::{self, Removed};
+use super::expiry::{ended_for, past_window};
+use super::transcripts::{self, Left, Removed};
 use super::unsettle::{Turn, terminal_there};
 use super::{Backoff, Inner, SessionError, Sessions, blocking, is_busy, lock, told};
 use crate::store::{Store, StoreError};
 
-const DELETED_A_PASS: usize = 50;
+pub(super) const DELETED_A_PASS: usize = 50;
+const CLAUDE_KEEPS_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub(super) const STILL_RUNNING: &str =
     "its review is still running; it can be resumed once the review has ended";
 
@@ -37,6 +39,7 @@ struct Latest {
 struct Seen {
     of: HashMap<WorkspaceId, (ProjectId, u64)>,
     latest: HashMap<(ProjectId, u64), Latest>,
+    unplaced: HashMap<u64, u32>,
 }
 
 impl Seen {
@@ -62,10 +65,14 @@ impl Seen {
         for (workspace, (number, round, finished)) in places {
             let record = match store.workspace(workspace) {
                 Ok(Some(record)) => record,
-                Ok(None) => continue,
+                Ok(None) => {
+                    seen.count_unplaced(number, round);
+                    continue;
+                }
                 Err(error) if is_busy(&error) => return Err(error),
                 Err(error) => {
                     tracing::warn!(%workspace, %error, "a review's workspace cannot be read, so its sessions are deleted only by their age");
+                    seen.count_unplaced(number, round);
                     continue;
                 }
             };
@@ -79,6 +86,21 @@ impl Seen {
             }
         }
         Ok(seen)
+    }
+
+    fn count_unplaced(&mut self, number: u64, round: u32) {
+        let highest = self.unplaced.entry(number).or_default();
+        *highest = (*highest).max(round);
+    }
+
+    fn last_round(&self, pull_request: (ProjectId, u64)) -> u32 {
+        let placed = self
+            .latest
+            .get(&pull_request)
+            .and_then(|latest| latest.started)
+            .map_or(0, |place| place.round);
+        let unplaced = self.unplaced.get(&pull_request.1).copied().unwrap_or(0);
+        placed.max(unplaced)
     }
 
     fn replaced(&self, workspace: WorkspaceId, review: &ReviewSession) -> bool {
@@ -125,7 +147,6 @@ fn all_due(store: &Store, me: MachineId, now: u64) -> Result<Vec<SessionId>, Sto
         .iter()
         .filter(|body| due(&seen, body, now))
         .map(|body| body.id)
-        .take(DELETED_A_PASS)
         .collect())
 }
 
@@ -198,13 +219,7 @@ impl Sessions {
         let key = (project, pull_request);
         let recorded = self
             .inner
-            .on_store(move |store| {
-                Ok(Seen::read(store)?
-                    .latest
-                    .get(&key)
-                    .and_then(|latest| latest.started)
-                    .map_or(0, |place| place.round))
-            })
+            .on_store(move |store| Ok(Seen::read(store)?.last_round(key)))
             .await?;
         let mut rounds = lock(&self.inner.reviews.rounds);
         let last = rounds.entry(key).or_insert(0);
@@ -247,9 +262,16 @@ impl Sessions {
                 return;
             }
         };
+        let mut deleted = 0;
         for id in found {
+            if deleted == DELETED_A_PASS {
+                break;
+            }
             match self.delete_review_session(id).await {
-                Ok(true) => tracing::info!(session = %id, "a review's session was deleted"),
+                Ok(true) => {
+                    deleted += 1;
+                    tracing::info!(session = %id, "a review's session was deleted");
+                }
                 Ok(false) => {}
                 Err(error) => {
                     tracing::warn!(session = %id, %error, "a review's session was not deleted");
@@ -303,7 +325,14 @@ impl Sessions {
         let Some((body, there)) = found else {
             return Ok(false);
         };
-        self.remove_transcript(&body).await?;
+        match self.remove_transcript(&body).await {
+            Err(error @ SessionError::TranscriptKept(_))
+                if ended_for(CLAUDE_KEEPS_FOR, body.since, self.inner.wall_now()) =>
+            {
+                tracing::warn!(session = %id, %error, "a review's session is deleted without its transcript, 30 days after it ended");
+            }
+            removed => removed?,
+        }
         self.close_and_forget(body, there).await?;
         let dir = self.inner.dir.clone();
         blocking(move || told::remove(&dir, id)).await?;
@@ -344,6 +373,9 @@ impl Sessions {
                 .await?;
         match removed {
             Ok(Removed::Gone | Removed::NotThere) => {}
+            Err(why @ (Left::Failed(_) | Left::Changed)) => {
+                return Err(SessionError::TranscriptKept(why.to_string()));
+            }
             Err(why) => {
                 tracing::warn!(session = %id, %why, "a review session's transcript was left");
             }
