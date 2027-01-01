@@ -6,7 +6,7 @@ use foundry_proto::factory::{
 };
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE,
-    AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE,
+    AWAY_SINCE, BUILDER_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE,
     DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, GROK_SINCE, INSTALL_CLI_SINCE,
     INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
     MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
@@ -599,5 +599,16 @@ mod multi_provider_seats {
         ] {
             assert!(written.contains(&line), "{line} in {written}");
         }
+    }
+}
+
+mod council_gate {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_the_protocol_the_councils_gate_and_lenses_need() {
+        let line = format!("export const COUNCIL_GATE_SINCE = {COUNCIL_GATE_SINCE};\n");
+        let written = build();
+        assert!(written.contains(&line), "{line} in {written}");
     }
 }

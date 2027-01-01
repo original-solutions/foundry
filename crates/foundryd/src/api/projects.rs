@@ -2397,6 +2397,31 @@ mod tests {
                     }
                 }
             }
+
+            #[tokio::test]
+            async fn the_answer_says_whether_the_file_has_a_review_key_of_its_own() {
+                for (line, set) in [
+                    ("", None),
+                    ("  review_gate: true\n", None),
+                    ("  review_gate: true\n  review: review-gate\n", Some(true)),
+                    ("  review: council\n", Some(true)),
+                    ("  review: \"off\"\n", Some(true)),
+                ] {
+                    let served = Config::new(Setup::default()).await;
+                    served
+                        .on_github(HEAD)
+                        .holding(Some(&format!("{CONFIG}{line}")));
+                    let (status, body) = served.read().await;
+                    assert_eq!(status, 200, "{body}");
+                    let json: Value = serde_json::from_str(&body).unwrap();
+                    assert_eq!(json["errors"], json!([]), "{line}: {json}");
+                    assert_eq!(
+                        json.get("review_set"),
+                        set.map(Value::from).as_ref(),
+                        "{line}: {json}"
+                    );
+                }
+            }
         }
 
         mod the_merge_notes {
