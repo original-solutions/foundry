@@ -223,6 +223,59 @@ describe("the agent the new task form starts on", () => {
     expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/work" });
   });
 
+  const work = account("codex");
+  const second = account("codex", { id: "r-b", identity: "codex/z", email: "z" });
+
+  it.each([
+    ["Failed", "failed", null],
+    ["Signed out", "signed_out", null],
+    ["Failed, and Claude can start", "failed", stored],
+  ] as const)("keeps the Codex account it was picked with once that is %s, and sends another only when Codex is picked again", async (_, status, gateway) => {
+    const turned = { agents: [codex], accounts: [{ ...work, status }, second], gateway };
+    const reads = await show({ agents: [codex], accounts: [work, second] });
+    await modelButton("gpt-5-codex");
+    await pick("Codex");
+    act(() => update(turned));
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/work" });
+    await endTest();
+    FakeSocket.install();
+    const again = await show({ agents: [codex], accounts: [work, second] });
+    await modelButton("gpt-5-codex");
+    await pick("Codex");
+    act(() => update(turned));
+    await pick("gpt-5-codex");
+    await pick("Codex");
+    expect(await started(again)).toMatchObject({ provider: "codex", account: "codex/z" });
+  });
+
+  it("keeps the Codex account when Codex is picked again and no other can start", async () => {
+    const reads = await show({ agents: [codex], accounts: [work] });
+    await modelButton("gpt-5-codex");
+    await pick("Codex");
+    act(() => update({ agents: [codex], accounts: [{ ...work, status: "failed" }] }));
+    await pick("Codex");
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/work" });
+  });
+
+  it("keeps the Codex account when Codex is picked again and it can start", async () => {
+    const reads = await show({ agents: [codex], accounts: [second] });
+    await modelButton("gpt-5-codex");
+    await pick("Codex");
+    act(() => update({ agents: [codex], accounts: [work, second] }));
+    await pick("Codex");
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/z" });
+  });
+
+  it("drops a kept Codex account on a machine that does not have it", async () => {
+    const lab = account("codex", { id: "r-lab", owner: "m2", identity: "codex/lab", email: "lab" });
+    const reads = await show({ agents: [codex], accounts: [work, lab], elsewhere: [codex] });
+    await modelButton("gpt-5-codex");
+    await pick("Codex");
+    await moveTo("m2");
+    await modelButton("gpt-5-codex");
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/lab" });
+  });
+
   it("names no Codex account when Codex is picked where Claude can start", async () => {
     const reads = await show({ agents: [codex], accounts: codexes }, { items: [] });
     await modelButton("opus");
