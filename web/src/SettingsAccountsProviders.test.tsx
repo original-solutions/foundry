@@ -706,6 +706,8 @@ describe("SettingsAccounts key and endpoint", () => {
     await page([key("w4", provider, "11111111-2222-4333-8444-555555555555", "Work key", extra)]);
     fireEvent.click(within(row("Work key")).getByRole("button", { name: "Add to another machine" }));
     expect(within(dialog()).getByRole("heading", { name: "Add Work key to another machine" })).toBeDefined();
+    expect(dialog().getAttribute("aria-describedby")).toBeNull();
+    expect(dialog().textContent).not.toContain("Connect Claude, Codex or Grok");
     expect(within(dialog()).queryByRole("button", { name: /^Provider/ })).toBeNull();
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
     expect(isOff(box("name-w4"))).toBe(true);

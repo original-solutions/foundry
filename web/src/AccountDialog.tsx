@@ -1,6 +1,6 @@
 import { Dialog, DropdownMenu } from "radix-ui";
 import { createContext, useContext, useId, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon } from "./accountIcons";
+import { CheckIcon, LineChevronIcon } from "./accountIcons";
 import { MD, useMediaQuery } from "./media";
 
 export const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
@@ -26,14 +26,6 @@ export const usePhone = () => !useMediaQuery(MD, true);
 
 export const BackTo = createContext("Back");
 
-function Chevron({ d, size, className }: { d: string; size: number; className: string }) {
-  return (
-    <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className={`shrink-0 ${className}`}>
-      <path d={d} />
-    </svg>
-  );
-}
-
 interface ShellProps extends Omit<ComponentProps<typeof Dialog.Content>, "title"> {
   title: string;
   words?: ReactNode;
@@ -50,7 +42,7 @@ export function Shell({ title, words, closable = true, width = "md:w-[680px]", c
         <div className="flex h-[50px] shrink-0 items-end px-[13px] pb-2">
           {closable && (
             <Dialog.Close className={`flex items-center gap-[3px] rounded-md text-[14px] font-semibold text-(--set-accent-text) ${focusRing}`}>
-              <Chevron d="m15 18-6-6 6-6" size={20} className="" />
+              <LineChevronIcon to="left" size={20} />
               {back}
             </Dialog.Close>
           )}
@@ -155,7 +147,7 @@ export function Select<T extends string>({ label, shown, empty = "", options, pi
           <span aria-hidden="true" className="absolute top-1.5 left-[calc(100%-26px)] text-[17px] leading-[normal] text-(--set-muted) max-md:hidden">
             ⌄
           </span>
-          <Chevron d="m6 9 6 6 6-6" size={18} className="absolute top-4 right-[17px] text-(--set-muted) md:hidden" />
+          <LineChevronIcon to="down" size={18} className="absolute top-4 right-[17px] text-(--set-muted) md:hidden" />
         </DropdownMenu.Trigger>
         <DropdownMenu.Portal>
           <DropdownMenu.Content

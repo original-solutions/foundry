@@ -196,8 +196,8 @@ function chooseFirst(event: Event) {
   first.focus();
 }
 
-function subtitle(provider: SignInProvider, method: AddMethod, phone: boolean) {
-  if (provider !== "grok" && method !== "sign_in") return phone ? undefined : "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.";
+function subtitle(provider: SignInProvider, method: AddMethod, phone: boolean, again = false) {
+  if (provider !== "grok" && method !== "sign_in") return phone || again ? undefined : "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.";
   if (phone) return "Finish signing in with the provider. Foundry never sees the token.";
   return provider === "grok" ? "Connect an account on the machine where sessions will run." : "Complete sign-in with the provider. Foundry never sees the token.";
 }
@@ -422,7 +422,7 @@ function Choose({ open, machines, fleet, here, ...starts }: { open: AddAccountOp
   const kinds = provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint");
   const kind = { label: "Account type", options: kinds, disabled: sending };
   return (
-    <Shell data-testid="add-account-modal" title={title} words={subtitle(provider, method, phone)} closable={!sending} {...focus} onOpenAutoFocus={chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
+    <Shell data-testid="add-account-modal" title={title} words={subtitle(provider, method, phone, open.email !== undefined)} closable={!sending} {...focus} onOpenAutoFocus={chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
       <div className={body}>
         {open.email === undefined && (
           <>
