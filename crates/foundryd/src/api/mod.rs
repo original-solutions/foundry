@@ -190,6 +190,7 @@ mod guard;
 mod hidden;
 mod jobs;
 pub mod lessons;
+mod live_seat;
 mod machine;
 pub mod machine_add;
 pub mod machine_limits;
@@ -207,6 +208,7 @@ pub mod projects;
 mod release_manager;
 pub mod review_gate_settings;
 mod review_round;
+pub(crate) mod review_try;
 pub mod schedules;
 pub mod search;
 mod session_job;
@@ -271,6 +273,7 @@ pub struct Api {
     directors: director::Directors,
     release_managers: release_manager::ReleaseManagers,
     councils: council_review::Councils,
+    tries: review_try::Tries,
     thread_turns: Arc<tokio::sync::Mutex<()>>,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
     events_cache: Arc<Mutex<Option<events::SharedEvents>>>,
@@ -306,6 +309,7 @@ impl Api {
             workspaces.clone(),
             sessions.clone(),
         )));
+        let tries = review_try::Tries::new(workspaces.clone(), sessions.clone());
         Self {
             store,
             peers,
@@ -324,6 +328,7 @@ impl Api {
             directors,
             release_managers,
             councils,
+            tries,
             thread_turns: Arc::default(),
             state_cache: Arc::default(),
             events_cache: Arc::default(),
@@ -338,6 +343,7 @@ impl Api {
         self.rounds.stop(workspace);
         self.arbiters.stop(workspace);
         self.councils.stop(workspace);
+        self.tries.stop(workspace);
         self.directors.stop(workspace);
         self.release_managers.stop(workspace);
     }
@@ -409,6 +415,12 @@ fn routes(api: Api) -> Router {
     Router::new()
         .route("/api/state", get(state))
         .route("/api/machines", get(machines))
+        .route(
+            "/api/review-tries",
+            post(review_try::begin)
+                .layer(axum::extract::DefaultBodyLimit::max(review_try::BODY_LIMIT)),
+        )
+        .route("/api/review-tries/{id}", get(review_try::read))
         .route("/api/machines/{id}/link", get(machine_link::link))
         .route("/api/machines/{id}/check", post(machine_link::check))
         .route("/api/machines/{id}/usage", post(machine_usage::usage))
