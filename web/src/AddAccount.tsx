@@ -132,14 +132,17 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
     if (selected === undefined || missing !== undefined) return;
     start.mutate({ machine: selected, request: provider === "claude" ? { provider } : { provider, label, ...(device ? { device_auth: true } : {}) } });
   };
-  const where = all.find((m) => m.id === selected)?.name;
+  const options = machines.map((m) => machineOption(m, held.has(m.id), cliAt(m.id)));
+  const chosen = all.find((m) => m.id === selected)?.name;
+  const where = choosable(selected) ? chosen : undefined;
+  const lost = where === undefined ? options.find((o) => o.value === selected)?.status?.words : undefined;
   const named = provider !== "claude" && open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} placeholder="Work" />;
   const machine = (
     <Select
       label="Machine"
-      shown={where}
+      shown={lost === undefined ? chosen : `${chosen} · ${lost}`}
       empty="Pick a machine"
-      options={machines.map((m) => machineOption(m, held.has(m.id), cliAt(m.id)))}
+      options={options}
       picked={selected === undefined ? [] : [selected]}
       half={provider === "grok" && open.email === undefined}
       onPick={setSelected}
@@ -252,10 +255,10 @@ function KeyResult({ machine, outcome, doubted, endpoint, first }: { machine: Ma
   );
 }
 
-function keyOption(machine: MachineView, held: boolean, stored: boolean, endpoint: boolean): Option<string> {
+function keyOption(machine: MachineView, held: boolean, stored: boolean, endpoint: boolean, ticked: boolean): Option<string> {
   const online = machine.status === "online";
   const words = held ? "Already has it" : stored ? (endpoint ? "Endpoint stored" : "Key stored") : online ? "online" : "Offline";
-  return { value: machine.id, label: machine.name, status: { words, ok: online || held || stored }, disabled: held || stored || !online };
+  return { value: machine.id, label: machine.name, status: { words, ok: online || held || stored }, disabled: held || stored || (!online && !ticked) };
 }
 
 function keyNote(provider: AddProvider, bound: boolean) {
@@ -284,6 +287,9 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const missing = !labelled(label) ? labelRule : endpoint && url === "" ? "Type the endpoint's URL" : key === "" ? "Paste the key" : targets.length === 0 ? "Pick a machine" : undefined;
   const phone = usePhone();
   const chosen = machines.filter((m) => ticked[m.id]);
+  const offline = wanted.length - targets.length;
+  const count = chosen.length === 1 ? chosen[0].name : `${chosen.length} machines`;
+  const lost = offline === 0 ? "" : chosen.length === 1 ? " · Offline" : ` · ${offline} offline`;
   const told = machines.filter((m) => outcomes[m.id]);
   const keeps = keyNote(provider, open.email !== undefined);
   const send = async () => {
@@ -327,9 +333,9 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
       <Field label="API key" type="password" value={secret} onChange={setSecret} readOnly={sending} half />
       <Select
         label="Machine"
-        shown={chosen.length === 0 ? undefined : chosen.length === 1 ? chosen[0].name : `${chosen.length} machines`}
+        shown={chosen.length === 0 ? undefined : `${count}${lost}`}
         empty="Pick a machine"
-        options={machines.map((m) => keyOption(m, held.has(m.id), stored(m.id), endpoint))}
+        options={machines.map((m) => keyOption(m, held.has(m.id), stored(m.id), endpoint, ticked[m.id] ?? false))}
         picked={chosen.map((m) => m.id)}
         many
         disabled={sending}

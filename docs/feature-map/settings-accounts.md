@@ -2,7 +2,7 @@
 
 A user sets the provider, model and effort new sessions start with, signs Claude, Codex and Grok accounts in on a machine through each agent's own login, signs a machine in to Antigravity, and adds API keys and endpoints, at `/settings/accounts`. A machine's page says whether that machine runs through a gateway instead.
 
-Source: web/src/SettingsAccounts.tsx, web/src/AddAccount.tsx, web/src/ModelPicker.tsx, web/src/EffortPicker.tsx, web/src/accounts.ts, web/src/accountIcons.tsx, web/src/MachineGateway.tsx, crates/foundryd/src/api/accounts.rs, crates/foundryd/src/accounts.rs
+Source: web/src/SettingsAccounts.tsx, web/src/AddAccount.tsx, web/src/AccountDialog.tsx, web/src/ModelPicker.tsx, web/src/EffortPicker.tsx, web/src/accounts.ts, web/src/accountIcons.tsx, web/src/MachineGateway.tsx, crates/foundryd/src/api/accounts.rs, crates/foundryd/src/accounts.rs
 
 ## Sub-features
 
@@ -61,7 +61,7 @@ Preconditions:
 ## Gotchas
 
 - The fake agent stands in for `claude`, so `claude auth login` and `claude auth status` fail and a sign-in never succeeds here. A signed-in account's row, the lines `Signed out on <machine>.` and `Hit its usage limit on <machine>…`, the default login, and New session's refusals (`Try again`, `Sign in again`, `Pick another account`) cannot be driven in this app. Their behaviour is in `docs/specs/ai-accounts.md` and the unit tests.
-- The fake agent stands in for `agy` too. It keeps its sign-in in `<run-dir>/home`, so a launch starts signed out and stays signed in once you sign in; it has no `/logout`. A sign-in made outside the dialog shows only when the daemon next checks, every five minutes. Not driven with the fake agent, so no step here covers them: dialog `Sign in to Antigravity` with a terminal in it, and the rows `Not installed` and `Not known yet`. Their text above is from `web/src/AddAccount.tsx`, `web/src/SettingsAccounts.tsx` and their tests. Where a terminal can start, opening the dialog runs the fake `agy`, which signs `fm-machine` in at once, even if you close it straight away: do the steps that need `Signed out` first.
+- The fake agent stands in for `agy` too. It keeps its sign-in in `<run-dir>/home`, so a launch starts signed out and stays signed in once you sign in; it has no `/logout`. A sign-in made outside the dialog shows only when the daemon next checks, every five minutes. Not driven with the fake agent, so no step here covers them: dialog `Sign in to Antigravity` with a terminal in it, and the rows `Not installed` and `Not known yet`. Their text above is from `web/src/AddAccount.tsx`, `web/src/AccountDialog.tsx`, `web/src/SettingsAccounts.tsx` and their tests. Where a terminal can start, opening the dialog runs the fake `agy`, which signs `fm-machine` in at once, even if you close it straight away: do the steps that need `Signed out` first.
 - The fake `codex` signs in at once for `codex login`. No step here covers a Codex sign-in past its form; `web/e2e/accounts-dialog.spec.ts` drives one.
 - The fake `grok` signs in at once, so the dialog's terminal is not seen while it waits for a person. A Grok row reading `Failed` was not driven. `Sign in with a device code` was driven up to the request it sends.
 - The launch machine is a gateway machine, so New session's `Account` reads `Gateway` and the gateway radios are locked. A machine with no `FOUNDRY_GATEWAY_URL` takes the radios and the `Gateway URL` input; this app does not have one.
