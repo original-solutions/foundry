@@ -155,7 +155,7 @@ Three details close the sides:
 
 **Environment.** The work room gets what `factory_env` (`crates/foundryd/src/sessions/factory.rs`) gives every build, with `GH_CONFIG_DIR`, `TMPDIR` and SP2's cache variables, and without `SSH_AUTH_SOCK` and `GPG_AGENT_INFO`. That is a Codex build's set. The agent room gets only the variables Foundry sets for that agent's sessions today (AG5, GK5), the proxy's address and the hook route. So `GH_TOKEN` is never in the vendor's process.
 
-**The run keeps its agent and its account.** `Step::LaunchProvider` (`crates/foundryd/src/factory/ledger/steps.rs`) records the provider, model and effort at the claim. A resume, a feedback round, a gate failure sent back and a claim moved to another machine read them from the run, not from the setting. Only a new claim reads the setting. Foundry ties each of these accounts to one machine (AG1, GK1), so a resume waits for that machine. A claim for either agent never overflows to Vims.
+**The run keeps its agent and its account.** `Step::LaunchProvider` (`crates/foundryd/src/factory/ledger/steps.rs`) records the provider, model and effort at the claim. Today that step is three words, and the effort is required. G adds the account's id to it and lets the effort be absent, because an Antigravity build has none. A step written before the change still parses. A resume, a feedback round, a gate failure sent back and a claim moved to another machine read them from the run, not from the setting. Only a new claim reads the setting. Foundry ties each of these accounts to one machine (AG1, GK1), so a resume waits for that machine. A claim for either agent never overflows to Vims.
 
 **Which account a new claim takes.** Foundry uses at most one Antigravity account on a machine (AG1), so there is nothing to choose. A machine can have several Grok accounts, and a person picks one at each start (GK1). Nobody picks at a claim, so this spec decides it: the machine takes its Ready Grok account with the fewest live sessions, and the first by label when two are equal. The run records the account's id, and a resume or a feedback round starts on that account only. If it is no longer Ready, the run waits for it and the run's page says which account it waits for.
 
@@ -168,6 +168,8 @@ Three details close the sides:
 | **What the run does** | Tries again in the same session, up to `SERVER_ERROR_RETRIES`, as Codex does for `server_error`. Then it ends with `StuckCode::SessionApiError` | The same. If the class for a revoked sign-in turns out to be `authentication_failed`, the name Foundry's code already looks for, that one ends it at once. No run has seen it (U10) |
 
 **One rule for both agents: when a failed model call ends a build, the account it ran on takes no more builds until a turn completes on it.** Foundry does not need to know whether the cause was a limit, a sign-in or an outage, so the rule does not wait for U10 or U11.
+
+The machine that ran the build applies the rule, because a machine writes only its own records. The run's events are fleet records, so they reach that machine, and the one that ends the run carries `StuckCode::SessionApiError`. The machine knows which account its session was on.
 
 - **Grok:** the account's status becomes Failed (GK3). "Try again" on its row is how a person clears it. GK3 says only `authentication_failed` sets Failed. That row changes when Grok builds open.
 - **Antigravity** has no account record (AG1). The machine keeps the mark with its own records and reports it as the reason in `AgentHeld.build`. Any turn that completes on that machine's Antigravity account clears it, a person's own session included.
@@ -375,23 +377,25 @@ Each row has the test that settles it. The tests are `#[ignore]` and run by hand
 
 Fifteen issues. Twelve wait for nothing else in this cut, which is 80%. They can be built at the same time because this spec fixes what passes between them, and each is tested on its own with a small program in the place of the agent. K and L come first in value: their result can close a column before the rest is finished.
 
+In the Files column a path starts at `crates/foundryd/src/` unless it starts with `crates/`, `web/` or `docs/`. The files in `rooms/`, `crates/foundryd/tests/rooms.rs` and `crates/foundryd/tests/rooms_macos.rs` are new. Every other file is there today. An issue's tests go beside the file they test. Each issue may also change what `AGENTS.md` lets any change touch: generated files such as `web/src/generated/wire.ts`, `crates/foundryd/tests/comment_baseline.txt`, and each literal or match a new field breaks.
+
 | Issue | Content | Files | Waits for |
 |---|---|---|---|
-| A | The Linux rooms: the two `bwrap` command lines from one list of paths, with probes for SP2, SP4 and SP5 (U1) | `crates/foundryd/src/rooms/linux.rs`, `crates/foundryd/tests/rooms.rs` | none |
-| B | The macOS rooms: the two Seatbelt profiles from the same list, with the same probes (U2) | `crates/foundryd/src/rooms/macos.rs`, `crates/foundryd/tests/rooms_macos.rs` | none |
-| C | The shim and the starter: a command, its output, signals and exit code over a Unix socket, and the hook lines | `crates/foundryd/src/rooms/shell.rs`, `crates/foundryd/src/rooms/starter.rs`, `crates/foundryd/src/main.rs` | none |
-| D | The rooms' proxy: a list of vendor hosts with the hook route, and public hosts only, from the checks' proxy | `crates/foundryd/src/rooms/net.rs`, `crates/foundryd/src/checks/proxy.rs` | none |
-| E | A Grok build's command, tool flags, hooks file, environment, first message, resume and feedback round, as a value a test reads | `crates/foundryd/src/sessions/grok.rs` | none |
-| F | The same for Antigravity, with the deny list, and the reporter's turn end with `fullyIdle` | `crates/foundryd/src/sessions/antigravity.rs`, `crates/foundryd/src/sessions/antigravity_events.rs` | none |
-| G | `build_agent`: the field, the coordinator's rules, and the claim and placement that read it, with the Grok account a claim takes and the run records. Every edit that names an agent is refused until its constant exists | `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/coordinator/edit_rules.rs`, `crates/foundryd/src/factory/pass.rs`, `crates/foundryd/src/factory/placing.rs` | none |
+| A | The Linux rooms: the two `bwrap` command lines from one list of paths, with probes for SP2, SP4 and SP5 (U1) | `rooms/linux.rs`, `rooms/paths.rs`, `rooms/mod.rs`, `lib.rs`, `crates/foundryd/tests/rooms.rs`, `docs/code-map.md` | none |
+| B | The macOS rooms: the two Seatbelt profiles from the same list, with the same probes (U2) | `rooms/macos.rs`, `rooms/paths.rs`, `rooms/mod.rs`, `lib.rs`, `crates/foundryd/tests/rooms_macos.rs`, `docs/code-map.md` | none |
+| C | The shim and the starter: a command, its output, signals and exit code over a Unix socket, and the hook lines (`foundryd room-event`) | `rooms/shell.rs`, `rooms/starter.rs`, `rooms/mod.rs`, `lib.rs`, `main.rs`, `docs/code-map.md` | none |
+| D | The rooms' proxy: a list of vendor hosts with the hook route, and public hosts only, from the checks' proxy and relay | `rooms/net.rs`, `rooms/mod.rs`, `lib.rs`, `checks/proxy.rs`, `checks/relay.rs`, `docs/code-map.md` | none |
+| E | A Grok build's command, tool flags, hooks file, environment, first message, resume and feedback round, as a value a test reads. A build whose event names a tool that should be off ends `stuck` | `sessions/grok.rs`, `sessions/grok_events.rs`, `sessions/hooks.rs` | none |
+| F | The same for Antigravity, with the deny list. The reporter's turn end with `fullyIdle`, its last message, and a `Stop` with `ERROR` read as `server_error`, which the run already tries again | `sessions/antigravity.rs`, `sessions/antigravity_events.rs`, `sessions/hooks.rs` | none |
+| G | `build_agent`, in four parts. **The setting:** the field, its save, and the coordinator's rules. Every edit that names an agent is refused until its constant exists. **The claim:** it reads the setting, chooses the Grok account, and records provider, model, effort and account on the run. **Placement:** a claim, a resume and a feedback round wait for a machine that can run the agent, and for the run's own account, with the reason. **The start call:** it carries the account to the worker, and a resumed run and a later round read it from the run | `crates/foundry-proto/src/settings.rs`, `api/factory/settings.rs`, `coordinator.rs`, `coordinator/edit_rules.rs`, `factory/runs/start.rs`, `factory/ledger/steps.rs`, `factory/runs/progress.rs`, `factory/runs/round.rs`, `factory/runs/resumed.rs`, `factory/runs/feedback.rs`, `factory/pass.rs`, `factory/pass/book.rs`, `factory/placing.rs`, `factory/worker.rs`, `factory/fleet.rs`, `api/factory/worker.rs`, `sessions/account_choice.rs`, `sessions/factory.rs` | none |
 | H | Build agent shows four agents, and the reasons from `AgentHeld.build` for one that cannot be picked | `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx` | none |
-| I | Grok: a failed call that ends a build sets the account Failed, and placement passes over it | `crates/foundryd/src/accounts.rs`, `crates/foundryd/src/sessions/grok_events.rs` | none |
-| J | Antigravity: the machine's pause mark, what clears it, and its reason in `AgentHeld.build` | `crates/foundryd/src/antigravity.rs`, `crates/foundryd/src/factory/held.rs` | none |
+| I | Grok: a failed call is tried again, whatever its class, except `authentication_failed`. One that ends a build sets the account Failed, and a completed turn sets it Ready | `sessions/grok_events.rs`, `sessions/hooks.rs`, `sessions/account_choice.rs`, `accounts.rs`, `factory/runs/building.rs`, `daemon.rs` | none |
+| J | Antigravity: the machine's pause mark, set when a failed call ends a build and cleared by a completed turn, and its reason in `AgentHeld.build` | `antigravity.rs`, `store/mod.rs`, `sessions/hooks.rs`, `factory/held.rs`, `daemon.rs` | none |
 | K | The Grok contract tests U3, U5, U7 and U10, with a small stand-in for the shim, and the rows they record | `crates/foundryd/tests/grok_contract.rs`, `docs/grok-contract.md` | none |
 | L | The Antigravity contract tests U4, U6, U8, U9 and U12, the same way | `crates/foundryd/tests/antigravity_contract.rs`, `docs/antigravity-contract.md` | none |
-| M | A build starts in the rooms: the session start, the end of both rooms, and the machine check (SP6) | `crates/foundryd/src/rooms/mod.rs`, `crates/foundryd/src/sessions/factory.rs`, `crates/foundryd/src/factory/held.rs` | A, B, C, D |
-| N | Open Grok: its constant, its fields on the page, the form's sentence, and the rows above. Only the systems whose column passed | `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/sessions/grok.rs`, `web/src/factoryFields.ts`, `web/src/AddAccount.tsx`, `docs/specs/` | E, G, H, I, K, M |
-| O | Open Antigravity, the same way | `crates/foundry-proto/src/messages.rs`, `crates/foundryd/src/sessions/antigravity.rs`, `web/src/factoryFields.ts`, `web/src/SettingsAccounts.tsx`, `docs/specs/` | F, G, H, J, L, M |
+| M | A build starts in the rooms: the session start for a claim, a resume and a feedback round, the end of both rooms, and the machine check (SP6) with every reason a machine gives but the pause | `rooms/mod.rs`, `sessions/mod.rs`, `sessions/factory.rs`, `factory/held.rs`, `daemon.rs` | A, B, C, D |
+| N | Open Grok: its constant, the edit rule that reads it, its fields and their save on the page, the form's sentence, the guide, and the rows above. Only the systems whose column passed | `crates/foundry-proto/src/messages.rs`, `coordinator/edit_rules.rs`, `sessions/grok.rs`, `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx`, `web/src/api.ts`, `web/src/useProjectsDraft.ts`, `web/src/ProjectFactoryConfig.tsx`, `web/src/factory.ts`, `web/src/accounts.ts`, `docs/guide/settings.md`, `docs/guide/factory.md`, `docs/specs/agent-providers.md`, `docs/specs/grok.md`, `docs/grok-contract.md` | E, G, H, I, K, M |
+| O | Open Antigravity, the same way | `crates/foundry-proto/src/messages.rs`, `coordinator/edit_rules.rs`, `sessions/antigravity.rs`, `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx`, `web/src/api.ts`, `web/src/useProjectsDraft.ts`, `web/src/ProjectFactoryConfig.tsx`, `web/src/factory.ts`, `web/src/SettingsAccounts.tsx`, `docs/guide/settings.md`, `docs/guide/factory.md`, `docs/specs/agent-providers.md`, `docs/specs/antigravity.md`, `docs/antigravity-contract.md` | F, G, H, J, L, M |
 
 **N and O do not wait for each other.** Either agent can open alone, and either can stay closed.
 
@@ -401,11 +405,21 @@ K and L start `grok` and `agy` in a folder with a stand-in for the shell, outsid
 
 | File | Issues and their parts |
 |---|---|
-| `crates/foundryd/src/rooms/mod.rs` | A to D each add their `mod` line. The first to merge creates the file. M adds the rest |
-| `crates/foundryd/src/factory/held.rs` | J the Antigravity pause. M the rooms check |
-| `crates/foundryd/src/sessions/grok.rs`, `antigravity.rs` | E and F the build command. N and O the switch that opens it |
-| `web/src/factoryFields.ts` | H the list and the reasons. N and O the fields of their agent |
+| `rooms/mod.rs`, `lib.rs`, `docs/code-map.md` | A to D each add their `mod` line and name their file in the row for `rooms`. The first to merge creates the module and its row. M adds the rest of `rooms/mod.rs` |
+| `rooms/paths.rs` | A and B. The list is SP2's and SP4's with the folders this spec adds, so both would write the same one. The first to merge creates the file, and the second uses it |
+| `sessions/hooks.rs` | E the Grok tool that should be off. F Antigravity's turn end and its tool that should be off. I the class of a failed Grok turn. J what clears the pause |
+| `sessions/grok_events.rs` | E the tool's name. I the class of a failed turn |
+| `sessions/grok.rs`, `sessions/antigravity.rs` | E and F the build command. N and O the switch that opens it |
+| `sessions/account_choice.rs` | G which Grok account a claim takes. I what a turn does to the account |
+| `sessions/factory.rs` | G the account in the start. M the start in the rooms |
+| `factory/held.rs` | J the Antigravity pause. M the rooms check and the other reasons |
+| `daemon.rs` | I and J each start their own reader of ended builds. M the rooms check |
+| `coordinator/edit_rules.rs` | G the rules. N and O the constant each rule reads |
+| `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx` | H the list and the reasons. N and O the fields of their agent |
+| `web/src/api.ts`, `web/src/useProjectsDraft.ts`, `web/src/ProjectFactoryConfig.tsx`, `web/src/factory.ts` | N and O. The first to merge adds the save of `build_agent` and what a build starts with. The second adds its agent |
 | `crates/foundry-proto/src/messages.rs` | N and O one constant each. The second to merge takes the next number |
+| `docs/specs/agent-providers.md`, `docs/guide/settings.md`, `docs/guide/factory.md` | N and O the rows and sentences about their agent |
+| `docs/grok-contract.md`, `docs/antigravity-contract.md` | K and L the first results. N and O the results in the real rooms |
 
 ## What Tom's approval accepts
 
