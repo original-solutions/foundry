@@ -266,16 +266,11 @@ mod missing {
     }
 
     #[test]
-    fn a_chatgpt_plan_a_codex_seat_names_can_never_run_it() {
+    fn a_chatgpt_plan_a_codex_seat_names_runs_it() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
         let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
-        assert_eq!(
-            fleet.lacks(&[with(codex("gpt-5.5"), &plan)]).as_deref(),
-            Some(
-                "plan@a.dev is a ChatGPT plan, and a Codex seat needs an OpenAI API key or an endpoint"
-            )
-        );
+        assert_eq!(fleet.lacks(&[with(codex("gpt-5.5"), &plan)]), None);
     }
 
     #[test]

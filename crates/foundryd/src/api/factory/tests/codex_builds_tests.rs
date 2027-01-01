@@ -7,7 +7,7 @@ use foundry_proto::ids::{AccountId, TerminalId};
 use foundry_proto::record::{AnyRecord, Record, Session};
 use foundry_proto::state::SessionState;
 
-const NO_KEY: &str = "Codex factory work needs an OpenAI API key or an endpoint on this machine.";
+const NO_ACCOUNT: &str = "No Codex account is on this machine.";
 const RUN: &str = "octocat__spoon-knife__9__1";
 
 fn body(provider: &str) -> Bytes {
@@ -78,7 +78,10 @@ impl Machine {
             .set(&key_name(id), &format!("sk-{label}"))
             .unwrap();
         let owner = self.api.peers.me();
-        let identity = IdentityKey::new("key", label);
+        let identity = match kind {
+            AccountKind::Subscription => IdentityKey::new("chatgpt", label),
+            _ => IdentityKey::new("key", label),
+        };
         let record = AccountRecord {
             id,
             owner,
@@ -165,10 +168,10 @@ async fn said(answered: Result<Response, ApiError>) -> (StatusCode, String) {
 #[tokio::test]
 async fn a_start_or_resume_with_no_ready_candidate_is_refused_and_starts_nothing() {
     for (accounts, refusal) in [
-        (vec![], NO_KEY),
+        (vec![], NO_ACCOUNT),
         (
-            vec![(AccountKind::Subscription, "plan", AccountStatus::Ready)],
-            NO_KEY,
+            vec![(AccountKind::Subscription, "plan", AccountStatus::Failed)],
+            "plan has completed no turn on this machine",
         ),
         (
             vec![
@@ -179,7 +182,7 @@ async fn a_start_or_resume_with_no_ready_candidate_is_refused_and_starts_nothing
         ),
         (
             vec![(AccountKind::ApiKey, "off", AccountStatus::Ready)],
-            NO_KEY,
+            NO_ACCOUNT,
         ),
     ] {
         let machine = Machine::new().await;
@@ -210,14 +213,41 @@ async fn a_ready_key_passes_the_check_and_claude_is_never_asked_for_one() {
         machine.started("claude").await,
         machine.resumed("claude").await,
     ] {
-        assert!(!said.contains(NO_KEY), "{said}");
+        assert!(!said.contains(NO_ACCOUNT), "{said}");
     }
     machine.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
     for (_, said) in [
         machine.started("codex").await,
         machine.resumed("codex").await,
     ] {
-        assert!(!said.contains(NO_KEY), "{said}");
+        assert!(!said.contains(NO_ACCOUNT), "{said}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_ready_chatgpt_plan_passes_the_check_of_a_start_and_a_resume() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let machine = Machine::new().await;
+    let codex = machine.dir.path().join("codex");
+    std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+    machine
+        .api
+        .sessions
+        .login()
+        .set_codex(vec![codex.display().to_string()]);
+    let (_, said) = machine.started("codex").await;
+    assert!(said.contains(NO_ACCOUNT), "{said}");
+
+    machine.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+    for (_, said) in [
+        machine.started("codex").await,
+        machine.resumed("codex").await,
+    ] {
+        assert!(!said.contains("account"), "{said}");
+        assert!(!said.contains("plan"), "{said}");
     }
 }
 
@@ -235,7 +265,7 @@ async fn a_resume_is_judged_by_the_agent_its_session_ran_on_not_the_one_the_requ
             self::said(crate::api::factory::worker::resume(&machine.api, session, &sent).await)
                 .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{said}");
-        assert!(said.contains(NO_KEY), "{said}");
+        assert!(said.contains(NO_ACCOUNT), "{said}");
         assert_eq!(machine.sessions(), 0);
     }
 }

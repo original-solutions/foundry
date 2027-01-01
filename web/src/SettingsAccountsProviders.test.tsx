@@ -145,7 +145,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     await page();
     openForm("Codex", "Sign-in");
     expect(within(dialog()).getByText("Use the same name on each machine for the same ChatGPT account.")).toBeDefined();
-    expect(within(dialog()).getByText("A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.")).toBeDefined();
+    expect(within(dialog()).getByText("A ChatGPT plan runs your sessions, builds and council seats. OpenAI recommends an API key for automated work, and its plan exception is for private repositories and one job at a time.")).toBeDefined();
     expect(dialog().textContent).not.toContain("claude auth login");
     pick("name-w5");
     const go = () => within(dialog()).getByRole("button", { name: "Open sign-in terminal" }) as HTMLButtonElement;
@@ -199,6 +199,13 @@ describe("SettingsAccounts Codex sign-in", () => {
     press("Open sign-in terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work" }]]);
+  });
+
+  it("shows Failed on a Failed ChatGPT plan's machine, as on a key's", async () => {
+    daemon();
+    await page([codex("w4", "Work", { status: "failed" }), key("w4", "codex", "1", "Codex key", { status: "failed" })]);
+    const chips = ["Work", "Codex key"].map((label) => within(row(label)).getByTestId("machine-chip").textContent);
+    expect(chips).toEqual(["name-w4Failed", "name-w4Failed"]);
   });
 
   it("offers no Sign in again on a ready Codex sign-in, a failed Claude one, or any key", async () => {

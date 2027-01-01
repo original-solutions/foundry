@@ -3880,7 +3880,7 @@ mod tests {
                 reasons.sort();
                 assert_eq!(
                     reasons,
-                    ["b: first is Failed", "c: no OpenAI API key or endpoint"],
+                    ["b: first is Failed", "c: no Codex account"],
                     "{need:?}"
                 );
             }
@@ -3908,20 +3908,24 @@ mod tests {
         }
 
         #[test]
-        fn a_chatgpt_plan_is_no_candidate_wherever_it_is_in_the_order() {
+        fn a_chatgpt_plan_pays_by_its_place_in_the_order() {
             let mac = MachineId::random();
             let settings = named(ordered(every(), &["plan", "ours"]), &[(mac, "mac")]);
             let machines = [(mac, held(Some(able()), PASSING))];
-            let plan = || account(mac, AccountKind::Subscription, "plan", AccountStatus::Ready);
-            let alone = view(&machines, [plan()]);
-            assert_eq!(
-                placed(&alone, &settings, Need::Council),
-                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
-            );
+            let plan = |status| account(mac, AccountKind::Subscription, "plan", status);
+            let (ready, failed) = (AccountStatus::Ready, AccountStatus::Failed);
+            let alone = view(&machines, [plan(ready)]);
+            assert_eq!(placed(&alone, &settings, Need::Council), Ok(mac));
             for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
-                let after = [plan(), account(mac, kind, "ours", AccountStatus::Ready)];
-                let view = view(&machines, after);
-                assert_eq!(placed(&view, &settings, Need::Council), Ok(mac), "{kind:?}");
+                let ours = |status| account(mac, kind, "ours", status);
+                let pays = view(&machines, [plan(ready), ours(failed)]);
+                assert_eq!(placed(&pays, &settings, Need::Council), Ok(mac), "{kind:?}");
+                let holds = view(&machines, [plan(failed), ours(ready)]);
+                assert_eq!(
+                    placed(&holds, &settings, Need::Council),
+                    Err(vec!["mac: plan is Failed".to_owned()]),
+                    "{kind:?}"
+                );
             }
         }
 
@@ -3943,7 +3947,7 @@ mod tests {
             );
             assert_eq!(
                 placed(&view, &settings, Need::Council),
-                Err(vec!["mac: no OpenAI API key or endpoint".to_owned()])
+                Err(vec!["mac: no Codex account".to_owned()])
             );
         }
 

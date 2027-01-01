@@ -46,10 +46,18 @@ fn mark(f: &Fixture, id: SessionId, runs: Runs) {
 }
 
 async fn on_a_key(runs: Runs, status: AccountStatus) -> (Fixture, SessionId, AccountRecord) {
+    on_an_account(AccountKind::ApiKey, runs, status).await
+}
+
+async fn on_an_account(
+    kind: AccountKind,
+    runs: Runs,
+    status: AccountStatus,
+) -> (Fixture, SessionId, AccountRecord) {
     let mut f = Fixture::new(SCRIPT).await;
     held_codex(&mut f, None);
     served(&mut f).await;
-    let key = codex(&f, "Work key", AccountKind::ApiKey, status);
+    let key = codex(&f, "Work key", kind, status);
     let choice = StartChoice {
         try_again: true,
         ..on_codex(Some(&key))
@@ -581,5 +589,49 @@ async fn a_manual_session_does_not_change_on_a_dead_connection_or_a_failed_compa
         assert_eq!(f.record(id).unwrap().body, before, "{failure}");
         assert_eq!(turns(&f, id), None, "{failure}");
         assert_eq!(held(&f, &key), account, "{failure}");
+    }
+}
+
+mod on_a_plan {
+    use super::*;
+
+    const AT_THE_PLANS_LIMIT: &str =
+        "You've hit your usage limit. Upgrade to Pro, or try again at 5:04 PM.";
+
+    async fn plan(runs: Runs, status: AccountStatus) -> (Fixture, SessionId, AccountRecord) {
+        on_an_account(AccountKind::Subscription, runs, status).await
+    }
+
+    #[tokio::test]
+    async fn a_refused_or_used_up_plan_is_failed_until_a_turn_completes() {
+        for runs in [Runs::Seat, Runs::Build] {
+            for (error, api_error) in [
+                (BAD_KEY, "authentication_failed"),
+                (AT_THE_PLANS_LIMIT, "billing_error"),
+            ] {
+                let (f, id, plan) = plan(runs, AccountStatus::Ready).await;
+                post(&f, id, &payload(PROMPT)).await;
+                assert_eq!(post(&f, id, &failed(error)).await, SessionState::Idle);
+                assert_eq!(turn(&f, id, 1).await, failed_turn(api_error), "{runs:?}");
+                assert_eq!(held(&f, &plan).status, AccountStatus::Failed, "{error}");
+
+                post(&f, id, &payload(PROMPT)).await;
+                post(&f, id, &payload(STOP)).await;
+                assert_eq!(held(&f, &plan).status, AccountStatus::Ready, "{error}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_plan_refuses_a_person_until_a_turn_they_start_by_trying_again_completes() {
+        let (f, id, plan) = plan(Runs::Manual, AccountStatus::Failed).await;
+        assert_eq!(held(&f, &plan).status, AccountStatus::Failed);
+        let refused = refusal(&f, on_codex(Some(&plan))).await;
+        assert_eq!(refused.1, "account_turn_failed");
+
+        post(&f, id, &payload(PROMPT)).await;
+        assert_eq!(held(&f, &plan).status, AccountStatus::Failed);
+        post(&f, id, &payload(STOP)).await;
+        assert_eq!(held(&f, &plan).status, AccountStatus::Ready);
     }
 }

@@ -303,6 +303,9 @@ mod builds {
     const TOKEN: &str = "ghp_madeUpBuildToken1234567890abcdEFGHij";
     const ROUNDS: &str = "
 - hook: {event: SessionStart}
+- print_env: CODEX_HOME
+- print_env: OPENAI_API_KEY
+- print_env: FOUNDRY_PROVIDER_KEY
 - print_cwd
 - first_prompt
 - print_args
@@ -399,10 +402,31 @@ mod builds {
         assert!(told.starts_with(&follows), "{told}");
     }
 
+    fn is_paid_by(c: &Codex, paid: Option<&codex::Key>, shown: &str) {
+        let home = format!("CODEX_HOME={}", c.home.path().display());
+        assert!(shown.contains(&home), "{shown}");
+        assert!(shown.contains("OPENAI_API_KEY unset"), "{shown}");
+        assert_eq!(
+            shown.contains("FOUNDRY_PROVIDER_KEY unset"),
+            paid.is_none(),
+            "{shown}"
+        );
+    }
+
     #[tokio::test]
     async fn one_run_starts_takes_a_feedback_round_and_resumes_on_codex() {
+        one_run(Some(key(None))).await;
+    }
+
+    #[tokio::test]
+    async fn one_run_starts_takes_a_feedback_round_and_resumes_on_a_chatgpt_plan() {
+        one_run(None).await;
+    }
+
+    async fn one_run(paid: Option<codex::Key>) {
         let c = Codex::acting(ROUNDS).await;
         builder(&c);
+        c.hold(paid.as_ref());
         let project = ProjectId::random();
         let worktree = c.f.worktree.path().to_path_buf();
 
@@ -424,7 +448,7 @@ mod builds {
         let body = c.f.record(first).unwrap().body;
         assert_eq!(body.provider, Provider::Codex);
         assert_eq!(body.model, MODEL);
-        assert_eq!(body.account, Some(c.account(Some(&key(None)))));
+        assert_eq!(body.account, Some(c.account(paid.as_ref())));
         assert!(holds(&messages(&c, first), "the issue"));
 
         let feedback = Message::new("Read {body}".to_owned(), "the gate failed".to_owned());
@@ -436,6 +460,7 @@ mod builds {
         assert!(holds(&messages(&c, first), "the gate failed"));
         assert!(shown.contains("PROMPT="), "{shown}");
         assert!(!shown.contains(TOKEN));
+        is_paid_by(&c, paid.as_ref(), &shown);
 
         until("the conversation to be recorded", || {
             c.f.record(first).unwrap().body.conversation.is_some()
@@ -476,6 +501,7 @@ mod builds {
             seen.contains(&format!("ARG={}", resume.conversation)) && seen.contains("CWD=")
         })
         .await;
+        is_paid_by(&c, paid.as_ref(), &shown);
         let profile = format!("foundry-{second}");
         assert_eq!(
             args(&shown)[..8],
@@ -546,32 +572,54 @@ mod builds {
         }
     }
 
+    fn sandbox_of(c: &Codex, id: SessionId) -> String {
+        let permissions = c.table(id)["permissions"].to_string();
+        permissions.replace(&id.to_string(), "ID")
+    }
+
     #[tokio::test]
-    async fn a_build_is_never_paid_by_a_chatgpt_plan() {
+    async fn a_build_is_paid_by_a_chatgpt_plan_with_no_key_and_the_sandbox_of_any_build() {
         let c = Codex::new().await;
         builder(&c);
+        let build = async || {
+            let id =
+                c.f.sessions
+                    .start_factory(
+                        c.workspace,
+                        c.f.worktree.path(),
+                        start_for(ProjectId::random()),
+                        brief("the issue"),
+                    )
+                    .await
+                    .unwrap();
+            let shown = seen(&c.f, id).await;
+            (id, shown)
+        };
+        let (keyed, _) = build().await;
+        assert!(c.held(keyed).iter().any(|given| given == SECRET));
         c.hold(None);
 
-        let refused =
-            c.f.sessions
-                .start_factory(
-                    c.workspace,
-                    c.f.worktree.path(),
-                    start_for(ProjectId::random()),
-                    brief("the issue"),
-                )
-                .await
-                .unwrap_err();
+        let (id, shown) = build().await;
 
-        assert!(
-            refused
-                .to_string()
-                .starts_with("Codex factory work needs an OpenAI API key or an endpoint on "),
-            "{refused}"
-        );
-        assert_eq!(c.profiles(), 0);
-        assert!(lock(&c.f.sessions.inner.live).is_empty());
+        is_on_the_plan(&c, id, &shown);
+        assert_eq!(sandbox_of(&c, id), sandbox_of(&c, keyed));
     }
+}
+
+fn is_on_the_plan(c: &Codex, id: SessionId, shown: &str) {
+    let home = format!("CODEX_HOME={}", c.home.path().display());
+    assert!(shown.contains(&home), "{shown}");
+    assert!(shown.contains("FOUNDRY_PROVIDER_KEY unset"), "{shown}");
+    assert!(!shown.contains(SECRET), "{shown}");
+    assert!(!c.held(id).iter().any(|given| given == SECRET));
+    let command = c.command(id);
+    assert!(
+        command.starts_with("/usr/bin/env -u OPENAI_API_KEY -u CODEX_API_KEY "),
+        "{command}"
+    );
+    assert_eq!(c.table(id).get("model_providers"), None);
+    let body = c.f.record(id).unwrap().body;
+    assert_eq!(body.account, Some(c.account(None)));
 }
 
 mod seats {
@@ -789,19 +837,21 @@ mod seats {
     }
 
     #[tokio::test]
-    async fn a_seat_is_never_paid_by_a_chatgpt_plan() {
+    async fn a_seat_is_paid_by_a_chatgpt_plan_with_no_key_and_the_sandbox_of_any_seat() {
         let c = Codex::new().await;
+        c.hold(Some(&key(None)));
+        let keyed = start_seat(&c, brief()).await.unwrap();
+        seen(&c.f, keyed).await;
+        c.hold(None);
 
-        let refused = start_seat(&c, brief()).await.unwrap_err();
+        let id = start_seat(&c, brief()).await.unwrap();
 
-        assert!(
-            refused
-                .to_string()
-                .starts_with("Codex factory work needs an OpenAI API key or an endpoint on "),
-            "{refused}"
-        );
-        assert_eq!(c.profiles(), 0);
-        assert!(lock(&c.f.sessions.inner.live).is_empty());
+        is_on_the_plan(&c, id, &seen(&c.f, id).await);
+        let sandbox = |id: SessionId| {
+            let permissions = c.table(id)["permissions"].to_string();
+            permissions.replace(&id.to_string(), "ID")
+        };
+        assert_eq!(sandbox(id), sandbox(keyed));
     }
 
     #[tokio::test]

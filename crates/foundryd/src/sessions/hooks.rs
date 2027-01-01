@@ -5364,6 +5364,54 @@ mod codex_failed_turn {
         }
     }
 
+    mod a_plan_that_has_reached_its_limit {
+        use super::*;
+
+        #[test]
+        fn is_a_billing_error_with_any_status_or_none() {
+            for message in [
+                "You\u{2019}ve hit your usage limit. Upgrade to Pro or try again in 2 hours.",
+                "You've hit your usage limit.",
+                "usage_limit_reached",
+                "You have reached the usage limits of this week.",
+                "Your plan limit is reached.",
+                "You are over your plan limits, which reset in 20 minutes.",
+                "unexpected status 429 Too Many Requests: The usage limit has been reached, url: http://localhost/responses",
+                "unexpected status 400 Bad Request: usage_limit_reached",
+                "stream disconnected before completion: You\u{2019}ve hit your usage limit.",
+            ] {
+                assert_eq!(read(message), "billing_error", "{message}");
+            }
+        }
+
+        #[test]
+        fn is_not_read_from_a_bare_429_a_rate_limit_or_an_address() {
+            for message in [
+                "exceeded retry limit, last status: 429 Too Many Requests",
+                "unexpected status 429 Too Many Requests: rate_limit_exceeded",
+                "unexpected status 429 Too Many Requests: Rate limit reached for requests. Limit 3, used 3, requested 1.",
+                "unexpected status 429 Too Many Requests: Slow down., url: http://localhost/usage/limit/responses",
+            ] {
+                assert_eq!(read(message), "server_error", "{message}");
+            }
+            for message in [
+                "Your usage is unlimited",
+                "The limit of this plan is unknown",
+                "unexpected status 400 Bad Request: Bad., url: http://localhost/usage_limit/responses",
+            ] {
+                assert_eq!(read(message), "unknown", "{message}");
+            }
+        }
+
+        #[test]
+        fn is_still_a_failed_sign_in_when_the_status_says_so() {
+            assert_eq!(
+                read("unexpected status 401 Unauthorized: Sign in to see your usage limit."),
+                "authentication_failed"
+            );
+        }
+    }
+
     #[test]
     fn a_5xx_or_any_other_429_is_a_server_error() {
         for message in [

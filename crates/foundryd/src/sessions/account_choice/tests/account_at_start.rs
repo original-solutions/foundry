@@ -94,7 +94,7 @@ mod factory_candidate {
     }
 
     #[test]
-    fn codex_work_takes_the_first_key_or_endpoint_and_never_a_plan() {
+    fn codex_work_takes_the_first_account_in_the_order_whatever_its_kind() {
         let me = MachineId::random();
         let plan = AccountRecord {
             kind: AccountKind::Subscription,
@@ -111,15 +111,17 @@ mod factory_candidate {
         let other = key(MachineId::random(), "other");
         let records = [other, key(me, "b"), key(me, "a"), endpoint, unknown, plan];
         for (order, first) in [
-            (&["plan", "unknown", "other"][..], "a"),
-            (&["plan", "endpoint", "a"], "endpoint"),
+            (&["unknown", "other", "plan", "a"][..], "plan"),
+            (&["plan", "endpoint", "a"], "plan"),
+            (&["endpoint", "plan", "a"], "endpoint"),
             (&["b", "endpoint"], "b"),
             (&[], "a"),
         ] {
             let settings = ordered(me, order);
             assert_eq!(codex(&records, &settings, me), Some(first), "{order:?}");
         }
-        assert_eq!(codex(&records[4..], &ordered(me, &["plan"]), me), None);
+        assert_eq!(codex(&records[4..], &ordered(me, &[]), me), Some("plan"));
+        assert_eq!(codex(&records[4..5], &ordered(me, &[]), me), None);
     }
 
     #[test]
