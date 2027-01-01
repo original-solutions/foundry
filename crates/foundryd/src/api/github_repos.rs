@@ -166,8 +166,7 @@ enum Failure {
 impl Failure {
     fn of(reply: &Reply) -> Self {
         match reply.status {
-            429 => Self::RateLimited(429),
-            403 if says(reply, "rate limit") => Self::RateLimited(403),
+            status if reply.rate_limited() => Self::RateLimited(status),
             status @ (401 | 403) => Self::Refused(status),
             status => Self::Unreachable(format!("it answered {status}")),
         }

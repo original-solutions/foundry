@@ -38,6 +38,13 @@ pub struct Reply {
     pub more: bool,
 }
 
+impl Reply {
+    pub fn rate_limited(&self) -> bool {
+        self.status == 429
+            || (self.status == 403 && self.body.to_ascii_lowercase().contains("rate limit"))
+    }
+}
+
 impl std::fmt::Debug for Reply {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Reply")

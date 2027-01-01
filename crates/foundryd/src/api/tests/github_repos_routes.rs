@@ -347,6 +347,16 @@ async fn a_list_that_fails_is_a_502_that_says_which_failure_it_was() {
 }
 
 #[tokio::test]
+async fn a_rate_limit_told_on_a_page_that_is_not_json_is_still_a_rate_limit() {
+    let page = "<html><body>API Rate Limit exceeded</body></html>";
+    let daemon = Github::that(move |_| said(403, page)).daemon().await;
+    let reply = repos(&daemon, json!({"login": "octo-cat", "page": 1})).await;
+    assert_eq!(reply.status, 502, "{}", reply.body);
+    let why = reply.json()["error"].as_str().unwrap().to_owned();
+    assert!(why.contains("rate limited"), "{why}");
+}
+
+#[tokio::test]
 async fn a_token_github_echoes_back_is_in_no_answer_and_no_log_line() {
     let logged = Logged::everywhere();
     for status in [200, 401, 403, 404, 429, 500] {
