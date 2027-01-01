@@ -53,16 +53,16 @@ function UnlocksDrawing({ tone }: { tone: string }) {
         <div className="min-w-0 @min-[700px]:-mt-px @min-[700px]:flex-[335]">
           <SampleBox issue="#2411" title="API reference access rules" mark="Up next" tone={PERSONAL} />
         </div>
-        <div data-drawing-lines className={`relative shrink-0 [--bend:28px] @min-[700px]:w-[128px] @min-[700px]:self-stretch @min-[1000px]:w-[237px] @min-[1000px]:[--bend:112px] ${tone}`}>
+        <div data-drawing-lines className={`relative shrink-0 [--bend:33px] @min-[700px]:-mr-[5px] @min-[700px]:w-[133px] @min-[700px]:self-stretch @min-[1000px]:w-[242px] @min-[1000px]:[--bend:117px] ${tone}`}>
           <div className="absolute inset-0 @max-[700px]:hidden">
             <span className="absolute bottom-1/2 left-[13px] mb-[17px] text-[13px] whitespace-nowrap text-(--set-muted)">After #2411</span>
             <span className={`${LINE} top-[calc(50%-1px)] right-(--bend) left-0 h-0.5`} />
             <span className={`${LINE} top-[calc(25%-9px)] right-(--bend) bottom-[calc(25%-9px)] w-0.5`} />
-            <span className={`${LINE} top-[calc(25%-9px)] right-0 left-[calc(100%-var(--bend)-1px)] h-0.5`} />
-            <span className={`${LINE} right-0 bottom-[calc(25%-10px)] left-[calc(100%-var(--bend)-1px)] h-0.5`} />
+            <span className={`${LINE} top-[calc(25%-9px)] right-[5px] left-[calc(100%-var(--bend)-1px)] h-0.5`} />
+            <span className={`${LINE} right-[5px] bottom-[calc(25%-10px)] left-[calc(100%-var(--bend)-1px)] h-0.5`} />
             <span className={`${JUNCTION} top-[calc(50%-4px)] right-[calc(var(--bend)-3px)]`} />
-            <span className={`${JUNCTION} top-[calc(25%-12px)] -right-[3px]`} />
-            <span className={`${JUNCTION} -right-[3px] bottom-[calc(25%-13px)]`} />
+            <span className={`${JUNCTION} top-[calc(25%-12px)] right-[2px]`} />
+            <span className={`${JUNCTION} right-[2px] bottom-[calc(25%-13px)]`} />
           </div>
           <div className="relative h-[68px] @min-[700px]:hidden">
             <span className={`${LINE} top-0 bottom-0 left-6 w-0.5`} />
