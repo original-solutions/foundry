@@ -12,9 +12,13 @@ import { fakeDaemon, json, mockFetch, pageProps, renderApp, type Call } from "./
 
 const TODAY = Date.UTC(2026, 10, 30, 4, 20);
 
-beforeEach(() => void vi.useFakeTimers({ now: TODAY, toFake: ["Date"] }));
+beforeEach(() => {
+  vi.stubEnv("TZ", "Australia/Brisbane");
+  vi.useFakeTimers({ now: TODAY, toFake: ["Date"] });
+});
 afterEach(() => {
   vi.useRealTimers();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
 
