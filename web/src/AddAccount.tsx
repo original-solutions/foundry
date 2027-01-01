@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { about, BackTo, body, cancelButton, codeButton, Field, Foot, note, outlined, primaryButton, Select, shadow, Shell, usePhone, whole, type Option } from "./AccountDialog";
+import { about, BackTo, body, cancelButton, codeButton, Field, focusRing, Foot, note, outlined, primaryButton, Select, shadow, Shell, usePhone, whole, type Option } from "./AccountDialog";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
@@ -386,7 +386,7 @@ function Segments<T extends string>({ label, options, value, onChoose, disabled 
             tabIndex={option.value === value ? 0 : -1}
             disabled={disabled}
             onClick={() => onChoose(option.value)}
-            className={`flex flex-1 items-center justify-center rounded-[7px] text-[14px] font-semibold whitespace-nowrap disabled:opacity-50 ${option.value === value ? "bg-(--set-accent) text-(--set-on-accent)" : "text-(--set-muted)"}`}
+            className={`flex flex-1 items-center justify-center rounded-[7px] text-[14px] font-semibold whitespace-nowrap disabled:opacity-50 ${focusRing} ${option.value === value ? "bg-(--set-accent) text-(--set-on-accent)" : "text-(--set-muted)"}`}
           >
             {option.label}
           </button>

@@ -208,7 +208,7 @@ The dialogs that add an account have their own references, `add-account`, `sign-
 - `At limit` changed to `Ready` on the second identity's foundry-w4 chip;
 - the gateway warning's text one word longer, the word added before "check";
 - the `add-account` dialog's muted text set to the accent colour;
-- the `add-account` dialog's first row of fields 2 px lower.
+- the `add-account` dialog's `Label` field 2 px lower.
 
 **Unwired controls.** The reference draws every button enabled, and the pixel test compares them in that look. Until #1423 and #1424 wire them, the page's buttons (the default pickers, Disable, Enable, Remove, the sign-in links and Add account) are `aria-disabled` and keep the reference's look. On hover they show a not-allowed cursor, which no screenshot captures, and so does the drag handle until #1423 wires reordering. "Try again" works and is not disabled.
 

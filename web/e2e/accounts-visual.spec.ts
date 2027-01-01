@@ -9,7 +9,7 @@ type Snapshot = { protocol: number; records: unknown[] } & Record<string, unknow
 
 interface Fixture {
   now: number;
-  signIn: { machine: string; sign_in: string; terminal: string; bytes: string; duplicate: unknown };
+  signIn: { machine: string; sign_in: string; terminal: string; bytes: string };
   snapshot: Snapshot;
   api: Api;
 }
@@ -343,7 +343,7 @@ const DIALOG_CONTROLS: [string, (modal: Locator) => Promise<void>][] = [
       }),
   ],
   [
-    "its first row of fields 2 px lower",
+    "its Label field 2 px lower",
     (modal) =>
       modal.locator("label").first().evaluate((element) => {
         (element as HTMLElement).style.paddingTop = "2px";
