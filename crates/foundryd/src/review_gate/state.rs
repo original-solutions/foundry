@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::finding::{Earlier, Finding, Severity, Site, State, Told, known};
+use super::finding::{Earlier, Finding, Severity, Site, State, Told, ids_hold};
 use super::prompts::Prompts;
 use super::rules::{Held, How};
 use super::run::Reviewed;
@@ -295,7 +295,7 @@ pub fn read(body: &str) -> Result<Past, Unread> {
         rounds,
         findings,
     };
-    known(&past.earlier()).map_err(Unread::Corrupt)?;
+    ids_hold(&past.earlier()).map_err(Unread::Corrupt)?;
     Ok(past)
 }
 

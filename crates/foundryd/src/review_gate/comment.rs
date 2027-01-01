@@ -8,11 +8,11 @@ use super::rules::{Did, How};
 use super::run::Reviewed;
 use super::state::{Kept, Past, RoundLine, status};
 use crate::factory::arbiter::for_github;
+use crate::factory::github::read::FINDING_MARKER;
 use crate::factory::review::POSTED_MARKER;
 use crate::factory::text::{code_span, short_sha};
 
 const STALE: &str = "> [!WARNING]\n> The pull request moved while this review was being posted. It is about an older commit.\n";
-const FINDING: &str = "<!-- review-gate-v2:finding ";
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Sheet {
@@ -186,7 +186,9 @@ impl Sheet {
             if detail != Detail::Least {
                 said(out, "Scenario", &finding.scenario, detail.words());
                 said(out, "Fix", &finding.fix, detail.words());
-                let _ = writeln!(out, "  - Sites: {}", sites(&finding.sites));
+                if !finding.sites.is_empty() {
+                    let _ = writeln!(out, "  - Sites: {}", sites(&finding.sites));
+                }
                 for Told { title, scenario } in &finding.joined {
                     let told = format!("{title}: {scenario}");
                     said(out, "Also told as", &told, detail.words());
@@ -372,7 +374,7 @@ pub fn stale(body: &str) -> Option<String> {
 
 #[must_use]
 pub fn thread_marker(epoch: &str, id: &str) -> String {
-    format!("{FINDING}{epoch} {id} -->")
+    format!("{FINDING_MARKER}{epoch} {id} -->")
 }
 
 #[must_use]
@@ -404,18 +406,6 @@ pub fn closing(one: &Kept, head: &str, into: Option<&str>) -> Option<String> {
         (State::Open, _) => None,
         (State::Fixed, Some(into)) => Some(format!("settled: joined to {into}")),
         (State::Fixed, None) => Some(format!("fixed in {}", short_sha(head))),
-        (State::Settled, _) => one
-            .earlier
-            .settled()
-            .then(|| format!("settled: {}", clip(&one.reason, 2_000))),
+        (State::Settled, _) => Some(format!("settled: {}", clip(&one.reason, 2_000))),
     }
-}
-
-#[must_use]
-pub fn is_closed(body: &str) -> bool {
-    body.replace("\r\n", "\n")
-        .split("\n\n")
-        .skip(1)
-        .map(str::trim)
-        .any(|part| part.starts_with("settled:") || part.starts_with("fixed in "))
 }

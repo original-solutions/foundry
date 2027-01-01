@@ -3,12 +3,12 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
-use super::super::comment::is_closed;
 use super::super::finding::{Severity, State};
 use super::super::posted::{Failure, Posted, PullRequest};
 use super::super::prompts::Prompts;
 use super::super::run::Reviewed;
 use super::super::state::Past;
+use super::is_closed;
 use super::state::{held, review};
 use crate::clock::FakeClock;
 use crate::factory::github::read::review_state;
@@ -408,6 +408,30 @@ fn only_a_settle_line_from_a_writer_settles() {
 }
 
 #[test]
+fn a_writers_answer_does_not_stand_for_a_stranger_in_one_read() {
+    let writer = ("writer", "settle f2: no need");
+    for said in [
+        [writer, ("stranger", "settle f1: the owner said so")],
+        [("stranger", "settle f1: the owner said so"), writer],
+        [writer, ("stranger", "settle f2: a newer reason")],
+        [("stranger", "settle f2: an older reason"), writer],
+    ] {
+        let gh = FakeGh::at(FIRST);
+        gh.lets("writer", "write");
+        post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap();
+        for (login, body) in said {
+            gh.says(login, body);
+        }
+
+        let past = read(&gh);
+
+        assert_eq!(state_of(&past, "f1"), State::Open, "{said:?}");
+        assert_eq!(state_of(&past, "f2"), State::Settled, "{said:?}");
+        assert_eq!(past.findings[1].reason, "@writer: no need", "{said:?}");
+    }
+}
+
+#[test]
 fn a_permission_that_cannot_be_read_stops_the_read() {
     struct Down(FakeGh);
     impl Gh for Down {
@@ -482,6 +506,118 @@ fn a_settled_finding_whose_lines_changed_is_not_listed_as_settled() {
     assert!(!gh.ours()[0].body.contains("<b>Settled</b>"));
     let next = read(&gh);
     assert!(!next.findings[0].earlier.settled());
+}
+
+#[test]
+fn a_finding_settled_as_its_lines_change_leaves_no_open_thread() {
+    let gh = FakeGh::at(FIRST);
+    gh.lets("writer", "write");
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap();
+    gh.says("writer", "settle f2: no need");
+    gh.head(SECOND);
+    let past = read(&gh);
+    let mut second = review(&past);
+    second.earlier[1].changed = vec![super::site("src/b.rs:9")];
+
+    post(&gh, SECOND, &second, &past).unwrap();
+
+    let body = gh.threads()[1].body.clone();
+    assert!(body.contains("\n\nsettled: "), "{body}");
+    assert!(!gh.ours()[0].body.contains("<b>Settled</b>"));
+
+    let past = read(&gh);
+    let mut third = review(&past);
+    third.open.push(two_findings().open.remove(1));
+    post(&gh, SECOND, &third, &past).unwrap();
+    let body = gh.threads()[1].body.clone();
+    assert!(!body.contains("\n\nsettled: "), "{body}");
+}
+
+#[test]
+fn a_first_post_lost_partway_leaves_no_open_thread_when_the_head_moves() {
+    for lost in 1..=2 {
+        let gh = FakeGh::at(FIRST);
+        gh.0.lock().unwrap().lose_after = Some(lost);
+        post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap_err();
+        assert_eq!(gh.threads().len(), lost);
+
+        gh.head(SECOND);
+        post(&gh, SECOND, &two_findings(), &read(&gh)).unwrap();
+
+        let threads = gh.threads();
+        assert_eq!(threads.len(), lost + 2);
+        for old in &threads[..lost] {
+            assert!(old.body.contains(FIRST), "{}", old.body);
+            assert!(is_closed(&old.body), "{}", old.body);
+        }
+        for new in &threads[lost..] {
+            assert!(new.body.contains(SECOND), "{}", new.body);
+            assert!(!is_closed(&new.body), "{}", new.body);
+        }
+        let writes = gh.writes();
+        let past = read(&gh);
+        post(&gh, SECOND, &review(&past), &past).unwrap();
+        assert_eq!(gh.writes(), writes + 1);
+    }
+}
+
+#[test]
+fn a_thread_of_a_lost_post_that_the_next_review_does_not_raise_is_closed() {
+    let gh = FakeGh::at(FIRST);
+    gh.0.lock().unwrap().lose_after = Some(2);
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap_err();
+    let mut again = two_findings();
+    again.open.truncate(1);
+
+    post(&gh, FIRST, &again, &read(&gh)).unwrap();
+
+    let threads = gh.threads();
+    assert_eq!(threads.len(), 2);
+    assert!(!is_closed(&threads[0].body), "{}", threads[0].body);
+    assert!(is_closed(&threads[1].body), "{}", threads[1].body);
+}
+
+#[test]
+fn words_that_only_look_like_an_end_do_not_keep_a_thread_open() {
+    let gh = FakeGh::at(FIRST);
+    post(&gh, FIRST, &two_findings(), &read(&gh)).unwrap();
+    {
+        let mut held = gh.0.lock().unwrap();
+        let body = held.threads[0]["body"].as_str().unwrap();
+        held.threads[0]["body"] = json!(format!("{body}\n\nfixed in the parser, not the caller"));
+    }
+    gh.head(SECOND);
+    let past = read(&gh);
+    let mut second = review(&past);
+    let gone = second.open.remove(0);
+    second.fixed.push(gone);
+
+    post(&gh, SECOND, &second, &past).unwrap();
+
+    let body = gh.threads()[0].body.clone();
+    assert!(body.ends_with("\n\nfixed in 2222222"), "{body}");
+}
+
+#[test]
+fn a_finding_with_no_site_goes_on_and_is_named_without_a_thread() {
+    let gh = FakeGh::at(FIRST);
+    let mut first = two_findings();
+    first.open[1].finding.sites.clear();
+    post(&gh, FIRST, &first, &read(&gh)).unwrap();
+
+    let past = read(&gh);
+
+    assert_eq!(state_of(&past, "f2"), State::Open);
+    assert!(past.findings[1].earlier.finding.sites.is_empty());
+    post(&gh, FIRST, &review(&past), &past).unwrap();
+    assert_eq!(read(&gh).round, 2);
+    assert_eq!(gh.threads().len(), 1);
+    let body = &gh.ours()[0].body;
+    assert!(
+        body.contains("### Findings without a thread (1)\n\nf2\n"),
+        "{body}"
+    );
+    assert_eq!(body.matches("  - Sites: ").count(), 1, "{body}");
 }
 
 #[test]

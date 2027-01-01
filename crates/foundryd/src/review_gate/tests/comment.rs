@@ -1,12 +1,12 @@
 use super::super::answer::Quote;
-use super::super::comment::{Detail, Sheet, closing, is_closed, plain, stale, thread};
+use super::super::comment::{Detail, Sheet, closing, plain, stale, thread, thread_marker};
 use super::super::finding::{Severity, State, Told};
 use super::super::prompts::{Persona, Prompts};
 use super::super::rules::{Did, How, Left};
 use super::super::run::{Raised, Reviewed};
 use super::super::state::{Kept, Past, blocks};
 use super::state::{held, review};
-use super::{finding, site};
+use super::{finding, is_closed, site};
 use crate::factory::review::POSTED_MARKER;
 
 const HEAD: &str = "4f1c2d3e5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d";
@@ -187,7 +187,8 @@ fn a_findings_words_cannot_end_a_fold_or_add_a_line() {
         1
     );
     let words = thread(&now.findings[0]);
-    assert!(!is_closed(&words), "{words}");
+    let whole = format!("{}\n\n{words}", thread_marker(HEAD, "f1"));
+    assert!(!is_closed(&whole), "{whole}");
     assert!(!words.contains("<!--"), "{words}");
 }
 
@@ -247,18 +248,19 @@ fn a_thread_closes_as_fixed_settled_or_joined_and_no_other_way() {
     changed.earlier.changed = vec![site("src/a.rs:4")];
 
     assert_eq!(closing(&kept(State::Open), HEAD, None), None);
-    assert_eq!(closing(&changed, HEAD, None), None);
     for (one, into, end) in [
         (kept(State::Fixed), None, "fixed in 4f1c2d3"),
         (kept(State::Fixed), Some("f2"), "settled: joined to f2"),
     ] {
         let said = closing(&one, HEAD, into).expect("an end");
         assert_eq!(said, end);
-        let body = format!("marker\n\n{}\n\n{said}", thread(&one));
-        assert!(is_closed(&body), "{body}");
-        assert!(!is_closed(&format!("marker\n\n{}", thread(&one))));
+        let open = format!("{}\n\n{}", thread_marker(HEAD, "f1"), thread(&one));
+        assert!(!is_closed(&open), "{open}");
+        assert!(is_closed(&format!("{open}\n\n{said}")), "{said}");
     }
-    let said = closing(&settled, HEAD, None).expect("an end");
-    assert!(said.starts_with("settled: @"), "{said}");
-    assert!(said.ends_with("lead: it is meant"), "{said}");
+    for one in [settled, changed] {
+        let said = closing(&one, HEAD, None).expect("an end");
+        assert!(said.starts_with("settled: @"), "{said}");
+        assert!(said.ends_with("lead: it is meant"), "{said}");
+    }
 }

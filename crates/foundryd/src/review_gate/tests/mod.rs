@@ -15,6 +15,12 @@ mod run;
 mod scores;
 mod state;
 
+pub(super) fn is_closed(body: &str) -> bool {
+    crate::factory::github::read::FindingThread::read(body)
+        .expect("a finding's thread")
+        .ended
+}
+
 pub(super) fn site(text: &str) -> Site {
     Site::parse(text).expect("a site")
 }

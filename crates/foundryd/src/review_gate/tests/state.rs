@@ -370,3 +370,32 @@ fn a_comment_with_no_readable_state_says_which_kind_it_is() {
         assert!(matches!(read(&body), Err(Unread::Corrupt(_))), "{body}");
     }
 }
+
+#[test]
+fn a_finding_the_python_program_wrote_with_no_site_goes_on_under_its_id() {
+    let row = |id: &str, status: &str| {
+        serde_json::json!({
+            "id": id, "title": "t", "class": "c", "domain": "d", "severity": "nit",
+            "status": status, "sites": [], "scenario": "s", "settled_reason": null
+        })
+    };
+    let findings = vec![row("f1", "open"), row("f2", "fixed"), row("f3", "settled")];
+    let past = of(&python(
+        &serde_json::json!({"round": 1, "head": HEAD, "findings": findings}),
+    ));
+    let was = [
+        ("f1", State::Open),
+        ("f2", State::Fixed),
+        ("f3", State::Settled),
+    ];
+    assert_eq!(states(&past), was);
+
+    let next = of(&posted(&past.after(
+        HEAD,
+        &review(&past),
+        &Prompts::built_in(),
+    )));
+
+    assert_eq!(states(&next), was);
+    assert_eq!(next.round, 2);
+}

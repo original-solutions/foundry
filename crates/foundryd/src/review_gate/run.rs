@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use super::answer::{Checked, New, checker_answer, persona_answer};
-use super::finding::{Earlier, Finding, State, known};
+use super::finding::{Earlier, Finding, State, ids_hold};
 use super::mark::Mark;
 use super::material::{Material, Words};
 use super::patch::{Change, Heads};
@@ -95,7 +95,7 @@ pub(crate) async fn review<H: ReviewHost>(
     stopped: &Arc<AtomicBool>,
 ) -> Result<Reviewed, String> {
     asked.prompts.ask_for_answers()?;
-    known(&asked.earlier)?;
+    ids_hold(&asked.earlier)?;
     let read = async {
         let change = Change::read(asked.copies, asked.checkout, asked.heads).await?;
         let earlier = change.moved(asked.earlier).await;

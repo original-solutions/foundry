@@ -5,12 +5,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::comment::{Detail, Sheet, closing, is_closed, plain, stale, thread, thread_marker};
+use super::comment::{Detail, Sheet, closing, plain, stale, thread, thread_marker};
 use super::finding::State;
 use super::prompts::Prompts;
 use super::run::Reviewed;
 use super::state::{Kept, Past, Unread, blocks, joined_to, read};
-use crate::factory::github::read::gh_pages;
+use crate::factory::github::read::{FindingThread, gh_pages};
 use crate::factory::github::write::issue_comments;
 use crate::factory::github::{Gh, Hider, IssueComment, Poster, TrackerError, as_posted_body};
 use crate::factory::pull_url;
@@ -22,6 +22,8 @@ use crate::workspaces::{ReviewSettle, SETTLED_BY};
 const MOST_BYTES: usize = 65_000;
 const REASON_CHARS: usize = 4_000;
 const SITES_TRIED: usize = 3;
+const NOT_THIS_REVIEW: &str =
+    "settled: the review started again, and this is not one of its threads";
 
 pub struct PullRequest<'a, G: Gh + ?Sized> {
     pub gh: &'a G,
@@ -73,8 +75,10 @@ impl std::error::Error for Failure {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Thread {
     pub id: u64,
+    pub epoch: String,
     pub finding: String,
     pub body: String,
+    pub closed: bool,
 }
 
 #[derive(Deserialize)]
@@ -113,6 +117,12 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
     }
 
     pub fn threads(&self, epoch: &str) -> Result<Vec<Thread>, Failure> {
+        let mut threads = self.all_threads()?;
+        threads.retain(|thread| thread.epoch == epoch);
+        Ok(threads)
+    }
+
+    fn all_threads(&self) -> Result<Vec<Thread>, Failure> {
         let args = args([
             "api",
             &format!(
@@ -123,18 +133,20 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         ]);
         let rows: Vec<Row> = gh_pages(self.gh, &args, "the review comments of a pull request")
             .map_err(|error| self.failed(&error))?;
-        let start = thread_marker(epoch, "");
-        let start = start.trim_end_matches(" -->");
         Ok(rows
             .into_iter()
             .filter(|row| row.in_reply_to_id.is_none())
             .filter(|row| self.is_ours(row.user.as_ref().map(|user| user.login.as_str())))
             .filter_map(|row| {
-                let (id, _) = row.body.strip_prefix(start)?.split_once(" -->")?;
+                let FindingThread {
+                    epoch, id, ended, ..
+                } = FindingThread::read(&row.body)?;
                 Some(Thread {
                     id: row.id,
-                    finding: id.to_owned(),
+                    epoch,
+                    finding: id,
                     body: as_posted_body(&row.body),
+                    closed: ended,
                 })
             })
             .collect())
@@ -276,15 +288,21 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         head: &str,
         reviewed: &Reviewed,
     ) -> Result<Vec<String>, Failure> {
-        let threads = self.threads(&now.epoch)?;
+        let (threads, others): (Vec<Thread>, Vec<Thread>) =
+            self.all_threads()?.into_iter().partition(|thread| {
+                thread.epoch == now.epoch
+                    && now
+                        .findings
+                        .iter()
+                        .any(|one| one.earlier.id == thread.finding)
+            });
         let mut without = Vec::new();
         for one in &now.findings {
             let id = &one.earlier.id;
             let there = threads.iter().find(|thread| thread.finding == *id);
             if let Some(end) = closing(one, head, joined_to(reviewed, id)) {
-                if let Some(there) = there.filter(|there| !is_closed(&there.body)) {
-                    let end = self.clean(&end)?;
-                    self.edit_thread(there.id, &format!("{}\n\n{end}", there.body))?;
+                if let Some(there) = there {
+                    self.close_thread(there, &end)?;
                 }
                 continue;
             }
@@ -306,7 +324,18 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
                 }
             }
         }
+        for left in &others {
+            self.close_thread(left, NOT_THIS_REVIEW)?;
+        }
         Ok(without)
+    }
+
+    fn close_thread(&self, there: &Thread, end: &str) -> Result<(), Failure> {
+        if there.closed {
+            return Ok(());
+        }
+        let end = self.clean(end)?;
+        self.edit_thread(there.id, &format!("{}\n\n{end}", there.body))
     }
 
     fn start_thread(&self, one: &Kept, head: &str, body: &str) -> Result<bool, Failure> {
@@ -418,16 +447,8 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
     }
 
     fn clean(&self, text: &str) -> Result<String, Failure> {
-        let text = redact(&self.without_token(text));
+        let text = redact(&self.poster.without_token(text));
         if_read(&text, (self.hider)(&text)).ok_or(Failure::Secrets)
-    }
-
-    fn without_token(&self, text: &str) -> String {
-        if self.poster.token.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(&self.poster.token, "***")
-        }
     }
 
     fn hidden<T: Serialize + DeserializeOwned>(&self, value: &T) -> Result<T, Failure> {
@@ -455,7 +476,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
     }
 
     fn failed(&self, error: &TrackerError) -> Failure {
-        let why = for_comment(&self.without_token(&error.to_string()));
+        let why = for_comment(&self.poster.without_token(&error.to_string()));
         Failure::GitHub {
             again: !error.refused(),
             why: self
