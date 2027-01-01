@@ -64,11 +64,11 @@ export function FirstRepo({ onAdded }: { onAdded: (id: string) => void }) {
           </button>
         </div>
       </div>
-      <p aria-live="polite" className="min-h-4 px-1 text-xs text-neutral-400">
+      <p aria-live="polite" className="min-h-4 break-words px-1 text-xs text-neutral-400">
         {sent ? `Adding ${chosen} to the fleet…` : "Each machine clones it the first time it hosts a task for it. Every machine shares the list."}
       </p>
       {add.isError && (
-        <p role="alert" className="px-1 text-sm text-red-400">
+        <p role="alert" className="break-words px-1 text-sm text-red-400">
           <Words>{add.error.message}</Words>
         </p>
       )}

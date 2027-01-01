@@ -385,7 +385,7 @@ describe("Launchpad", () => {
 
     fireEvent.change(screen.getByLabelText("Repo URL"), { target: { value: "git@github.com:acme/storefront.git" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    await screen.findByText(/Adding storefront/);
+    expect((await screen.findByText(/Adding storefront/)).className.split(" ")).toContain("break-words");
     expect(screen.queryByLabelText("What should Claude work on?")).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "settings arrive" }));

@@ -119,7 +119,16 @@ test("a repo git cannot read is added by address only on Add anyway, then that s
     await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
     await page.getByRole("button", { name: "Use a repo address instead", exact: true }).click();
     const repo = steps(page).nth(2);
+    const releaseAdd = await hold(page, "**/api/projects");
+    await repo.getByRole("textbox", { name: "Repo URL" }).fill(`https://github.com/${LONG.owner}/${LONG.name}`);
+    await repo.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(repo.getByText(`Adding ${LONG.name} to the fleet…`)).toBeVisible();
+    await expectFitsAPhone(page);
+    releaseAdd();
+    await expect(repo.getByRole("alert")).toContainText("Foundry could not read that repo from this machine.", { timeout: 20_000 });
+    await expectFitsAPhone(page);
     await repo.getByRole("textbox", { name: "Repo URL" }).fill("https://github.com/you/shop");
+    await expect(repo.getByRole("alert")).toHaveCount(0);
     await repo.getByRole("button", { name: "Add", exact: true }).click();
     await expect(repo.getByRole("alert")).toContainText("Foundry could not read that repo from this machine.", { timeout: 20_000 });
     await repo.getByRole("button", { name: "Add anyway", exact: true }).click();
