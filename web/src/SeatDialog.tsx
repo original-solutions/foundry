@@ -72,17 +72,17 @@ function AccountPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps
         <span id={`${labelledBy}-value`} className="ml-[13px] min-w-0 flex-1 truncate leading-4 font-semibold text-(--set-text)">
           {name}
         </span>
-        {texts.account && <span className="mr-[21px] shrink-0 text-[12px] font-medium text-(--set-muted)">{plural(on(texts).length, "machine")}</span>}
+        {texts.account && <span className="min-w-[88px] shrink-0 pr-3 pb-0.5 text-[12px] font-medium text-(--set-muted)">{plural(on(texts).length, "machine")}</span>}
         <ChevronIcon className="shrink-0 text-(--set-muted)" />
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content data-testid="accounts-menu" aria-label="Connected AI accounts" side="top" align="start" sideOffset={7} collisionPadding={8} className={`${dropdown} max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) overflow-y-auto`}>
-          <div aria-hidden="true" className={`${columns} h-[38px] items-center bg-(--set-raised) text-[12px] font-medium text-(--set-muted)`}>
+          <div aria-hidden="true" className={`${columns} h-[38px] items-center pb-0.5 bg-(--set-raised) text-[12px] font-medium text-(--set-muted)`}>
             <span>Agent</span>
             <span>Account</span>
             <span>Signed in on</span>
           </div>
-          {accountRows(fleet, texts).map((row, at) => {
+          {accountRows(fleet, texts).map((row) => {
             const machinesOn = on(row);
             const chosen = agentValue(row) === agentValue(texts);
             return (
@@ -95,23 +95,23 @@ function AccountPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps
                   onChange(withAgent(texts, agentValue(row), (held) => offeredModels(held, state, machines)));
                   setOpen(false);
                 }}
-                className={`${columns} relative h-10 w-full items-center text-left text-[13px] hover:bg-(--set-raised) focus-visible:bg-(--set-raised) focus-visible:outline-none ${row.first && at > 0 ? "border-t border-(--set-border)" : ""} ${chosen ? "bg-(--set-accent-wash)" : ""}`}
+                className={`${columns} relative h-10 w-full items-center text-left text-[13px] hover:bg-(--set-raised) focus-visible:bg-(--set-raised) focus-visible:outline-none ${row.first ? "border-t border-(--set-border) pb-px" : ""} ${chosen ? "bg-(--set-accent-wash)" : ""}`}
               >
-                <span className="font-semibold text-(--set-text)">{row.first && providerLabel(row.provider)}</span>
-                <span className={`truncate pr-2 font-medium ${chosen ? "text-(--set-accent-text)" : "text-(--set-text)"}`}>{accountLabel(row, state.accounts)}</span>
+                <span className="pb-0.5 leading-4 font-semibold text-(--set-text)">{row.first && providerLabel(row.provider)}</span>
+                <span className={`truncate pr-2 pb-0.5 leading-4 font-medium ${chosen ? "text-(--set-accent-text)" : "text-(--set-text)"}`}>{accountLabel(row, state.accounts)}</span>
                 {row.account && (
-                  <span className="flex items-center gap-5 max-md:gap-2">
+                  <span className="flex items-center gap-[21px] max-md:gap-2">
                     <span className="flex max-w-[60px] min-w-0 flex-1 gap-[3px]">
                       {fleetMachines.map((m) => (
                         <span key={m.id} title={m.name} className={`h-3 max-w-1.5 min-w-0 flex-1 rounded-[2px] ${machinesOn.includes(m) ? "bg-(--set-ok)" : "bg-(--set-border)"}`} />
                       ))}
                     </span>
-                    <span className="text-[12px] font-medium whitespace-nowrap text-(--set-muted)">
+                    <span className="pb-0.5 text-[12px] leading-[15px] font-medium whitespace-nowrap text-(--set-muted)">
                       {machinesOn.length} / {fleetMachines.length}
                     </span>
                   </span>
                 )}
-                {chosen && <AccountCheckIcon className="absolute top-3 right-[22px] text-(--set-accent-text) max-md:hidden" />}
+                {chosen && <AccountCheckIcon className="absolute top-2.5 right-[22px] text-(--set-accent-text) max-md:hidden" />}
               </button>
             );
           })}
@@ -138,7 +138,7 @@ function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) 
         <ChevronIcon className="shrink-0 text-(--set-muted)" />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content data-testid="models-menu" aria-label={`Models available on ${name}`} side="top" align="start" sideOffset={6} collisionPadding={8} className={`${dropdown} max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) overflow-y-auto px-1.5 pt-3 pb-2`}>
+        <Popover.Content data-testid="models-menu" aria-label={`Models available on ${name}`} side="top" align="start" sideOffset={6} collisionPadding={8} className={`${dropdown} max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) overflow-y-auto px-1.5 pt-3 pb-2.5`}>
           <p className="mb-[13px] truncate px-[7px] text-[12px] leading-[15px] font-semibold text-(--set-muted)">Available on {name}</p>
           {[...new Set(offered.map((o) => o.model))].map((model, at) => {
             const lit = texts.model ? model === texts.model : at === 0;
@@ -151,7 +151,7 @@ function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) 
                   onChange(withModel(texts, model, offered));
                   setOpen(false);
                 }}
-                className={`flex h-[38px] w-full items-center truncate rounded-[5px] px-[9px] pb-[3px] text-left text-[13px] hover:bg-(--set-raised) focus-visible:outline-none ${lit ? "bg-(--set-accent-wash) font-semibold text-(--set-accent-text)" : "font-medium text-(--set-text)"}`}
+                className={`not-last:mb-[3px] flex h-[38px] w-full items-center truncate rounded-[5px] px-[9px] pb-[3px] text-left text-[13px] hover:bg-(--set-raised) focus-visible:outline-none ${lit ? "bg-(--set-accent-wash) font-semibold text-(--set-accent-text)" : "font-medium text-(--set-text)"}`}
               >
                 {model}
               </button>
@@ -214,12 +214,12 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, onClose, 
     <Link
       to="/settings/$category"
       params={{ category: "accounts" }}
-      className={roomy ? `-mt-px mr-[3px] flex items-center gap-2.5 rounded-sm text-[12px] font-semibold text-(--set-accent-text) ${focusRing}` : `mt-6 flex h-[54px] shrink-0 items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}
+      className={roomy ? `-mt-px mr-0.5 flex items-center gap-2.5 rounded-sm text-[12px] font-semibold text-(--set-accent-text) ${focusRing}` : `mt-6 flex h-[54px] shrink-0 items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}
     >
       {roomy ? (
         <>
           <span className="min-w-[77px]">AI accounts</span>
-          <ArrowUpRightIcon />
+          <ArrowUpRightIcon className="-mt-0.5" />
         </>
       ) : (
         <>
@@ -234,15 +234,15 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, onClose, 
       <Dialog.Portal>
         <Dialog.Overlay className="absolute inset-0 z-50 bg-(--set-backdrop)" />
         <BackTo value="Council Review Gate">
-          <Shell {...returnFocus} data-testid="seat-dialog" look="compact" width="md:w-[564px]" title={title} words={<span className="md:relative md:-top-0.5">{words}</span>}>
+          <Shell {...returnFocus} data-testid="seat-dialog" look="compact" width="md:w-[564px] md:rounded-[15px]!" title={title} words={<span className="md:relative md:-top-0.5">{words}</span>}>
             <div className="flex min-h-0 grow flex-col overflow-y-auto max-md:px-4 max-md:pb-6 md:mt-[21px] md:border-t md:border-(--set-border)">
               <div className="flex flex-col md:px-[26px]">
                 <div className="mt-5 flex items-center justify-between">
                   <span id={`${id}-lens`} className="text-[14px] leading-[17px] font-semibold text-(--set-text) max-md:ml-0.5 max-md:text-[17px] max-md:font-normal">
                     Review lens
                   </span>
-                  <button type="button" disabled={disabled} onClick={() => onAddLens(draft)} className={`rounded-sm text-[13px] leading-4 font-semibold whitespace-pre text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
-                    {"+  Add lens"}
+                  <button type="button" disabled={disabled} onClick={() => onAddLens(draft)} className={`rounded-sm text-[13px] leading-4 font-semibold text-(--set-accent-text) md:relative md:right-[13px] md:-top-px disabled:opacity-50 ${focusRing}`}>
+                    + Add lens
                   </button>
                 </div>
                 <div role="radiogroup" aria-labelledby={`${id}-lens`} className="mt-[13px] flex flex-col gap-[7px]">
@@ -294,18 +294,18 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, onClose, 
                 </p>
                 {!roomy && accounts}
               </div>
-              <div className="mt-auto md:-mt-[13px]">
+              <div className="mt-auto md:-mt-[13px] md:pb-0.5">
                 <Foot look="compact">
-                  <p className="mr-auto text-[12px] leading-[15px] font-medium text-(--set-muted) max-md:mb-3 max-md:w-full">Save the gate to apply this change.</p>
+                  <p className="mr-auto pt-0.5 text-[12px] leading-[15px] font-medium text-(--set-muted) max-md:mb-3 max-md:w-full">Save the gate to apply this change.</p>
                   {onRemove && (
                     <button type="button" disabled={disabled} onClick={onRemove} className={`rounded-md text-[13px] font-semibold text-(--set-err) disabled:opacity-50 max-md:px-2 ${focusRing}`}>
                       Remove seat
                     </button>
                   )}
-                  <Dialog.Close disabled={disabled} className={`${compactCancelButton} md:min-w-[86px]!`}>
+                  <Dialog.Close disabled={disabled} className={`${compactCancelButton} md:-mr-px md:min-w-[86px]!`}>
                     Cancel
                   </Dialog.Close>
-                  <button type="button" disabled={disabled || incomplete} onClick={() => onApply(draft)} className={`${compactPrimaryButton} md:min-w-[104px]! ${incomplete ? `bg-(--set-raised)! text-(--set-muted)! opacity-100! ${outlined}` : ""}`}>
+                  <button type="button" disabled={disabled || incomplete} onClick={() => onApply(draft)} className={`${compactPrimaryButton} md:w-[104px] md:min-w-0! md:px-0! ${incomplete ? `bg-(--set-raised)! text-(--set-muted)! opacity-100! ${outlined}` : ""}`}>
                     {adding ? "Add seat" : "Done"}
                   </button>
                 </Foot>

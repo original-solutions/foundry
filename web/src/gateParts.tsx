@@ -30,7 +30,7 @@ export const narrowButton = "h-[46px] w-full gap-1.5 rounded-[9px] text-[14px]";
 export function GateSwitch({ on, disabled, describedBy, onChange }: { on: boolean; disabled: boolean; describedBy?: string; onChange: (on: boolean) => void }) {
   return (
     <span className="flex shrink-0 items-center">
-      <span aria-hidden="true" className={`w-[34px] text-[14px] leading-[17px] font-semibold ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
+      <span aria-hidden="true" className={`w-[34px] pb-0.5 text-[14px] leading-[17px] font-semibold ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {on ? "On" : "Off"}
       </span>
       <span className={`relative block h-[26px] w-[46px] rounded-full outline-1 -outline-offset-[0.5px] ${on ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-bg) outline-(--set-dim)"}`}>
@@ -90,7 +90,7 @@ export function HowReviewsWork({ narrow }: { narrow: boolean }) {
       <h2 id="how-reviews-work" className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
         How reviews work
       </h2>
-      <p className={`mt-2 leading-4 ${small}`}>A lens defines what to check. Assign as many review seats as you need to each lens.</p>
+      <p className={`mt-[9px] leading-4 ${small}`}>A lens defines what to check. Assign as many review seats as you need to each lens.</p>
       <table className={`mt-[25px] block overflow-hidden rounded-[10px] ${card}`}>
         <thead className="block bg-(--set-raised)">
           <tr className="grid h-[46px] grid-cols-[minmax(0,288px)_minmax(0,1fr)] items-center pl-[22px] text-left text-[12px] text-(--set-muted)">
@@ -102,10 +102,10 @@ export function HowReviewsWork({ narrow }: { narrow: boolean }) {
           {councilLenses.map(({ lens, label, help }) => {
             const Icon = lensIcons[lens];
             return (
-              <tr key={lens} className="grid h-[90px] grid-cols-[minmax(0,288px)_minmax(0,1fr)] items-center border-t border-(--set-border) pl-[22px]">
+              <tr key={lens} className="grid h-[90px] grid-cols-[minmax(0,288px)_minmax(0,1fr)] items-center border-t border-(--set-border) pb-1 pl-[22px]">
                 <td className="flex items-center gap-5 p-0 text-[15px] font-semibold text-(--set-text)">
                   <Icon className="ml-px shrink-0 text-(--set-accent-text)" />
-                  {label}
+                  <span className="pt-0.5">{label}</span>
                 </td>
                 <td className="p-0 pr-5 text-[14px] font-medium text-(--set-muted)">{help}</td>
               </tr>
@@ -114,7 +114,7 @@ export function HowReviewsWork({ narrow }: { narrow: boolean }) {
         </tbody>
       </table>
       <p className={`mt-[31px] flex items-start gap-[9px] leading-4 ${small}`}>
-        <GateInfoIcon className="shrink-0 text-(--set-accent-text)" />
+        <GateInfoIcon className="shrink-0 text-(--set-muted)" />
         Review Gate decides whether a pull request passes. Council reviews are advisory.
       </p>
     </section>
@@ -132,7 +132,7 @@ function Curves({ count, side }: { count: number; side: "in" | "out" }) {
         ))}
       </svg>
       {Array.from({ length: count }, (_, at) => (
-        <span key={at} style={{ top: `${((at + 0.5) / count) * 100}%` }} className={`absolute size-[7px] -translate-y-1/2 rounded-full bg-(--set-diagram) ${side === "in" ? "right-0" : "left-0"}`} />
+        <span key={at} style={{ top: `${((at + 0.5) / count) * 100}%` }} className={`absolute -mt-[3px] size-[7px] rounded-full bg-(--set-diagram) ${side === "in" ? "right-0" : "left-0"}`} />
       ))}
     </div>
   );
@@ -144,8 +144,8 @@ export function FlowSide({ count, side }: { count: number; side: "in" | "out" })
     <div aria-hidden="true" className="relative">
       <Curves count={count} side={side} />
       <div className={`absolute top-[calc(50%+22px)] w-[54px] -translate-y-1/2 ${In ? "left-0" : "left-[49px]"}`}>
-        <div className={`flex h-[46px] items-center justify-center rounded-[10px] ${In ? card : `bg-(--set-accent-wash) ${outlined}`}`}>{In ? <PullRequestIcon className="text-(--set-muted)" /> : <FindingsIcon className="text-(--set-accent-text)" />}</div>
-        <p className="absolute top-[57px] left-1/2 -translate-x-1/2 text-[12px] leading-[15px] font-medium text-(--set-muted)">{In ? "PR" : "Findings"}</p>
+        <div className={`flex h-[46px] items-center justify-center rounded-[10px] ${In ? card : `bg-(--set-accent-wash) ${outlined}`}`}>{In ? <PullRequestIcon className="text-(--set-text)" /> : <FindingsIcon className="text-(--set-accent-text)" />}</div>
+        <p className={`absolute top-[57px] text-[12px] leading-[15px] font-medium text-(--set-muted) ${In ? "left-[18px]" : "-left-0.5"}`}>{In ? "PR" : "Findings"}</p>
       </div>
     </div>
   );
@@ -177,7 +177,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
   const part = { ...fleet, texts, disabled, member: "row" as const, onChange: (next: SeatDraft["texts"]) => onChange({ ...draft, texts: next }) };
   const { factoryModel, factoryEffort, ...on } = part;
   return (
-    <li data-row className={`relative min-h-[104px] border-t border-(--set-border) pt-[17px] pb-4 ${seatColumns} ${added ? "bg-(--set-accent-wash)" : ""}`}>
+    <li data-row className={`relative min-h-[104px] content-start border-t border-(--set-border) pt-[17px] pb-4 ${seatColumns} ${added ? "bg-(--set-accent-wash)" : ""}`}>
       <span className={`mt-0.5 flex size-8 items-center rounded-full pl-2 text-[12px] font-semibold ${added ? "bg-(--set-accent) text-(--set-on-accent)" : "bg-(--set-raised) text-(--set-muted)"}`}>{ordinal(at)}</span>
       <div className="pr-[19px]">
         <SettingSelect member="row" aria-label={`${label} lens`} value={draft.lens} disabled={disabled} options={choices.map((l) => ({ value: l.lens, label: l.label }))} onChange={(event) => onChange({ ...draft, lens: event.target.value as CouncilLens })} />
@@ -191,15 +191,15 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
       <div className="pr-[23px]">
         <EffortField {...on} factoryEffort={factoryEffort} aria-label={`${label} effort`} data-land={spotOf(view, "effort")} />
       </div>
-      <button type="button" aria-label={`Remove ${label}`} disabled={disabled || !onRemove} onClick={onRemove} className={`mt-0.5 -ml-2 size-8 rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
+      <button type="button" aria-label={`Remove ${label}`} disabled={disabled || !onRemove} onClick={onRemove} className={`mt-px -ml-2 size-8 rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
         <SeatTrashIcon />
       </button>
-      <div className={`col-start-2 col-end-7 mt-[14px] ${added ? "pr-[126px]" : "pr-6"}`}>
+      <div className={`col-start-2 col-end-7 mt-[13px] ${added ? "pr-[126px]" : "pr-6"}`}>
         <p className="text-[13px] leading-4 break-words text-(--set-muted)">{lens.help}</p>
         {view.missing && <p className="mt-1.5 text-[13px] leading-[18px] text-(--set-warn)">{view.missing}</p>}
         {view.problem && <Alert className="mt-1.5">{view.problem}</Alert>}
       </div>
-      {added && <span className="absolute top-[65px] right-[73px] text-[12px] leading-[15px] font-semibold text-(--set-accent-text)">Added</span>}
+      {added && <span className="absolute top-[64px] right-[69px] text-[12px] leading-[15px] font-semibold text-(--set-accent-text)">Added</span>}
     </li>
   );
 }
@@ -275,8 +275,8 @@ export function LensLibrary({ lenses, count, disabled, narrow, className, onOpen
           </h2>
           <p className="mt-2 text-[12px] leading-[15px] font-medium break-words text-(--set-muted)">{line}</p>
         </div>
-        <button type="button" disabled={disabled} onClick={onAdd} className={`mt-[3px] shrink-0 rounded-sm text-[13px] leading-4 font-semibold whitespace-pre text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
-          {"+  Add lens"}
+        <button type="button" disabled={disabled} onClick={onAdd} className={`mt-[3px] mr-3.5 shrink-0 rounded-sm text-[13px] leading-4 font-semibold text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
+          + Add lens
         </button>
       </div>
       <ul className="mt-2 flex flex-wrap gap-[11px]">
@@ -288,12 +288,12 @@ export function LensLibrary({ lenses, count, disabled, narrow, className, onOpen
                 type="button"
                 disabled={disabled}
                 onClick={() => onOpen(lens)}
-                className={`flex h-[29px] max-w-full min-w-[140px] items-center justify-between gap-2 rounded-md px-[9px] text-[12px] font-medium disabled:opacity-50 ${seats === 0 ? "bg-(--set-accent-wash) text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-text)"} ${focusRing}`}
+                className={`flex h-[29px] max-w-full items-center justify-between gap-2 rounded-md pr-[9px] text-[12px] disabled:opacity-50 ${seats === 0 ? "min-w-[212px] bg-(--set-accent-wash) pl-2.5 font-semibold text-(--set-accent-text)" : "min-w-[140px] bg-(--set-raised) pl-[9px] font-medium text-(--set-text)"} ${focusRing}`}
               >
                 <span className="truncate">
-                  {lens.label} · {plural(seats, "seat")}
+                  {lens.label}{seats === 0 && " · 0 seats"}
                 </span>
-                <LensChevronIcon className="shrink-0" />
+                <LensChevronIcon className={`shrink-0 ${seats === 0 ? "" : "text-(--set-muted)"}`} />
               </button>
             </li>
           );

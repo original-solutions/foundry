@@ -342,7 +342,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
 
   const wide = () => (
     <>
-      <section aria-labelledby="council-readiness" className={`mt-[29px] flex min-h-[84px] items-start gap-4 rounded-[10px] bg-(--set-raised) py-4 pr-6 pl-[21px] ${outlined}`}>
+      <section aria-labelledby="council-readiness" className={`mt-[30px] flex min-h-[84px] items-start gap-4 rounded-[10px] bg-(--set-raised) py-4 pr-6 pl-[21px] ${outlined}`}>
         <VoteIcon className="mt-3 shrink-0 text-(--set-accent-text)" />
         <div className="min-w-0 flex-1">
           <h2 id="council-readiness" className="text-[16px] leading-[normal] font-semibold break-words text-(--set-text)">
@@ -358,7 +358,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
         </Link>
       </section>
       <h2 className={`mt-[39px] ${heading}`}>Voting members</h2>
-      <p className={`mt-[9px] leading-4 ${small}`}>Every member receives the same question and context.</p>
+      <p className={`mt-2.5 leading-4 ${small}`}>Every member receives the same question and context.</p>
       <div data-testid="voting-roster" className={`mt-5 overflow-hidden rounded-[10px] pb-px ${card}`}>
         <div aria-hidden="true" className={`${columns} h-[45px] items-center pt-px bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)`}>
           <span className="pl-5">Member</span>
@@ -385,16 +385,16 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
       </div>
       {locking}
       {notice ? <Notice name={notice} className="mt-7" /> : <Example />}
-      <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) px-5 pt-[18px] pb-5 ${outlined}`}>
-        <ShieldIcon className="mt-3.5 shrink-0 text-(--set-muted)" />
+      <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) pt-[19px] pr-6 pb-5 pl-5 ${outlined}`}>
+        <ShieldIcon className="mt-[13px] shrink-0 text-(--set-muted)" />
         <div className="min-w-0 flex-1">
           <p className="text-[15px] leading-[18px] font-semibold text-(--set-text)">
             Council Review Gate {gateWords(fleetGate)}
             {byDefault}
           </p>
-          <p className={`mt-2.5 leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
+          <p className={`mt-[9px] leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
         </div>
-        <Link {...gateLink} className={`mt-[9px] h-[35px] w-[184px] shrink-0 ${outlineButton}`}>
+        <Link {...gateLink} className={`mt-2 h-[35px] w-[184px] shrink-0 ${outlineButton}`}>
           Shadow review settings
         </Link>
       </section>
@@ -472,7 +472,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
           )
         }
       >
-        <div className={narrow ? "-mt-2" : "-mt-6"}>{narrow ? slim() : wide()}</div>
+        <div className={narrow ? "-mt-2" : ""}>{narrow ? slim() : wide()}</div>
       </Page>
       {open && (
         <MemberDialog

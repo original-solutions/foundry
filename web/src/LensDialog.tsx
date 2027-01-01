@@ -67,7 +67,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
                         onEdit();
                         setName(event.target.value);
                       }}
-                      className={`mt-[9px] h-10 font-medium max-md:mt-[7px] max-md:h-[49px] max-md:font-normal ${field}`}
+                      className={`mt-[9px] h-10 pb-0.5 font-medium max-md:mt-[7px] max-md:h-[49px] max-md:font-normal ${field}`}
                     />
                   </>
                 )}
@@ -88,7 +88,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
                 />
                 {adding ? (
                   <p className="mt-[27px] flex gap-[11px] text-[13px] leading-[19px] text-(--set-muted) max-md:mt-4 max-md:text-[14px]">
-                    <UsersIcon className="mt-[3px] shrink-0 max-md:hidden" />
+                    <UsersIcon className="mt-[3px] shrink-0 text-(--set-accent-text) max-md:hidden" />
                     <span className="max-w-[461px]">{roomy ? "Assign one or more seats to use this lens in a review. The same seat configuration can be used with different lenses." : "Assign one or more seats to use this lens in a review. You can give different seats the same lens."}</span>
                   </p>
                 ) : (
@@ -119,7 +119,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
                 )}
                 {error && <Alert className="mt-3">{error}</Alert>}
               </div>
-              <div className="mt-auto md:-mt-[13px]">
+              <div className="mt-auto md:-mt-[9px]">
                 <Foot look="compact">
                   {!adding && !builtIn && (
                     <div className="mr-auto flex min-w-0 flex-col items-start">

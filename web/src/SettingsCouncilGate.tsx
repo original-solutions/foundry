@@ -261,17 +261,17 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const shadowTitle = gate === "decides" ? "Council review" : "Shadow review";
 
   const availability = on ? (
-    <section aria-label="Shadow review" className={`mt-[5px] flex min-h-[88px] items-start rounded-[10px] bg-(--set-raised) pr-[26px] pl-5 ${outlined}`}>
-      <GateOnIcon className="mt-8 shrink-0 text-(--set-ok)" />
-      <div className="mt-[17px] mb-5 ml-[15px] min-w-0 flex-1">
+    <section aria-label="Shadow review" className={`mt-[31px] flex min-h-[88px] items-start rounded-[10px] bg-(--set-raised) pr-[26px] pl-5 ${outlined}`}>
+      <GateOnIcon className="mt-8 shrink-0 text-(--set-accent-text)" />
+      <div className="mt-[18px] mb-5 ml-[15px] min-w-0 flex-1">
         <h2 className="text-[16px] leading-[19px] font-semibold text-(--set-text)">{shadowTitle}</h2>
-        <p className={`mt-2.5 leading-4 ${small}`}>{shadowText}</p>
+        <p className={`mt-[9px] leading-4 ${small}`}>{shadowText}</p>
       </div>
       <div className="mt-[31px]">{power}</div>
     </section>
   ) : (
-    <section aria-labelledby={`${id}-state`} className={`mt-[5px] flex min-h-[109px] items-start rounded-[10px] bg-(--set-raised) pr-[26px] pl-[22px] ${outlined}`}>
-      {unable ? <LockIcon className="mt-10 shrink-0 text-(--set-muted)" /> : <GateOffIcon className="mt-10 shrink-0 text-(--set-muted)" />}
+    <section aria-labelledby={`${id}-state`} className={`mt-[31px] flex min-h-[109px] items-start rounded-[10px] bg-(--set-raised) pr-[26px] pl-[22px] ${outlined}`}>
+      {unable ? <LockIcon className="mt-10 shrink-0 text-(--set-muted)" /> : <GateOffIcon className="mt-10 shrink-0 text-(--set-accent-text)" />}
       <div className="mt-6 mb-5 ml-5 min-w-0 flex-1">
         <h2 id={`${id}-state`} className="text-[17px] leading-[21px] font-semibold text-(--set-text)">
           {unable ? "Set up Council first" : voting.state === "ready" ? "Council is ready" : voting.state === "failed" ? "Council could not be checked" : "Checking Council…"}
@@ -279,7 +279,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
         <p className={`mt-3 leading-4 ${small}`}>{unable ? SETUP : starting ? START : RUN}</p>
       </div>
       {unable ? (
-        <Link {...councilPage} className={`mt-9 h-[35px] w-[148px] shrink-0 ${fillButton}`}>
+        <Link {...councilPage} className={`mt-9 -mr-px h-[35px] w-[148px] shrink-0 ${fillButton}`}>
           Set up Council
         </Link>
       ) : (
@@ -310,11 +310,11 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     <>
       <button type="button" disabled={locked} onClick={addALens} className={`flex h-[30px] items-center gap-1.5 rounded-md bg-(--set-card) px-[11px] text-[12px] font-semibold whitespace-nowrap text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`}>
         <PlusIcon />
-        Add lens
+        <span className="mt-0.5">Add lens</span>
       </button>
       <button ref={addSeat} type="button" disabled={locked} onClick={addASeat} className={`${pageAction} ${focusRing}`}>
         <PlusIcon />
-        Add seat
+        <span className="mt-0.5">Add seat</span>
       </button>
     </>
   );
@@ -334,7 +334,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   );
 
   const bar = dirty && (
-    <section aria-label="Pending changes" className={`mt-6 flex min-h-[77px] items-start rounded-[10px] bg-(--set-raised) pr-[21px] pl-[21px] max-md:flex-col max-md:px-4 max-md:pb-4 ${outlined}`}>
+    <section aria-label="Pending changes" className={`mt-8 flex min-h-[77px] items-start rounded-[10px] bg-(--set-raised) pr-[21px] pl-[21px] max-md:flex-col max-md:px-4 max-md:pb-4 ${outlined}`}>
       {!narrow && <BranchIcon className="mt-[29px] shrink-0 text-(--set-accent-text)" />}
       <div className={`mt-4 mb-4 min-w-0 flex-1 ${narrow ? "" : "ml-[15px]"}`}>
         <p className="text-[14px] leading-[17px] font-semibold text-(--set-text)">{plural(changes.length, "pending change")}</p>
@@ -361,7 +361,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           <h2 id={`${id}-seats`} className={heading}>
             Review seats
           </h2>
-          <p className={`mt-[7px] leading-4 ${small}`}>Each seat uses one lens. Multiple seats can use the same lens.</p>
+          <p className={`mt-2 leading-4 ${small}`}>Each seat uses one lens. Multiple seats can use the same lens.</p>
         </div>
         {on ? diversityNotice("w-[504px] shrink") : <div className="flex shrink-0 gap-3">{headerButtons}</div>}
       </div>
@@ -394,8 +394,8 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
       </div>
       {warnings}
       {bar}
-      {library(`${done ? "mt-[17px]" : "mt-[33px]"} ${sideways}`)}
-      {done && <GateSaved text={done} className={`mt-[22px] ${sideways}`} />}
+      {library(`${done ? "mt-[19px]" : "mt-[35px]"} ${sideways}`)}
+      {done && <GateSaved text={done} className={`mt-[22px] pl-px ${sideways}`} />}
     </section>
   );
 
@@ -450,7 +450,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
 
   return (
     <div ref={root}>
-      <Page title="Council Review Gate" intro={narrow ? undefined : intro} action={narrow || !on ? undefined : headerButtons}>
+      <Page title="Council Review Gate" intro={narrow ? undefined : intro} action={narrow || !on ? undefined : <div className="flex gap-4">{headerButtons}</div>}>
         {narrow ? (
           <div className="-mt-2">
             {narrowAvailability}
