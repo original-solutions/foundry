@@ -618,13 +618,19 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 
 **Settings → Vims** holds the settings of the one host runs can build on besides the fleet's machines. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
 
-![Settings → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
+![Settings → Vims with the pool's use, its settings and each machine's token](images/settings-integrations.png)
+
+**Pool capacity** shows how much of the vCPU limit is in use now. The bar has one part for each workspace running on Vims, with its issue and size below, and what is still available. A workspace with no issue, such as one started by hand, shows its own name instead. After you lower the limit, the use can be above it: the card shows the true number and a full bar. When Foundry cannot tell the use, for example because Vims cannot be reached, the card says why and shows no number.
+
+**Project overflow** opens **Settings → Projects**, where you choose which projects run on Vims when the fleet is full.
+
+**Host settings** holds three settings:
 
 - **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it. A project already on Vims then makes no new claims on Vims until the login is set back, as after any change of the login.
-- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
+- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) lists the same workspaces with what waits for room.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
-These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Token** lists each machine with `Set`, `Not set` or `unknown`; click a machine to land on its **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
+These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Tokens by machine** lists each machine with `Token set`, `No token stored` or `unknown`. Click **Set token** or **Manage** to land on that machine's **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
 
 ## This browser
 
@@ -636,7 +642,7 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 ### Theme
 
-Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the choices says which way the device is now. On a phone the three are plain buttons in one row. On a wider window each choice is a small picture of Foundry in that theme's colours, **System**'s in the theme the device asks for, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
+Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the choices says which way the device is now. On a phone the three are plain buttons in one row. On a wider window each choice is a small picture of Foundry in that theme's colours, **System**'s half light and half dark, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
 
 ### Keyboard
 
@@ -644,12 +650,12 @@ The keys that work anywhere in Foundry. You cannot change them here. **All short
 
 ## When nobody is watching
 
-**When nobody is watching →**, at the top of **This browser**, opens this page. It is for every machine and browser, not only this one. Once it has been saved, the line beside that button shows the digest's time and the webhook, such as `digest 07:30 · webhook on 2 of 3`. **This browser →** goes back. The page sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
+**When nobody is watching →**, at the foot of **This browser**, or after **Notifications** on a phone, opens this page. It is for every machine and browser, not only this one. Once it has been saved, the line beside that button shows the digest's time and the webhook, such as `digest 07:30 · webhook on 2 of 3`. **This browser →** goes back. The page sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
 
-- **Morning digest at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It shows 07:30 in your browser's zone until you choose another.
+- **Morning digest**: **Send at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It shows 07:30 in your browser's zone until you choose another.
 - **Send to the webhook**. What is posted as it happens: **Session waiting for you**, **Session stuck** and **Session failed**, which are for scheduled sessions only, then **Run stuck**, **Run needs info** and **Scheduled session over its limit**. All six are ticked until you choose.
 
-Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, a line for each machine that can act as coordinator says `holds the webhook`, `no webhook` or `unknown`. Click it to open that machine's page, where you set its **Notification webhook**. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line beside **When nobody is watching →** on **This browser** ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
+Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, **Webhook destinations** says for each machine that can act as coordinator whether its webhook is `Set`, `Not set` or `Unknown`. The coordinator comes first, then the machines with no webhook. With more than two, **Machines →** beside **Other machines** opens the rest. **Set webhook →** or **Manage** opens that machine's page, where you set its **Notification webhook**. On a phone, tap `Set`, `Unknown` or **Set webhook** beside a machine to open its page, and tap the count beside **Other machines**, such as `1 not set · 2 set`, to open the rest. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line beside **When nobody is watching →** on **This browser** ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
 
 ## Labs
 

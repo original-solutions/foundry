@@ -48,7 +48,7 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.
 - [settings-accounts](settings-accounts.md): the model and effort new sessions start with, signing Claude, Codex and Grok accounts in on a machine, a machine's Antigravity sign-in, and a machine's model gateway switch.
 - [settings-credentials](settings-credentials.md): each GitHub account, the machines that hold its token, and one token given to many machines.
-- [settings-integrations](settings-integrations.md): Vims's login, vCPU limit and relay.
+- [settings-integrations](settings-integrations.md): how much of the Vims pool is in use, Vims's login, vCPU limit and relay, and each machine's token.
 - [settings-browser](settings-browser.md): this browser's notification switches, theme and keyboard list, the page When nobody is watching, and Labs experiments.
 
 ### Commands

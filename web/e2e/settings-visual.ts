@@ -29,10 +29,10 @@ export interface Comparison {
   timeout?: number;
 }
 
-export function settingsTest({ frames, api, snapshot, now }: { frames: string[]; api: Api; snapshot: Snapshot; now: number }) {
+export function settingsTest({ frames, api, snapshot, events = [], now }: { frames: string[]; api: Api; snapshot: Snapshot; events?: unknown[]; now: number }) {
   const test = base.extend<{ guard: Guard }>({
     guard: async ({ page }, provide) => {
-      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot] });
+      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot, ...events] });
       await provide(guard);
       guard.check();
     },
@@ -69,15 +69,16 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const [, names = path, nth] = /^(.*)\[(\d+)\]$/.exec(path) ?? [];
-        const found = [
+        const [, base = path, nth] = /^(.*)\[(\d+)\]$/.exec(path) ?? [];
+        const names = base.split("/");
+        const up = names.at(-1) === "..";
+        const matches = [
           ...document.querySelectorAll<HTMLElement>(
-            names
-              .split("/")
-              .map((name) => `[data-pencil-name="${name}"]`)
-              .join(" "),
+            (up ? names.slice(0, -1) : names).map((name) => `[data-pencil-name="${name}"]`).join(" "),
           ),
         ];
+        const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
+        const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : nth === undefined ? outermost : matches;
         const picked = nth === undefined ? found : found.slice(Number(nth) - 1, Number(nth));
         if (picked.length !== 1) wrong.push(`${path}: ${found.length}`);
         return picked.length === 1 ? picked[0]! : undefined;
