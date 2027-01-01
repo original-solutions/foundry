@@ -1792,6 +1792,7 @@ pub(super) struct Launch {
     pub(super) stage: Option<PathBuf>,
     pub(super) conversation: Option<String>,
     pub(super) effort: Option<String>,
+    pub(super) git: Vec<(String, String)>,
 }
 
 impl Launch {
@@ -1827,6 +1828,7 @@ impl Launch {
         if let Some(dir) = &self.account {
             env.push((CONFIG_DIR_VAR.into(), dir.to_string_lossy().into_owned()));
         }
+        env.extend(self.git.iter().cloned());
         if let Some(factory) = factory {
             argv.extend(match factory.args {
                 FactoryArgs::Local => local_factory_args(&factory.effort),

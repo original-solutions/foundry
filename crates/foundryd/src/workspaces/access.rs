@@ -16,14 +16,22 @@ pub(super) struct Access {
     refused: Option<String>,
 }
 
+pub(crate) fn manual_login(settings: &SharedSettings, project: ProjectId) -> Option<&str> {
+    let factory_on = settings.project_factory.get(&project).is_some_and(|f| f.on);
+    settings
+        .project(project)
+        .filter(|_| !factory_on)
+        .and_then(|p| p.login.as_deref())
+}
+
 impl Credential {
     pub(super) fn of(settings: &SharedSettings, project: ProjectId, me: MachineId) -> Self {
         if let Some(factory) = settings.project_factory.get(&project).filter(|f| f.on) {
             return Self::Logins(factory.logins.clone());
         }
-        match settings.project(project).and_then(|p| p.login.clone()) {
+        match manual_login(settings, project) {
             Some(login) => Self::Project {
-                login,
+                login: login.to_owned(),
                 machine: settings
                     .machines
                     .iter()

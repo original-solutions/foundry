@@ -1012,9 +1012,9 @@ impl SendRefused {
 }
 
 #[derive(Clone)]
-struct Identity {
-    name: String,
-    email: String,
+pub(super) struct Identity {
+    pub(super) name: String,
+    pub(super) email: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1049,13 +1049,13 @@ impl Identities {
         let _ = self.http.set(http);
     }
 
-    fn of(&self, login: &str, token: &str) -> Identity {
+    pub(super) fn of(&self, login: &str, token: &str) -> Identity {
         if let Some(known) = lock(&self.known).get(login) {
             return known.clone();
         }
         match self.http.get().map(|http| read_account(&**http, token)) {
             Some(Ok(account)) if !account.login.eq_ignore_ascii_case(login) => tracing::warn!(
-                "the token of {login} is the GitHub account {}'s, so this build commits as {login}",
+                "the token of {login} is the GitHub account {}'s, so this session commits as {login}",
                 account.login
             ),
             Some(Ok(account)) => {
@@ -1064,7 +1064,7 @@ impl Identities {
                 return identity;
             }
             Some(Err(why)) => tracing::warn!(
-                "the GitHub account of {login} was not read, so this build commits as {login}: {why}"
+                "the GitHub account of {login} was not read, so this session commits as {login}: {why}"
             ),
             None => {}
         }
@@ -1205,6 +1205,10 @@ fn check_git(mut git: Command, home: Option<&Path>) -> Command {
     git.env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG");
+    at_home(git, home)
+}
+
+pub(super) fn at_home(mut git: Command, home: Option<&Path>) -> Command {
     if let Some(home) = home {
         git.env("HOME", home)
             .env("XDG_CONFIG_HOME", home)
@@ -1271,7 +1275,7 @@ static URL_REWRITE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("a URL rewrite of {GITHUB_WEB}"));
 
 /// Runs `git` with `args`, giving its stdout when it succeeds.
-fn git_out(mut git: Command, args: &[&OsStr]) -> Option<Vec<u8>> {
+pub(super) fn git_out(mut git: Command, args: &[&OsStr]) -> Option<Vec<u8>> {
     let out = git
         .args(args)
         .stdin(Stdio::null())

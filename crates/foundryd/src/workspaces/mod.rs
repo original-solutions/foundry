@@ -144,6 +144,7 @@ mod tests;
 pub mod tidy;
 mod writable;
 
+pub(crate) use access::manual_login;
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub(crate) use merge_base::CLOSED_FOLDERS;
 pub use merge_base::{BaseMerge, BaseMergeRefused};

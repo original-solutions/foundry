@@ -209,6 +209,17 @@ impl GitAuth {
         &self.login
     }
 
+    pub fn session_env(&self) -> [(String, String); 3] {
+        [
+            (GH_TOKEN_VAR.into(), self.token.clone()),
+            (
+                "GIT_ASKPASS".into(),
+                self.askpass.to_string_lossy().into_owned(),
+            ),
+            (TOKEN_VAR.into(), self.token.clone()),
+        ]
+    }
+
     /// Gives `command`, a git call with no arguments yet, the token and the hardening. The
     /// `-c` settings must come before the subcommand (after it, `git clone -c` would write
     /// them into the new repository's config), so a command that has an argument already is a
