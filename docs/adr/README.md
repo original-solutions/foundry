@@ -206,3 +206,4 @@
 - [204. The Credentials page sends the project default's spelling first](0204-the-credentials-page-sends-the-project-defaults-spelling-first.md)
 - [205. A GitHub token is found whatever letter case its login is written in](0205-a-github-token-is-found-whatever-letter-case-its-login-is-written-in.md)
 - [206. A Director's comment counts by its record, and closing says why first](0206-a-directors-comment-counts-by-its-record.md)
+- [207. The review prompts are compiled in from one generated file, and an edit is sent as a change](0207-the-review-prompts-are-compiled-in-from-one-generated-file.md)
