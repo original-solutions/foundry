@@ -1475,3 +1475,32 @@ mod project_login {
         assert_eq!(fetched.len(), 1, "{fetched:#?}");
     }
 }
+
+mod host_tokens {
+    use super::super::host_tokens::{ALICE, PRIVATE, asked, only_names, serve};
+    use super::*;
+
+    #[tokio::test]
+    async fn the_base_branch_is_fetched_with_the_token_stored_for_the_projects_host() {
+        let secrets = Arc::new(MemorySecrets::default());
+        secrets.set("gitlab:alice", ALICE).unwrap();
+        let m = Merging::on(Setup::with_git_log(Some(secrets)), &[]).await;
+        m.base(&[(SKILL, "theirs\n")]);
+        let repo = "https://alice@gitlab.com/acme/private";
+        serve(&m.s, &m.remote, repo, "gitlab.com", "oauth2");
+
+        let merged = m.asked().await;
+        assert!(matches!(merged, Ok(BaseMerge::Merged { .. })), "{merged:?}");
+
+        let asked = asked(&m.s);
+        assert!(!asked.is_empty());
+        for call in &asked {
+            assert_eq!((call.user.as_str(), call.token.as_str()), ("oauth2", ALICE));
+        }
+        let calls: Vec<String> = asked.into_iter().map(|call| call.args).collect();
+        only_names(PRIVATE, &calls);
+        assert_eq!(m.text(SKILL), "theirs\n");
+        let people = m.said(&["log", "-1", "--format=%an %ae %cn %ce"]);
+        assert!(!people.contains("gitlab:alice"), "{people}");
+    }
+}

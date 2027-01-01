@@ -29,7 +29,7 @@ In:
 
 Out:
 
-- Removing a token, token expiry and token scopes.
+- Removing a token, except one stored for a git host other than GitHub (`gitlab:<login>`, `bitbucket:<account>`, `service:<hostname>`), which `POST /api/machines/{id}/secrets/clear` takes. Token expiry and token scopes.
 - One action that applies a value to every machine at once.
 - Search across settings beyond the jump palette's entries (`settings-clarity.md`, SC15), and an overlay mode for Settings.
 - Install-time configuration (`FOUNDRY_PORT`, `FOUNDRY_HOME`, `FOUNDRY_GATEWAY_URL`) and a repo's `.dw/config.yml`. They stay where they are.
@@ -101,7 +101,7 @@ Browser settings belong to the address the page was opened from. Opening the UI 
 | Header update checklist (`UpdateBadge.tsx`) | Settings → Machines | The header keeps its one-line summary, as a link |
 | Alerts bell popover's notification choices (`NotifyButton`) | Settings → This browser, under Notifications | The bell keeps its icon and alerts and links to Settings → This browser |
 | Theme toggle | Settings → This browser, under Theme, shows the same choice | The toggle stays. Both use one theme state, so each shows the other's change at once |
-| KeySheet | Settings → This browser, under Keyboard, lists its Anywhere group, read-only | `?` still opens the sheet, and so does All shortcuts → |
+| KeySheet | Settings → This browser, under Keyboard, lists the keys of its Anywhere group in shorter words of its own, read-only | `?` still opens the sheet, and so does All shortcuts → |
 
 The launchpad's first step (`FirstRepo`) stays where it is. It is the first-run flow, not project management.
 
@@ -179,8 +179,8 @@ Landing on a control: a link to a machine's page can name one control in its has
 This browser: "Kept here only. Other browsers and other people keep their own.", then three sections. A button, "When nobody is watching →", opens `/settings/watching`, with the digest and webhook line beside it once that setting has been saved, such as `digest 07:30 · webhook on 2 of 7 · not on the coordinator`.
 
 - Notifications: the three choices the bell has today (cards, desktop alerts, catch-up), each with the word On or Off, with the browser's permission state under desktop alerts while it is not granted, and the bell's note that the tab's title and icon always show news. In the menu's line they read `notifications`, or `notifications off` with all three off.
-- Theme: dark, light or system, each a card with a small picture of Foundry in that theme's colours. Below 720px the pictures go and the three are one row of buttons. System follows the device's colour scheme, its card drawn in the theme the device asks for now, and is where a browser that never chose starts. The picked theme opens out from its card, as it does from the theme button.
-- Keyboard: the KeySheet's Anywhere group, read from it, and "All shortcuts →", which opens the sheet.
+- Theme: dark, light or system, each a card with a small picture of Foundry in that theme's colours. Below 720px the pictures go and the three are one row of buttons. System follows the device's colour scheme, its card drawn half in the light theme and half in the dark, and is where a browser that never chose starts. The picked theme opens out from its card, as it does from the theme button.
+- Keyboard: the keys of the KeySheet's Anywhere group, each with shorter words kept in `web/src/SettingsKeyboard.tsx`. "All shortcuts →" opens the sheet. It is at the foot of the page, beside "When nobody is watching →", and in the Keyboard heading below 720px.
 
 When nobody is watching: the fleet's `away` key, as [unattended-work.md](unattended-work.md) says, with "This browser →" back.
 
@@ -245,7 +245,7 @@ The events socket sends a machine's `held` again when its held record changes, a
 
 ### Routes
 
-`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management`, `gateway-url` or `github:<login>`, with the CLI's name rules. `gateway-url` is the machine's own gateway URL, not a secret ([ai-accounts.md](ai-accounts.md), "The gateway"); `POST /api/machines/{id}/secrets/clear` with `{ "name": "gateway-url" }` clears it, and is `409` while `FOUNDRY_GATEWAY_URL` in the service's environment sets the URL. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
+`POST /api/machines/{id}/secrets` with `{ "name": ..., "value": ... }`. The name is `gateway`, `gateway-management`, `gateway-url`, `github:<login>`, `gitlab:<login>`, `bitbucket:<account>` or `service:<hostname>`, with the CLI's name rules. The last three are tokens for cloning and fetching a project on that host ([P1-core.md](P1-core.md), "Workspaces"). `POST /api/machines/{id}/secrets/clear` with such a name removes the token, and succeeds when the machine holds none. A machine reports the names it holds, never a value, in its record's `service_tokens`, and a call to store or clear one on a machine whose record has no `service_tokens` is refused before the value leaves the machine serving the page. `gateway-url` is the machine's own gateway URL, not a secret ([ai-accounts.md](ai-accounts.md), "The gateway"); `POST /api/machines/{id}/secrets/clear` with `{ "name": "gateway-url" }` clears it, and is `409` while `FOUNDRY_GATEWAY_URL` in the service's environment sets the URL. The body is read as raw bytes, at most 4 KiB, capped before the carry layer buffers it and again at the owner. Unknown fields are refused. The value must be one line, not blank, with no control characters. The handler stores the value through the secret store directly, not through `set_from`, which reads a line from stdin. Success is `204` with no body.
 
 `POST /api/machines/{id}/github/default` with `{ "login": ... }`. A login that fails `is_login` is `400`. A login the machine holds no token for is `409`. It does what `foundryd github default` does. The CLI may still name a default with no token.
 

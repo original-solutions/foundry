@@ -236,7 +236,8 @@ impl Inner {
         fetch
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
-            .args(["--no-recurse-submodules", "--", &repo])
+            .args(["--no-recurse-submodules", "--"])
+            .arg(auth.as_ref().map_or(repo.as_str(), |auth| auth.url(&repo)))
             .arg(format!("+refs/heads/{base}:{FETCHED}"));
         self.git_output("fetch", fetch, &[0])
             .await

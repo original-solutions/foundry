@@ -16,6 +16,7 @@ use super::{Gh, OtherKind, TrackerError};
 use crate::factory::lifecycle::approval::{Approval, Refusal, TextCheck};
 use crate::factory::lifecycle::{State, depends_on};
 use crate::factory::text::{digits, escape_line_ends, is_commit_id};
+use crate::git_auth::percent_encoded;
 
 // ---------------------------------------------------------------------------------------------
 // Shared: running a read and decoding its answer.
@@ -515,20 +516,8 @@ fn encode_branch(branch: &str) -> Option<String> {
     if !is_branch_path(branch) {
         return None;
     }
-    let parts: Vec<String> = branch.split('/').map(encode_segment).collect();
+    let parts: Vec<String> = branch.split('/').map(percent_encoded).collect();
     Some(parts.join("/"))
-}
-
-pub(super) fn encode_segment(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 pub(super) fn is_plain_file_path(path: &str) -> bool {
@@ -2107,11 +2096,41 @@ fn is_lower_hex(text: &str) -> bool {
         .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn is_finding_marker(line: &str) -> bool {
-    line.strip_prefix("<!-- review-gate-v2:finding ")
-        .and_then(|rest| rest.strip_suffix(" -->"))
-        .and_then(|rest| rest.split_once(' '))
-        .is_some_and(|(epoch, id)| {
+pub(crate) const FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
+
+pub(crate) struct FindingThread {
+    pub(crate) epoch: String,
+    pub(crate) id: String,
+    pub(crate) ended: bool,
+    nit: bool,
+}
+
+impl FindingThread {
+    pub(crate) fn read(body: &str) -> Option<Self> {
+        let body = body.replace("\r\n", "\n");
+        let (marker, rest) = body.trim_start().split_once('\n')?;
+        let (epoch, id) = finding_marker(marker.trim())?;
+        let mut paragraphs = rest
+            .split("\n\n")
+            .map(str::trim)
+            .filter(|paragraph| !paragraph.is_empty());
+        let nit = paragraphs
+            .next()
+            .is_some_and(|title| title.ends_with(" · nit"));
+        Some(Self {
+            epoch: epoch.to_owned(),
+            id: id.to_owned(),
+            ended: paragraphs.any(ends_a_thread),
+            nit,
+        })
+    }
+}
+
+fn finding_marker(line: &str) -> Option<(&str, &str)> {
+    line.strip_prefix(FINDING_MARKER)?
+        .strip_suffix(" -->")?
+        .split_once(' ')
+        .filter(|(epoch, id)| {
             epoch.len() == 40
                 && is_lower_hex(epoch)
                 && !id.is_empty()
@@ -2119,25 +2138,15 @@ fn is_finding_marker(line: &str) -> bool {
         })
 }
 
+fn ends_a_thread(paragraph: &str) -> bool {
+    paragraph.starts_with("settled:")
+        || paragraph
+            .strip_prefix("fixed in ")
+            .is_some_and(|sha| (7..=40).contains(&sha.len()) && is_lower_hex(sha))
+}
+
 fn is_closed_finding(body: &str) -> bool {
-    let body = body.replace("\r\n", "\n");
-    let Some((marker, rest)) = body.trim_start().split_once('\n') else {
-        return false;
-    };
-    let mut paragraphs = rest
-        .split("\n\n")
-        .map(str::trim)
-        .filter(|paragraph| !paragraph.is_empty());
-    let Some(title) = paragraphs.next() else {
-        return false;
-    };
-    let closes = |paragraph: &str| {
-        paragraph.starts_with("settled:")
-            || paragraph
-                .strip_prefix("fixed in ")
-                .is_some_and(|sha| (7..=40).contains(&sha.len()) && is_lower_hex(sha))
-    };
-    is_finding_marker(marker.trim()) && (title.ends_with(" · nit") || paragraphs.any(closes))
+    FindingThread::read(body).is_some_and(|thread| thread.nit || thread.ended)
 }
 
 #[derive(serde::Deserialize)]

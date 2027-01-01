@@ -15,14 +15,15 @@ use serde::Deserialize;
 
 use super::gh::{invalid_argument, parse_error};
 use super::read::{
-    FactoryIdentity, encode_segment, gh_json, gh_pages, held_pull_label, is_branch_path,
-    is_plain_file_path, is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
+    FactoryIdentity, gh_json, gh_pages, held_pull_label, is_branch_path, is_plain_file_path,
+    is_plain_ref_name, is_safe_branch_name, plain_owner_and_name, pull_request,
 };
 use super::{CodeHost, Commenting, Gh, IssueHost, OtherKind, TextCheck, TrackerError, gh_number};
 use crate::factory::decision;
 use crate::factory::lifecycle::State;
 use crate::factory::text;
 use crate::factory::worker::Target;
+use crate::git_auth::percent_encoded;
 
 /// Ends every comment the factory posts, so it can tell its own comments from instructors'.
 pub const MARKER: &str = "<!-- softfac -->";
@@ -400,8 +401,7 @@ pub fn close_not_planned<G: Gh + ?Sized>(
 }
 
 pub struct GhDirector<G: Gh> {
-    login: String,
-    token: String,
+    poster: super::Poster,
     hider: super::Hider,
     gh: G,
 }
@@ -414,19 +414,17 @@ impl<G: Gh> GhDirector<G> {
         gh: G,
     ) -> Self {
         Self {
-            login: login.into(),
-            token: token.into(),
+            poster: super::Poster {
+                login: login.into(),
+                token: token.into(),
+            },
             hider,
             gh,
         }
     }
 
     fn hide(&self, text: &str) -> String {
-        if self.token.is_empty() {
-            (self.hider)(text)
-        } else {
-            (self.hider)(&text.replace(&self.token, "***"))
-        }
+        (self.hider)(&self.poster.without_token(text))
     }
 
     fn posted(
@@ -500,7 +498,7 @@ impl<G: Gh> GhDirector<G> {
 impl<G: Gh> std::fmt::Debug for GhDirector<G> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GhDirector")
-            .field("login", &self.login)
+            .field("login", &self.poster.login)
             .finish_non_exhaustive()
     }
 }
@@ -516,7 +514,7 @@ impl<G: Gh> GhCouncil<G> {
 impl<G: Gh> std::fmt::Debug for GhCouncil<G> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GhCouncil")
-            .field("login", &self.0.login)
+            .field("login", &self.0.poster.login)
             .finish_non_exhaustive()
     }
 }
@@ -537,7 +535,7 @@ pub(super) fn marked_by(comments: &[IssueComment], login: &str, marker: &str) ->
 
 impl<G: Gh> super::CouncilPoster for GhCouncil<G> {
     fn login(&self) -> &str {
-        &self.0.login
+        &self.0.poster.login
     }
 
     fn post(&self, repo: &str, pr: u64, text: &str, marker: &str) -> Result<u64, TrackerError> {
@@ -552,7 +550,7 @@ impl<G: Gh> super::CouncilPoster for GhCouncil<G> {
     fn marked(&self, repo: &str, pr: u64, marker: &str) -> Result<Option<u64>, TrackerError> {
         let comments =
             issue_comments(&self.0.gh, repo, pr).map_err(|error| self.0.without_token(error))?;
-        Ok(marked_by(&comments, &self.0.login, marker))
+        Ok(marked_by(&comments, &self.0.poster.login, marker))
     }
 }
 
@@ -591,7 +589,7 @@ impl<G: Gh> GhDirector<G> {
 
 impl<G: Gh> super::DirectorPoster for GhDirector<G> {
     fn login(&self) -> &str {
-        &self.login
+        &self.poster.login
     }
 
     fn as_posted(&self, text: &str) -> Result<String, TrackerError> {
@@ -1379,7 +1377,7 @@ pub fn set_pull_label<G: Gh + ?Sized>(
             "api".into(),
             "-X".into(),
             "DELETE".into(),
-            format!("{labels}/{}", encode_segment(&name)),
+            format!("{labels}/{}", percent_encoded(&name)),
         ]) {
             Err(TrackerError::NotFound { stderr, .. })
                 if stderr.contains("Label does not exist") =>

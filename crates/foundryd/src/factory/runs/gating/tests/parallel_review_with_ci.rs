@@ -89,7 +89,10 @@ fn result_with_state(code: i32, status: &str, round: u64, open: (u64, u64), stat
 }
 
 fn receipt_passed_while_ci_pending() -> Flow {
-    let mut flow = Flow::ci();
+    receipt_passed_while_ci_pending_on(Flow::ci(), 1)
+}
+
+fn receipt_passed_while_ci_pending_on(mut flow: Flow, attempt: u32) -> Flow {
     pending(&flow.hub);
     placed(&mut flow.rig, &flow.run, 1);
     flow.show(SessionState::Finished);
@@ -99,14 +102,18 @@ fn receipt_passed_while_ci_pending() -> Flow {
     assert!(has_step(
         &flow.rig,
         &flow.run,
-        "review-session-requested 1 "
+        &format!("review-session-requested {attempt} ")
     ));
     assert!(!has_step(&flow.rig, &flow.run, "gate-passed"));
     flow
 }
 
 pub(super) fn started_while_ci_pending() -> Flow {
-    let flow = receipt_passed_while_ci_pending();
+    started_while_ci_pending_on(Flow::ci(), 1)
+}
+
+pub(super) fn started_while_ci_pending_on(flow: Flow, attempt: u32) -> Flow {
+    let flow = receipt_passed_while_ci_pending_on(flow, attempt);
     assert_eq!(flow.go(), GateStep::Running);
     assert!(has_step(&flow.rig, &flow.run, "review-session-started "));
     assert_eq!(flow.rig.worker.review_starts().len(), 1);
@@ -1418,7 +1425,7 @@ fn mergeable_conflicting_during_running_review_stops_review_and_sends_back_confl
     assert!(!gate_holds_slot(&flow.rig.events(&flow.run)));
     let events = flow.rig.events(&flow.run);
     let tally = Log::read(&events).tally(2);
-    assert_eq!(tally.gate_retries, 1);
+    assert_eq!(tally.gate_retries, 0);
     assert_eq!(tally.review_rounds, 0);
 }
 

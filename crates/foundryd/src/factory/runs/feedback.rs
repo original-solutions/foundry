@@ -305,8 +305,8 @@ use super::{
 };
 use crate::factory::director_records::{SAID_ID, Said};
 use crate::factory::github::read::{
-    Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
-    InlineComment as ItemInline, PullRequest, is_safe_branch_name,
+    Activity, BodyEdit, Comment, DropReason, FINDING_MARKER, Feedback as Item,
+    FeedbackKind as ItemKind, InlineComment as ItemInline, PullRequest, is_safe_branch_name,
 };
 use crate::factory::github::{OtherKind, TrackerError};
 use crate::factory::ledger::Ledger;
@@ -1769,8 +1769,6 @@ fn record_read(
     )
 }
 
-const REVIEW_GATE_FINDING_MARKER: &str = "<!-- review-gate-v2:finding ";
-
 struct ReadWindow<'a> {
     since: &'a str,
     pr_since: &'a str,
@@ -1820,7 +1818,7 @@ fn is_review_gate_item(item: &Item) -> bool {
                 && item
                     .inline
                     .iter()
-                    .all(|inline| inline.body.starts_with(REVIEW_GATE_FINDING_MARKER))
+                    .all(|inline| inline.body.starts_with(FINDING_MARKER))
         }
         ItemKind::Review { .. } | ItemKind::IssueComment | ItemKind::IssueBody => false,
     }

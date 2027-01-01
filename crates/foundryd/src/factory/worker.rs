@@ -2086,6 +2086,7 @@ struct FakeState {
     start_session: VecDeque<Result<SessionId, WorkerError>>,
     factory_file: VecDeque<Result<FileRead, WorkerError>>,
     start_review: VecDeque<Result<(), WorkerError>>,
+    gate_runs: Vec<Option<RunId>>,
     review_starts: Vec<ReviewStart>,
     started_runs: Vec<Option<RunId>>,
     started_suites_elsewhere: Vec<bool>,
@@ -2206,6 +2207,10 @@ impl FakeWorker {
     pub fn on_start_review(&self, answer: Result<(), WorkerError>) -> &Self {
         self.lock().start_review.push_back(answer);
         self
+    }
+
+    pub fn gate_runs(&self) -> Vec<Option<RunId>> {
+        self.lock().gate_runs.clone()
     }
 
     pub fn review_starts(&self) -> Vec<ReviewStart> {
@@ -2497,6 +2502,7 @@ impl Worker for FakeWorker {
         first: Message,
     ) -> Result<SessionId, WorkerError> {
         let mut state = self.lock();
+        state.gate_runs.push(start.run);
         state.calls.push(Call::StartGateSession {
             workspace,
             project: start.project,
@@ -5410,6 +5416,7 @@ mod tests {
                 project: project(1),
                 model: "m".into(),
                 effort: "high".into(),
+                run: None,
             }
         }
 

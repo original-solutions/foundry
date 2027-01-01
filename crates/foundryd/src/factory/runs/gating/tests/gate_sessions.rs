@@ -1143,6 +1143,14 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
     }
 
     #[test]
+    fn a_gate_session_is_started_for_the_run_it_checks() {
+        let (rig, run, _hub) = on();
+        rig.worker.on_create(Ok(gate_ws(1)));
+        go(&rig, &run);
+        assert_eq!(rig.worker.gate_runs(), [Some(run)]);
+    }
+
+    #[test]
     fn a_start_whose_answer_was_lost_is_adopted_and_not_started_again() {
         let (mut rig, run, _hub) = on();
         rig.worker.on_create(Ok(gate_ws(1)));
