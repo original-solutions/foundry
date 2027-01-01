@@ -61,6 +61,23 @@ const gettingStarted = (page: Page) => page.getByRole("list", { name: "Getting s
 
 const steps = (page: Page) => gettingStarted(page).locator(":scope > li");
 
+async function expectFitsAPhone(page: Page) {
+  const desktop = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const colorScheme of ["light", "dark"] as const) {
+    await page.emulateMedia({ colorScheme });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    const sideways = await page.evaluate(() =>
+      [...document.querySelectorAll<HTMLElement>("main, main *, html, body")]
+        .filter((e) => e.scrollWidth > e.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(e).overflowX))
+        .map((e) => `${e.tagName} ${e.className}`),
+    );
+    expect(sideways, colorScheme).toEqual([]);
+  }
+  await page.emulateMedia({ colorScheme: null });
+  if (desktop) await page.setViewportSize(desktop);
+}
+
 test("a fresh app's home page is the first-run list, asking for the Claude sign-in first", async ({ page }) => {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
   await expect(gettingStarted(page)).toBeVisible();
@@ -155,6 +172,7 @@ test("signed out of both, the four steps end in a Working session on the picked 
   try {
     await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
     await current(0);
+    await expectFitsAPhone(page);
     await steps(page).nth(0).getByRole("button", { name: "Sign in to Claude", exact: true }).click();
     await page.getByRole("dialog", { name: "Sign in to Claude" }).getByRole("button", { name: "Open terminal", exact: true }).click();
 
@@ -162,6 +180,7 @@ test("signed out of both, the four steps end in a Working session on the picked 
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await expect(steps(page).nth(0)).toContainText("first-run@example.com");
     const github = steps(page).nth(1).getByRole("button", { name: "Sign in with GitHub", exact: true });
+    await expectFitsAPhone(page);
     await expect(github).toBeFocused();
     await github.press("Enter");
 
@@ -171,6 +190,7 @@ test("signed out of both, the four steps end in a Working session on the picked 
     const search = steps(page).nth(2).getByRole("combobox", { name: "Search repos" });
     await expect(search).toBeFocused();
     await expect(steps(page).nth(2).getByRole("option")).toHaveText(["first-run/shopPrivate", "first-run/blank", "first-run-labs/site"]);
+    await expectFitsAPhone(page);
     await search.fill("BLANK");
     await search.press("Enter");
     await expect(steps(page).nth(2)).toContainText("blank has no commits yet. Push one, then pick it again.");
@@ -181,6 +201,7 @@ test("signed out of both, the four steps end in a Working session on the picked 
     const task = steps(page).nth(3).getByRole("textbox", { name: "What should Claude work on?" });
     await expect(task).toHaveValue(/^Set this repo up for Foundry's factory\./);
     await expect(task).toBeFocused();
+    await expectFitsAPhone(page);
     const { settings, records } = await state(request);
     expect(settings.projects.map(({ name, login }) => ({ name, login }))).toEqual([{ name: "shop", login: "first-run" }]);
     expect(records.filter((r) => r.kind === "workspace" && !r.deleted)).toEqual([]);
