@@ -154,6 +154,16 @@ describe("ProjectWorkflow", () => {
     expect(link(stage("Recover"), "Director")).toBe(`/settings/director#${spot}`);
   });
 
+  it.each([
+    ["off where the fleet drafts", on, { needs_info: "off", stuck_retry: "off" }, ["The Director is set to do nothing", "A run that stops waits for a person."]],
+    ["drafting where the fleet is off", directorDefaults, { needs_info: "draft", stuck_retry: "draft" }, ["Director", "Drafts an answer when a run stops. A person can always step in."]],
+    ["ruling, with the fleet's for the rest", { ...directorDefaults, needs_info: "draft" }, { disputed_finding: "rule" }, ["Director", "Drafts an answer when a run needs info. Rules on a finding a run disputes. A person can always step in."]],
+    ["paused by the fleet whatever its own say", { ...on, paused: true }, { needs_info: "draft" }, ["The Director is paused", "A run that stops waits for a person."]],
+  ] as const)("reads a project's own Director responses: %s", async (_, director, director_responses, lines) => {
+    await open({ settings: { director, project_factory: { p2: { ...own, director_responses } } } });
+    expect(words("Recover")).toEqual(lines);
+  });
+
   it("says in words that a project has no review, no queue and a paused Director, with no empty row", async () => {
     await open({ read: { review: "off" }, settings: { director: { ...on, paused: true } } });
     await settled();

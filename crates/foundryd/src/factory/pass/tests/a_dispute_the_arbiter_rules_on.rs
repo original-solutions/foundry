@@ -212,3 +212,110 @@ fn a_stop_by_hand_while_the_arbiter_rules_ends_the_arbiter_session() {
         "{report:?}"
     );
 }
+
+mod a_projects_own_responses {
+    use super::*;
+    use crate::factory::worker::RulingStop;
+    use foundry_proto::settings::{DirectorResponses, DisputedFindingMode};
+
+    fn opposed(rig: &mut Rig, mine: DisputedFindingMode, theirs: DisputedFindingMode) {
+        let word = |mode| DirectorResponses {
+            disputed_finding: Some(mode),
+            ..Default::default()
+        };
+        rig.project_settings(|project| project.director_responses = word(mine));
+        rig.shared
+            .project_factory
+            .entry(other_project())
+            .or_default()
+            .director_responses = word(theirs);
+    }
+
+    fn ends_the_ruling(rig: &Rig) -> bool {
+        rig.worker.inner.calls().contains(&Call::StopArbiter {
+            workspace: arbiter_workspace(),
+        })
+    }
+
+    #[test]
+    fn two_projects_under_one_default_each_ask_a_ruling_by_their_own_word() {
+        use DisputedFindingMode::{Off, Rule};
+        for fleet in [Rule, Off] {
+            for (mine, theirs, asked) in [(Rule, Off, 1), (Off, Rule, 0)] {
+                let mut rig = Rig::new();
+                disputing(&mut rig);
+                rig.shared.director.disputed_finding = fleet;
+                opposed(&mut rig, mine, theirs);
+
+                let report = rig.pass();
+
+                assert_eq!(report.failed, None, "{report:?}");
+                assert_eq!(arbiter_starts(&rig), asked, "{fleet:?} {mine:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_running_ruling_ends_when_its_own_project_turns_it_off_and_not_when_another_does() {
+        use DisputedFindingMode::{Off, Rule};
+        for (mine, theirs, ended) in [(Off, Rule, true), (Rule, Off, false)] {
+            let mut rig = Rig::new();
+            let run = disputing(&mut rig);
+            rig.pass();
+            assert_eq!(arbiter_starts(&rig), 1);
+            opposed(&mut rig, mine, theirs);
+            show(&mut rig, &run, true);
+            rig.worker.inner.on_stop_arbiter(Ok(RulingStop::BeforePost));
+
+            let report = rig.pass();
+
+            assert_eq!(report.failed, None, "{report:?}");
+            assert_eq!(ends_the_ruling(&rig), ended, "{mine:?}");
+            assert_eq!(
+                rig.hub.labels(5) == ["factory:stuck"],
+                ended,
+                "{mine:?}: {:?}",
+                rig.hub.labels(5)
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_s_own_rule_asks_nothing_while_the_director_is_off() {
+        let mut rig = Rig::new();
+        disputing(&mut rig);
+        rig.shared.director.disputed_finding = DisputedFindingMode::Off;
+        opposed(
+            &mut rig,
+            DisputedFindingMode::Rule,
+            DisputedFindingMode::Off,
+        );
+        rig.shared.director.paused = true;
+
+        let report = rig.pass();
+
+        assert_eq!(report.failed, None, "{report:?}");
+        assert_eq!(arbiter_starts(&rig), 0);
+    }
+
+    #[test]
+    fn a_running_ruling_of_a_project_s_own_rule_ends_when_the_director_is_turned_off() {
+        let mut rig = Rig::new();
+        let run = disputing(&mut rig);
+        rig.shared.director.disputed_finding = DisputedFindingMode::Off;
+        opposed(
+            &mut rig,
+            DisputedFindingMode::Rule,
+            DisputedFindingMode::Off,
+        );
+        rig.pass();
+        assert_eq!(arbiter_starts(&rig), 1);
+        rig.shared.director.paused = true;
+        show(&mut rig, &run, true);
+
+        let report = rig.pass();
+
+        assert_eq!(report.failed, None, "{report:?}");
+        assert!(ends_the_ruling(&rig), "{report:?}");
+    }
+}

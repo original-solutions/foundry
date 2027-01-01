@@ -39,7 +39,7 @@ import { useNow } from "../StepsPanel";
 import { NO_RUN_SLOT } from "../generated/limits";
 import { slow } from "./lanes";
 import { reachIn, strandedOn } from "./reach";
-import { slotsQualifier, SlotsStrip } from "./SlotsStrip";
+import { factoryUsed, slotsQualifier, SlotsStrip } from "./SlotsStrip";
 import { SLOTS_VIEW, SlotsView, useSlotsView } from "./SlotsView";
 import { useFlowAttention } from "./attention";
 import { useBoard, useShowCard } from "./useFlowBoard";
@@ -590,6 +590,7 @@ export function FlowPage({
                     machines={machines}
                     reachOf={reachOf}
                     held={held}
+                    used={factoryUsed(settings)}
                     projects={settings.projects}
                     max={overview.data?.settings.max_runs}
                     qualifier={slotsQualifier(factory, settings, overview.data?.settings.paused ?? false, poolMode(overview.data, settings), machines)}

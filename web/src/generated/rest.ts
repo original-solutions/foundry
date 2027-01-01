@@ -76,6 +76,8 @@ export type DirectorProposedLearning = { project: ProjectId, project_name: strin
 
 export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, actions?: Array<DirectorActionLine>, left?: number, follow_up?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
+export type DirectorResponsesAsk = { needs_info?: string, stuck_retry?: string, disputed_finding?: string, };
+
 export type DirectorSaved = { settings: DirectorSettings, };
 
 export type DirectorStep = { "kind": "said", text: string, } | { "kind": "call", line: string, };
@@ -154,7 +156,7 @@ export type PlacementWaiting = { request: string, reasons: Array<string>, warnin
 
 export type PrState = "open" | "merged" | "closed";
 
-export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, model?: string, effort?: string, builder?: string, follows?: FollowsAsk, council_gate?: string, };
+export type ProjectFactoryAsk = { on: boolean, paused: boolean, login?: string, logins?: Array<string>, priority?: Priority, arbiter?: string, director?: string, merge_queue?: MergeQueue, release_manager?: boolean, machines?: Array<MachineId>, model?: string, effort?: string, builder?: string, follows?: FollowsAsk, council_gate?: string, director_responses?: DirectorResponsesAsk, };
 
 export type ProjectFactorySaved = { factory: ProjectFactory, default_login?: string, };
 

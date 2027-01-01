@@ -800,8 +800,15 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     );
     let placing = api.clone();
     let attention_routes = api::attention::router(attention.clone(), peers.clone());
-    let project_routes = api::projects::router(coordinator.clone(), store.clone()).merge(
-        api::projects::config_router(
+    let repo_reader: api::projects::RepoReader = {
+        let workspaces = workspaces.clone();
+        Arc::new(move |project, added| {
+            let workspaces = workspaces.clone();
+            Box::pin(async move { workspaces.can_read(project, &added).await })
+        })
+    };
+    let project_routes = api::projects::router(coordinator.clone(), store.clone(), repo_reader)
+        .merge(api::projects::config_router(
             coordinator.clone(),
             store.clone(),
             peers.clone(),
@@ -809,8 +816,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
                 trackers: trackers.clone(),
                 secrets: secrets.clone(),
             }),
-        ),
-    );
+        ));
     let project_routes = project_routes.merge(api::search::router(
         coordinator.clone(),
         store.clone(),

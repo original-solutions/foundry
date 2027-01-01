@@ -3877,6 +3877,7 @@ mod project_model;
 mod project_builder;
 
 mod a_copy_with_a_tracker;
+mod director_responses;
 
 mod project_council_gate;
 mod project_defaults;

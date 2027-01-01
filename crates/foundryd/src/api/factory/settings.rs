@@ -11,11 +11,11 @@ use foundry_proto::factory::{
     ProjectHost, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::{BUILDER_SINCE, MERGE_QUEUE_SINCE};
+use foundry_proto::messages::{BUILDER_SINCE, DIRECTOR_RESPONSES_SINCE, MERGE_QUEUE_SINCE};
 use foundry_proto::settings::{
-    CouncilGate, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
+    CouncilGate, DirectorResponses, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
 };
-use serde::de::Error as _;
+use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -24,7 +24,7 @@ use super::{
 };
 use crate::api::hidden::all_unreadable;
 use crate::api::{ApiError, blocking, on_store, parse_id, unprocessable, unprocessable_field};
-use crate::coordinator::fill_unnamed;
+use crate::coordinator::{fill_unnamed, responses_wait};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::queue::entry;
 use crate::factory::vims::rules;
@@ -274,6 +274,74 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     council_gate: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    director_responses: Option<ResponsesEdit>,
+}
+
+#[derive(Clone, Default, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS), ts(rename = "DirectorResponsesAsk"))]
+#[serde(deny_unknown_fields)]
+struct ResponsesEdit {
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    needs_info: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    stuck_retry: Option<String>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    disputed_finding: Option<String>,
+}
+
+impl ResponsesEdit {
+    fn read(&self) -> Result<(DirectorResponses, Vec<String>), ApiError> {
+        let responses = DirectorResponses {
+            needs_info: response("needs_info", self.needs_info.as_deref(), &["off", "draft"])?,
+            stuck_retry: response(
+                "stuck_retry",
+                self.stuck_retry.as_deref(),
+                &["off", "draft", "send"],
+            )?,
+            disputed_finding: response(
+                "disputed_finding",
+                self.disputed_finding.as_deref(),
+                &["off", "rule"],
+            )?,
+        };
+        let sent = [
+            (&self.needs_info, ProjectFactory::RESPONSE_NEEDS_INFO),
+            (&self.stuck_retry, ProjectFactory::RESPONSE_STUCK_RETRY),
+            (
+                &self.disputed_finding,
+                ProjectFactory::RESPONSE_DISPUTED_FINDING,
+            ),
+        ];
+        let sent = sent.into_iter().filter(|(word, _)| word.is_some());
+        Ok((responses, sent.map(|(_, name)| name.to_owned()).collect()))
+    }
+}
+
+fn response<T: DeserializeOwned>(
+    kind: &str,
+    sent: Option<&str>,
+    words: &[&str],
+) -> Result<Option<T>, ApiError> {
+    let Some(word) = sent.filter(|word| !word.is_empty()) else {
+        return Ok(None);
+    };
+    let known = words.contains(&word);
+    let read = known.then(|| serde_json::from_value(Value::from(word)).ok());
+    read.flatten().map(Some).ok_or_else(|| {
+        let (last, rest) = words.split_last().unwrap_or((&"", &[]));
+        unprocessable_field(
+            format!(
+                "A project's {kind} is {} or {last}, or blank to follow the default.",
+                rest.join(", ")
+            ),
+            rules::field::DIRECTOR_RESPONSES,
+        )
+    })
 }
 
 #[derive(Clone, Copy, Default, Deserialize)]
@@ -426,7 +494,7 @@ pub(super) async fn project_factory(
     let edit: ProjectEdit = read(&body)?;
     let keeps = edit.keeps();
     let follows = edit.follows();
-    let fields = edit.queue_fields();
+    let mut fields = edit.queue_fields();
     if edit.login.is_some() && edit.logins.is_some() {
         return Err(unprocessable_field(
             "send either login or logins, not both: name the logins in logins".to_owned(),
@@ -441,6 +509,8 @@ pub(super) async fn project_factory(
         ));
     }
     let council_gate = council_gate(edit.council_gate.as_deref())?;
+    let (director_responses, sent) = edit.director_responses.unwrap_or_default().read()?;
+    fields.extend(sent);
     let names_logins = edit.logins.is_some() || edit.login.is_some();
     let mut named: Vec<String> = Vec::new();
     for login in edit.logins.into_iter().flatten().chain(edit.login) {
@@ -563,6 +633,7 @@ pub(super) async fn project_factory(
         builder: edit.builder.unwrap_or_default(),
         follows,
         council_gate,
+        director_responses,
         ..ProjectFactory::default()
     };
     if default_login.is_some() && defaults.is_some_and(|defaults| defaults.login.is_empty()) {
@@ -585,6 +656,13 @@ pub(super) async fn project_factory(
     }
     let queue = held.queue_with(&factory, &fields);
     let mut factory = factory.with_queue(queue);
+    factory.director_responses = held.responses_with(&factory, &fields);
+    if held.sets_response(factory.director_responses) {
+        let behind = waits_for(&view, DIRECTOR_RESPONSES_SINCE).await?;
+        if let Some(why) = responses_wait(&behind, &held_project.name) {
+            return Err(unprocessable_field(why, rules::field::DIRECTOR_RESPONSES));
+        }
+    }
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
         let refused = |why: String| unprocessable_field(why, rules::field::MERGE_QUEUE);
         if let Some(why) = entry::waits_for(&waits_for(&view, MERGE_QUEUE_SINCE).await?) {
@@ -698,7 +776,9 @@ pub(super) async fn project_factory(
     } else if let Some(held) = view.held_after_save().await {
         fill_unnamed(&held, &project, &mut factory, &keeps);
         let ours = held.project_factory.get(&project).cloned();
-        let queue = ours.unwrap_or_default().queue_with(&factory, &fields);
+        let ours = ours.unwrap_or_default();
+        let queue = ours.queue_with(&factory, &fields);
+        factory.director_responses = ours.responses_with(&factory, &fields);
         factory = factory.with_queue(queue);
     }
     let default_login = default_login.filter(|login| secrets::is_login(login));
