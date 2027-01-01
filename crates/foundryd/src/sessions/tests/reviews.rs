@@ -399,7 +399,7 @@ async fn rounds_count_up_from_the_records_and_from_those_not_yet_written() {
 }
 
 #[tokio::test]
-async fn a_build_a_council_seat_and_a_persons_own_session_keep_their_transcripts() {
+async fn a_build_and_a_persons_own_session_keep_their_transcripts() {
     let f = Fixture::new("[]").await;
     let pulls = Pulls::new(&f);
     let at = workspace(&f, pulls.project, f.me);
@@ -422,6 +422,40 @@ async fn a_build_a_council_seat_and_a_persons_own_session_keep_their_transcripts
     assert!(kept(&f, &person));
     assert!(aged.transcript.exists());
     assert!(build.transcript.exists());
+}
+
+#[tokio::test]
+async fn a_council_seat_keeps_its_transcript_when_reviews_finish_when_it_expires_and_when_forgotten()
+ {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    let old = ms(SystemTime::now() - 8 * DAY);
+    let seat = |provider, since| {
+        pulls.put(Session {
+            name: Some("correctness".into()),
+            provider,
+            since: Some(since),
+            ..pulls.session(at, None)
+        })
+    };
+    for provider in [Provider::Claude, Provider::Codex] {
+        let (new, aged) = (seat(provider, ms(SystemTime::now())), seat(provider, old));
+        pulls.review(1, FINISHED);
+        pulls.review(2, FINISHED);
+
+        f.sessions.expire_settled().await;
+
+        assert!(kept(&f, &new), "{provider:?}");
+        assert!(f.record(aged.id).unwrap().deleted, "{provider:?}");
+        assert!(aged.transcript.exists(), "{provider:?}");
+
+        let forgot = f.sessions.forget_settled(new.id).await.unwrap();
+
+        assert_eq!(forgot, Forgot::Done, "{provider:?}");
+        assert!(f.record(new.id).unwrap().deleted, "{provider:?}");
+        assert!(new.transcript.exists(), "{provider:?}");
+    }
 }
 
 #[tokio::test]
