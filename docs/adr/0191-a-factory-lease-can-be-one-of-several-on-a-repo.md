@@ -1,6 +1,6 @@
 # 191. A factory lease can be one of several on a repo, and one ref says where its issues come from
 
-Status: superseded by [ADR 0209](0209-foundry-has-no-plugins-in-v1.md)
+Status: superseded by [ADR 0210](0210-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 

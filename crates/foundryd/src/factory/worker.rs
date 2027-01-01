@@ -11,12 +11,13 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    AccountRecord, HostKind, HostWorkspace, IssueKey, MachineHeld, OnHost, Power, Provider,
-    ResumeFailure, RunId, SessionTurn, TurnMode,
+    AccountRecord, HostKind, HostWorkspace, IdentityKey, IssueKey, MachineHeld, OnHost, Power,
+    Provider, ResumeFailure, RunId, SessionTurn, TurnMode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::PROTOCOL;
 use foundry_proto::record::{AnyRecord, MachineSample, Record, Session, Terminal, Workspace};
+use foundry_proto::settings::{AddedLens, CouncilLens};
 use foundry_proto::state::{SessionState, TerminalState};
 use serde::{Deserialize, Serialize};
 
@@ -308,6 +309,22 @@ pub struct CouncilSeatStart {
     pub provider: Provider,
     pub model: String,
     pub effort: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<IdentityKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub added: Option<AddedLens>,
+}
+
+impl CouncilSeatStart {
+    pub fn knows_its_lens(&self) -> bool {
+        match (self.lens, &self.added) {
+            (CouncilLens::Added(id), Some(added)) => {
+                added.id == id && !added.name.is_empty() && !added.question.is_empty()
+            }
+            (lens, None) => lens.is_built_in(),
+            _ => false,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -435,6 +452,8 @@ pub enum CouncilReviewRead {
         kind: CouncilNoRun,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        quoted: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
     Done(CouncilDone),
@@ -450,9 +469,15 @@ impl CouncilReviewRead {
             Self::Waits { reason } => Self::Waits {
                 reason: redact(&reason),
             },
-            Self::CouldNotRun { kind, reason, turn } => Self::CouldNotRun {
+            Self::CouldNotRun {
+                kind,
+                reason,
+                quoted,
+                turn,
+            } => Self::CouldNotRun {
                 kind,
                 reason: redact(&reason),
+                quoted: hide(quoted),
                 turn,
             },
             Self::Done(done) => Self::Done(CouncilDone {
@@ -1081,6 +1106,17 @@ impl StoreView {
         for &machine in &machines {
             builder.view.samples.extend(store.machine_sample(machine)?);
         }
+        builder.read_holdings(store, me, machines)?;
+        Ok(builder.build())
+    }
+
+    pub fn read_ready(
+        store: &Store,
+        me: MachineId,
+        settings: &foundry_proto::settings::SharedSettings,
+    ) -> Result<StoreView, StoreError> {
+        let mut builder = StoreView::builder();
+        let machines = settings.machines.iter().map(|listed| listed.id).collect();
         builder.read_holdings(store, me, machines)?;
         Ok(builder.build())
     }
@@ -6429,6 +6465,8 @@ mod tests {
                         lens,
                         model: "opus".to_owned(),
                         effort: "high".to_owned(),
+                        account: None,
+                        added: None,
                     })
                     .collect(),
             }
@@ -6506,14 +6544,27 @@ mod tests {
                 CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::TimedOut,
                     reason: "turn 2".to_owned(),
+                    quoted: None,
                     turn: Some(2),
                 }
             );
+            let quoting = r#"{"state":"could_not_run","kind":"ended","reason":"seat 2: gone","quoted":"gone"}"#;
+            assert_eq!(
+                read(quoting),
+                CouncilReviewRead::CouldNotRun {
+                    kind: CouncilNoRun::Ended,
+                    reason: "seat 2: gone".to_owned(),
+                    quoted: Some("gone".to_owned()),
+                    turn: None,
+                }
+            );
+            assert_eq!(serde_json::to_string(&read(quoting)).unwrap(), quoting);
             assert_eq!(
                 read(r#"{"state":"could_not_run","kind":"melted","reason":"x"}"#),
                 CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::Unknown,
                     reason: "x".to_owned(),
+                    quoted: None,
                     turn: None,
                 }
             );

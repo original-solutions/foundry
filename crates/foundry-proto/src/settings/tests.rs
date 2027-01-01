@@ -3794,6 +3794,15 @@ mod council_list {
     }
 
     #[test]
+    fn seats_on_two_added_lenses_are_told_apart_by_number() {
+        let added = || CouncilLens::Added(LensId::random());
+        assert_eq!(
+            CouncilLens::labels(&[added(), CouncilLens::Intent, added()]),
+            ["added 1", "intent", "added 2"]
+        );
+    }
+
+    #[test]
     fn a_lens_from_a_later_build_reads_as_unknown_and_keeps_the_rest_of_the_copy() {
         let held = settings_with_council();
         let mut sent = serde_json::to_value(&held).unwrap();
@@ -4555,6 +4564,30 @@ mod seat_accounts {
             let mut council = CouncilSettings::of(sent);
             council.keep_accounts(&held);
             assert_eq!(council, CouncilSettings::of(kept));
+        }
+    }
+}
+
+mod the_gate_in_effect {
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn a_projects_own_gate_wins_and_an_empty_one_follows_the_default() {
+        let project = ProjectId(Uuid::from_u128(7));
+        let mut settings = SharedSettings::default();
+        assert_eq!(settings.council_gate(project), CouncilGate::Off);
+        settings.council.gate = CouncilGate::Advises;
+        assert_eq!(settings.council_gate(project), CouncilGate::Advises);
+        settings
+            .project_factory
+            .insert(project, ProjectFactory::default());
+        assert_eq!(settings.council_gate(project), CouncilGate::Advises);
+        for own in [CouncilGate::Off, CouncilGate::Decides] {
+            let held = settings.project_factory.entry(project).or_default();
+            held.council_gate = Some(own);
+            assert_eq!(settings.council_gate(project), own);
         }
     }
 }

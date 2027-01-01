@@ -1,6 +1,6 @@
 # 200. A script is started by one function that owns its whole life
 
-Status: superseded by [ADR 0209](0209-foundry-has-no-plugins-in-v1.md)
+Status: superseded by [ADR 0210](0210-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 

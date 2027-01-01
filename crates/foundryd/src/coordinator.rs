@@ -57,7 +57,7 @@ use std::time::Duration;
 use foundry_proto::factory::{HostRun, IdentityKey, Power, Provider, UnendedRun};
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, WorkspaceId};
 use foundry_proto::messages::{
-    ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE,
+    ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE,
     DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE,
     PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RE_ADDS_SINCE, RELAY_TURNS_SINCE,
     SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
@@ -101,12 +101,12 @@ use edit_rules::{
     changes_director, changes_machines, changes_merge_queue, changes_model, changes_pool,
     changes_project_gate, changes_responses, changes_schedule, changes_schedule_effort,
     changes_schedule_limit, codex_listing_refusal, held_back_for_builder, held_back_for_codex,
-    held_back_for_council_members, held_back_for_defaults, held_back_for_director,
-    held_back_for_machines, held_back_for_merge_queue, held_back_for_model, held_back_for_pool,
-    held_back_for_relay, held_back_for_responses, held_back_for_schedule_change,
-    held_back_for_schedule_effort, held_back_for_schedule_limit, held_pool, keep_defaults,
-    keep_schedule_effort, keep_unnamed, passed_on_refusal_of, relay_refusal, template_of,
-    turns_relay_on, unseeded_refusal,
+    held_back_for_council_gate, held_back_for_council_members, held_back_for_defaults,
+    held_back_for_director, held_back_for_machines, held_back_for_merge_queue, held_back_for_model,
+    held_back_for_pool, held_back_for_relay, held_back_for_responses,
+    held_back_for_schedule_change, held_back_for_schedule_effort, held_back_for_schedule_limit,
+    held_pool, keep_defaults, keep_schedule_effort, keep_unnamed, passed_on_refusal_of,
+    relay_refusal, template_of, turns_relay_on, turns_the_council_on, unseeded_refusal,
 };
 #[cfg(test)]
 use merge::with_copy;
@@ -308,6 +308,10 @@ pub struct Coordinator {
 }
 
 impl Coordinator {
+    pub(crate) fn me(&self) -> MachineId {
+        self.me
+    }
+
     pub fn new(me: MachineId, store: Arc<Mutex<Store>>, peers: Peers) -> Self {
         let speaks = kept(&store);
         Self {
@@ -709,6 +713,7 @@ impl Coordinator {
             || held_back_for_machines(edit, speaks, held)
             || held_back_for_model(edit, speaks, held)
             || held_back_for_builder(edit, speaks, held)
+            || held_back_for_council_gate(edit, speaks, held)
             || held_back_for_council_members(edit, speaks, held)
             || held_back_for_defaults(edit, speaks, held)
             || held_back_for_merge_queue(edit, speaks, held)
@@ -1315,6 +1320,11 @@ impl Coordinator {
         };
         let needs = if changes_council_extras(edit, held) || changes_project_gate(edit, held) {
             needs.max(COUNCIL_MEMBERS_SINCE)
+        } else {
+            needs
+        };
+        let needs = if turns_the_council_on(edit, held) {
+            needs.max(COUNCIL_GATE_SINCE)
         } else {
             needs
         };

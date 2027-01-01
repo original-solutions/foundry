@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = DIRECTOR_RESPONSES_SINCE;
+pub const PROTOCOL: u16 = COUNCIL_GATE_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -139,6 +139,7 @@ pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
+pub const COUNCIL_GATE_SINCE: u16 = 95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1561,6 +1562,7 @@ mod tests {
             held: MachineHeld {
                 agents: Vec::new(),
                 unread_agents: Vec::new(),
+                claude_unnamed: false,
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,
@@ -2386,7 +2388,7 @@ mod issue_keys {
     use super::*;
 
     #[test]
-    fn an_issues_key_with_a_prefix_is_the_newest_thing_this_build_speaks() {
+    fn an_issues_key_with_a_prefix_came_after_the_directors_actions() {
         assert_eq!(ISSUE_KEYS_SINCE, DIRECTOR_ACTS_SINCE + 1);
         const { assert!(PROTOCOL >= ISSUE_KEYS_SINCE) };
     }
@@ -2505,7 +2507,7 @@ mod director_acts {
     }
 
     #[test]
-    fn the_directors_comments_are_the_newest_thing_this_build_speaks() {
+    fn the_directors_comments_follow_a_note_to_the_merge_queue() {
         assert_eq!(DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE + 1);
         const { assert!(PROTOCOL >= DIRECTOR_COMMENTS_SINCE) };
     }
@@ -2541,5 +2543,16 @@ mod review_personas {
     fn the_review_personas_follow_a_login_found_in_any_case() {
         assert_eq!(REVIEW_PERSONAS_SINCE, LOGIN_CASE_SINCE + 1);
         const { assert!(PROTOCOL >= REVIEW_PERSONAS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_gate {
+    use super::*;
+
+    #[test]
+    fn the_councils_gate_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
+        assert_eq!(PROTOCOL, COUNCIL_GATE_SINCE);
     }
 }

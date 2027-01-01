@@ -2206,6 +2206,7 @@ fn held_for(coordinator: &Coordinator, logins: &[&str]) {
                 body: FactoryBody::Held(MachineHeld {
                     agents: Vec::new(),
                     unread_agents: Vec::new(),
+                    claude_unnamed: false,
                     writes_lessons: false,
                     sandbox: None,
                     sandbox_reason: None,

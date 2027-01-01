@@ -40,6 +40,7 @@ use crate::sandbox::{CREDENTIALS_REASON, SANDBOX_REASON, SandboxCheck};
 use crate::secrets::SecretsError;
 use crate::secrets::{self, Secrets};
 use crate::sessions::account_choice;
+use crate::sessions::account_choice::Login;
 use crate::sessions::claude::ClaudeVersion;
 use crate::sessions::factory::{BuildSources, ReadBuildSources};
 use crate::sessions::grok;
@@ -587,6 +588,7 @@ pub(crate) struct HeldConfig {
     pub(crate) review: Option<ReviewCheck>,
     pub(crate) sandbox: Option<SandboxCheck>,
     pub(crate) links: Option<LinkCheck>,
+    pub(crate) login: Option<Arc<Login>>,
     pub(crate) claude: Vec<String>,
     pub(crate) codex: Vec<String>,
     pub(crate) agy: AntigravityWatch,
@@ -611,6 +613,7 @@ pub(crate) async fn run(config: HeldConfig) {
         review,
         sandbox,
         links,
+        login,
         claude,
         codex,
         mut agy,
@@ -739,6 +742,9 @@ pub(crate) async fn run(config: HeldConfig) {
             search.clone(),
         );
         let epoch = reader.pool_epoch();
+        let claude_unnamed = login
+            .as_ref()
+            .map_or(Some(false), |login| login.signed_in_unnamed());
         let freshness = freshness.clone();
         match tokio::task::spawn_blocking(move || {
             let review = link.zip(probed).map(|(link, probed)| {
@@ -778,6 +784,7 @@ pub(crate) async fn run(config: HeldConfig) {
                     epoch,
                     last,
                     claude: Some(claude_code),
+                    claude_unnamed,
                     agents,
                     unread_agents: unread,
                     cli_updates: noted.updates,
@@ -908,6 +915,7 @@ struct Check<'a> {
     epoch: Option<(String, u64)>,
     last: Option<MachineHeld>,
     claude: Option<ClaudeCode>,
+    claude_unnamed: Option<bool>,
     agents: Vec<AgentHeld>,
     unread_agents: Vec<Provider>,
     cli_updates: Vec<CliUpdate>,
@@ -930,11 +938,18 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
         epoch,
         last,
         claude,
+        claude_unnamed,
         agents,
         unread_agents,
         cli_updates,
         freshness,
     } = check;
+    let claude_unnamed = match claude_unnamed {
+        Some(unnamed) => unnamed,
+        None => lock(store)
+            .held(me)?
+            .is_some_and(|held| held.claude_unnamed),
+    };
     let logins = secrets::github_logins(secrets)?;
     let gateway = crate::gateway::url_from(install.map(str::to_owned), Some(secrets))?;
     let session_keys = gateway.as_ref().map(|(url, _)| SessionKeys {
@@ -1020,6 +1035,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
             .map(|names| names.iter().any(|name| name == secrets::NOTIFY_WEBHOOK)),
         session_keys,
         claude,
+        claude_unnamed,
         unheard,
         cli_updates,
     };
@@ -1171,7 +1187,7 @@ fn grok_seat(
 ) -> AgentCan {
     let machine = account_choice::machine_name(settings, me);
     let too_old = crate::grok_auth::too_old(version, &machine);
-    let account = account_choice::grok_seat_account(accounts, settings, me)
+    let account = account_choice::grok_seat_account(accounts, settings, me, None)
         .err()
         .map(|(refusal, email)| refusal.sentence(&email, &machine));
     let no_bwrap = (!bwrap)
@@ -1530,6 +1546,7 @@ pub(crate) mod tests {
             review: None,
             sandbox: None,
             links: None,
+            login: None,
             claude: Vec::new(),
             codex: Vec::new(),
             agy: AntigravityWatch::new(Vec::new(), Arc::default()),
@@ -1560,6 +1577,7 @@ pub(crate) mod tests {
             epoch: None,
             last: None,
             claude: None,
+            claude_unnamed: Some(false),
             agents: Vec::new(),
             unread_agents: Vec::new(),
             cli_updates: Vec::new(),
@@ -1627,6 +1645,7 @@ pub(crate) mod tests {
                 claude: Some(ClaudeCode {
                     version: Some("2.1.322".into()),
                 }),
+                claude_unnamed: false,
                 hub: None,
                 skipped: Vec::new(),
                 unheard: Vec::new(),
@@ -1677,6 +1696,109 @@ pub(crate) mod tests {
         pass(&rig, CHECK_EVERY).await;
         assert!(version_after(&rig, first).await > first);
         assert!(held(&rig).unwrap().skill);
+    }
+
+    mod a_login_that_names_no_account {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        use super::*;
+
+        const UNNAMED: &str = r#"{"loggedIn": true}"#;
+        const NAMED: &str =
+            r#"{"loggedIn": true, "email": "a@a.dev", "orgId": "org", "subscriptionType": "max"}"#;
+
+        struct Machine {
+            dir: tempfile::TempDir,
+            store: Arc<Mutex<Store>>,
+            me: MachineId,
+            clock: Arc<FakeClock>,
+        }
+
+        impl Machine {
+            fn new() -> Self {
+                let dir = tempfile::tempdir().unwrap();
+                let store = Store::open(dir.path().join("foundry.db")).unwrap();
+                Self {
+                    store: Arc::new(Mutex::new(store)),
+                    me: MachineId::random(),
+                    clock: Arc::new(FakeClock::new()),
+                    dir,
+                }
+            }
+
+            fn answers(&self, answer: &str) {
+                std::fs::write(self.dir.path().join("answer"), answer).unwrap();
+            }
+
+            fn login(&self) -> Arc<Login> {
+                let claude = self.dir.path().join("claude");
+                let answer = self.dir.path().join("answer");
+                std::fs::write(&claude, format!("#!/bin/sh\ncat '{}'\n", answer.display()))
+                    .unwrap();
+                std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+                let command = vec![claude.to_string_lossy().into_owned()];
+                Arc::new(Login::new(command, None))
+            }
+
+            fn runs(&self, login: &Arc<Login>) -> tokio::task::JoinHandle<()> {
+                tokio::spawn(run(HeldConfig {
+                    login: Some(login.clone()),
+                    clock: self.clock.clone(),
+                    ..bare_config(self.store.clone(), self.me)
+                }))
+            }
+
+            fn held(&self) -> Option<MachineHeld> {
+                lock(&self.store).held(self.me).unwrap()
+            }
+
+            async fn writes_again(&self) -> bool {
+                for _ in 0..2 {
+                    let before = version_of(&self.store, self.me);
+                    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                    while version_of(&self.store, self.me) == before {
+                        assert!(std::time::Instant::now() < deadline, "no record written");
+                        self.clock.advance(REWRITE_EVERY);
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                }
+                self.held().unwrap().claude_unnamed
+            }
+        }
+
+        #[tokio::test]
+        async fn the_record_follows_the_sign_in_check_and_keeps_its_last_answer() {
+            let machine = Machine::new();
+            machine.answers(UNNAMED);
+            let login = machine.login();
+            login.round().await;
+            let task = machine.runs(&login);
+            assert!(machine.writes_again().await);
+
+            machine.answers("not json");
+            login.round().await;
+            assert!(machine.writes_again().await);
+            task.abort();
+
+            let restarted = machine.login();
+            let task = machine.runs(&restarted);
+            assert!(machine.writes_again().await);
+            restarted.round().await;
+            assert!(machine.writes_again().await);
+
+            machine.answers(NAMED);
+            restarted.round().await;
+            assert!(!machine.writes_again().await);
+            task.abort();
+        }
+
+        #[tokio::test]
+        async fn a_machine_that_never_had_an_answer_names_its_login() {
+            let machine = Machine::new();
+            let task = machine.runs(&machine.login());
+            assert!(!machine.writes_again().await);
+            task.abort();
+        }
     }
 
     mod skills_hub {
@@ -1909,6 +2031,19 @@ pub(crate) mod tests {
             .unwrap()
             .get(&me)
             .copied()
+    }
+
+    #[test]
+    fn the_record_says_when_the_default_login_names_no_account() {
+        let (_dir, store, secrets, me) = rig_without_a_task();
+        for claude_unnamed in [true, false] {
+            let held = check(Check {
+                claude_unnamed: Some(claude_unnamed),
+                ..bare_check(&store, me, &secrets)
+            })
+            .unwrap();
+            assert_eq!(held.claude_unnamed, claude_unnamed);
+        }
     }
 
     #[test]

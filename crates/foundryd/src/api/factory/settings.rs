@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 use super::{
     ProjectFactorySaved, View, Written, one_word, one_word_rule, read, read_fields, to_json,
 };
+use crate::api::council_settings::refuse_until_ready;
 use crate::api::hidden::all_unreadable;
 use crate::api::{ApiError, blocking, on_store, parse_id, unprocessable, unprocessable_field};
 use crate::coordinator::{fill_unnamed, responses_wait};
@@ -70,14 +71,14 @@ pub(super) fn fleet_field_takes(key: &str) -> Option<String> {
 
 pub(super) const CODEX_FOR_BUILDS: &str = "Choose a Codex model and an effort for builds.";
 
-pub(in crate::api) const GATE_NOT_YET: &str =
-    "The council's gate cannot be turned on in this version yet.";
+const GATE_NOT_YET: &str = "The council's gate cannot be turned on in this version yet.";
 
 fn council_gate(sent: Option<&str>) -> Result<Option<CouncilGate>, ApiError> {
     let refused = match sent {
         None | Some("") => return Ok(None),
         Some("off") => return Ok(Some(CouncilGate::Off)),
-        Some("advises" | "decides") => GATE_NOT_YET,
+        Some("advises") => return Ok(Some(CouncilGate::Advises)),
+        Some("decides") => GATE_NOT_YET,
         Some(_) => "The council's gate is off, advises or decides, or blank to follow the default.",
     };
     Err(unprocessable_field(
@@ -544,6 +545,16 @@ pub(super) async fn project_factory(
     };
     let held = settings.project_factory.get(&project).cloned();
     let held = held.unwrap_or_default();
+    if council_gate == Some(CouncilGate::Advises) && held.council_gate != council_gate {
+        refuse_until_ready(
+            &view.store,
+            view.peers.me(),
+            &settings.council,
+            &settings,
+            rules::field::COUNCIL_GATE,
+        )
+        .await?;
+    }
     if let Some(model) = edit.model.as_deref()
         && !model.is_empty()
         && one_word("model", model).is_err()

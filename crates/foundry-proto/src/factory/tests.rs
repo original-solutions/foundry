@@ -667,6 +667,7 @@ pub(crate) fn held() -> MachineHeld {
     MachineHeld {
         agents: Vec::new(),
         unread_agents: Vec::new(),
+        claude_unnamed: false,
         writes_lessons: false,
         sandbox: None,
         sandbox_reason: None,
@@ -1488,6 +1489,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
         MachineHeld {
             agents: Vec::new(),
             unread_agents: Vec::new(),
+            claude_unnamed: false,
             writes_lessons: false,
             sandbox: None,
             sandbox_reason: None,
@@ -1689,6 +1691,28 @@ mod skills_hub {
             serde_json::json!([])
         );
         assert_round_trip(&held);
+    }
+}
+
+mod claude_unnamed {
+    use super::*;
+
+    #[test]
+    fn a_held_record_without_claude_unnamed_parses_as_false() {
+        let held: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":true}"#).unwrap();
+        assert!(!held.claude_unnamed);
+    }
+
+    #[test]
+    fn claude_unnamed_false_is_left_out_and_true_round_trips() {
+        let json = serde_json::to_value(MachineHeld::default()).unwrap();
+        assert!(json.get("claude_unnamed").is_none(), "{json}");
+        let held = MachineHeld {
+            claude_unnamed: true,
+            ..MachineHeld::default()
+        };
+        assert_round_trip(&held);
+        assert_eq!(serde_json::to_value(&held).unwrap()["claude_unnamed"], true);
     }
 }
 

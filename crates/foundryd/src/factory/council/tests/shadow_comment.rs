@@ -100,7 +100,7 @@ fn hidden(facts: &MergeFacts, open: &[&Held], hide: &dyn Fn(&str) -> String) -> 
         win: Some(Win::High),
         risk: Some(Risk::Low),
     }];
-    shadow_text(facts, &seats, open, hide)
+    shadow_text(facts, &seats, &[], open, hide)
 }
 
 fn held(id: &str, text: &str) -> Held {

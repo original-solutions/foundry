@@ -27,9 +27,9 @@ fn read(responses: serde_json::Value) -> DirectorResponses {
 }
 
 #[test]
-fn the_constant_is_the_newest_thing_this_build_speaks() {
+fn a_projects_director_responses_follow_the_review_personas() {
     assert_eq!(DIRECTOR_RESPONSES_SINCE, REVIEW_PERSONAS_SINCE + 1);
-    assert_eq!(PROTOCOL, DIRECTOR_RESPONSES_SINCE);
+    const { assert!(PROTOCOL >= DIRECTOR_RESPONSES_SINCE) };
 }
 
 #[test]

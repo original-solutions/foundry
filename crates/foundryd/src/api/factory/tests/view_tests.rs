@@ -2862,6 +2862,7 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                     body: FactoryBody::Held(MachineHeld {
                         agents: Vec::new(),
                         unread_agents: Vec::new(),
+                        claude_unnamed: false,
                         writes_lessons: false,
                         sandbox: None,
                         sandbox_reason: None,
