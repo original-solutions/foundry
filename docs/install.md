@@ -283,7 +283,7 @@ The other way is a token you made by hand. The command reads one line from stdin
 foundryd secret set github:<login>
 ```
 
-The letter case of the login does not matter: a machine that holds `FM_BOT` takes a run for `fm_bot` and finds its token. A login held in the exact spelling asked for comes first, and each spelling keeps its own token. Settings → Credentials may still store a token under two spellings. Signing in gives the new token to an entry the machine already holds in another case too. A pasted token replaces one entry only, so where two spellings are listed, set it for each.
+The letter case of the login does not matter: a machine that holds `FM_BOT` takes a run for `fm_bot` and finds its token. A machine on an older Foundry does not, so while the fleet is being updated the run goes to a machine that is up to date or holds the exact spelling. A login held in the exact spelling asked for comes first, and each spelling keeps its own token. Settings → Credentials may still store a token under two spellings. Signing in gives the new token to an entry the machine already holds in another case too. A pasted token replaces one entry only, so where two spellings are listed, set it for each.
 
 A run pushes branches, which may change a workflow file, and writes issues, labels, comments and pull requests. Signing in asks GitHub for what that needs, and a classic token with the `repo` and `workflow` scopes covers it too. Neither gives the account access to a repo it does not already have. No restart is needed.
 
