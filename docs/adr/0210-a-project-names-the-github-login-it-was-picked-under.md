@@ -21,7 +21,7 @@ The fleet has a default GitHub login. Using it for every project with its factor
 
 ## Consequences
 
-- A person whose git rewrites `https://github.com/` to ssh with `insteadOf` still pushes over ssh, as their own account. A `.netrc` entry for github.com also still applies. `gh` uses the login's token in both cases.
+- A person whose git rewrites `https://github.com/` to ssh with `insteadOf` still pushes over ssh, as their own account. A `.netrc` entry for github.com and an `http.extraHeader` that signs in to it also still apply, because git then never asks for a password. `gh` uses the login's token in every case.
 - On a machine that does not hold the login's token, a session and a fetch use the machine's own credentials, and nothing says so.
 - Shells, setup commands, scheduled sessions and sessions of other agents keep the credentials they had.
 - The login of a project cannot be changed in Settings yet. Removing the project and adding it again does it.
