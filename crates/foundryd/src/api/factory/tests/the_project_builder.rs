@@ -1,7 +1,7 @@
 use super::*;
 use foundry_proto::messages::BUILDER_SINCE;
 
-fn listed(machine: &Served, n: u128, name: &str, protocol: u16) {
+pub(super) fn listed(machine: &Served, n: u128, name: &str, protocol: u16) {
     let mut store = machine.store.lock().unwrap();
     let id = MachineId(uuid::Uuid::from_u128(n));
     let mut settings = store.settings().unwrap();
