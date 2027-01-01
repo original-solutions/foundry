@@ -487,6 +487,15 @@ mod lines {
     }
 
     #[tokio::test]
+    async fn a_changed_line_in_a_file_git_takes_for_binary_ends_the_settling() {
+        let since = format!("{}\0\n", numbered(1, 20));
+        let now = since.replace("line 6\n", "line six\n");
+        let one = look(&since, &now, &["b.txt:5-7"]).await;
+        assert_eq!(shown(&one).1, vec!["b.txt:5-7".to_owned()]);
+        assert!(!one.settled());
+    }
+
+    #[tokio::test]
     async fn a_change_beside_the_lines_is_not_a_change_to_them() {
         let now = numbered(1, 20)
             .replace("line 4\n", "line four\n")
