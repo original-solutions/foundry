@@ -57,6 +57,36 @@ describe("the notifications of this browser", () => {
     if (hint !== undefined) expect(alerts.getByText(hint)).toBeDefined();
   });
 
+  it("says what each choice does", async () => {
+    await show();
+    expect(row("cards").getByText("While you're in Foundry: what Claude said or asks, to open or answer.")).toBeDefined();
+    expect(row("desktop").getByText("While Foundry is in the background. Cleared when you come back.")).toBeDefined();
+    expect(row("away").getByText("After two minutes away: what each session did meanwhile.")).toBeDefined();
+  });
+
+  describe("on a phone", () => {
+    const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query }));
+
+    it("says each choice in the phone's shorter words, and keeps every switch and the line under them", async () => {
+      phone();
+      await show();
+      expect(row("cards").getByText("While you are in Foundry.")).toBeDefined();
+      expect(row("desktop").getByText("Permission not requested.")).toBeDefined();
+      expect(row("away").getByText("Catch-up on return")).toBeDefined();
+      expect(row("away").getByText("After two minutes away.")).toBeDefined();
+      expect(screen.getAllByRole("switch").map((s) => s.getAttribute("aria-label"))).toEqual(["Cards in the page", "Desktop alerts", "Catch-up when you come back"]);
+      expect(screen.getByText("Always on: the tab title and icon show what needs you, and a screen reader hears each one.")).toBeDefined();
+    });
+
+    it.each(["blocked", "unsupported"] as const)("keeps the words and the disabled switch of %s desktop alerts", async (desktop) => {
+      phone();
+      await show(vi.fn(), desktop);
+      expect(row("desktop").getByText(blockedHint[desktop]!)).toBeDefined();
+      expect(row("desktop").getByText(/^Browser permission (blocked|not supported)$/)).toBeDefined();
+      expect(row("desktop").getByRole("switch").matches(":disabled")).toBe(true);
+    });
+  });
+
   it("says nothing about the permission once the browser allows desktop alerts", async () => {
     await show(vi.fn(), "allowed", { cards: true, desktop: true, away: true });
     expect(row("desktop").getByText("On")).toBeDefined();
