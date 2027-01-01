@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
+import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexAccounts, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -143,12 +143,18 @@ export function Composer({
   const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
   const grokHeld = grok && runsOn !== undefined ? grokAccounts(accounts, runsOn) : [];
   const accountOn = (next: SessionProvider) => {
-    const held = runsOn === undefined ? [] : next === "grok" ? grokAccounts(accounts, runsOn) : next === "codex" ? startableCodex(runsOn, accounts, accountSettings) : [];
+    const held = runsOn === undefined ? [] : next === "grok" ? grokAccounts(accounts, runsOn) : next === "codex" ? codexAccounts(runsOn, accounts, accountSettings) : [];
     return held.find((record) => record.identity === (next === "grok" ? draft.grokAccount : draft.codexAccount)) ?? defaultAccount(next, unpicked, starts);
   };
-  const pin = (next: SessionProvider) => {
+  const pin = (next: SessionProvider): Pick<Draft, "provider" | "codexAccount" | "grokAccount"> => {
     const identity = accountOn(next)?.identity;
     return { provider: next, ...(identity === undefined ? {} : next === "grok" ? { grokAccount: identity } : { codexAccount: identity }) };
+  };
+  const pinAgain = (next: SessionProvider) => {
+    const kept = pin(next);
+    if (next !== "codex" || runsOn === undefined || kept.codexAccount === undefined) return kept;
+    const able = startableCodex(runsOn, accounts, accountSettings).map((record) => record.identity);
+    return { ...kept, codexAccount: able.includes(kept.codexAccount) ? kept.codexAccount : (able[0] ?? kept.codexAccount) };
   };
   const account = accountOn(provider);
   const pinned = draft.provider === undefined && runsOn !== undefined ? pin(provider) : {};
@@ -422,7 +428,7 @@ export function Composer({
                   current: provider,
                   offered: on.offered,
                   missing: on.missing,
-                  onPick: (picked) => change(pin(picked)),
+                  onPick: (picked) => change(pinAgain(picked)),
                 }}
                 onModel={(picked) => change({ ...pinned, ...{ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider] })}
                 trigger={(open) => (

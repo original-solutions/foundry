@@ -250,8 +250,10 @@ export function grokRefusal(agent: AgentHeld, machine: string, account: AccountR
 const enabledOn = (records: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string, provider: Provider): AccountRecord[] =>
   groupAccounts(records, settings, undefined, provider).enabled.flatMap((identity) => identity.signins.filter((s) => s.machine === machine).map((s) => s.record));
 
+export const codexAccounts = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] => enabledOn(records, settings, machine, "codex");
+
 export const startableCodex = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] =>
-  enabledOn(records, settings, machine, "codex").filter(({ status }) => status !== "signed_out" && status !== "failed");
+  codexAccounts(machine, records, settings).filter(({ status }) => status !== "signed_out" && status !== "failed");
 
 function startableGrok(agent: AgentHeld, machine: string, name: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord | undefined {
   const enabled = enabledOn(records, settings, machine, "grok");
