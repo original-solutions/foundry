@@ -679,6 +679,8 @@ mod the_lease;
 mod a_repo_without_the_factory_labels;
 mod claiming_new_issues;
 
+mod compiles_waiting_for_memory;
+
 mod a_repo_whose_config_is_read {
     use super::*;
 
