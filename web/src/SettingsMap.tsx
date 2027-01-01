@@ -103,9 +103,10 @@ export interface Parent {
   label: string;
   to: "/settings/$category";
   params: { category: Category };
+  hash?: string;
 }
 
-const backLook = "flex h-full items-start gap-[3px] pt-[14px] pr-3 pl-[13px] font-flow text-[14px] leading-[17px] font-semibold text-(--set-accent-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
+const backLook = "flex h-full min-w-0 items-start gap-[3px] pt-[14px] pr-3 pl-[13px] font-flow text-[14px] leading-[17px] font-semibold text-(--set-accent-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
 
 function BackTo({ children }: { children: string }) {
   return (
@@ -113,7 +114,7 @@ function BackTo({ children }: { children: string }) {
       <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5 shrink-0 fill-none stroke-current stroke-2" strokeLinecap="round" strokeLinejoin="round">
         <path d="m15 18-6-6 6-6" />
       </svg>
-      <span className="mt-px">{children}</span>
+      <span className="mt-px min-w-0 truncate">{children}</span>
     </>
   );
 }
@@ -122,7 +123,7 @@ export function SettingsBack({ groups, where, parent }: { groups: NavGroup[]; wh
   return (
     <div data-testid="settings-back" className="flex h-8 shrink-0 justify-between min-[720px]:hidden">
       {parent && (
-        <Link to={parent.to} params={parent.params} className={backLook}>
+        <Link to={parent.to} params={parent.params} hash={parent.hash} className={backLook}>
           <BackTo>{parent.label}</BackTo>
         </Link>
       )}
@@ -150,7 +151,7 @@ function AllSettings({ groups, where, beside }: { groups: NavGroup[]; where: Whe
       description="Every category with what it holds now. Pick one to open it."
       onOpenAutoFocus={toHere}
       trigger={
-        <button type="button" aria-label="All settings" title="All settings" className={beside ? `${backLook} pl-3` : backLook}>
+        <button type="button" aria-label="All settings" title="All settings" className={beside ? `${backLook} shrink-0 pl-3` : backLook}>
           {beside ? <span className="mt-px">All</span> : <BackTo>Settings</BackTo>}
         </button>
       }

@@ -1,10 +1,11 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "@tanstack/react-router";
+import { useLocation, useParams } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
 import { antigravityInUse } from "./accounts";
+import type { Project } from "./api";
 import { useFactoryOverview } from "./factory";
 import { readFactory, stoppedCount, todoCount } from "./factoryReadout";
-import { useLanding } from "./landing";
+import { projectSpot, readProject, useLanding } from "./landing";
 import { pollEvery } from "./poll";
 import { ProjectWorkflow } from "./ProjectWorkflow";
 import { listSchedules, nextOf, schedulesKey } from "./scheduleApi";
@@ -33,17 +34,20 @@ import { useThemeChoice } from "./theme";
 const nowhere = () => undefined;
 const SCHEDULES_EVERY = 60_000;
 
-function parentOf(category: Category, opened: string | undefined, watching: boolean): Parent | undefined {
-  const to = (label: string): Parent => ({ label, to: "/settings/$category", params: { category } });
+function parentOf({ category, machine, watching, workflow, open }: { category: Category; machine: string | undefined; watching: boolean; workflow: boolean; open: Project | undefined }): Parent | undefined {
+  const to = (label: string, hash?: string): Parent => ({ label, to: "/settings/$category", params: { category }, hash });
   if (watching) return to("This browser");
-  if (opened === undefined) return undefined;
-  return to(category === "machines" ? "All machines" : "All projects");
+  if (machine !== undefined) return to("All machines");
+  if (workflow && open) return to(open.name, projectSpot(open.id));
+  return workflow || open ? to("All projects") : undefined;
 }
 
 export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys }: PageProps) {
   const { category: named, machine, integration, project } = useParams({ strict: false });
   const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "vims") : project !== undefined ? "projects" : categoryOf(named);
   const watching = category === "browser" && named === "watching";
+  const spot = readProject(useLocation({ select: (l) => l.hash }))?.mark;
+  const open = category === "projects" ? state.settings.projects.find((p) => (project === undefined ? projectSpot(p.id) === spot : p.id === project)) : undefined;
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
   const read = readFactory(overview, state.factory, state.settings, (id) => id);
@@ -98,7 +102,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
       >
         <NavGroups groups={groups} where={where} />
       </nav>
-      <SettingsBack groups={groups} where={where} parent={parentOf(category, machine ?? project, watching)} />
+      <SettingsBack groups={groups} where={where} parent={parentOf({ category, machine, watching, workflow: project !== undefined, open })} />
       <div ref={content} data-testid="settings-content" className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
         {category === "accounts" ? (
           <SettingsAccounts {...props} />
