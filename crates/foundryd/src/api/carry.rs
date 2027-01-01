@@ -194,6 +194,7 @@ pub(super) enum Worker {
     ThreadRead(MachineId),
     ThreadEnd(MachineId),
     ThreadLastMessages(MachineId),
+    ThreadMessage(MachineId),
 }
 
 /// The worker routes' paths, as the router mounts them. [`target`] reads each of them as its
@@ -230,6 +231,7 @@ pub(super) const RELEASE_MANAGER_ROUTES: [&str; 3] = [
     "/api/workspaces/{id}/factory/release-manager/stop",
 ];
 
+pub(super) const MESSAGE_ROUTE: &str = "/api/machines/{id}/director-thread/message";
 pub(super) const LAST_MESSAGES_ROUTE: &str = "/api/machines/{id}/director-thread/last-messages";
 
 pub(super) const BASE_MERGE_ROUTE: &str = "/api/workspaces/{id}/factory/merge-base";
@@ -337,6 +339,9 @@ fn target(path: &str) -> Option<Target> {
         ["machines", id, "director-thread", "end"] => Some(Target::Worker(Worker::ThreadEnd(
             MachineId(id.parse().ok()?),
         ))),
+        ["machines", id, "director-thread", "message"] => Some(Target::Worker(
+            Worker::ThreadMessage(MachineId(id.parse().ok()?)),
+        )),
         ["machines", id, "director-thread", "last-messages"] => Some(Target::Worker(
             Worker::ThreadLastMessages(MachineId(id.parse().ok()?)),
         )),
@@ -785,7 +790,8 @@ pub(super) async fn worker_owner(
         | Worker::ThreadSend(machine)
         | Worker::ThreadRead(machine)
         | Worker::ThreadEnd(machine)
-        | Worker::ThreadLastMessages(machine) => Some((machine, false)),
+        | Worker::ThreadLastMessages(machine)
+        | Worker::ThreadMessage(machine) => Some((machine, false)),
     };
     Ok(Owner::of(found, me))
 }
@@ -874,7 +880,7 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
         | CallError::Down(_) => StatusCode::SERVICE_UNAVAILABLE,
         // Sent, so it may have run: not the 503 of a call that changed nothing.
         CallError::Lost(_) => StatusCode::GATEWAY_TIMEOUT,
-        CallError::Refused(_) => StatusCode::BAD_GATEWAY,
+        CallError::Unread(_) | CallError::Refused(_) => StatusCode::BAD_GATEWAY,
     };
     let message = redact(&refused.to_string());
     tracing::info!("api: a call for another machine was not carried: {message}");
@@ -884,7 +890,9 @@ pub(crate) fn not_carried(refused: &CallError) -> Response {
             axum::Json(serde_json::json!({ "error": message, "reason": "offline" })),
         )
             .into_response(),
-        CallError::Older(_) | CallError::Lost(_) | CallError::Refused(_) => error(status, message),
+        CallError::Older(_) | CallError::Lost(_) | CallError::Unread(_) | CallError::Refused(_) => {
+            error(status, message)
+        }
     }
 }
 
@@ -904,6 +912,7 @@ mod tests {
             (CallError::Older(name()), 503),
             (CallError::Down(name()), 503),
             (CallError::Lost(name()), 504),
+            (CallError::Unread(name()), 502),
             (CallError::Refused("no".into()), 502),
         ];
         for (refused, status) in cases {
@@ -3396,6 +3405,25 @@ mod tests {
             assert_eq!(worker(&path), Some(Worker::ThreadLastMessages(there)));
             let body = Bytes::from_static(b"{}");
             let owner = worker_owner(&api, Worker::ThreadLastMessages(there), &body);
+            assert!(matches!(owner.await.unwrap(), Owner::There(machine) if machine == there));
+        }
+    }
+
+    mod director_message {
+        use super::super::*;
+
+        #[tokio::test]
+        async fn the_message_call_is_its_own_worker_and_the_machine_its_path_names_answers() {
+            let dir = tempfile::tempdir().unwrap();
+            let api = crate::api::factory::review_session::api(dir.path());
+            let there = MachineId::random();
+            let path = MESSAGE_ROUTE.replace("{id}", &there.to_string());
+            assert!(carries(&path), "{path}");
+            assert!(!carries(&format!("{path}/more")));
+            assert!(!WORKER_ROUTES.contains(&MESSAGE_ROUTE));
+            assert_eq!(worker(&path), Some(Worker::ThreadMessage(there)));
+            let body = Bytes::from_static(b"{}");
+            let owner = worker_owner(&api, Worker::ThreadMessage(there), &body);
             assert!(matches!(owner.await.unwrap(), Owner::There(machine) if machine == there));
         }
     }
