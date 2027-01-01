@@ -1,22 +1,31 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useState } from "react";
+import { useId, useState, type ReactNode } from "react";
+import { focusRing, outlined, usePhone } from "./AccountDialog";
+import { PlusIcon } from "./accountIcons";
 import { sessionDefaults, startEffort } from "./accounts";
-import { listMachines, type Placing } from "./api";
+import { listMachines, type Placing, type Project } from "./api";
 import type { MachineView } from "./fleet";
 import type { ScheduleChange, ScheduleSlot, SlotEvent } from "./generated/rest";
 import type { Capabilities, OnLimit, TrailState } from "./generated/wire";
 import { makeWorkspace, whereOf } from "./launch";
 import { MachineOptions } from "./MachineOptions";
+import { useMediaQuery } from "./media";
 import { button, dangerButton, inlineField } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
-import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, schedulesKey, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { browserZone, changeSchedule, clockOf, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, schedulesKey, slotText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
+import { groupsOf, lastText, namesOf, nextText, repeatText, sentence, type ScheduleGroup } from "./scheduleGroups";
+import { PlayIcon, RepeatIcon } from "./scheduleIcons";
+import { PowerSwitch, ProjectChip, RowMenu, ScheduleLinks } from "./ScheduleParts";
+import { ScheduleToday } from "./ScheduleToday";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
+import { useNow } from "./StepsPanel";
 import { took } from "./trail";
+import { ChevronRightIcon } from "./workflowIcons";
 
 export function SettingsSchedules({ state, machines, here, onSchedule }: PageProps) {
   const acting = actingCoordinator(machines, here);
@@ -27,46 +36,113 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
   const list = useQuery({ queryKey: [...schedulesKey, seq], queryFn: listSchedules, retry: false, placeholderData: (previous) => previous });
   const projects = state.settings.projects;
   const [lit, setLit] = useState<string[]>([]);
+  const [histories, setHistories] = useState<string[]>([]);
+  const [weekOpen, setWeekOpen] = useState(false);
   const defaultEffort = startEffort(sessionDefaults(state.settings.accounts).effort);
+  const now = useNow();
+  const phone = usePhone();
+  const roomy = useMediaQuery("(min-width: 1080px)", true);
+  const schedules = list.data ?? [];
+  const names = namesOf(schedules, projects);
+  const hasWeek = schedules.some((s) => projects.some((p) => p.id === s.project));
+  const week = (look: string) =>
+    hasWeek && (
+      <button type="button" aria-expanded={weekOpen} onClick={() => setWeekOpen((open) => !open)} className={`rounded-md bg-(--set-card) leading-[normal] font-semibold text-(--set-text) hover:bg-(--set-raised) ${outlined} ${focusRing} ${look}`}>
+        The week{!phone && <span aria-hidden> →</span>}
+      </button>
+    );
+  const add = (look: string) =>
+    onSchedule && (
+      <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} disabled={!access.editable} className={look}>
+        {!phone && <PlusIcon />}
+        <span className="md:mt-px">Add schedule</span>
+      </button>
+    );
 
   return (
-    <Page
-      title="Schedules"
-      intro="Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still be waiting for room."
-      action={
-        onSchedule && (
-          <button type="button" onClick={() => onSchedule({ every: "day", hour: 9, minute: 0 })} disabled={!access.editable} className={pageAction}>
-            Add a schedule
-          </button>
-        )
-      }
-    >
-      <LockedReason reason={onSchedule && reason} className="mb-3" />
-      {list.isError && (
-        <p role="alert" className="mt-3 text-sm text-red-400">
-          Could not read the schedules: {list.error.message}
-        </p>
-      )}
-      {list.data && list.data.length === 0 && <p className="mt-4 text-sm text-neutral-400">No schedules. Choose Repeat in New task to add one.</p>}
-      {list.data && list.data.length > 0 && (
-        <>
-          <p className="mt-3 text-sm text-neutral-400">{runsUnasked}</p>
-          <ScheduleWeek schedules={list.data} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />
-          <ul className="mt-3">
-            {list.data.map((s) => (
-              <Row key={s.id} schedule={s} project={projects.find((p) => p.id === s.project)?.name} fleet={machines} lit={lit.includes(s.id)} onLight={setLit} reason={reason} limitLocked={limits.editable ? undefined : limits.reason} here={here} capabilities={state.capabilities} defaultEffort={defaultEffort} />
-            ))}
-          </ul>
-        </>
-      )}
-    </Page>
+    <div className="relative md:[&>section>header_h2]:leading-[25px] max-md:[&>section>header_h2]:text-[26px] max-md:[&>section>header_h2]:font-normal">
+      {roomy && week("absolute top-0.5 left-[300px] z-10 h-[34px] w-[201px] text-[13px]")}
+      <Page title="Schedules" intro={phone ? undefined : intro} action={phone ? undefined : add(pageAction)}>
+        <div className="-mt-0.5 flex flex-col gap-[22px] font-flow">
+          <LockedReason reason={onSchedule && reason} className="" />
+          {list.isError && (
+            <p role="alert" className="text-[13px] text-(--set-err)">
+              Could not read the schedules: {list.error.message}
+            </p>
+          )}
+          {list.data && schedules.length === 0 && <p className="text-[13px] text-(--set-muted)">No schedules. Choose Repeat in New task to add one.</p>}
+          {schedules.length > 0 && <ScheduleToday schedules={schedules} projects={projects} now={now} zone={browserZone()} phone={phone} />}
+          {phone && (hasWeek || onSchedule) && (
+            <div className="-mt-[10px] flex gap-2.5">
+              {week("h-[46px] flex-[158] rounded-[9px] text-[14px]")}
+              {add(`${pageAction} h-[46px] flex-[190] justify-center rounded-[9px] text-[14px]`)}
+            </div>
+          )}
+          {!phone && !roomy && hasWeek && <div>{week("h-[34px] px-4 text-[13px]")}</div>}
+          {weekOpen && hasWeek && <ScheduleWeek schedules={schedules} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />}
+          {groupsOf(schedules, projects).map((group) => (
+            <Group key={group.key} group={group} phone={phone}>
+              {group.schedules.map((s) => (
+                <Row
+                  key={s.id}
+                  schedule={s}
+                  name={names.get(s.id) ?? firstLine(s.prompt)}
+                  alone={group.schedules.length === 1}
+                  projects={projects}
+                  fleet={machines}
+                  lit={lit.includes(s.id)}
+                  onLight={setLit}
+                  history={histories.includes(s.id)}
+                  onHistory={() => setHistories((was) => (was.includes(s.id) ? was.filter((id) => id !== s.id) : [...was, s.id]))}
+                  reason={reason}
+                  limitLocked={limits.editable ? undefined : limits.reason}
+                  here={here}
+                  capabilities={state.capabilities}
+                  defaultEffort={defaultEffort}
+                  now={now}
+                  phone={phone}
+                />
+              ))}
+            </Group>
+          ))}
+          <ScheduleLinks phone={phone} />
+          {phone && <p className="text-[12px] leading-[17px] text-(--set-muted)">{intro}</p>}
+          {schedules.length > 0 && <p className="text-[12px] leading-[17px] text-(--set-muted)">{runsUnasked}</p>}
+        </div>
+      </Page>
+    </div>
   );
 }
 
-function nextText(s: ListedSchedule, orphan: boolean): string {
-  if (orphan) return "—";
-  if (s.paused) return "Paused";
-  return s.next === null ? "—" : `Next run ${slotText(s.next, s.zone)}`;
+const intro = "Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still wait for a slot.";
+
+function Group({ group, phone, children }: { group: ScheduleGroup; phone: boolean; children: ReactNode }) {
+  const id = useId();
+  if (phone) {
+    return (
+      <section aria-labelledby={id} className="leading-[normal]">
+        <div className="mx-0.5">
+          <p className="text-[17px] text-(--set-text)">{sentence(group.repeat)}</p>
+          <h3 id={id} title={group.prompt} className="mt-[13px] line-clamp-3 text-[14px] leading-[19px] break-words text-(--set-muted)">
+            {group.task}
+          </h3>
+        </div>
+        <ul className={`mt-[13px] divide-y divide-(--set-border) overflow-hidden rounded-xl bg-(--set-card) ${outlined}`}>{children}</ul>
+      </section>
+    );
+  }
+  return (
+    <section aria-labelledby={id} className={`@container overflow-hidden rounded-[10px] leading-[normal] ${outlined}`}>
+      <header className="flex items-center min-h-10 gap-2.5 bg-(--set-card) px-3.5 py-2">
+        <RepeatIcon className="text-(--set-muted)" />
+        <h3 id={id} title={group.prompt} className="min-w-0 truncate font-flow-mono text-[12px] font-medium text-(--set-text)">
+          {group.task}
+        </h3>
+        <p className="-mt-px shrink-0 text-[12px] text-(--set-dim)">{group.repeat}</p>
+      </header>
+      <ul>{children}</ul>
+    </section>
+  );
 }
 
 function runNowName(name: string, zone: string, ms: number): string {
@@ -160,26 +236,38 @@ const runQuestion = "Do you want to choose the machine to run on or let Foundry 
 
 function Row({
   schedule: s,
-  project,
+  name,
+  alone,
+  projects,
   fleet,
   lit,
   onLight,
+  history,
+  onHistory,
   reason,
   limitLocked,
   here,
   capabilities,
   defaultEffort,
+  now,
+  phone,
 }: {
   schedule: ListedSchedule;
-  project: string | undefined;
+  name: string;
+  alone: boolean;
+  projects: Project[];
   fleet: MachineView[];
   lit: boolean;
   onLight: (ids: string[]) => void;
+  history: boolean;
+  onHistory: () => void;
   reason: string | undefined;
   limitLocked: string | undefined;
   here: string | undefined;
   capabilities: Record<string, Capabilities>;
   defaultEffort: string;
+  now: number;
+  phone: boolean;
 }) {
   const client = useQueryClient();
   const reread = () => client.invalidateQueries({ queryKey: schedulesKey });
@@ -196,7 +284,6 @@ function Row({
     onSuccess: () => setChoice("closed"),
   });
   const [editing, setEditing] = useState(false);
-  const [history, setHistory] = useState(false);
   const change = useMutation({
     mutationFn: (c: ScheduleChange) => changeSchedule(s.id, c),
     onSuccess: async () => {
@@ -208,9 +295,147 @@ function Row({
   const busy = pause.isPending || remove.isPending || run.isPending || change.isPending;
   const held = busy || reason !== undefined;
   const error = pause.error ?? remove.error ?? run.error ?? change.error;
-  const name = firstLine(s.prompt);
+  const project = projects.find((p) => p.id === s.project)?.name;
   const orphan = project === undefined;
   const limit = limitOf(s);
+  const [open, setOpen] = useState(false);
+  const shown = alone || open;
+  const resetAll = () => {
+    pause.reset();
+    remove.reset();
+    run.reset();
+    change.reset();
+  };
+  const ask = () => {
+    resetAll();
+    setPicked("");
+    setChoice("asking");
+  };
+  const toggle = () => {
+    remove.reset();
+    run.reset();
+    pause.mutate(!s.paused);
+  };
+  const edit = () => {
+    resetAll();
+    setChoice("closed");
+    setConfirming(false);
+    setEditing(true);
+  };
+  const askRemove = () => {
+    resetAll();
+    setChoice("closed");
+    setEditing(false);
+    setConfirming(true);
+  };
+  const acts = [
+    ...(orphan ? [] : [{ label: "Edit", disabled: held, act: edit }]),
+    { label: history ? "Hide history" : "History", act: onHistory },
+    { label: "Remove", disabled: held, act: askRemove },
+  ];
+  const quiet = editing && !orphan;
+  const ownZone = s.zone === browserZone() ? "" : `${s.zone} · `;
+  const details = `${ownZone}${s.model}${s.effort ? ` · ${s.effort}` : ""} · ${limit.minutes} min, then ${thenWords[limit.then]}`;
+  const next = orphan ? "—" : s.paused ? <span className="text-(--set-warn)">paused</span> : nextText(s, now);
+  const title = project ?? <span className="text-(--set-warn)">project removed</span>;
+  const time = clockOf(s.when.hour, s.when.minute);
+  const confirm = (
+    <div className="flex shrink-0 items-center gap-2">
+      <button type="button" autoFocus onClick={() => setConfirming(false)} disabled={busy} className={button}>
+        Cancel
+      </button>
+      <button type="button" onClick={() => remove.mutate()} disabled={held} className={dangerButton}>
+        Remove schedule
+      </button>
+    </div>
+  );
+  const rowMenu = <RowMenu name={name} acts={acts} />;
+  const power = (children?: ReactNode) => (
+    <PowerSwitch label={`Schedule ${name}`} on={!s.paused} disabled={held} onChange={toggle}>
+      {children}
+    </PowerSwitch>
+  );
+  const wide = (
+    <div className="flex min-h-[26px] flex-wrap items-center gap-x-3.5 gap-y-2 @[860px]:flex-nowrap">
+      <ProjectChip id={s.project} projects={projects} />
+      <p title={project} className="min-w-0 flex-1 truncate text-[13px] font-semibold text-(--set-text) @[860px]:w-[220px] @[860px]:flex-none">
+        {title}
+      </p>
+      <p className="w-[60px] shrink-0 font-flow-mono text-[13px] text-(--set-text)">{time}</p>
+      <p className="order-last min-w-0 basis-full text-[12px] text-(--set-muted) @[860px]:order-none @[860px]:flex-1 @[860px]:basis-0">
+        {lastText(s, now)} · {next}
+        <span data-details=""> · {details}</span>
+      </p>
+      {confirming ? (
+        confirm
+      ) : (
+        <>
+          {!orphan && !quiet && (
+            <>
+              <button type="button" onClick={ask} disabled={busy} aria-label={`Run now ${name}`} className={`flex h-[26px] shrink-0 items-center gap-1.5 rounded-md px-[9px] text-[12px] font-semibold text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`}>
+                <PlayIcon className="text-(--set-muted)" />
+                Run now
+              </button>
+              {power()}
+            </>
+          )}
+          {!quiet && rowMenu}
+        </>
+      )}
+    </div>
+  );
+  const summary = (
+    <>
+      {sentence(repeatText(s.when))}
+      {!orphan && s.paused && <span className="text-(--set-warn)"> · paused</span>}
+    </>
+  );
+  const narrow = (
+    <>
+      <div className="relative flex min-h-[69px] items-center gap-3 py-2.5">
+        {!alone && <button type="button" aria-expanded={open} aria-label={name} onClick={() => setOpen((was) => !was)} className={`absolute inset-0 rounded-xl ${focusRing}`} />}
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] text-(--set-text)">{title}</p>
+          <p className="mt-[7px] truncate text-[12.5px] text-(--set-muted)">
+            {summary}
+            {alone ? (
+              <>
+                {" · "}
+                <button type="button" aria-expanded={history} onClick={onHistory} className={`relative rounded before:absolute before:-inset-2 ${focusRing}`}>
+                  {history ? "Hide history" : "View history"}
+                </button>
+              </>
+            ) : (
+              ` · ${sentence(lastText(s, now, " at "))}`
+            )}
+            {ownZone && ` · ${s.zone}`}
+          </p>
+        </div>
+        <p className={`shrink-0 text-[14px] ${alone ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>{time}</p>
+        {shown && !confirming && !quiet ? <span className="relative flex">{rowMenu}</span> : !shown && <ChevronRightIcon className="text-(--set-muted)" />}
+      </div>
+      {shown && (
+        <div className="pb-3">
+          <p className="text-[12.5px] leading-[17px] text-(--set-muted)">
+            {lastText(s, now)} · {next} · {details}
+          </p>
+          {confirming ? (
+            <div className="mt-3">{confirm}</div>
+          ) : (
+            !orphan &&
+            !quiet && (
+              <div className="mt-3 flex gap-2.5">
+                <div className={`flex h-[46px] flex-[158] items-center justify-center rounded-[9px] ${outlined}`}>{power("Schedule ")}</div>
+                <button type="button" onClick={ask} disabled={busy} aria-label={`Run now ${name}`} className={`${pageAction} h-[46px] flex-[190] justify-center rounded-[9px] text-[14px]`}>
+                  Run now
+                </button>
+              </div>
+            )
+          )}
+        </div>
+      )}
+    </>
+  );
   return (
     <li
       aria-label={name}
@@ -224,9 +449,10 @@ function Row({
         event.stopPropagation();
         setChoice("closed");
       }}
-      className={`border-b border-neutral-800 py-3.5 transition-[background-color,box-shadow] duration-200 ${lit ? "bg-(--set-accent-wash) shadow-[-8px_0_0_var(--set-accent-wash),8px_0_0_var(--set-accent-wash)]" : ""}`}
+      className={`transition-colors duration-200 ${phone ? "px-[15px]" : "border-t border-(--set-border) px-3.5 pt-[11px] pb-3 not-last:pt-[10.75px] not-last:pb-[12.25px]"} ${lit ? "bg-(--set-accent-wash)" : ""}`}
     >
-      {editing && !orphan ? (
+      {phone ? narrow : wide}
+      {quiet && (
         <ScheduleEdit
           schedule={s}
           pending={change.isPending}
@@ -241,106 +467,6 @@ function Row({
             setEditing(false);
           }}
         />
-      ) : (
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-          <div className="min-w-0 flex-1 space-y-0.5">
-            <p className="text-sm font-medium text-neutral-100 max-sm:line-clamp-3 sm:truncate" title={name}>
-              {name}
-            </p>
-            <p className="text-xs text-neutral-400">
-              {orphan ? <span className="text-amber-300">project removed</span> : project} · {whenText(s.when)} · {s.zone} · {s.model}
-              {s.effort ? ` · ${s.effort}` : ""} · {limit.minutes} min, then {thenWords[limit.then]}
-            </p>
-            <p className="text-xs text-neutral-500">
-              <span className={s.paused && !orphan ? "text-amber-300" : undefined}>{nextText(s, orphan)}</span> · {s.fired === null ? "Never fired" : `Last fired ${slotText(s.fired, s.zone)}`}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            {confirming ? (
-              <>
-                <button type="button" onClick={() => setConfirming(false)} disabled={busy} className={button}>
-                  Cancel
-                </button>
-                <button type="button" onClick={() => remove.mutate()} disabled={held} className={dangerButton}>
-                  Remove schedule
-                </button>
-              </>
-            ) : (
-              <>
-                {!orphan && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pause.reset();
-                      remove.reset();
-                      run.reset();
-                      setPicked("");
-                      setChoice("asking");
-                    }}
-                    disabled={busy}
-                    aria-label={`Run now ${name}`}
-                    className={button}
-                  >
-                    Run now
-                  </button>
-                )}
-                {!orphan && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      remove.reset();
-                      run.reset();
-                      pause.mutate(!s.paused);
-                    }}
-                    disabled={held}
-                    aria-label={`${s.paused ? "Resume" : "Pause"} ${name}`}
-                    className={button}
-                  >
-                    {s.paused ? "Resume" : "Pause"}
-                  </button>
-                )}
-                {!orphan && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      pause.reset();
-                      remove.reset();
-                      run.reset();
-                      change.reset();
-                      setChoice("closed");
-                      setConfirming(false);
-                      setEditing(true);
-                    }}
-                    disabled={held}
-                    aria-label={`Edit ${name}`}
-                    className={button}
-                  >
-                    Edit
-                  </button>
-                )}
-                <button type="button" onClick={() => setHistory((open) => !open)} aria-expanded={history} aria-label={`History ${name}`} className={button}>
-                  History
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    pause.reset();
-                    remove.reset();
-                    run.reset();
-                    change.reset();
-                    setChoice("closed");
-                    setConfirming(true);
-                  }}
-                  disabled={held}
-                  aria-label={`Remove ${name}`}
-                  className={button}
-                >
-                  Remove
-                </button>
-              </>
-            )}
-          </div>
-        </div>
       )}
       <LockedReason reason={reason} />
       {history && <History schedule={s} name={name} fleet={fleet} />}
