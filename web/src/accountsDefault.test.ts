@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { agentsOn, defaultProvider, defaultGrokAccount, noClaudeAccount, type AgentFleet, type SessionProvider } from "./accounts";
+import { agentsOn, defaultAccount, defaultProvider, defaultGrokAccount, noClaudeAccount, type AgentFleet, type SessionProvider } from "./accounts";
 import { ANTIGRAVITY_SINCE, GROK_SINCE } from "./generated/limits";
 import type { AccountRecord, AccountSettings, AccountStatus, AgentHeld, GatewayUrlSource } from "./generated/wire";
 
@@ -91,6 +91,29 @@ describe("the Grok account a start is on until one is picked", () => {
   it("is the first by label when none can start, and none without an account", () => {
     expect(defaultGrokAccount(grok, "m1", "studio", [{ ...second, status: "failed" }, account("grok", "failed")], undefined)?.email).toBe("work");
     expect(defaultGrokAccount(grok, "m1", "studio", [], undefined)).toBeUndefined();
+  });
+});
+
+describe("the account a start names until one is picked", () => {
+  const on = agentsOn({ synced: true, held: { m1: { agents: [codex, grok] } }, protocol: Math.max(GROK_SINCE, ANTIGRAVITY_SINCE) } as unknown as AgentFleet, "m1", "m1", "studio");
+  const first = (provider: "codex" | "grok") => account(provider, "failed", { id: "0", identity: `${provider}/a`, email: "a" });
+  const accounts = [first("codex"), account("codex"), first("grok"), account("grok")];
+  const named = (provider: SessionProvider, unpicked: SessionProvider, settings?: AccountSettings) => defaultAccount(provider, unpicked, { on, machine: "m1", name: "studio", accounts, settings, gateway: undefined, attention: undefined })?.identity;
+
+  it("is the first that can start where the rule does not start on Claude", () => {
+    expect(named("codex", "codex")).toBe("codex/work");
+    expect(named("grok", "codex")).toBe("grok/work");
+    expect(named("codex", "antigravity", { providers: { codex: { disabled: ["codex/work"] } } })).toBeUndefined();
+  });
+
+  it("is no Codex account and the first Grok one where the rule starts on Claude", () => {
+    expect(named("codex", "claude")).toBeUndefined();
+    expect(named("grok", "claude")).toBe("grok/a");
+  });
+
+  it("is none for Claude and Antigravity", () => {
+    expect(named("claude", "codex")).toBeUndefined();
+    expect(named("antigravity", "codex")).toBeUndefined();
   });
 });
 

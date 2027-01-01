@@ -26,6 +26,8 @@ const antigravity: AgentHeld = { provider: "antigravity", version: "1.6.4", mode
 const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
 const account = (provider: "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
 const loggedOut = { id: "claude_logged_out:m1", kind: "claude_logged_out", project: null, machine: "m1", machine_name: "studio", what: "not logged in", todo: "log in", terminal: null, issue_url: null, pr_url: null, retryable: false, no_account: true };
+const stored: GatewayKeys = { key: true, management: false, url: "stored" };
+const codexes = [account("codex", { id: "r-a", identity: "codex/a", email: "a", status: "failed" }), account("codex")];
 
 interface Fleet {
   agents?: AgentHeld[];
@@ -169,15 +171,40 @@ describe("the agent the new task form starts on", () => {
     await modelButton(agent ? "gemini-4-neon-high" : "gpt-5-codex");
   });
 
-  it("picks the Grok account that can start when Grok is picked again", async () => {
-    const failed = account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" });
-    const reads = await show({ agents: [grok], accounts: [failed, account("grok")] });
-    await modelButton("Grok's own default");
-    await pick("Claude");
-    await modelButton("opus");
-    await pick("Grok");
-    expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Account" }).value).toBe("grok/work");
+  it.each([
+    ["again", [grok], ["Claude", "Grok"]],
+    ["from Antigravity", [antigravity, grok], ["Grok"]],
+  ])("picks the Grok account that can start when Grok is picked %s, and keeps it once Claude can start", async (_, agents, picks) => {
+    const fleet = { agents, accounts: [account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" }), account("grok")] };
+    const reads = await show(fleet);
+    await modelButton(agents.length > 1 ? "gemini-4-neon-high" : "Grok's own default");
+    for (const agent of picks) await pick(agent);
+    const shown = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Account" }).value;
+    expect(shown()).toBe("grok/work");
+    act(() => update({ ...fleet, gateway: stored }));
+    expect(shown()).toBe("grok/work");
     expect(await started(reads)).toMatchObject({ provider: "grok", account: "grok/work" });
+  });
+
+  it("starts Codex on the account that can start, not on a Failed one before it", async () => {
+    const reads = await show({ agents: [codex], accounts: codexes });
+    await modelButton("gpt-5-codex");
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/work" });
+  });
+
+  it.each(["Codex", "gpt-5-codex"])("keeps the Codex account that can start once %s is picked and Claude can start", async (name) => {
+    const reads = await show({ agents: [codex], accounts: codexes });
+    await modelButton("gpt-5-codex");
+    await pick(name);
+    act(() => update({ agents: [codex], accounts: codexes, gateway: stored }));
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/work" });
+  });
+
+  it("names no Codex account when Codex is picked where Claude can start", async () => {
+    const reads = await show({ agents: [codex], accounts: codexes }, { items: [] });
+    await modelButton("opus");
+    await pick("Codex");
+    expect(await started(reads)).not.toHaveProperty("account");
   });
 
   it("stays on Grok and the account once only the account is picked", async () => {

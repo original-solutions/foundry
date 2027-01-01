@@ -15,6 +15,8 @@ const antigravity: AgentHeld = { provider: "antigravity", version: "1.6.4", mode
 const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
 const account = (provider: "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
 const loggedOut = { id: "claude_logged_out:m1", kind: "claude_logged_out", project: null, machine: "m1", machine_name: "studio", what: "not logged in", todo: "log in", terminal: null, issue_url: null, pr_url: null, retryable: false, no_account: true };
+const stored: GatewayKeys = { key: true, management: false, url: "stored" };
+const codexes = [account("codex", { id: "r-a", identity: "codex/a", email: "a", status: "failed" }), account("codex")];
 
 interface Fleet {
   agents?: AgentHeld[];
@@ -121,13 +123,36 @@ describe("the agent the New session form starts on", () => {
     expect(trigger(dialog).textContent).toBe(before);
   });
 
-  it("picks the Grok account that can start when Grok is picked again", async () => {
-    const failed = account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" });
-    const { dialog, calls } = await dialogOf({ agents: [grok], accounts: [failed, account("grok")] });
-    await pick(dialog, "Claude");
-    expect(trigger(dialog).textContent).toContain("Claude · ");
-    await pick(dialog, "Grok");
+  it.each([
+    ["again", [grok], ["Claude", "Grok"]],
+    ["from Antigravity", [antigravity, grok], ["Grok"]],
+  ])("picks the Grok account that can start when Grok is picked %s, and keeps it once Claude can start", async (_, agents, picks) => {
+    const fleet = { agents, accounts: [account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" }), account("grok")] };
+    const { dialog, calls } = await dialogOf(fleet);
+    for (const agent of picks) await pick(dialog, agent);
+    expect(accountButton(dialog).textContent).toContain("work");
+    act(() => update({ ...fleet, gateway: stored }));
+    expect(accountButton(dialog).textContent).toContain("work");
     expect(await sent(dialog, calls)).toEqual({ provider: "grok", model: "", account: "grok/work" });
+  });
+
+  it("starts Codex on the account that can start, not on a Failed one before it", async () => {
+    const { dialog, calls } = await dialogOf({ agents: [codex], accounts: codexes });
+    expect(accountButton(dialog).textContent).toContain("work");
+    expect(await sent(dialog, calls)).toMatchObject({ provider: "codex", account: "codex/work" });
+  });
+
+  it.each(["Codex", "gpt-5-codex"])("keeps the Codex account that can start once %s is picked and Claude can start", async (name) => {
+    const { dialog, calls } = await dialogOf({ agents: [codex], accounts: codexes });
+    await pick(dialog, name);
+    act(() => update({ agents: [codex], accounts: codexes, gateway: stored }));
+    expect(await sent(dialog, calls)).toMatchObject({ provider: "codex", account: "codex/work" });
+  });
+
+  it("names no Codex account when Codex is picked where Claude can start", async () => {
+    const { dialog, calls } = await dialogOf({ agents: [codex], accounts: codexes }, { items: [] });
+    await pick(dialog, "Codex");
+    expect(await sent(dialog, calls)).not.toHaveProperty("account");
   });
 
   it("stays on Grok and the account once only the account is picked", async () => {
@@ -141,8 +166,7 @@ describe("the agent the New session form starts on", () => {
 
   it("stays on the Grok account a start was refused on when that account then fails", async () => {
     const other = account("grok", { id: "r-z", identity: "grok/z", email: "z" });
-    const { dialog } = await dialogOf({ agents: [grok], accounts: [account("grok"), other] }, { items: [], replies: [json(409, { error: "work failed.", reason: "account_failed" })] });
-    await pick(dialog, "Grok");
+    const { dialog } = await dialogOf({ agents: [grok], accounts: [account("grok"), other] }, { replies: [json(409, { error: "work failed.", reason: "account_failed" })] });
     fireEvent.click(within(dialog).getByRole("button", { name: "Start session" }));
     await within(dialog).findByText("work failed.");
     act(() => update({ agents: [grok], accounts: [account("grok", { status: "failed" }), other] }));
