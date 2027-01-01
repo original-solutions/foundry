@@ -134,7 +134,7 @@ async fn who_started_a_session_says_its_place() {
     }
 }
 
-fn begin_a_run(q: &Queue) -> RunId {
+pub(in crate::sessions) fn begin_a_run(store: &Mutex<Store>, me: MachineId) -> RunId {
     let run: RunId = "owner__repo__7__1".parse().unwrap();
     let started = RunEvent {
         run: run.clone(),
@@ -145,35 +145,19 @@ fn begin_a_run(q: &Queue) -> RunId {
         data: serde_json::json!({}),
         cause: None,
     };
-    q.f.store
+    store
         .lock()
         .unwrap()
-        .write_own_run_events(q.f.me, vec![started])
+        .write_own_run_events(me, vec![started])
         .unwrap();
     run
-}
-
-#[tokio::test]
-async fn a_gate_session_waits_from_the_time_its_run_started() {
-    let q = Queue::new().await;
-    let start = super::super::factory::GateStart {
-        project: ProjectId::random(),
-        model: MODEL.into(),
-        effort: "high".into(),
-        run: Some(begin_a_run(&q)),
-    };
-    let launch = super::super::factory::gate_launch(start);
-    assert_eq!(launch.run, None, "its record would call it a build");
-    let env = q.given(Provider::Claude, Kind::Gate(&launch), &[]).await;
-    assert_eq!(env["FOUNDRY_PLACE"], "gate");
-    assert_eq!(env["FOUNDRY_PLACE_SINCE"], "1234");
 }
 
 #[tokio::test]
 async fn a_session_starts_when_its_runs_first_event_cannot_be_read() {
     let q = Queue::new().await;
     let mut factory = launch(FactoryArgs::Local);
-    factory.run = Some(begin_a_run(&q));
+    factory.run = Some(begin_a_run(&q.f.store, q.f.me));
     let damaged = rusqlite::Connection::open(q.f.data.path().join("foundry.db"))
         .unwrap()
         .execute(
@@ -193,7 +177,7 @@ async fn a_session_starts_when_its_runs_first_event_cannot_be_read() {
 #[tokio::test]
 async fn a_resumed_run_keeps_the_time_its_run_started() {
     let q = Queue::new().await;
-    let run = begin_a_run(&q);
+    let run = begin_a_run(&q.f.store, q.f.me);
     let mut factory = launch(FactoryArgs::Local);
     factory.run = Some(run);
     let resume = resume();

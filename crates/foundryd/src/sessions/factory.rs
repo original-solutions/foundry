@@ -493,12 +493,6 @@ impl GateKind {
     }
 }
 
-#[cfg(test)]
-pub(super) fn gate_launch(start: GateStart) -> FactoryLaunch {
-    let mark = Mark::of(start.project, MarkKind::Gate);
-    GateKind::claude(mark, FactoryArgs::Local).launch(start.effort, 0, None, start.run)
-}
-
 pub(super) struct SeatFiles {
     pub folder: PathBuf,
     pub mark: Mark,

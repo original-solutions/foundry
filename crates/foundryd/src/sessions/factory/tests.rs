@@ -5178,6 +5178,44 @@ mod gate_session {
     }
 
     #[tokio::test]
+    async fn the_terminal_of_a_gate_session_waits_from_the_time_its_run_started() {
+        let f = Fx::new(
+            "
+- print_env: FOUNDRY_PLACE
+- print_env: FOUNDRY_PLACE_SINCE
+- print_env: DONE_PRINTING
+- wait_input
+",
+        )
+        .await;
+        let run = crate::sessions::tests::compile_queue::begin_a_run(&f.store, f.me);
+        let start = GateStart {
+            run: Some(run),
+            ..gate(ProjectId::random())
+        };
+
+        let id = f
+            .sessions
+            .start_gate_session(WorkspaceId::random(), f.worktree.path(), start, f.line())
+            .await
+            .unwrap();
+
+        let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+        assert_eq!(
+            value(&seen, "FOUNDRY_PLACE=").as_deref(),
+            Some("gate"),
+            "{seen}"
+        );
+        assert_eq!(
+            value(&seen, "FOUNDRY_PLACE_SINCE=").as_deref(),
+            Some("1234"),
+            "{seen}"
+        );
+        let record = f.store.lock().unwrap().session(id).unwrap().unwrap();
+        assert_eq!(record.body.run, None, "its record would call it a build");
+    }
+
+    #[tokio::test]
     async fn a_gate_start_has_blank_github_tokens_and_still_has_the_model_access() {
         let f = Fx::new(GATE_SCRIPT).await;
         let project = ProjectId::random();
