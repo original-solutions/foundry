@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use foundryd::factory::github::{OtherKind, TrackerError, label_write_of};
@@ -149,6 +149,7 @@ pub struct FakeTracker {
     /// The bare repo that stands for the repo's git.
     origin: PathBuf,
     hub: Mutex<Hub>,
+    others: Mutex<BTreeMap<String, Arc<FakeTracker>>>,
 }
 
 impl FakeTracker {
@@ -162,7 +163,24 @@ impl FakeTracker {
                 next_comment: 1000,
                 ..Hub::default()
             }),
+            others: Mutex::default(),
         }
+    }
+
+    pub fn beside(&self, other: Arc<FakeTracker>) {
+        self.others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(other.repo.clone(), other);
+    }
+
+    pub fn of(self: &Arc<Self>, repo: &str) -> Arc<FakeTracker> {
+        self.others
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(repo)
+            .unwrap_or(self)
+            .clone()
     }
 
     fn lock(&self) -> MutexGuard<'_, Hub> {

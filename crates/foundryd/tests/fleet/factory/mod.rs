@@ -19,6 +19,7 @@
 
 mod build;
 mod codex;
+mod director_responses;
 mod failover;
 mod github;
 mod project_builder;
@@ -590,7 +591,7 @@ impl Host for FleetHost {
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
         self.token(&watched.login)?;
-        let github = self.github.clone();
+        let github = self.github.of(&watched.repo);
         Some((
             Arc::new(Hiding::new(github, self.hide())),
             ActingAs::Login {
@@ -1169,7 +1170,11 @@ impl Harness {
     /// The next session of issue `issue` runs `script`, a shell script with the helpers
     /// [`SHIM`] names.
     pub fn script(&self, issue: u64, script: &str) {
-        let dir = self.scripts.join(issue.to_string());
+        self.script_at(&issue.to_string(), script);
+    }
+
+    fn script_at(&self, key: &str, script: &str) {
+        let dir = self.scripts.join(key);
         std::fs::create_dir_all(&dir).unwrap();
         let k = (1..)
             .find(|k| !dir.join(format!("{k}.sh")).exists())
