@@ -144,3 +144,77 @@ fn rules_that_no_longer_ask_for_the_form_of_an_answer_are_refused() {
         );
     }
 }
+
+mod built_in_review {
+    use foundry_proto::settings::{PersonaEdit, PromptText, ReviewGateSettings};
+
+    use super::Prompts;
+
+    fn edit(on: Option<bool>, prompt: Option<&str>) -> PersonaEdit {
+        PersonaEdit {
+            on,
+            prompt: prompt.map(|text| PromptText(text.to_owned())),
+            ..PersonaEdit::default()
+        }
+    }
+
+    #[test]
+    fn settings_nobody_edited_give_the_built_in_prompts() {
+        assert_eq!(
+            Prompts::of(&ReviewGateSettings::default()),
+            Prompts::built_in()
+        );
+    }
+
+    #[test]
+    fn every_edit_reaches_the_prompts_and_every_persona_is_there_on_or_off() {
+        let mut held = ReviewGateSettings {
+            shared: Some(PromptText("Our rules.".to_owned())),
+            checker: Some(PromptText("Our checker.".to_owned())),
+            ..ReviewGateSettings::default()
+        };
+        held.personas
+            .insert("security".to_owned(), edit(Some(false), None));
+        held.personas
+            .insert("bug-analyst".to_owned(), edit(None, Some("**Ours?**")));
+        let sent = Prompts::of(&held);
+        let mut expected = Prompts::built_in();
+        "Our rules.".clone_into(&mut expected.shared);
+        "Our checker.".clone_into(&mut expected.checker);
+        for persona in &mut expected.personas {
+            match persona.id.as_str() {
+                "security" => {
+                    assert!(persona.on);
+                    persona.on = false;
+                }
+                "bug-analyst" => "**Ours?**".clone_into(&mut persona.prompt),
+                _ => {}
+            }
+        }
+        assert_eq!(sent, expected);
+    }
+
+    #[test]
+    fn a_persona_this_build_does_not_know_is_refused_when_it_is_on() {
+        for (on, refused) in [(None, true), (Some(true), true), (Some(false), false)] {
+            let mut held = ReviewGateSettings::default();
+            held.personas
+                .insert("from-later".to_owned(), edit(on, Some("Look.")));
+            let known = Prompts::of(&held).known_here();
+            assert_eq!(known.is_err(), refused, "{on:?}: {known:?}");
+            if let Err(why) = known {
+                assert!(why.contains("from-later"), "{why}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_rules_that_ask_for_no_answer_are_refused_here() {
+        let held = ReviewGateSettings {
+            shared: Some(PromptText("Be kind.".to_owned())),
+            ..ReviewGateSettings::default()
+        };
+        let why = Prompts::of(&held).known_here().unwrap_err();
+        assert!(why.contains("shared rules"), "{why}");
+    }
+}
