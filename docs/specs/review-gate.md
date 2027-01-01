@@ -182,7 +182,7 @@ The names and numbers in them are sample data. The Flow frames show only what th
 
 The new prompts have not been measured yet. The built-in review replaces the old one only when it does at least as well on the same pull requests.
 
-`foundryd review-round try` runs one review of a given head through the machine's daemon, and prints it. It reads no token and posts nothing. It runs the default prompts of the installed build, whatever Settings says, and `--persona <id>` runs only the ones named. It is run by hand, because it spends model calls, on:
+`foundryd review-round try` runs one review of a given head through the machine's daemon, and prints it. It reads no token and posts nothing. It runs the default prompts of the installed build, whatever Settings says, and `--persona <id>` runs only the ones named: `.review.md` then turns on and adds none. It is run by hand, because it spends model calls, on:
 
 - 20 merged foundry pull requests, each at the head of its first review-gate round, half of them with a finding that was later fixed. Prompts may be changed between these runs;
 - 11 small branches with one planted defect each, one for each persona, with that persona on;
