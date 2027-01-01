@@ -335,6 +335,24 @@ fn a_queue_call_github_fails_leaves_the_rest_of_the_pass_as_it_was() {
 }
 
 #[test]
+fn a_pass_that_cannot_make_the_labels_still_sends_the_merge_and_reports_the_failure() {
+    let mut fleet = ready();
+    fleet.fake.fail(Op::EnsureLabels, 1);
+    let report = fleet.pass();
+    assert!(report.failed.is_some(), "{report:?}");
+    let status = fleet.rig.status();
+    assert!(
+        status.runs.iter().any(|live| live.run == fleet.run),
+        "{status:?}"
+    );
+    let steps = fleet.steps();
+    assert!(
+        steps.iter().any(|step| step.starts_with("merge-recorded ")),
+        "{steps:?}"
+    );
+}
+
+#[test]
 fn a_queue_call_github_is_slow_to_answer_does_not_hold_up_another_projects_pass() {
     let mut slow = ready();
     let (mut arrived, release) = slow.fake.hold(Op::SquashMerge);

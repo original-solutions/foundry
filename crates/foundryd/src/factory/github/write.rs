@@ -919,11 +919,30 @@ pub fn ensure_labels<G: IssueHost + ?Sized>(
             state.color(),
             state.description(),
             |known, name| known == name,
-        )? {
+        )
+        .map_err(|error| naming_the_other_spelling(error, &existing, state.label()))?
+        {
             created.push(state);
         }
     }
     Ok(created)
+}
+
+fn naming_the_other_spelling(
+    error: TrackerError,
+    existing: &[String],
+    label: &str,
+) -> TrackerError {
+    let other = existing
+        .iter()
+        .find(|name| name.eq_ignore_ascii_case(label));
+    match (error, other) {
+        (TrackerError::Other { kind, message }, Some(other)) => TrackerError::Other {
+            kind,
+            message: format!("{message}: the repo has `{other}`; rename it to `{label}`"),
+        },
+        (error, _) => error,
+    }
 }
 
 pub fn create_label_if_missing<G: IssueHost + ?Sized>(
@@ -3489,6 +3508,20 @@ mod tests {
             let calls = fake.calls();
             assert_eq!(calls.len(), 4);
             assert_eq!(calls[2][..3], ["label", "create", "factory:ready"]);
+        }
+
+        #[test]
+        fn a_factory_label_in_another_case_is_named_with_the_name_to_give_it() {
+            let fake = FakeTracker::answering([
+                Answer::ok("[{\"name\":\"Factory:Proposed\"}]"),
+                Answer::fail(1, "label with name \"factory:proposed\" already exists"),
+                Answer::ok("[{\"name\":\"Factory:Proposed\"}]"),
+            ]);
+            let error = fake.ensure_labels(REPO).unwrap_err().to_string();
+            assert!(
+                error.ends_with("the repo has `Factory:Proposed`; rename it to `factory:proposed`"),
+                "{error}"
+            );
         }
 
         #[test]

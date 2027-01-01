@@ -1784,6 +1784,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
+        let unlabelled = self.ensure_labels()?;
         // What the run steps keep is for the unfinished runs only.
         lock(&self.memo.reads).retain(|run| known.iter().any(|k| k.info.id == *run));
 
@@ -1918,9 +1919,10 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // 6. The claims.
         world.book.prune(ticket, self.results.pass);
-        self.ensure_labels()?;
-        let claims = booking(None);
-        self.claims(&known, &mut Reserved::sharing(&claims))?;
+        if unlabelled.is_none() {
+            let claims = booking(None);
+            self.claims(&known, &mut Reserved::sharing(&claims))?;
+        }
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
@@ -1977,6 +1979,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
+        if let Some(failure) = unlabelled {
+            self.memo.last = Some(self.results.clone());
+            return Err(Ended::Failed(failure));
+        }
         Ok(())
     }
 
@@ -1984,18 +1990,24 @@ impl<'a, 'w> Pass<'a, 'w> {
         self.ticket
     }
 
-    fn ensure_labels(&mut self) -> Result<(), Ended> {
+    fn ensure_labels(&mut self) -> Result<Option<Failure>, Ended> {
         if self.memo.labels_exist {
-            return Ok(());
+            return Ok(None);
         }
-        let repo = &self.world.project.repo;
-        let created = self.world.tracker.ensure_labels(repo)?;
+        let world = self.world;
+        if world.guard.check().is_err() {
+            return Err(Ended::Lost);
+        }
+        let created = match world.tracker.ensure_labels(&world.project.repo) {
+            Ok(created) => created,
+            Err(error) => return Ok(Some(error.into())),
+        };
         if !created.is_empty() {
             let names: Vec<_> = created.iter().map(|state| state.label()).collect();
-            tracing::info!(project = %self.world.project.id, "factory: created the labels {}", names.join(", "));
+            tracing::info!(project = %world.project.id, "factory: created the labels {}", names.join(", "));
         }
         self.memo.labels_exist = true;
-        Ok(())
+        Ok(None)
     }
 
     /// Works `run`'s step with `step`. A run or feedback round whose create the host refused
