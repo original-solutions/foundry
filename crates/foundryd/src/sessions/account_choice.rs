@@ -355,14 +355,16 @@ pub(crate) fn grok_seat_account<'a>(
     Ok(record)
 }
 
-async fn check_antigravity(held: &Held, agy: &[String], record: &AccountRecord) {
-    let login = match account_signed_in(agy, &record.directory).await {
+async fn check_antigravity(held: &Held, agy: &[String], record: &AccountRecord) -> Option<bool> {
+    let signed_in = account_signed_in(agy, &record.directory).await;
+    let login = match signed_in {
         Some(true) => Ok(()),
         Some(false) => Err(LoggedOut::NotLoggedIn),
         None => Err(LoggedOut::Unchecked),
     };
     held.settle(record.id, labelled_answer(&record.identity, login))
         .await;
+    signed_in
 }
 
 fn grok_judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
@@ -1051,13 +1053,13 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Err(none.refused("", "this machine"));
         };
-        self.look_at_antigravity(held, pick).await;
+        let signed_in = self.look_at_antigravity(held, pick).await;
         let (records, settings) = held.read().await?;
         let machine = machine_name(&settings, held.me);
         let on = Some(pick);
         let record = chosen(&records, &settings, held.me, Provider::Antigravity, on)
             .ok_or_else(|| none.refused("", &machine))?;
-        if record.status == AccountStatus::SignedOut {
+        if signed_in == Some(false) || record.status == AccountStatus::SignedOut {
             return Err(Refusal::NamedSignedOut.refused(&record.email, &machine));
         }
         Ok(SessionAccount {
@@ -1074,19 +1076,15 @@ impl Login {
         let Some(held) = self.held.get() else {
             return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
         };
-        self.look_at_antigravity(held, &account.identity).await;
-        Self::resumable_on(held, Provider::Antigravity, account).await
+        let signed_in = self.look_at_antigravity(held, &account.identity).await;
+        Self::resumable_on(held, Provider::Antigravity, account, signed_in).await
     }
 
-    async fn look_at_antigravity(&self, held: &Held, only: &IdentityKey) {
-        let Some(agy) = self.agy.get() else {
-            return;
-        };
-        for record in held.accounts_of(Provider::Antigravity).await {
-            if record.identity == *only {
-                check_antigravity(held, agy, &record).await;
-            }
-        }
+    async fn look_at_antigravity(&self, held: &Held, only: &IdentityKey) -> Option<bool> {
+        let agy = self.agy.get()?;
+        let accounts = held.accounts_of(Provider::Antigravity).await;
+        let record = accounts.iter().find(|record| record.identity == *only)?;
+        check_antigravity(held, agy, record).await
     }
 
     pub(super) async fn resume_grok(&self, account: &SessionAccount) -> Result<(), SessionError> {
@@ -1094,13 +1092,14 @@ impl Login {
             return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
         };
         held.look_at_grok(Some(&account.identity)).await?;
-        Self::resumable_on(held, Provider::Grok, account).await
+        Self::resumable_on(held, Provider::Grok, account, None).await
     }
 
     async fn resumable_on(
         held: &Held,
         provider: Provider,
         account: &SessionAccount,
+        signed_in: Option<bool>,
     ) -> Result<(), SessionError> {
         let (records, settings) = held.read().await?;
         let on_record = records.iter().find(|record| {
@@ -1112,7 +1111,9 @@ impl Login {
         let refusal = barred(&settings, provider, &account.identity).or_else(|| {
             match on_record.filter(|record| startable(held.me, provider)(record)) {
                 None => Some(Refusal::Removed),
-                Some(record) if record.status == AccountStatus::SignedOut => {
+                Some(record)
+                    if signed_in == Some(false) || record.status == AccountStatus::SignedOut =>
+                {
                     Some(Refusal::NamedSignedOut)
                 }
                 Some(_) => None,

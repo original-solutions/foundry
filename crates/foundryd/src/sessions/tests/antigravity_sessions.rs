@@ -254,7 +254,7 @@ mod refusals {
                            Run `agy update` there.";
     const SIGNED_OUT: &str = "Antigravity is not signed in on vps.";
 
-    const PRINTS_OLD: &str = "[ \"$1\" = --version ] && echo 'agy 1.6.3' && exit 0";
+    pub(super) const PRINTS_OLD: &str = "[ \"$1\" = --version ] && echo 'agy 1.6.3' && exit 0";
     const IS_SIGNED_OUT: &str = "[ \"$1\" = login ] && exit 1";
 
     async fn named(script: &str) -> Agy {
@@ -274,7 +274,7 @@ mod refusals {
         agy
     }
 
-    fn with_no_agy(agy: &mut Agy) {
+    pub(super) fn with_no_agy(agy: &mut Agy) {
         let config = Config {
             agy: vec!["agy-that-is-nowhere".into()],
             grok: vec!["grok".into()],
@@ -1508,6 +1508,11 @@ mod on_an_added_account {
             ),
         )
         .unwrap();
+        hold_accounts(&agy);
+        agy
+    }
+
+    fn hold_accounts(agy: &Agy) {
         let _ = agy
             .f
             .sessions
@@ -1521,7 +1526,6 @@ mod on_an_added_account {
             Some(agy.f.data.path().join("default-login")),
         );
         login.set_agy(agy.f.sessions.inner.config.agy.clone());
-        agy
     }
 
     async fn open(script: &str) -> Agy {
@@ -1712,6 +1716,42 @@ mod on_an_added_account {
         );
         assert!(replacement(&agy.f, old).is_none());
         nothing_started(&agy, 1);
+    }
+
+    async fn a_start_and_a_resume_are_refused(agy: &Agy, words: &str) {
+        let work = account(agy, "Work", true);
+
+        assert_eq!(said(agy.start_as(Some("fix it"), on(&work)).await), words);
+        nothing_started(agy, 0);
+
+        let old = ended_on(agy, &work);
+        assert_eq!(said(resumed(&agy.f, old).await), words);
+        assert!(replacement(&agy.f, old).is_none());
+        nothing_started(agy, 1);
+    }
+
+    #[tokio::test]
+    async fn an_older_agy_refuses_a_start_and_a_resume_on_a_signed_in_account() {
+        let agy = open(SEEN).await;
+        agy.runs(super::refusals::PRINTS_OLD);
+        let words = format!(
+            "Antigravity CLI on {} is 1.6.3. Foundry needs 1.6.4 or later. \
+             Run `agy update` there.",
+            agy.f.me
+        );
+
+        a_start_and_a_resume_are_refused(&agy, &words).await;
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_no_agy_refuses_a_start_and_a_resume_on_an_account() {
+        let mut agy = closed(SEEN).await;
+        super::refusals::with_no_agy(&mut agy);
+        hold_accounts(&agy);
+        agy.f.sessions.open_antigravity_accounts();
+        let words = format!("Antigravity is not installed on {}.", agy.f.me);
+
+        a_start_and_a_resume_are_refused(&agy, &words).await;
     }
 
     #[tokio::test]

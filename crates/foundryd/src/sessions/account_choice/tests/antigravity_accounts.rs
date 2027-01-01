@@ -277,15 +277,53 @@ mod starts_and_resumes {
     }
 
     #[tokio::test]
-    async fn a_resume_goes_on_while_its_account_is_signed_in_or_cannot_be_asked() {
-        for code in ["0", "2"] {
+    async fn with_no_answer_a_start_and_a_resume_follow_the_status_on_the_record() {
+        for before in [
+            AccountStatus::Ready,
+            AccountStatus::Unknown,
+            AccountStatus::AtLimit,
+            AccountStatus::Failed,
+        ] {
             let rig = Rig::new();
-            let record = rig.account(AccountStatus::Ready, code, Some("a"));
+            let named = rig.account(before, "2", Some("a"));
 
-            let resumed = rig.login.resume_antigravity(&bound(&record)).await;
-
-            assert!(resumed.is_ok(), "{code}: {resumed:?}");
+            let chosen = rig.login.choose_antigravity(&named.identity).await.unwrap();
+            assert_eq!(chosen, bound(&named), "{before:?}");
+            let resumed = rig.login.resume_antigravity(&bound(&named)).await;
+            assert!(resumed.is_ok(), "{before:?}: {resumed:?}");
+            assert_eq!(rig.records(), [named]);
         }
+
+        let rig = Rig::new();
+        let out = rig.account(AccountStatus::SignedOut, "2", Some("a"));
+
+        let start = refusal(rig.login.choose_antigravity(&out.identity).await);
+        assert_eq!(start, signed_out());
+        let resume = refusal(rig.login.resume_antigravity(&bound(&out)).await);
+        assert_eq!(resume, signed_out());
+    }
+
+    #[tokio::test]
+    async fn an_account_found_signed_out_is_refused_when_its_record_cannot_be_written() {
+        let rig = Rig::new();
+        let named = rig.account(AccountStatus::Ready, "1", Some("a"));
+        rig.store.lock().unwrap().refuse_writes(true);
+
+        let start = refusal(rig.login.choose_antigravity(&named.identity).await);
+        assert_eq!(start, signed_out());
+        let resume = refusal(rig.login.resume_antigravity(&bound(&named)).await);
+        assert_eq!(resume, signed_out());
+        assert_eq!(rig.records(), [named]);
+    }
+
+    #[tokio::test]
+    async fn a_resume_goes_on_while_its_account_is_signed_in() {
+        let rig = Rig::new();
+        let record = rig.account(AccountStatus::Ready, "0", Some("a"));
+
+        let resumed = rig.login.resume_antigravity(&bound(&record)).await;
+
+        assert!(resumed.is_ok(), "{resumed:?}");
     }
 
     #[tokio::test]
