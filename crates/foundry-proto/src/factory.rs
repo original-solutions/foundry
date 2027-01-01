@@ -3002,6 +3002,13 @@ impl ProjectFactory {
         }
     }
 
+    pub fn sets_response(&self, next: DirectorResponses) -> bool {
+        let was = self.director_responses;
+        (next.needs_info.is_some() && next.needs_info != was.needs_info)
+            || (next.stuck_retry.is_some() && next.stuck_retry != was.stuck_retry)
+            || (next.disputed_finding.is_some() && next.disputed_finding != was.disputed_finding)
+    }
+
     pub fn first_login(&self) -> &str {
         self.logins.first().map_or("", String::as_str)
     }
