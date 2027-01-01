@@ -91,7 +91,7 @@ Where each part of Foundry lives. `crates/foundryd/tests/no_comments.rs` checks 
 | `crates/foundryd/src/lock.rs` | Takes a mutex's lock, also after a panic poisoned it. |
 | `crates/foundryd/src/machine.rs` | Load, memory and disk samples, and the machine limits. |
 | `crates/foundryd/src/placement.rs` | Picks a machine for a workspace, or says why none fits, and holds requests that wait. |
-| `crates/foundryd/src/plain_file.rs` | Reads a file from a worktree without following a link. The daemon and `foundryd review-round` read what a factory session leaves through it, and a check's files are opened through it. |
+| `crates/foundryd/src/plain_file.rs` | Reads a file from a worktree without following a link. The daemon and `foundryd review-round` read what a factory session leaves through it, and a check's files are opened through it. Its `Folder` makes a folder and reads, replaces and removes plain files in it without following a link; the capacity queue keeps its files through it. |
 | `crates/foundryd/src/private_folder.rs` | Makes a folder only this user can open, and closes one that was open to others. Every module that keeps a private folder makes it here. |
 | `crates/foundryd/src/removal.rs` | Says that removing a file or folder that was not there is no error. |
 | `crates/foundryd/src/review_personas.rs` | The review personas in order, with the default prompts of each, of the shared rules and of the checker, and what an edit of them stores or is refused for. The page's route is `crates/foundryd/src/api/review_gate_settings.rs`. |
