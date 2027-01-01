@@ -136,7 +136,7 @@ const drawn = {
   },
 } as unknown as { now: number; api: Api; snapshot: Snapshot };
 
-const test = settingsTest({ frames: ["machines", "machine"], ...drawn, then: projects.map(({ status }) => ({ type: "factory_status", protocol: FLEET_LIMITS_SINCE, status })) });
+const test = settingsTest({ frames: ["machines", "machine"], ...drawn, events: projects.map(({ status }) => ({ type: "factory_status", protocol: FLEET_LIMITS_SINCE, status })) });
 
 const grokBars = (pane: Locator) => machines.map((one) => pane.getByRole("listitem", { name: one.name, exact: true }).locator('[data-provider="grok"]:visible'));
 const signedCounts = (pane: Locator) => machines.map((one) => pane.getByRole("listitem", { name: one.name, exact: true }).locator("[data-signed-in]:visible"));
