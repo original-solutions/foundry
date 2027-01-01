@@ -1386,6 +1386,10 @@ mod grok_accounts;
 mod antigravity_accounts;
 
 #[cfg(test)]
+#[path = "account_choice/tests/first_choice.rs"]
+mod first_choice;
+
+#[cfg(test)]
 #[path = "account_choice/tests/refused_turns.rs"]
 mod refused_turns;
 
