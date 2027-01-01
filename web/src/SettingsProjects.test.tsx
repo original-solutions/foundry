@@ -2847,6 +2847,76 @@ describe("SettingsProjects setting access", () => {
       expect(override().disabled).toBe(true);
     });
 
+    const heldReads = () => {
+      const answers: ((reply: Response) => void)[] = [];
+      fakeDaemon({ "GET /api/projects/p2/factory-config": () => new Promise<Response>((answer) => answers.push(answer)) });
+      const reply = async (nth: number, status: number, body: object) => {
+        await waitFor(() => expect(answers).toHaveLength(nth));
+        await act(async () => answers[nth - 1](json(status, body)));
+      };
+      return { answers, reply };
+    };
+    const config = { text: "", head: "", branch: "main", errors: [] };
+    const tryAgain = () => within(row()).findByRole("button", { name: "Try again" });
+    const statuses = () => within(row()).getAllByRole("status").map((region) => region.textContent).join("");
+
+    it("reads a file that does not load again on Try again, and says so while it does", async () => {
+      const { answers, reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      await reply(1, 200, { ...config, text: "factory: [", errors: [{ message: "did not find expected node content" }] });
+      const again = await tryAgain();
+      expect(statuses()).toBe(".dw/config.yml does not load, so Foundry cannot tell whether it sets this.");
+      again.focus();
+      fireEvent.click(again);
+      await within(row()).findByText(checking);
+      expect(statuses()).toBe(checking);
+      expect(document.activeElement).toBe(again);
+      expect(again.getAttribute("aria-disabled")).toBe("true");
+      expect(override().disabled).toBe(true);
+      await reply(2, 200, config);
+      expect(await within(row()).findByText("Inherited")).toBeDefined();
+      expect(override().disabled).toBe(false);
+      expect(answers).toHaveLength(2);
+    });
+
+    it.each([
+      ["does not set the value", {}, "Foundry read .dw/config.yml. It does not set this."],
+      ["sets the value", { review: "shadow", review_set: true }, "Foundry read .dw/config.yml. It sets this."],
+    ])("moves the focus to the row and announces the result when Try again finds the file %s", async (_, review, result) => {
+      const { reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      const region = within(row()).getAllByRole("status")[0];
+      await reply(1, 502, { error: "GitHub did not answer" });
+      const again = await tryAgain();
+      again.focus();
+      fireEvent.click(again);
+      await reply(2, 200, { ...config, ...review });
+      await waitFor(() => expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull());
+      expect(document.activeElement).toBe(row());
+      expect(within(row()).getByRole("status")).toBe(region);
+      expect(region.textContent).toBe(result);
+    });
+
+    it("leaves the focus where the person moved it while Try again reads", async () => {
+      const { reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      await reply(1, 502, { error: "GitHub did not answer" });
+      const again = await tryAgain();
+      again.focus();
+      fireEvent.click(again);
+      const priority = control("foundry", "Priority") ?? within(settingRow("foundry", "Priority")).getByRole("button");
+      priority.focus();
+      await reply(2, 200, config);
+      await within(row()).findByText("Inherited");
+      expect(document.activeElement).toBe(priority);
+    });
+
+    it("announces nothing, and leaves the focus alone, when the first read succeeds", async () => {
+      await showRead({ factory: both, council: "advises" });
+      expect(statuses()).toBe("");
+      expect(row().contains(document.activeElement)).toBe(false);
+    });
+
     it("follows the default in a repository with no file", async () => {
       fakeDaemon(inFile({ text: "", errors: [{ message: ".dw/config.yml does not exist" }] }));
       await showRead({ factory: both, council: "advises" });
@@ -2872,7 +2942,7 @@ describe("SettingsProjects setting access", () => {
       const reply = (status: number, body: object) => act(async () => answers.at(-1)!(json(status, body)));
       await show({ factory: both, council: "advises" }, "foundry");
       expect(within(row()).queryByRole("button", { name: "Try again" })).toBeNull();
-      const region = within(row()).getByRole("status");
+      const region = within(row()).getByText(checking).closest<HTMLElement>("[role=status]")!;
       const said = () => region.textContent;
       await waitFor(() => expect(answers).toHaveLength(1));
       await reply(502, { error: "GitHub did not answer" });
@@ -2890,7 +2960,7 @@ describe("SettingsProjects setting access", () => {
       await reply(502, { error: "GitHub is still away" });
       await within(row()).findByText(unread);
       expect(said()).toBe(`${unread}GitHub is still away`);
-      expect(within(row()).getByRole("status")).toBe(region);
+      expect(within(row()).getAllByRole("status")).toContain(region);
       expect(answers).toHaveLength(2);
       expect(document.activeElement).toBe(again);
       expect(again.getAttribute("aria-disabled")).toBeNull();

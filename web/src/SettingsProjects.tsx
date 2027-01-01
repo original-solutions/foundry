@@ -520,11 +520,12 @@ interface DefaultRowProps {
   notes: ReactNode;
   value: ReactNode;
   action: ReactNode;
+  focusable?: Ref<HTMLTableRowElement>;
 }
 
-function DefaultRow({ label, help, byDefault, inherited, overridden, mark, notes, value, action }: DefaultRowProps) {
+function DefaultRow({ label, help, byDefault, inherited, overridden, mark, notes, value, action, focusable }: DefaultRowProps) {
   return (
-    <tr {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
+    <tr ref={focusable} tabIndex={focusable ? -1 : undefined} {...mark.attributes} className={`border-b border-(--set-border) last:border-b-0 @max-xl:grid @max-xl:grid-cols-[minmax(0,1fr)_auto] @max-xl:items-center @max-xl:gap-x-3 @max-xl:gap-y-2.5 @max-xl:px-4 @max-xl:py-4 ${focusable ? `-outline-offset-2 ${focusRing}` : ""} ${overridden ? "bg-(--set-accent-wash)" : ""} ${mark.className}`}>
       <td className="px-6 py-4 align-middle @max-xl:col-span-2 @max-xl:p-0">
         <p className="text-[15px] font-semibold text-(--set-text)">{label}</p>
         <p className="mt-1 text-[13px] text-(--set-muted)">{help}</p>
@@ -600,9 +601,13 @@ function councilSource(file: ConfigRead): CouncilSource {
   return unread || file.isError || doesNotLoad(file) ? "unread" : "page";
 }
 
-function UnreadConfig({ file }: { file: ConfigRead }) {
+function UnreadConfig({ file, onRetry }: { file: ConfigRead; onRetry: () => void }) {
   const reading = file.isFetching || file.isPending;
   const answered = !file.isPending || file.errorUpdateCount > 0;
+  const retry = () => {
+    onRetry();
+    void file.refetch();
+  };
   return (
     <div className="text-[13px] text-(--set-muted)">
       <div role="status">
@@ -616,7 +621,7 @@ function UnreadConfig({ file }: { file: ConfigRead }) {
         )}
       </div>
       {answered && (
-        <button type="button" aria-disabled={reading || undefined} onClick={() => !reading && void file.refetch()} className={`mt-1 rounded-sm font-semibold text-(--set-accent-text) aria-disabled:opacity-50 ${focusRing}`}>
+        <button type="button" aria-disabled={reading || undefined} onClick={() => !reading && retry()} className={`mt-1 rounded-sm font-semibold text-(--set-accent-text) aria-disabled:opacity-50 ${focusRing}`}>
           Try again
         </button>
       )}
@@ -627,6 +632,12 @@ function UnreadConfig({ file }: { file: ConfigRead }) {
 function CouncilRow({ project: p, draft, file, source }: { project: Project; draft: ProjectsDraft; file: ConfigRead; source: CouncilSource }) {
   const { values, set, councilLock, councilDefault, ownsCouncil, markOf } = draft;
   const unknown = source === "unread";
+  const row = useRef<HTMLTableRowElement>(null);
+  const [retried, setRetried] = useState(false);
+  const readAgain = retried && !unknown;
+  useEffect(() => {
+    if (readAgain && document.activeElement === document.body) row.current?.focus({ preventScroll: true });
+  }, [readAgain]);
   const key = keyCouncil(p.id);
   const own = String(values[key]);
   const fromFile = source === "file" ? file.data?.review : undefined;
@@ -636,6 +647,7 @@ function CouncilRow({ project: p, draft, file, source }: { project: Project; dra
   const start = COUNCIL_GATES.some((o) => o.value === councilDefault) ? councilDefault : "advises";
   return (
     <DefaultRow
+      focusable={row}
       label={COUNCIL_LABEL}
       help={COUNCIL_HELP}
       byDefault={councilGateLabel(councilDefault)}
@@ -644,6 +656,9 @@ function CouncilRow({ project: p, draft, file, source }: { project: Project; dra
       mark={markOf(key)}
       notes={
         <>
+          <p role="status" className="sr-only">
+            {readAgain && (source === "file" ? "Foundry read .dw/config.yml. It sets this." : "Foundry read .dw/config.yml. It does not set this.")}
+          </p>
           {!fromFile && file.data?.review === "off" && <p className="mt-1 text-[13px] text-(--set-muted)">This project has no review.</p>}
           {!fromFile && <LockedReason reason={councilLock} />}
           <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
@@ -654,7 +669,7 @@ function CouncilRow({ project: p, draft, file, source }: { project: Project; dra
           {fromFile && <p className="text-[15px] text-(--set-text)">{FILE_REVIEW[fromFile]}</p>}
           {fromFile && <p className="mt-1 text-[13px] text-(--set-muted)">Set in .dw/config.yml</p>}
           {overridden && <SettingSelect aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={locked} onChange={(e) => set(p.id, key, e.target.value)} options={options} />}
-          {unknown && <UnreadConfig file={file} />}
+          {unknown && <UnreadConfig file={file} onRetry={() => setRetried(true)} />}
         </>
       }
       action={
