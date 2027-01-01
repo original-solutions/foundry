@@ -1211,6 +1211,7 @@ mod a_repo_whose_owner_has_capitals {
                 id: project,
                 name: "supplier-portal".into(),
                 repo: REPO_URL.into(),
+                login: None,
             });
             assert!(store.apply_settings(settings).unwrap());
             let version = store.own_next_version().unwrap();

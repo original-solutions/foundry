@@ -28,6 +28,7 @@ fn a_project(name: &str, repo: &str) -> Project {
         id: id(),
         name: name.to_owned(),
         repo: repo.to_owned(),
+        login: None,
     }
 }
 

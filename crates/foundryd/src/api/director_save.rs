@@ -206,6 +206,7 @@ mod tests {
                 id: project,
                 name: "foundry".into(),
                 repo: "acme/foundry".into(),
+                login: None,
             });
             held.machines = [Some(me), acting]
                 .into_iter()

@@ -2459,6 +2459,7 @@ mod review_try {
             id: ProjectId::random(),
             name: "demo".to_owned(),
             repo: "https://github.com/acme/demo".to_owned(),
+            login: None,
         });
         let state = serde_json::json!({
             "type": "state", "protocol": PROTOCOL, "records": [], "settings": settings,
