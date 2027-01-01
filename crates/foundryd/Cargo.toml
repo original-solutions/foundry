@@ -44,6 +44,7 @@ security-framework.workspace = true
 [dev-dependencies]
 rusqlite = { workspace = true, features = ["hooks"] }
 foundry-proto = { workspace = true, features = ["ts", "fixtures"] }
+rustls.workspace = true
 ts-rs.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

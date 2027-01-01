@@ -1358,6 +1358,245 @@ mod tests {
             assert!(debug.contains("service:secret-name"), "{debug}");
             assert!(!debug.contains(HOST_TOKEN), "{debug}");
         }
+
+        mod a_remote_that_redirects {
+            use std::io::{BufRead, BufReader};
+            use std::net::{TcpListener, TcpStream};
+            use std::sync::{Arc, Mutex};
+            use std::time::Duration;
+
+            use ring::rand::SystemRandom;
+            use ring::signature::{ECDSA_P256_SHA256_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+            use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+            use rustls::{ServerConfig, ServerConnection, Stream};
+
+            use super::*;
+
+            const OTHER_HOST: &str = "evil.example";
+            const ECDSA_WITH_SHA256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02];
+            const EC_PUBLIC_KEY: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01];
+            const P256: &[u8] = &[0x2a, 0x86, 0x48, 0xce, 0x3d, 0x03, 0x01, 0x07];
+            const COMMON_NAME: &[u8] = &[0x55, 0x04, 0x03];
+
+            #[derive(Clone, Debug, PartialEq)]
+            struct Asked {
+                host: String,
+                path: String,
+                authorization: Option<String>,
+            }
+
+            struct Hosts {
+                proxy: String,
+                asked: Arc<Mutex<Vec<Asked>>>,
+            }
+
+            impl Hosts {
+                fn start() -> Self {
+                    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+                    let proxy = format!("http://{}", listener.local_addr().unwrap());
+                    let asked = Arc::new(Mutex::new(Vec::new()));
+                    let tls = tls();
+                    let log = Arc::clone(&asked);
+                    std::thread::spawn(move || {
+                        for stream in listener.incoming() {
+                            let (tls, log) = (Arc::clone(&tls), Arc::clone(&log));
+                            std::thread::spawn(move || serve(stream.unwrap(), tls, &log));
+                        }
+                    });
+                    Self { proxy, asked }
+                }
+
+                fn ls_remote(&self, auth: &GitAuth, path: &str) -> (Output, Vec<Asked>) {
+                    let machine = Machine::new();
+                    let mut git = machine.hardened(auth);
+                    for name in ["NO_PROXY", "no_proxy"] {
+                        git.env_remove(name);
+                    }
+                    let out = spawn(
+                        git.env("https_proxy", &self.proxy)
+                            .env("GIT_SSL_NO_VERIFY", "1")
+                            .env("LC_ALL", "C")
+                            .args(["ls-remote", &format!("https://gitlab.com{path}")])
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::piped())
+                            .stderr(Stdio::piped()),
+                    )
+                    .wait_with_output()
+                    .unwrap();
+                    (out, std::mem::take(&mut self.asked.lock().unwrap()))
+                }
+            }
+
+            fn der(tag: u8, parts: &[&[u8]]) -> Vec<u8> {
+                let body = parts.concat();
+                let [high, low] = u16::try_from(body.len()).unwrap().to_be_bytes();
+                let length: &[u8] = match (high, low) {
+                    (0, 0..=0x7f) => &[low],
+                    (0, _) => &[0x81, low],
+                    _ => &[0x82, high, low],
+                };
+                [&[tag], length, &body].concat()
+            }
+
+            fn bits(bytes: &[u8]) -> Vec<u8> {
+                der(0x03, &[&[0], bytes])
+            }
+
+            fn tls() -> Arc<ServerConfig> {
+                let random = SystemRandom::new();
+                let algorithm = &ECDSA_P256_SHA256_ASN1_SIGNING;
+                let key = EcdsaKeyPair::generate_pkcs8(algorithm, &random).unwrap();
+                let pair = EcdsaKeyPair::from_pkcs8(algorithm, key.as_ref(), &random).unwrap();
+                let signed_with = [&[0x30, 10, 0x06, 8], ECDSA_WITH_SHA256].concat();
+                let attribute = der(
+                    0x30,
+                    &[&[0x06, 3], COMMON_NAME, &[0x0c, 4], b"test".as_slice()],
+                );
+                let name = der(0x30, &[&der(0x31, &[&attribute])]);
+                let day = |text: &[u8]| [&[0x17, 13], text].concat();
+                let lifetime = der(0x30, &[&day(b"200101000000Z"), &day(b"491231000000Z")]);
+                let curve = der(0x30, &[&[0x06, 7], EC_PUBLIC_KEY, &[0x06, 8], P256]);
+                let public = der(0x30, &[&curve, &bits(pair.public_key().as_ref())]);
+                let certified = der(
+                    0x30,
+                    &[
+                        &[0xa0, 3, 0x02, 1, 2],
+                        &[0x02, 1, 1],
+                        &signed_with,
+                        &name,
+                        &lifetime,
+                        &name,
+                        &public,
+                    ],
+                );
+                let signature = pair.sign(&random, &certified).unwrap();
+                let certificate = der(0x30, &[&certified, &signed_with, &bits(signature.as_ref())]);
+                let provider = Arc::new(rustls::crypto::ring::default_provider());
+                let config = ServerConfig::builder_with_provider(provider)
+                    .with_safe_default_protocol_versions()
+                    .unwrap()
+                    .with_no_client_auth()
+                    .with_single_cert(
+                        vec![CertificateDer::from(certificate)],
+                        PrivateKeyDer::from(PrivatePkcs8KeyDer::from(key.as_ref().to_vec())),
+                    )
+                    .unwrap();
+                Arc::new(config)
+            }
+
+            fn head(reader: impl std::io::Read) -> Vec<String> {
+                BufReader::new(reader)
+                    .lines()
+                    .map_while(Result::ok)
+                    .take_while(|line| !line.is_empty())
+                    .collect()
+            }
+
+            fn serve(mut stream: TcpStream, tls: Arc<ServerConfig>, log: &Mutex<Vec<Asked>>) {
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(30)))
+                    .unwrap();
+                let connect = head(&stream);
+                let Some(host) = connect
+                    .first()
+                    .and_then(|line| line.strip_prefix("CONNECT "))
+                    .and_then(|line| line.split_once(":443 "))
+                    .map(|(host, _)| host.to_owned())
+                else {
+                    return;
+                };
+                stream.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
+                let mut connection = ServerConnection::new(tls).unwrap();
+                let mut secure = Stream::new(&mut connection, &mut stream);
+                let request = head(&mut secure);
+                let Some(path) = request.first().and_then(|line| line.split(' ').nth(1)) else {
+                    return;
+                };
+                let authorization = request.iter().find_map(|line| {
+                    let (name, value) = line.split_once(": ")?;
+                    name.eq_ignore_ascii_case("authorization")
+                        .then(|| value.to_owned())
+                });
+                let signed_in = authorization.is_some();
+                log.lock().unwrap().push(Asked {
+                    host: host.clone(),
+                    path: path.to_owned(),
+                    authorization,
+                });
+                let moves = host == "gitlab.com"
+                    && (path.starts_with("/acme/moved.git/")
+                        || signed_in && path.starts_with("/acme/moved-once-signed-in.git/"));
+                let answer = if moves {
+                    format!("302 Found\r\nLocation: https://{OTHER_HOST}{path}")
+                } else if signed_in {
+                    "404 Not Found".to_owned()
+                } else {
+                    "401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"test\"".to_owned()
+                };
+                let _ = write!(
+                    secure,
+                    "HTTP/1.1 {answer}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                secure.conn.send_close_notify();
+                let _ = secure.flush();
+            }
+
+            fn sent_to<'a>(asked: &'a [Asked], host: &str) -> Vec<Option<&'a str>> {
+                asked
+                    .iter()
+                    .filter(|asked| asked.host == host)
+                    .map(|asked| asked.authorization.as_deref())
+                    .collect()
+            }
+
+            fn basic() -> String {
+                let pair = format!("oauth2:{HOST_TOKEN}");
+                format!("Basic {}", crate::base64::encode(pair.as_bytes()))
+            }
+
+            #[test]
+            fn to_another_host_gets_no_answer_there() {
+                let data = tempfile::tempdir().unwrap();
+                let auth = for_host("gitlab.com", "oauth2", data.path());
+                let hosts = Hosts::start();
+
+                let (_, asked) = hosts.ls_remote(&auth, "/acme/widget.git");
+                assert_eq!(
+                    sent_to(&asked, "gitlab.com"),
+                    [None, Some(basic().as_str())],
+                    "the token's own host is answered"
+                );
+
+                let (out, asked) = hosts.ls_remote(&auth, "/acme/moved.git");
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{said}");
+                assert!(
+                    said.contains("could not read Username for 'https://evil.example'"),
+                    "{said}"
+                );
+                assert!(!said.contains(HOST_TOKEN));
+                assert_eq!(sent_to(&asked, "gitlab.com"), [None]);
+                assert_eq!(sent_to(&asked, OTHER_HOST), [None]);
+            }
+
+            #[test]
+            fn after_its_own_host_took_the_token_sends_none_to_the_other() {
+                let data = tempfile::tempdir().unwrap();
+                let auth = for_host("gitlab.com", "oauth2", data.path());
+
+                let (out, asked) =
+                    Hosts::start().ls_remote(&auth, "/acme/moved-once-signed-in.git");
+                let said = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success(), "{said}");
+                assert_eq!(
+                    sent_to(&asked, "gitlab.com"),
+                    [None, Some(basic().as_str())]
+                );
+                let other = sent_to(&asked, OTHER_HOST);
+                assert!(!other.is_empty(), "the redirect was not followed: {said}");
+                assert!(other.iter().all(Option::is_none), "{other:?}");
+            }
+        }
     }
 
     mod a_login_in_another_case {
