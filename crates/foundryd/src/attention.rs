@@ -50,8 +50,8 @@
 //! A project whose factory is off has no factory work: its sessions and workspaces raise P1's
 //! items again, as no factory row covers them.
 //!
-//! - `GET /api/attention`: `{"items": [...], "dismissed": [...]}`, each an [`Item`]. An item a
-//!   person dismissed stands only in `dismissed`.
+//! - `GET /api/attention`: [`Item`]s in `items`, those a person dismissed only in `dismissed`, and
+//!   `login_pending`: true until this machine's Claude login check has answered, else left out.
 //! - `POST /api/attention/{id}/dismiss` and `/restore`: dismiss a card for good, or bring it
 //!   back, through the coordinator, `204` once the edit is numbered. The id need not name an item
 //!   that stands, as the UI has cards the daemon does not list; one that names no card is `409`.
