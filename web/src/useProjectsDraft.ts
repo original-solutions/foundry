@@ -22,6 +22,8 @@ export interface ProjectsDraftProps {
   here: string | undefined;
 }
 
+export type CouncilSource = "page" | "file" | "unread";
+
 export type ProjectsDraft = ReturnType<typeof useProjectsDraft>;
 
 export function useProjectsDraft({ projects, context, state, machines, here }: ProjectsDraftProps) {
@@ -315,16 +317,17 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
     edit(p.id, followed(setting) ? { [keyFollows(p.id, setting)]: false } : { [settingKey[setting](p.id)]: defaults[setting] });
   };
 
-  const resetLock = (p: Project) => overridesOf(p.id, values).some((s) => followLock(s)) || (ownsCouncil(p.id, values) && !!councilLock);
+  const resetsCouncil = (p: Project, source: CouncilSource) => source !== "file" && ownsCouncil(p.id, values);
+  const resetLock = (p: Project, source: CouncilSource) => overridesOf(p.id, values).some((s) => followLock(s)) || (resetsCouncil(p, source) && (source === "unread" || !!councilLock));
 
   const toDefault = (p: Project, setting: Setting) => {
     if (followLock(setting)) return;
     edit(p.id, fromDefault(p.id, setting));
   };
 
-  const resetAll = (p: Project) => {
-    if (resetLock(p)) return;
-    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s)), ownsCouncil(p.id, values) ? { [keyCouncil(p.id)]: "" } : {}));
+  const resetAll = (p: Project, source: CouncilSource) => {
+    if (resetLock(p, source)) return;
+    edit(p.id, Object.assign({}, ...overridesOf(p.id, values).map((s) => fromDefault(p.id, s)), resetsCouncil(p, source) ? { [keyCouncil(p.id)]: "" } : {}));
   };
 
   return { factoryAccess, hostAccess, factoryReason, hostReason, refused, fleetRefusal, nameOf, hostOf, savedOf, seeded, now, values, changes, stale, set, discard, save, look, defaults, valueOf, hasDefault, lockOf, followLock, builderLock, councilLock, councilDefault, ownsCouncil, isChanged, isStale, changedLine, followsIn, followers, overridesOf, overridden, markOf, setDefault, shownOf, override, resetLock, toDefault, resetAll };

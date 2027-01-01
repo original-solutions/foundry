@@ -28,7 +28,8 @@ import { SettingEffort, SettingInput, SettingPick, SettingSelect } from "./Setti
 import { changeMark, Page, pageAction, Row, type PageProps } from "./SettingsRow";
 import { BranchIcon } from "./SplitTasks";
 import { rightNow } from "./slots";
-import { useProjectsDraft, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
+import { useProjectsDraft, type CouncilSource, type ProjectsDraft, type ProjectsDraftProps } from "./useProjectsDraft";
+import { focusRing } from "./AccountDialog";
 import { FactoryConfigBlock, useFactoryConfig } from "./ProjectFactoryConfig";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
@@ -589,10 +590,31 @@ function SettingRow({ project: p, saved, factoryOn, status, setting, draft, stat
 
 const FILE_REVIEW: Record<ReviewMode, string> = { council: "Decides", shadow: "Advises", "review-gate": "Off", off: "No review" };
 
-function CouncilRow({ project: p, draft }: { project: Project; draft: ProjectsDraft }) {
+type ConfigRead = ReturnType<typeof useFactoryConfig>;
+
+const doesNotLoad = ({ data }: ConfigRead) => !!data && !data.review_set && data.text !== "" && data.errors.length > 0;
+
+function councilSource(file: ConfigRead): CouncilSource {
+  if (file.isLoading || file.isError || doesNotLoad(file)) return "unread";
+  return file.data?.review_set ? "file" : "page";
+}
+
+function UnreadConfig({ file }: { file: ConfigRead }) {
+  if (file.isLoading) return <p className="text-[13px] text-(--set-muted)">Checking .dw/config.yml…</p>;
+  return (
+    <div className="text-[13px] text-(--set-muted)">
+      <p>{file.isError ? "Foundry could not read .dw/config.yml, which may set this." : ".dw/config.yml does not load, so Foundry cannot tell whether it sets this."}</p>
+      {file.isError && <p className="mt-1">{file.error.message}</p>}
+      <button type="button" disabled={file.isFetching} onClick={() => void file.refetch()} className={`mt-1 rounded-sm font-semibold text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
+        Try again
+      </button>
+    </div>
+  );
+}
+
+function CouncilRow({ project: p, draft, file }: { project: Project; draft: ProjectsDraft; file: ConfigRead }) {
   const { values, set, councilLock, councilDefault, ownsCouncil, markOf } = draft;
-  const file = useFactoryConfig(p.id, onGithub(p.repo));
-  const unknown = file.isLoading || file.isError;
+  const unknown = councilSource(file) === "unread";
   const key = keyCouncil(p.id);
   const own = String(values[key]);
   const fromFile = file.data?.review_set ? file.data.review : undefined;
@@ -620,7 +642,7 @@ function CouncilRow({ project: p, draft }: { project: Project; draft: ProjectsDr
           {fromFile && <p className="text-[15px] text-(--set-text)">{FILE_REVIEW[fromFile]}</p>}
           {fromFile && <p className="mt-1 text-[13px] text-(--set-muted)">Set in .dw/config.yml</p>}
           {overridden && <SettingSelect aria-label={`${COUNCIL_LABEL} for ${p.name}`} tone="override" value={own} disabled={locked} onChange={(e) => set(p.id, key, e.target.value)} options={options} />}
-          {unknown && <p className="text-[13px] text-(--set-muted)">{file.isError ? "Foundry could not read .dw/config.yml, which may set this." : "Checking .dw/config.yml…"}</p>}
+          {unknown && <UnreadConfig file={file} />}
         </>
       }
       action={
@@ -680,7 +702,9 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
   const note = refused[p.id];
   const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
   const settingsOwned = saved ? overridesOf(p.id, values).length : 0;
-  const own = settingsOwned + (saved && ownsCouncil(p.id, values) ? 1 : 0);
+  const file = useFactoryConfig(p.id, onGithub(p.repo));
+  const source = councilSource(file);
+  const own = settingsOwned + (saved && source !== "file" && ownsCouncil(p.id, values) ? 1 : 0);
   const inherited = SETTINGS.filter(hasDefault).length - settingsOwned;
   const problems = shown?.facts.problems.filter((problem) => needsActionOnProject(shown.entry, problem)) ?? [];
   return (
@@ -696,7 +720,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
         <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`${largeButton} hover:bg-(--set-raised)`}>
           Workflow
         </Link>
-        <button type="button" disabled={own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={largeButton}>
+        <button type="button" disabled={own === 0 || !!resetLock(p, source)} onClick={() => resetAll(p, source)} className={largeButton}>
           Reset all to defaults
           <ResetIcon />
         </button>
@@ -748,7 +772,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             {SETTINGS.map((setting) => (
               <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
-            <CouncilRow project={p} draft={draft} />
+            <CouncilRow project={p} draft={draft} file={file} />
             <BuilderRow project={p} draft={draft} state={state} machines={machines} />
           </tbody>
         </table>
