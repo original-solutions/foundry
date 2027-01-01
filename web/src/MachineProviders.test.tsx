@@ -92,3 +92,40 @@ describe("MachineProviders", () => {
     expect(within(screen.getByRole("menu")).getByText("laptop is offline")).toBeDefined();
   });
 });
+
+describe("each agent's state in the AI accounts rows", () => {
+  const rowOf = (label: string) => screen.getByRole("listitem", { name: label });
+  const agents: AgentHeld[] = [{ provider: "codex" }, { provider: "grok" }];
+  const label = { claude: "Claude", codex: "Codex", grok: "Grok" } as const;
+
+  it.each(
+    (["claude", "codex", "grok"] as const).flatMap((provider) =>
+      (
+        [
+          ["ready", "Signed in", "Manage accounts"],
+          ["at_limit", "At limit", "Manage accounts"],
+          ["failed", "Failed", "Sign in"],
+          ["signed_out", "Signed out", "Sign in"],
+        ] as const
+      ).map(([status, word, act]) => [provider, status, word, act] as const),
+    ),
+  )("says it for %s when its account is %s", async (provider, status, word, act) => {
+    await show({ agents, accounts: [account({ provider, status })] });
+    expect(within(rowOf(label[provider])).getByText(word)).toBeDefined();
+    expect(within(rowOf(label[provider])).getByRole("button").textContent).toBe(act);
+  });
+
+  it("says Antigravity is signed out, and that an agent the machine does not hold is not installed", async () => {
+    await show({ agents: [{ provider: "antigravity", signed_in: false }] });
+    expect(within(rowOf("Antigravity")).getByText("Signed out")).toBeDefined();
+    for (const missing of ["Codex", "Grok"]) {
+      expect(within(rowOf(missing)).getByText("Not installed")).toBeDefined();
+      expect(within(rowOf(missing)).getByRole("button").textContent).toBe("Install");
+    }
+  });
+
+  it("leads to the AI accounts page from Manage priority", async () => {
+    await show();
+    expect(screen.getByRole("link", { name: "Manage priority" }).getAttribute("href")).toBe("/settings/accounts");
+  });
+});

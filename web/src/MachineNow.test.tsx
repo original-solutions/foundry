@@ -20,7 +20,7 @@ describe("what runs on a machine", () => {
   it("lists factory runs, then held runs, then sessions no run claims, each once", () => {
     expect(workOn(state, studio).map(({ what, title, terminal: open, aside, used, held }) => ({ what, title, open, aside, used, held }))).toEqual([
       { what: "#162", title: "Add a till", open: "t1", aside: "30m", used: 0.25, held: undefined },
-      { what: "#170", title: "Fix the cart", open: undefined, aside: "stuck", used: 1, held: true },
+      { what: "#170", title: "Fix the cart", open: undefined, aside: "failed", used: 1, held: true },
       { what: "by hand", title: expect.any(String), open: "t3", aside: undefined, used: undefined, held: undefined },
     ]);
   });
@@ -47,5 +47,12 @@ describe("what runs on a machine", () => {
     const card = screen.getByRole("region", { name: "On this machine" });
     expect(card.textContent).toContain("Nothing is running here.");
     expect(card.textContent).not.toContain("/");
+  });
+});
+
+describe("the way to the Machines view", () => {
+  it("opens it from the card, whether or not anything runs", async () => {
+    await renderApp(<MachineNow state={state} machine={studio} limits={undefined} running={1} />);
+    expect(screen.getByRole("link", { name: "Open in Machines view →" }).getAttribute("href")).toBe("/machines");
   });
 });

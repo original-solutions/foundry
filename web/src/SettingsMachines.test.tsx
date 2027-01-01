@@ -324,7 +324,7 @@ describe("the fleet's limits", () => {
         <SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given, records }, machines, here: ME })} />
       </TelemetryContext.Provider>,
     );
-    const facts = () => within(entry("studio")).getByText(/^\d+ sessions?$/).parentElement!;
+    const facts = () => within(entry("studio")).getByText(/^\d+ sessions? · /);
 
     hear({ sessions: 1, load: 1.9, disk: 60e9 });
     expect(facts().textContent).toContain("1 session");
@@ -436,7 +436,7 @@ describe("a paused machine's row", () => {
     idle.unmount();
     await running(4);
     expect(within(entry("laptop")).queryByText("No new sessions")).toBeNull();
-    expect(within(entry("laptop")).getByText("4 sessions")).toBeDefined();
+    expect(within(entry("laptop")).getByText(/^4 sessions · /)).toBeDefined();
   });
 });
 
@@ -464,5 +464,14 @@ describe("Credentials", () => {
     expect(within(section).getByRole("link", { name: "Manage accounts →" }).getAttribute("href")).toBe("/settings/credentials");
     expect(within(section).queryByRole("button")).toBeNull();
     expect(screen.queryByText("GitHub tokens")).toBeNull();
+  });
+});
+
+describe("the ways out of the Machines page", () => {
+  it("leads to the Machines view and to AI accounts, and offers no Fleet maintenance", async () => {
+    await show();
+    expect(screen.getByRole("link", { name: "Fleet overview" }).getAttribute("href")).toBe("/machines");
+    expect(screen.getAllByRole("link", { name: "AI accounts" })[0].getAttribute("href")).toBe("/settings/accounts");
+    expect(screen.queryByText(/Fleet maintenance/)).toBeNull();
   });
 });

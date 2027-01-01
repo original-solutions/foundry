@@ -1061,7 +1061,7 @@ describe("fleet defaults", () => {
     expect(row("Max load per core").textContent).toContain("Fleet default 2.0");
     expect(row("Min free disk (GB)").textContent).toContain("Fleet default 50 GB");
     expect(inherits("Max load per core")).toBe(true);
-    expect(screen.getByText("1 override")).toBeDefined();
+    expect(screen.getByText(/ · 1 override$/)).toBeDefined();
   });
 
   it("starts an override at the fleet's value and sends it beside the ones still inherited", async () => {
@@ -1362,5 +1362,16 @@ describe("machine pause", () => {
       expect(within(update()).getByRole("listitem", { name: "laptop Codex" }).textContent).toContain("Offline");
       expect(within(update()).getByRole<HTMLButtonElement>("button", { name: "Update Codex" }).disabled).toBe(true);
     });
+  });
+});
+
+describe("the machine's own header", () => {
+  it("names the machine with its state, its place and its overrides, beside the other machines", async () => {
+    await show(OTHER, { path: "/settings/machines/x" });
+    const header = screen.getByRole("heading", { level: 3, name: "laptop" }).closest("header")!;
+    expect(header.textContent).toContain("2nd in coordinator order");
+    expect(header.textContent).toContain("3 overrides");
+    expect(screen.getByRole("link", { name: "studio" }).getAttribute("href")).toBe(`/settings/machines/${ME}`);
+    expect(screen.queryByText(/Local credentials/)).toBeNull();
   });
 });

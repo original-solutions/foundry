@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Locator } from "@playwright/test";
 import { FLEET_LIMITS_SINCE } from "../src/generated/limits";
-import { compareSettings, openSettings, settingsTest, themes } from "./settings-visual";
+import { compareSettings, settingsTest, themes } from "./settings-visual";
 import type { Api, Snapshot } from "./visual";
 
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
@@ -78,6 +78,15 @@ const account = (owner: string, provider: string, at: number, email: string, sta
   ...(plan ? { plan: { subscription: plan } } : { plan: undefined }),
 });
 
+const projects = [
+  project(teal, [run(teal, 1606, "Assistant answers from in-app help pages", 33, 120)], []),
+  project(
+    pink,
+    [run(pink, 2407, "Compliance case starts with the supplier", 28, 122)],
+    [{ run: "trade__suite__2405__1", kind: "stuck", title: "People without reference_prices.manage see prices read-only", reason: "The gate failed.", workspaces: [], pr_url: null, sessions: [], retryable: true, approved_at: null, machine: w4 }],
+  ),
+];
+
 const drawn = {
   now: fleet.now,
   api: {
@@ -85,14 +94,7 @@ const drawn = {
     "GET /api/machine": { id: here },
     "GET /api/factory": {
       ...overview,
-      projects: [
-        project(teal, [run(teal, 1606, "Assistant answers from in-app help pages", 33, 120)], []),
-        project(
-          pink,
-          [run(pink, 2407, "Compliance case starts with the supplier", 28, 122)],
-          [{ run: "trade__suite__2405__1", kind: "stuck", title: "People without reference_prices.manage see prices read-only", reason: "The gate failed.", workspaces: [], pr_url: null, sessions: [], retryable: true, approved_at: null, machine: w4 }],
-        ),
-      ],
+      projects,
     },
   },
   snapshot: {
@@ -111,12 +113,13 @@ const drawn = {
       projects: [teal, pink],
       fleet_limits: { max_sessions: 2, max_load_per_core: 2, min_free_disk: 50 * GB },
       limits: Object.fromEntries(machines.filter((one) => one.own !== undefined).map((one) => [one.id, { max_sessions: one.own, max_load_per_core: 1.7976931348623157e308, min_free_disk: 0 }])),
-      accounts: { providers: {} },
-      host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } },
+      accounts: { providers: { codex: { order: ["codex/Work", "codex/Personal"] } } },
+      host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8, relay: true } },
     },
     online: machines.map((one) => one.id),
     protocol: FLEET_LIMITS_SINCE,
     status: everywhere(() => "online"),
+    capabilities: everywhere(() => ({ machine_settings: true, hosts: true, start_choices: true })),
     protocols: everywhere(() => FLEET_LIMITS_SINCE),
     held: everywhere((one) => ({
       logins: ["tomkaczocha"],
@@ -133,7 +136,7 @@ const drawn = {
   },
 } as unknown as { now: number; api: Api; snapshot: Snapshot };
 
-const test = settingsTest({ frames: ["machines", "machine"], ...drawn });
+const test = settingsTest({ frames: ["machines", "machine"], ...drawn, then: projects.map(({ status }) => ({ type: "factory_status", protocol: FLEET_LIMITS_SINCE, status })) });
 
 const grokBars = (pane: Locator) => machines.map((one) => pane.getByRole("listitem", { name: one.name, exact: true }).locator('[data-provider="grok"]:visible'));
 const signedCounts = (pane: Locator) => machines.map((one) => pane.getByRole("listitem", { name: one.name, exact: true }).locator("[data-signed-in]:visible"));
@@ -143,11 +146,8 @@ for (const theme of themes) {
     await compareSettings(page, guard, {
       theme,
       frame: "machines",
-      open: async (page, guard, theme) => {
-        const pane = await openSettings(page, guard, theme, "/settings/machines");
-        await pane.getByRole("listitem", { name: "foundry-w4", exact: true }).hover();
-        return pane;
-      },
+      open: "/settings/machines",
+      hover: (pane) => pane.getByRole("listitem", { name: "foundry-w4", exact: true }),
       reference: {
         remove: ["Fleet maintenance  →"],
         blank: machines.map((one) => `${one.name}/${1 + one.codex.filter((codex) => codex.status === "ready").length + (one.antigravity ? 1 : 0)} / 3`),
