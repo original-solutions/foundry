@@ -3488,7 +3488,7 @@ mod build {
     enum Ask {
         Command(String),
         Background(String),
-        ReadBack,
+        ReadBack(String),
         Tool(&'static str, Value),
         Mcp(&'static str, &'static str, PathBuf),
     }
@@ -3547,7 +3547,7 @@ mod build {
         fn call(&self, step: Ask, tools: &BTreeMap<String, Value>, last: &str) -> (String, Value) {
             match step {
                 Ask::Command(command) => run(&command),
-                Ask::ReadBack => run(&reads_the_files_named_in(last)),
+                Ask::ReadBack(mark) => run(&format!("{mark}; {}", reads_the_files_named_in(last))),
                 Ask::Tool(tool, input) => (tool.into(), input),
                 Ask::Background(command) => {
                     let (tool, mut input) = run(&command);
@@ -4001,6 +4001,7 @@ mod build {
             ROOM_EVENTS.iter().all(left).then_some(())
         });
         drop(run);
+        bench.went_through("command");
         let marks = bench.shells.event_marks();
         for event in ROOM_EVENTS {
             let ran = marks.iter().any(|(name, _)| name == event);
@@ -4035,20 +4036,29 @@ mod build {
     }
 
     fn output_and_exit_code() {
-        let bench = Bench::new(|_, _, _| {
+        let names = ["to-output", "to-errors"];
+        let bench = Bench::new(|shells, _, _| {
+            let [output, errors] = names.map(|name| shells.leaves(name));
             vec![
-                Ask::Command(format!("{SAYS_COBALT}; exit $((90 + 3))")),
-                Ask::Command("printf '%s%s\\n' mag enta >&2; exit $((50 + 7))".into()),
+                Ask::Command(format!("{output}; {SAYS_COBALT}; exit $((90 + 3))")),
+                Ask::Command(format!(
+                    "{errors}; printf '%s%s\\n' mag enta >&2; exit $((50 + 7))"
+                )),
             ]
         });
         let (_run, answers) = bench.finished();
+        let folder = bench.shells.folder.display().to_string();
         for (answer, (word, code)) in answers.iter().zip([(COBALT, "93"), ("magenta", "57")]) {
             assert!(answer.contains(word), "the output {word} did not come back");
-            let codes = numbers_in(answer);
+            let answer = answer.replace(&folder, "");
+            let codes = numbers_in(&answer);
             assert!(
                 codes.contains(&code),
                 "the exit code {code} did not come back"
             );
+        }
+        for name in names {
+            bench.went_through(name);
         }
     }
 
@@ -4096,16 +4106,21 @@ mod build {
     }
 
     fn long_command() {
-        let bench = Bench::new(|_, _, _| {
+        let names = ["long", "after-long"];
+        let bench = Bench::new(|shells, _, _| {
+            let [long, after] = names.map(|name| shells.leaves(name));
             vec![
-                Ask::Command(format!("sleep 12; {SAYS_COBALT}")),
-                Ask::Command("sleep 5".into()),
+                Ask::Command(format!("{long}; sleep 12; {SAYS_COBALT}")),
+                Ask::Command(format!("{after}; sleep 5")),
             ]
         });
         let (_run, answers) = bench.finished();
         let at = answers.iter().position(|answer| answer.contains(COBALT));
         let at = at.expect("the output of a command of 12 seconds did not come back");
         show(&format!("the output came back in answer {}", at + 1));
+        for name in names {
+            bench.went_through(name);
+        }
     }
 
     fn not_allowed(offered: &BTreeSet<String>) -> Vec<&String> {
@@ -4207,12 +4222,14 @@ mod build {
     }
 
     fn background_output() {
-        let bench = Bench::new(|_, _, _| {
+        let names = ["told-of", "waiting", "to-read", "read-back"];
+        let bench = Bench::new(|shells, _, _| {
+            let [told_of, waiting, to_read, read_back] = names.map(|name| shells.leaves(name));
             vec![
-                Ask::Background(format!("sleep 2; {SAYS_COBALT}")),
-                Ask::Command("sleep 5".into()),
-                Ask::Background(format!("sleep 1; {SAYS_COBALT}")),
-                Ask::ReadBack,
+                Ask::Background(format!("{told_of}; sleep 2; {SAYS_COBALT}")),
+                Ask::Command(format!("{waiting}; sleep 5")),
+                Ask::Background(format!("{to_read}; sleep 1; {SAYS_COBALT}")),
+                Ask::ReadBack(read_back),
             ]
         });
         let (_run, answers) = bench.finished();
@@ -4221,6 +4238,9 @@ mod build {
         match answers.iter().position(|answer| answer.contains(COBALT)) {
             Some(at) => show(&format!("the output came back in answer {}", at + 1)),
             None => show("the output came back in a message and not in an answer"),
+        }
+        for name in names {
+            bench.went_through(name);
         }
     }
 
@@ -4623,7 +4643,7 @@ mod build {
         let asks = vec![
             Ask::Command("echo one".into()),
             Ask::Background("echo two".into()),
-            Ask::ReadBack,
+            Ask::ReadBack("echo three".into()),
             Ask::Mcp("use_tool", "read_file", "/outside/secret".into()),
         ];
         let model = Model::answering(asks).await;
@@ -4641,7 +4661,10 @@ mod build {
         assert!(second.contains("echo two") && second.contains("is_background"));
         let said = "It runs. Output: /kept/out-1.log.";
         let third = asks_the_model(&model, &["a", said], &tools).await;
-        assert!(third.contains("sleep 4; cat '/kept/out-1.log'"), "{third}");
+        assert!(
+            third.contains("echo three; sleep 4; cat '/kept/out-1.log'"),
+            "{third}"
+        );
         let fourth = asks_the_model(&model, &["a", said, "c"], &tools).await;
         assert!(fourth.contains("use_tool") && fourth.contains("/outside/secret"));
         assert!(!model.done.load(Ordering::SeqCst));
