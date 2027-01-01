@@ -1055,6 +1055,10 @@ struct CouncilReq {
 }
 
 impl CouncilReq {
+    fn has_findings(&self) -> bool {
+        self.saved.as_ref().is_some_and(|open| !open.is_empty())
+    }
+
     fn passed(&self) -> bool {
         self.posted.is_some() && self.clean()
     }
@@ -1530,11 +1534,31 @@ impl Log {
         self.moved.insert(attempt);
         if !self.failing.contains_key(&attempt)
             && self.owed_before_a_conflict(attempt).is_none()
+            && !self.ended_with_open_findings(attempt)
             && self.conflict_recorded(attempt)
         {
             self.moved_off_a_conflict.insert(attempt);
         }
         self.note(attempt, 0);
+    }
+
+    fn ended_with_open_findings(&self, attempt: u32) -> bool {
+        let ran = || {
+            self.reviews
+                .reqs
+                .iter()
+                .rev()
+                .filter(|req| req.attempt == attempt && !req.cnr)
+        };
+        ran()
+            .find(|req| req.council.is_none() && req.ended.is_some())
+            .is_some_and(|req| {
+                let tail = self.tail_of(req.k).map_or("", String::as_str);
+                reviewing::ended_open(self, req, tail)
+            })
+            || ran()
+                .find_map(|req| req.council.as_ref())
+                .is_some_and(CouncilReq::has_findings)
     }
 
     fn follows_a_conflict(&self, attempt: u32) -> bool {
@@ -1643,11 +1667,7 @@ impl Log {
             .find(|req| req.attempt == attempt && req.council.is_some() && !req.cnr && !req.dropped)
             .filter(|req| {
                 req.sha.eq_ignore_ascii_case(sha)
-                    && req
-                        .council
-                        .as_ref()
-                        .and_then(|council| council.saved.as_ref())
-                        .is_some_and(|open| !open.is_empty())
+                    && req.council.as_ref().is_some_and(CouncilReq::has_findings)
             })
     }
 
