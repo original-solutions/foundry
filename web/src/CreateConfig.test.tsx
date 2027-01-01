@@ -82,7 +82,7 @@ describe("a project idle for want of a factory config", () => {
 
     const others: Partial<FactoryStatus>[] = [
       { idle: "the .dw/config.yml on main is missing" },
-      { idle: "the .dw/config.yml on main does not load: .dw/config.yml: factory: is missing", config_unread: true },
+      { idle: "the .dw/config.yml on main does not load: .dw/config.yml: factory: is missing" },
       { idle: null },
       { ...MISSING, holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 8 } },
     ];

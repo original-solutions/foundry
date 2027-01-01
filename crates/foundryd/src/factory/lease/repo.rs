@@ -7,7 +7,7 @@ use crate::clock::Clock;
 use crate::git_auth::GitAuth;
 use crate::process;
 
-use super::PUSH_LIMIT;
+use super::{PUSH_LIMIT, REF};
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
 
@@ -20,16 +20,15 @@ pub(super) enum Auth {
 }
 
 #[derive(Debug)]
-pub(super) enum Outcome {
+enum Outcome {
     Exit { code: Option<i32>, stdout: String },
     TimedOut,
     NotStarted,
 }
 
 pub(super) struct Ran {
-    pub(super) started: Duration,
-    pub(super) outcome: Outcome,
-    truncated: bool,
+    started: Duration,
+    outcome: Outcome,
 }
 
 impl Ran {
@@ -60,81 +59,29 @@ pub(super) enum Pushed {
     Failed,
 }
 
-pub(super) struct Listing {
-    pub(super) started: Duration,
-    refs: Vec<(String, String)>,
-}
-
-impl Listing {
-    pub(super) fn sha(&self, name: &str) -> Option<&str> {
-        self.refs
-            .iter()
-            .find(|(listed, _)| listed == name)
-            .map(|(_, sha)| sha.as_str())
-    }
-
-    pub(super) fn under(&self, prefix: &str) -> Vec<(String, String)> {
-        self.refs
-            .iter()
-            .filter(|(name, _)| name.starts_with(prefix))
-            .cloned()
-            .collect()
-    }
-}
-
-pub(super) struct Written<'a> {
-    body: &'a str,
-}
-
-impl<'a> Written<'a> {
-    pub(super) fn under(subject: &str, message: &'a str) -> Option<Written<'a>> {
-        let (first, body) = message.split_once("\n\n")?;
-        (first.trim() == subject).then_some(Written { body })
-    }
-
-    pub(super) fn field(&self, name: &str) -> Option<&'a str> {
-        self.body
-            .lines()
-            .find_map(|line| line.strip_prefix(name)?.strip_prefix(": "))
-            .map(str::trim)
-    }
+pub(super) enum Listed {
+    Missing,
+    At(String),
+    Unread,
 }
 
 pub(super) struct Repo {
-    pub(super) url: String,
-    pub(super) auth: Arc<Auth>,
+    url: String,
+    pub(super) auth: Auth,
     pub(super) dir: PathBuf,
     pub(super) git: PathBuf,
-    pub(super) clock: Arc<dyn Clock>,
+    clock: Arc<dyn Clock>,
 }
 
 impl Repo {
     pub(super) fn new(url: String, auth: Auth, dir: PathBuf, clock: Arc<dyn Clock>) -> Repo {
         Repo {
             url,
-            auth: Arc::new(auth),
+            auth,
             dir,
             git: PathBuf::from("git"),
             clock,
         }
-    }
-
-    pub(super) fn throwaway<T>(
-        &self,
-        name: &str,
-        run: impl FnOnce(&Repo) -> Option<T>,
-    ) -> Option<T> {
-        let repo = Repo {
-            url: self.url.clone(),
-            auth: self.auth.clone(),
-            dir: self.dir.join(name),
-            git: self.git.clone(),
-            clock: self.clock.clone(),
-        };
-        let _ = std::fs::remove_dir_all(&repo.dir);
-        let made = repo.prepare().then(|| run(&repo)).flatten();
-        let _ = std::fs::remove_dir_all(&repo.dir);
-        made
     }
 
     pub(super) fn prepare(&self) -> bool {
@@ -173,49 +120,32 @@ impl Repo {
         })
     }
 
-    pub(super) fn list(&self, patterns: &[&str]) -> Option<Listing> {
-        let mut args = vec!["ls-remote", "--exit-code", "--", &self.url];
-        args.extend(patterns);
-        let ran = self.git(&args, true);
+    pub(super) fn list(&self) -> Listed {
+        let ran = self.git(&["ls-remote", "--exit-code", "--", &self.url, REF], true);
         let stdout = match &ran.outcome {
-            Outcome::Exit { code: Some(2), .. } => "",
+            Outcome::Exit { code: Some(2), .. } => return Listed::Missing,
             Outcome::Exit {
                 code: Some(0),
                 stdout,
-            } if !ran.truncated => stdout,
-            _ => return None,
+            } => stdout,
+            _ => return Listed::Unread,
         };
-        let wanted = |name: &str| {
-            patterns
-                .iter()
-                .any(|pattern| match pattern.strip_suffix('*') {
-                    Some(prefix) => name.starts_with(prefix),
-                    None => name == *pattern,
-                })
-        };
-        let mut refs = Vec::new();
-        for line in stdout.lines() {
+        let named = stdout.lines().find_map(|line| {
             let mut parts = line.split_whitespace();
-            let (Some(sha), Some(name)) = (parts.next(), parts.next()) else {
-                continue;
-            };
-            if !wanted(name) {
-                continue;
+            let sha = parts.next()?;
+            (parts.next()? == REF).then_some(sha)
+        });
+        match named {
+            Some(sha) if sha.len() >= 40 && sha.chars().all(|c| c.is_ascii_hexdigit()) => {
+                Listed::At(sha.to_owned())
             }
-            if sha.len() < 40 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
-                return None;
-            }
-            refs.push((name.to_owned(), sha.to_owned()));
+            Some(_) => Listed::Unread,
+            None => Listed::Missing,
         }
-        refs.sort();
-        Some(Listing {
-            started: ran.started,
-            refs,
-        })
     }
 
-    pub(super) fn fetch(&self, name: &str, sha: &str) -> bool {
-        let refspec = format!("+{name}:{name}");
+    pub(super) fn fetch(&self, sha: &str) -> bool {
+        let refspec = format!("+{REF}:{REF}");
         let fetch = self.git(
             &[
                 "-c",
@@ -234,7 +164,7 @@ impl Repo {
         );
         fetch.ok_stdout().is_some()
             && self
-                .git(&["rev-parse", "--verify", "--quiet", name], true)
+                .git(&["rev-parse", "--verify", "--quiet", REF], true)
                 .ok_stdout()
                 == Some(sha)
     }
@@ -256,29 +186,23 @@ impl Repo {
         commit.ok_stdout().map(str::to_owned)
     }
 
-    pub(super) fn push(
-        &self,
-        name: &str,
-        commit: Option<&str>,
-        expect: Option<&str>,
-    ) -> (Duration, Pushed) {
-        let lease = format!("--force-with-lease={name}:{}", expect.unwrap_or(""));
-        let target = format!("{}:{name}", commit.unwrap_or(""));
+    pub(super) fn push(&self, commit: &str, expect: Option<&str>) -> (Duration, Pushed) {
+        let lease = format!("--force-with-lease={REF}:{}", expect.unwrap_or(""));
+        let target = format!("{commit}:{REF}");
         let ran = self.git(
             &["push", "--porcelain", &lease, "--", &self.url, &target],
             true,
         );
-        (ran.started, pushed(&ran.outcome, name))
+        (ran.started, pushed(&ran.outcome))
     }
 
     pub(super) fn git(&self, args: &[&str], in_repo: bool) -> Ran {
         let mut command = Command::new(&self.git);
-        match self.auth.as_ref() {
+        match &self.auth {
             Auth::None => {
                 return Ran {
                     started: self.clock.now(),
                     outcome: Outcome::NotStarted,
-                    truncated: false,
                 };
             }
             Auth::Fixed(auth) => auth.apply(&mut command),
@@ -288,7 +212,6 @@ impl Repo {
                     return Ran {
                         started: self.clock.now(),
                         outcome: Outcome::NotStarted,
-                        truncated: false,
                     };
                 }
             },
@@ -307,27 +230,14 @@ impl Repo {
             .env("GIT_TERMINAL_PROMPT", "0");
         let clock = &self.clock;
         let started = clock.now();
-        let ended = |outcome, truncated| Ran {
-            started,
-            outcome,
-            truncated,
-        };
+        let ended = |outcome| Ran { started, outcome };
         match process::run_bounded(&mut command, PUSH_LIMIT, OUTPUT_LIMIT, clock.as_ref(), None) {
-            process::Ran::Exit {
+            process::Ran::Exit { code, stdout, .. } => ended(Outcome::Exit {
                 code,
-                stdout,
-                stdout_cut,
-                stderr_cut,
-                ..
-            } => ended(
-                Outcome::Exit {
-                    code,
-                    stdout: String::from_utf8_lossy(&stdout).into_owned(),
-                },
-                stdout_cut || stderr_cut,
-            ),
-            process::Ran::TimedOut => ended(Outcome::TimedOut, false),
-            process::Ran::NotStarted(_) => ended(Outcome::NotStarted, false),
+                stdout: String::from_utf8_lossy(&stdout).into_owned(),
+            }),
+            process::Ran::TimedOut => ended(Outcome::TimedOut),
+            process::Ran::NotStarted(_) => ended(Outcome::NotStarted),
         }
     }
 }
@@ -369,7 +279,7 @@ fn remove_stale(dir: &Path) {
     }
 }
 
-fn pushed(outcome: &Outcome, name: &str) -> Pushed {
+fn pushed(outcome: &Outcome) -> Pushed {
     let Outcome::Exit { code, stdout } = outcome else {
         return Pushed::Failed;
     };
@@ -377,10 +287,10 @@ fn pushed(outcome: &Outcome, name: &str) -> Pushed {
         let mut parts = line.split('\t');
         let flag = parts.next()?;
         let (_, to) = parts.next()?.rsplit_once(':')?;
-        (to == name && flag.chars().count() == 1).then(|| flag.chars().next())?
+        (to == REF && flag.chars().count() == 1).then(|| flag.chars().next())?
     });
     match (code, flag) {
-        (Some(0), Some('*' | '+' | ' ' | '=' | '-')) => Pushed::Landed,
+        (Some(0), Some('*' | '+' | ' ' | '=')) => Pushed::Landed,
         (_, Some('!')) => Pushed::Refused,
         _ => Pushed::Failed,
     }

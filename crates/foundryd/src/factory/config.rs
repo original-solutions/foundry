@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use foundry_proto::factory::CouncilRole;
 use foundry_proto::settings::CouncilGate;
 use serde_yaml_ng::{Mapping, Value};
 
@@ -106,16 +105,6 @@ pub enum Review {
     ReviewGate,
     Council,
     Shadow,
-}
-
-impl Review {
-    pub fn council_role(self) -> Option<CouncilRole> {
-        match self {
-            Review::Off | Review::ReviewGate => None,
-            Review::Shadow => Some(CouncilRole::Advises),
-            Review::Council => Some(CouncilRole::Decides),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3829,13 +3818,8 @@ factory:
                     }
                 }
             }
-            for schema in std::fs::read_dir(root.join("docs/guide/contracts")).unwrap() {
-                let name = schema.unwrap().file_name().into_string().unwrap();
-                read.insert(format!("docs/guide/contracts/{name}"));
-            }
             read.retain(|path| !path.starts_with("crates/"));
             for known in [
-                "docs/guide/contracts/script-input.schema.json",
                 "docs/install.md",
                 "docs/codex-contract.md",
                 "web/src/branch_cases.json",

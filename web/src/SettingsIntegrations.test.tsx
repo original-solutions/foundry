@@ -35,7 +35,7 @@ describe("SettingsIntegrations", () => {
   it("says so for an integration that is not listed, with the way back", async () => {
     await show(undefined, "nope");
     expect(screen.getByText("No integration nope")).toBeDefined();
-    expect(screen.getByRole("link", { name: "Settings → Plugins" }).getAttribute("href")).toBe("/settings/plugins");
+    expect(screen.getByRole("link", { name: "Settings → Vims" }).getAttribute("href")).toBe("/settings/integrations/vims");
   });
 
   describe("the Vims page", () => {
