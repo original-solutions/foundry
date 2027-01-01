@@ -1,6 +1,6 @@
 # 135. GitHub sign-in is gh's own, in a folder that holds its token for as long as it runs
 
-Status: accepted, 2026-12-22
+Status: accepted, 2026-12-22. Superseded in part by [205](0205-a-github-token-is-found-whatever-letter-case-its-login-is-written-in.md): a run no longer looks a token up by its exact login only. The rest stands.
 
 ## Context
 
