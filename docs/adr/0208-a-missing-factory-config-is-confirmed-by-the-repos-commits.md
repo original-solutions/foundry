@@ -1,4 +1,4 @@
-# 207. A missing factory config is confirmed by the repo's commits
+# 208. A missing factory config is confirmed by the repo's commits
 
 Status: accepted, 2027-01-01.
 

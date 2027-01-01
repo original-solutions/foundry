@@ -706,16 +706,17 @@ fn the_family_names_away_and_the_constant_when_the_acting_machine_is_older() {
     assert_eq!(
         older(BEFORE_AWAY),
         format!(
-            "which does not carry away, Codex account, merge queue, dismissed card or fleet limit \
+            "which does not carry away, Codex account, merge queue, dismissed card, fleet limit or review gate \
                     settings, so the edit was not sent; a notification setting can be edited once \
                     the acting coordinator speaks protocol {AWAY_SINCE}, a Codex account setting \
                     once it speaks protocol {}, a merge queue setting once it speaks protocol {}, \
-                    a dismissed card once it speaks protocol {} and a fleet limit once it speaks \
-                    protocol {}",
+                    a dismissed card once it speaks protocol {}, a fleet limit once it speaks \
+                    protocol {} and a review gate setting once it speaks protocol {}",
             foundry_proto::messages::AGENT_PROVIDERS_SINCE,
             foundry_proto::messages::QUEUE_RECORD_SINCE,
             foundry_proto::messages::DISMISSED_SINCE,
-            foundry_proto::messages::FLEET_LIMITS_SINCE
+            foundry_proto::messages::FLEET_LIMITS_SINCE,
+            foundry_proto::messages::REVIEW_PERSONAS_SINCE
         )
     );
 }
