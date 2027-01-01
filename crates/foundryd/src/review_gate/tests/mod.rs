@@ -3,14 +3,17 @@ use super::finding::{Earlier, Finding, Severity, Site, State};
 
 mod answers;
 mod command;
+mod comment;
 mod marks;
 mod material;
 mod patch;
+mod posted;
 mod prompts;
 mod report;
 mod rules;
 mod run;
 mod scores;
+mod state;
 
 pub(super) fn site(text: &str) -> Site {
     Site::parse(text).expect("a site")
