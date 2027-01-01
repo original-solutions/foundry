@@ -9,6 +9,7 @@ const SENTENCE_ENDS: [char; 3] = ['.', '!', '?'];
 pub struct Texts {
     pub head: BTreeMap<String, String>,
     pub since: BTreeMap<String, String>,
+    pub moved: BTreeMap<String, String>,
     pub issue: Vec<String>,
 }
 
@@ -54,9 +55,10 @@ impl Texts {
                 "its quote was not in {path} at the last reviewed head"
             ));
         }
-        let now = self.head.get(&path).map_or("", String::as_str);
-        if now
-            .lines()
+        if [self.head.get(&path), self.moved.get(&path)]
+            .into_iter()
+            .flatten()
+            .flat_map(|text| text.lines())
             .any(|line| tells(line) && lines.contains(&line.trim()))
         {
             return Err(format!("lines of its quote are still in {path}"));

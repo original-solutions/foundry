@@ -23,6 +23,7 @@ pub mod factory;
 pub mod file_stamp;
 pub mod gateway;
 pub mod git_auth;
+mod git_copy;
 pub mod github_http;
 pub mod github_sign_in;
 pub mod grok_auth;
