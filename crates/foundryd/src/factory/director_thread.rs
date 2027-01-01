@@ -22,6 +22,7 @@ pub mod conversation;
 pub mod hand_off;
 pub mod message;
 pub mod press;
+pub mod question;
 pub mod sessions;
 pub mod sight;
 pub mod tokens;

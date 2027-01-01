@@ -171,6 +171,7 @@ pub use carry::carries;
 pub(crate) use carry::{answered, not_carried, untaken};
 mod changes;
 pub mod cli_update;
+mod council_question;
 mod council_review;
 pub mod council_settings;
 mod diff_facts;
@@ -274,6 +275,7 @@ pub struct Api {
     directors: director::Directors,
     release_managers: release_manager::ReleaseManagers,
     councils: council_review::Councils,
+    questions: council_question::Questions,
     tries: review_try::Tries,
     thread_turns: Arc<tokio::sync::Mutex<()>>,
     state_cache: Arc<Mutex<Option<Arc<events::CachedState>>>>,
@@ -306,10 +308,12 @@ impl Api {
             session_job::LiveHost::new(workspaces.clone(), sessions.clone());
         let release_managers =
             release_manager::ReleaseManagers::new(Arc::new(release_manager_host));
-        let councils = council_review::Councils::new(Arc::new(council_review::LiveCouncil::new(
+        let council_host = Arc::new(council_review::LiveCouncil::new(
             workspaces.clone(),
             sessions.clone(),
-        )));
+        ));
+        let councils = council_review::Councils::new(council_host.clone());
+        let questions = council_question::Questions::new(workspaces.clone(), council_host);
         let tries = review_try::Tries::new(workspaces.clone(), sessions.clone());
         Self {
             store,
@@ -329,6 +333,7 @@ impl Api {
             directors,
             release_managers,
             councils,
+            questions,
             tries,
             thread_turns: Arc::default(),
             state_cache: Arc::default(),

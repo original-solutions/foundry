@@ -129,7 +129,7 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
     fn end(&self, session: SessionId) -> BoxFuture<'static, ()>;
 }
 
-struct Hosted(Arc<dyn CouncilHost>);
+pub(super) struct Hosted(pub(super) Arc<dyn CouncilHost>);
 
 impl SeatHost for Hosted {
     type Start = CouncilStart;
@@ -819,7 +819,7 @@ impl Job {
             let start = CouncilStart {
                 provider: seat.provider,
                 project: self.start.project,
-                lens: seat.lens,
+                lens: Some(seat.lens),
                 added: seat.added.clone(),
                 label: labels[at].clone(),
                 model: seat.model.clone(),
@@ -2090,7 +2090,7 @@ mod tests {
             let started = host.started();
             assert_eq!(started.len(), 3);
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
-                assert_eq!(start.lens, lens);
+                assert_eq!(start.lens, Some(lens));
                 assert_eq!(start.model, format!("model-{}", lens.as_str()));
                 assert_eq!(start.effort, "high");
                 assert_eq!(start.project, ProjectId(uuid::Uuid::from_u128(5)));
@@ -2114,7 +2114,7 @@ mod tests {
             assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
             let worktree = std::fs::canonicalize(&repo.path).unwrap();
             let mut started = host.started();
-            started.sort_by_key(|(_, start, _)| start.lens.place());
+            started.sort_by_key(|(_, start, _)| start.lens.map(CouncilLens::place));
             for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                 let (provider, brief) = if lens == CouncilLens::ALL[1] {
                     (Provider::Codex, council::codex_brief(lens, 3, &worktree))
@@ -2158,15 +2158,20 @@ mod tests {
                 assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
                 let worktree = std::fs::canonicalize(&repo.path).unwrap();
                 let started = host.started();
-                let order: Vec<CouncilLens> =
-                    started.iter().map(|(_, start, _)| start.lens).collect();
+                let order: Vec<CouncilLens> = started
+                    .iter()
+                    .filter_map(|(_, start, _)| start.lens)
+                    .collect();
                 let [first, second, third] = CouncilLens::ALL;
                 assert_eq!(order, [second, third, first]);
                 for (_, start, message) in started {
-                    let (provider, brief) = if start.lens == first {
+                    let (provider, brief) = if start.lens == Some(first) {
                         (Provider::Grok, council::grok_brief(first, 3, &worktree))
                     } else {
-                        (Provider::Claude, council::brief(start.lens, 3))
+                        (
+                            Provider::Claude,
+                            council::brief(start.lens.expect("a lens"), 3),
+                        )
                     };
                     assert_eq!(start.provider, provider);
                     assert_eq!(message, Message::new(council::SEAT_LINE.to_owned(), brief));
@@ -2262,7 +2267,7 @@ mod tests {
                 assert!(matches!(done, CouncilReviewRead::Done(_)), "{done:?}");
                 let worktree = std::fs::canonicalize(&repo.path).unwrap();
                 let mut started = host.started();
-                started.sort_by_key(|(_, start, _)| start.lens.place());
+                started.sort_by_key(|(_, start, _)| start.lens.map(CouncilLens::place));
                 for ((_, start, first), lens) in started.iter().zip(CouncilLens::ALL) {
                     let (provider, brief) = if lens == CouncilLens::ALL[1] {
                         let brief = council::antigravity_brief(lens, 3, &worktree);
@@ -2777,7 +2782,9 @@ mod tests {
                     let mut started: Vec<_> = host
                         .started()
                         .into_iter()
-                        .map(|(_, start, _)| (start.lens, start.provider, start.account))
+                        .filter_map(|(_, start, _)| {
+                            Some((start.lens?, start.provider, start.account))
+                        })
                         .collect();
                     started.sort_by_key(|(lens, ..)| {
                         CouncilLens::ALL.iter().position(|named| named == lens)
@@ -3086,7 +3093,7 @@ mod tests {
                 ]
             );
             for ((_, start, first), lens) in started.iter().zip(FIVE) {
-                assert_eq!(start.lens, lens);
+                assert_eq!(start.lens, Some(lens));
                 assert_eq!(
                     *first,
                     Message::new(council::SEAT_LINE.to_owned(), council::brief(lens, 5))
