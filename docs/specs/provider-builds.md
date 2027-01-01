@@ -2,9 +2,9 @@
 
 Product: Foundry, a dark software factory that also runs manual sessions.
 
-Status: Draft, awaiting Tom's approval. See [docs/specs/README.md](README.md) for build status.
+Status: Approved by Tom on 2027-01-01. Issues K and L of the [Cut](#cut) go first, and the rest are filed for the systems their results leave open. See [docs/specs/README.md](README.md) for build status.
 
-This spec says how a factory build runs on Antigravity (`agy`) and on Grok Build (`grok`), and what holds it. It adds to [agent-providers.md](agent-providers.md), [antigravity.md](antigravity.md) and [grok.md](grok.md), and takes its bound from [session-permissions.md](session-permissions.md). Merging this draft approves nothing and changes no other spec.
+This spec says how a factory build runs on Antigravity (`agy`) and on Grok Build (`grok`), and what holds it. It adds to [agent-providers.md](agent-providers.md), [antigravity.md](antigravity.md) and [grok.md](grok.md), and takes its bound from [session-permissions.md](session-permissions.md). It changes no other spec.
 
 - **Cites.** SP1 to SP8, the H rows and the A rows are in [session-permissions.md](session-permissions.md). S1 to S9 and the AP rows are in [agent-providers.md](agent-providers.md). AG rows are in [antigravity.md](antigravity.md), AN rows in [antigravity-accounts.md](antigravity-accounts.md), GK rows in [grok.md](grok.md), CN2 in [council.md](council.md). G and M rows and `row8` are in [antigravity-contract.md](../antigravity-contract.md), R rows and the seat rows in [grok-contract.md](../grok-contract.md).
 - **Evidence.** A statement about how `agy` or `grok` behaves has a vendor page or a recorded row beside it. A row of another spec is cited for what Foundry does, never for how an agent behaves. A statement that has neither source is a U row in [What is still unknown](#what-is-still-unknown). "Both systems" beside a row means macOS and Linux. What this spec says Foundry and its two rooms do is design, not a finding: U1 and U2 prove it. Vendor pages were read on 2027-01-01. Nothing was run on either agent for this spec.
