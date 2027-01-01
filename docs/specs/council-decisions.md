@@ -71,7 +71,7 @@ The spec for plugins, events and process stages, [plugins.md](plugins.md), was w
 
 ## The screens
 
-Designed in `~/Documents/foundry-board.pen`, page **Page 1** and page **Director**. Each is exported to [council-decisions/](council-decisions/) as a PNG and as pen.dev's `html-css`, named `<name>-dark` and `<name>-light`. The HTML holds the layer names as `data-pencil-name`.
+Designed in `~/Documents/foundry-board.pen`, page **Page 1** and page **Director**. Each is exported to [council-decisions/](council-decisions/) as a PNG and as pen.dev's `html-css`, named `<name>-dark` and `<name>-light`. The HTML holds the layer names as `data-pencil-name`. It is prepared as [settings-design.md](settings-design.md) says, so a box with a border has the size it has on the board.
 
 | Name | Frame | Shows |
 |---|---|---|
