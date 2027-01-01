@@ -920,20 +920,28 @@ impl Workspaces {
         project: ProjectId,
         added: &foundry_proto::settings::SharedSettings,
     ) -> RepoRead {
-        let logins = match Credential::of(added, project, self.inner.me) {
-            Credential::Logins(logins) => Some(logins),
-            Credential::Machine | Credential::Project { .. } => None,
+        let credential = Credential::of(added, project, self.inner.me);
+        let until = tokio::time::Instant::now() + self.inner.read_within;
+        let login = match &credential {
+            Credential::Logins(logins) => Some(logins.join(", ")),
+            Credential::Project { login, .. } => Some(login.clone()),
+            Credential::Machine => None,
         };
-        let unread = match &logins {
-            Some(logins) => RepoRead::NotByLogin(logins.join(", ")),
-            None => RepoRead::NotByGit,
+        let unread = login.map_or(RepoRead::NotByGit, RepoRead::NotByLogin);
+        let Ok(Ok(access)) = tokio::time::timeout_at(until, self.inner.access(credential)).await
+        else {
+            return unread;
+        };
+        let unread = if access.is_some() {
+            unread
+        } else {
+            RepoRead::NotByGit
         };
         let Some(repo) = added.project(project).map(|p| p.repo.clone()) else {
             return unread;
         };
-        let until = tokio::time::Instant::now() + self.inner.read_within;
         let inner = self.inner.clone();
-        let check = tokio::spawn(async move { inner.can_read(&repo, logins, until).await });
+        let check = tokio::spawn(async move { inner.can_read(&repo, access, until).await });
         match tokio::time::timeout_at(until, check).await {
             Ok(Ok(true)) => RepoRead::Read,
             _ => unread,

@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use foundry_proto::ids::ProjectId;
 
-use super::access::{Access, Credential};
+use super::access::Access;
 use super::{CHECKS, Inner, Listed, WorkspaceError, is_commit_id, remove_any, worktrees_in};
 use crate::git_auth::{GitAuth, NoToken};
 use crate::process;
@@ -333,19 +333,16 @@ impl Inner {
     pub(super) async fn can_read(
         &self,
         repo: &str,
-        logins: Option<Vec<String>>,
+        access: Option<Access>,
         until: tokio::time::Instant,
     ) -> bool {
-        let Some(logins) = logins else {
+        let Some(access) = access else {
             let read = self.git(&self.data, "ls-remote", ["--", repo, "HEAD"]);
             return matches!(tokio::time::timeout_at(until, read).await, Ok(Ok(_)));
         };
-        let Ok(access) = self.access(Credential::Logins(logins)).await else {
-            return false;
-        };
         let stem = format!("{CHECKS}{}", ProjectId::random());
         self.in_fetch_repo(&stem, async |fetches: &Path| {
-            let read = self.remote_head(fetches, repo, access.as_ref());
+            let read = self.remote_head(fetches, repo, Some(&access));
             Ok(matches!(
                 tokio::time::timeout_at(until, read).await,
                 Ok(Ok(_))
