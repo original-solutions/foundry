@@ -49,7 +49,7 @@ describe("Account access", () => {
 
   it("lists each Claude and Codex account in its order, with the disabled ones after the enabled of their provider", async () => {
     await page([record("claude", "w4", "home"), record("claude", "w4", "work"), record("claude", "w5", "work"), record("claude", "w4", "off"), record("codex", "w4", "team", { kind: "api_key", identity: "key/team" })], { shared: claudeOrder(["off", "work", "home"], ["off"]) });
-    expect(rows("Claude and Codex").map((li) => within(li).getByTestId("access-account").textContent)).toEqual(["Claude / work", "Claude / home", "Claude / off", "Codex / team"]);
+    expect(rows("Claude and Codex").map((li) => within(li).getByTestId("access-account").textContent?.replace(/\s+/g, " "))).toEqual(["Claude / work", "Claude / home", "Claude / off", "Codex / team"]);
     expect(rows("Claude and Codex").map((li) => within(li).getByTestId("access-detail").textContent?.replace(/\s+/g, " "))).toEqual(["Sign-in · 2 machines", "Sign-in · 1 machine", "Sign-in · 1 machine", "API key · 1 machine"]);
     expect(rowOf("Claude and Codex", "work").getByLabelText("Drag to reorder")).toBeTruthy();
     expect(rowOf("Claude and Codex", "off").queryByLabelText("Drag to reorder")).toBeNull();
@@ -63,10 +63,10 @@ describe("Account access", () => {
     toggle().focus();
     fireEvent.click(toggle());
     await waitFor(() => expect(toggle().checked).toBe(false));
-    expect(rows("Claude and Codex").map((li) => within(li).getByTestId("access-account").textContent)).toEqual(["Claude / home", "Claude / work"]);
+    expect(rows("Claude and Codex").map((li) => within(li).getByTestId("access-account").textContent?.replace(/\s+/g, " "))).toEqual(["Claude / home", "Claude / work"]);
     await waitFor(() => expect(document.activeElement).toBe(toggle()));
     expect(reads).toHaveLength(1);
-    expect(JSON.stringify(reads[0].body)).toContain("disable");
+    expect(reads[0]).toMatchObject({ url: "/api/accounts/disable", body: { provider: "claude", identity: "claude/work" } });
   });
 
   it("keeps an account on, and says why, when turning it off is refused", async () => {

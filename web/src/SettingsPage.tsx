@@ -10,6 +10,7 @@ import { pollEvery } from "./poll";
 import { ProjectWorkflow } from "./ProjectWorkflow";
 import { listSchedules, nextOf, schedulesKey } from "./scheduleApi";
 import { SettingsAccounts } from "./SettingsAccounts";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAway } from "./SettingsAway";
 import { SettingsBrowser } from "./SettingsBrowser";
 import { SettingsCouncil } from "./SettingsCouncil";
@@ -34,9 +35,10 @@ import { useThemeChoice } from "./theme";
 const nowhere = () => undefined;
 const SCHEDULES_EVERY = 60_000;
 
-function parentOf({ category, machine, watching, workflow, open }: { category: Category; machine: string | undefined; watching: boolean; workflow: boolean; open: Project | undefined }): Parent | undefined {
+function parentOf({ category, machine, watching, access, workflow, open }: { category: Category; machine: string | undefined; watching: boolean; access: boolean; workflow: boolean; open: Project | undefined }): Parent | undefined {
   const to = (label: string, hash?: string): Parent => ({ label, to: "/settings/$category", params: { category }, hash });
   if (watching) return to("This browser");
+  if (access) return to("AI accounts");
   if (machine !== undefined) return to("All machines");
   if (workflow && open) return to(open.name, projectSpot(open.id));
   return workflow || open ? to("All projects") : undefined;
@@ -44,7 +46,8 @@ function parentOf({ category, machine, watching, workflow, open }: { category: C
 
 export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys }: PageProps) {
   const { category: named, machine, integration, project } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "vims") : project !== undefined ? "projects" : categoryOf(named);
+  const access = useLocation({ select: (l) => l.pathname === "/settings/accounts/access" });
+  const category: Category = access ? "accounts" : machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "vims") : project !== undefined ? "projects" : categoryOf(named);
   const watching = category === "browser" && named === "watching";
   const spot = readProject(useLocation({ select: (l) => l.hash }))?.mark;
   const open = category === "projects" ? state.settings.projects.find((p) => (project === undefined ? projectSpot(p.id) === spot : p.id === project)) : undefined;
@@ -101,10 +104,14 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
       >
         <NavGroups groups={groups} where={where} />
       </nav>
-      <SettingsBack groups={groups} where={where} parent={parentOf({ category, machine, watching, workflow: project !== undefined, open })} />
+      <SettingsBack groups={groups} where={where} parent={parentOf({ category, machine, watching, access, workflow: project !== undefined, open })} />
       <div ref={content} data-testid="settings-content" className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
         {category === "accounts" ? (
-          <SettingsAccounts {...props} />
+          access ? (
+            <SettingsAccountAccess {...props} />
+          ) : (
+            <SettingsAccounts {...props} />
+          )
         ) : (
           <div className={`${category === "factory" || category === "projects" || category === "machines" ? "" : "max-w-[1208px]"} px-10 py-7 font-flow max-md:px-4 max-md:py-5`}>
             <PageFor category={category} machine={machine} integration={integration} project={project} watching={watching} props={props} />

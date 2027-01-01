@@ -106,7 +106,7 @@ describe("the table of accounts and machines", () => {
   });
 
   it("gives no Claude account the first choice on a machine with a gateway, and says why", async () => {
-    await page([claude("w4", "a@x.dev"), codex("w4", "work")], { held: { w4: holds({ key: true, management: false, url: "https://gateway.test" }) } });
+    await page([claude("w4", "a@x.dev"), codex("w4", "work")], { held: { w4: holds({ key: true, management: false, url: "stored" }) } });
     expect(cell("a@x.dev on name-w4: Not in use").title).toContain("through its gateway");
     expect(cell("work on name-w4: First choice").title).not.toContain("gateway");
   });
@@ -118,7 +118,7 @@ describe("what a cell does", () => {
     fireEvent.click(cell("a@x.dev on name-w5: Sign in"));
     const modal = within(await screen.findByTestId("add-account-modal"));
     await waitFor(() => expect(modal.getByText(/a@x\.dev/)).toBeTruthy());
-    expect(modal.getByRole("button", { name: /^(Sign in on|Add to) name-w5|Continue|Sign in/ })).toBeTruthy();
+    expect(modal.getByRole("button", { name: "Machine name-w5" })).toBeTruthy();
   });
 
   it("opens the same dialog from a signed-out cell", async () => {
@@ -230,9 +230,9 @@ describe("the sections", () => {
     await page([claude("w4", "a@x.dev"), codex("w4", "work")]);
     expect(within(screen.getByRole("region", { name: "Claude" })).getByText("1 account")).toBeTruthy();
     expect(within(screen.getByRole("region", { name: "Antigravity" })).queryByRole("button", { name: /Add account/ })).toBeNull();
-    fireEvent.click(within(screen.getByRole("region", { name: "Codex" })).getByRole("button", { name: "Add account" }));
+    fireEvent.click(within(screen.getByRole("region", { name: "Codex" })).getByRole("button", { name: "Add account for Codex" }));
     const modal = within(await screen.findByTestId("add-account-modal"));
-    expect(modal.getByRole("radio", { name: /Codex/, checked: true })).toBeTruthy();
+    expect(modal.getByRole("button", { name: "Provider Codex" })).toBeTruthy();
   });
 
   it("shows any number of accounts", async () => {
@@ -275,7 +275,7 @@ describe("the order", () => {
     fireEvent.keyDown(within(row("Claude", "b@x.dev")).getByRole("button", { name: "Drag to reorder" }), { key: "ArrowUp" });
     await waitFor(() => expect(cell("b@x.dev on name-w4: First choice")).toBeTruthy());
     expect(cell("a@x.dev on name-w4: Not in use")).toBeTruthy();
-    await waitFor(() => expect(reads.filter((r) => r.method === "PUT")).toHaveLength(1));
+    await waitFor(() => expect(reads.filter((r) => r.url === "/api/accounts/order")).toHaveLength(1));
   });
 
   it("does not take an account dragged from another provider", async () => {
