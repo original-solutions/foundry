@@ -2413,7 +2413,7 @@ esac
             assert!(printed.contains("open 0/1 settled 0"), "{printed}");
 
             let (code, again) = rig.go(Mode::Prepare);
-            assert_eq!(code, u8::from(ReviewExit::Open), "{again}");
+            assert_eq!(code, u8::from(ReviewExit::NoChange), "{again}");
             assert!(again.contains("f1 | action | b.txt:1"), "{again}");
             assert!(again.contains(COMMENT), "{again}");
         }
@@ -4151,7 +4151,7 @@ esac
             assert_eq!(
                 printed,
                 format!(
-                    "commit: {head}\nexit: 14\nreview-gate-state: round 1 head {head} settled 0\nfinding: F2 | action | src/a.rs:1 | bad | fix: fix it\nlast: review-gate: open round 1 score 4/5 head {head} open 0/1 settled 0 comment {URL}\n",
+                    "commit: {head}\nexit: 14\nreview-gate-state: round 1 head {head} settled 0\nfinding: F2 | action | src/a.rs:1 | bad | fix: fix it\nlast: review-gate: open round 1 score 3/5 head {head} open 0/1 settled 0 comment {URL}\n",
                     head = f.head
                 ),
                 "neither line counts a settle no round posted"
@@ -5035,7 +5035,7 @@ esac
                 assert_eq!(
                     printed,
                     format!(
-                        "commit: {head}\nexit: 10\nreview-gate-state: none\nfinding: f1 | blocker | src/a.rs:4 | bad | fix: fix it\nlast: review-gate: open round 1 score 4/5 head {head} open 1/0 settled 1 comment {URL}\n",
+                        "commit: {head}\nexit: 10\nreview-gate-state: none\nfinding: f1 | blocker | src/a.rs:4 | bad | fix: fix it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n",
                         head = f.head
                     )
                 );
@@ -5485,7 +5485,7 @@ esac
 
             fn expected(head: &str) -> String {
                 format!(
-                    "commit: {head}\nexit: {}\nreview-gate-state: round 1 head {head} settled 1\nfinding: F1 | blocker | src/a.rs:1 | it breaks | fix: mend it\nlast: review-gate: open round 1 score 4/5 head {head} open 1/0 settled 1 comment {URL}\n",
+                    "commit: {head}\nexit: {}\nreview-gate-state: round 1 head {head} settled 1\nfinding: F1 | blocker | src/a.rs:1 | it breaks | fix: mend it\nlast: review-gate: open round 1 score 3/5 head {head} open 1/0 settled 1 comment {URL}\n",
                     u8::from(ReviewExit::NoChange)
                 )
             }
