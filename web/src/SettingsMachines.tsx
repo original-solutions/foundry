@@ -161,7 +161,7 @@ function Fleet({ state, machines, here, adding }: Pick<PageProps, "state" | "mac
   return (
     <>
       <div className="mt-8 flex flex-wrap items-start gap-x-[23px] gap-y-2">
-        <h3 className="pt-px text-[16px] leading-[19px] font-semibold text-(--set-text)">{plural(machines.length, "machine")}</h3>
+        <h3 className="min-w-[91px] pt-px text-[16px] leading-[19px] font-semibold text-(--set-text)">{plural(machines.length, "machine")}</h3>
         <p className="min-w-0 flex-1 pt-[3px] text-[13px] leading-4 font-medium max-sm:order-last max-sm:basis-full text-(--set-muted)">
           {`${count >= 2 ? "Drag to reorder. " : ""}The first online machine coordinates the fleet.`}
         </p>
@@ -201,11 +201,11 @@ function Fleet({ state, machines, here, adding }: Pick<PageProps, "state" | "mac
       <div className="mt-[17px] flex flex-wrap items-start gap-x-8 gap-y-2 text-[12px] leading-[15px] font-medium text-(--set-muted)">
         <span className="flex items-start gap-[9px]">
           <CircleIcon className="mt-px text-(--set-rail)" />
-          Fleet default
+          <span className="min-w-[77px]">Fleet default</span>
         </span>
         <span className="flex items-start gap-2">
           <GitBranchIcon className="mt-px text-(--set-accent-text)" />
-          Machine override
+          <span className="min-w-[102px]">Machine override</span>
         </span>
         <span className="sm:ml-[58px]">Set max sessions to 0 to pause new work.</span>
         <span className="ml-auto pt-0.5">

@@ -108,7 +108,7 @@ function Crumbs({ name }: { name: string }) {
       <nav aria-label="Breadcrumb" className="flex min-w-0 items-center gap-3 text-[14px] leading-[17px] font-semibold">
         <Link to="/settings/$category" params={{ category: "machines" }} className="flex shrink-0 items-center gap-[9px] text-(--set-accent-text) hover:underline">
           <ArrowLeftIcon className="mt-px" />
-          All machines
+          <span className="min-w-[91px]">All machines</span>
         </Link>
         <span className="truncate pt-0.5 font-flow-mono text-(--set-text)">{`/ ${name}`}</span>
       </nav>

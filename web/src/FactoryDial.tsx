@@ -73,14 +73,14 @@ const stepButton =
   "grid place-items-center bg-(--set-card) text-base leading-none text-(--set-muted) select-none enabled:hover:bg-(--set-raised) enabled:hover:text-(--set-text) enabled:active:bg-(--set-border) disabled:cursor-not-allowed disabled:opacity-50 focus-visible:relative focus-visible:outline-2 focus-visible:outline-(--set-accent) max-sm:h-11 max-sm:w-11";
 
 const stepLook = {
-  regular: { box: "flex rounded-lg divide-x divide-(--set-border) border border-(--set-border)", button: "h-9 w-10", raiseEdge: "", label: "h-9 px-2", input: "text-sm", unit: "text-xs", lower: "−", raise: "+" },
+  regular: { box: "flex rounded-lg divide-x divide-(--set-border) border border-(--set-border)", button: "h-9 w-10", raiseEdge: "", label: "h-9 px-2", input: "text-center text-sm", unit: "text-xs", lower: "−", raise: "+" },
   compact: {
     box: "inline-flex justify-self-start rounded-md outline-1 -outline-offset-[0.5px] outline-(--set-border)",
     button: "h-8 w-8",
     raiseEdge: "border-l border-(--set-border) pr-px",
     label: "-mx-[0.5px] h-8 border-l border-(--set-border) px-3",
-    input: "text-[13px] font-medium",
-    unit: "-mr-px text-[11px]",
+    input: "text-left text-[13px] font-medium",
+    unit: "-mr-px min-w-[17px] text-[11px]",
     lower: <MinusIcon />,
     raise: <PlusIcon />,
   },
@@ -137,7 +137,7 @@ export function StepBox({
           onBlur={onLeave}
           aria-label={name}
           style={{ width: compact ? `round(up, ${width}ch, 1px)` : `${width}ch` }}
-          className={`h-full appearance-none bg-transparent text-center font-flow-mono tabular-nums text-(--set-text) outline-none [appearance:textfield] placeholder:font-normal placeholder:text-(--set-dim) disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none ${look.input}`}
+          className={`h-full appearance-none bg-transparent font-flow-mono tabular-nums text-(--set-text) outline-none [appearance:textfield] placeholder:font-normal placeholder:text-(--set-dim) disabled:cursor-not-allowed disabled:opacity-50 [&::-webkit-inner-spin-button]:appearance-none ${look.input}`}
         />
         {unit && <span className={`${look.unit} text-(--set-dim)`}>{unit}</span>}
       </label>

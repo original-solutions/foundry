@@ -13,7 +13,7 @@ const smallUpLink = "flex shrink-0 items-center gap-[13px] pr-0.5 text-[12px] le
 export function AccountsLink({ small, children }: { small?: boolean; children: ReactNode }) {
   return (
     <Link to="/settings/$category" params={{ category: "accounts" }} className={small ? smallUpLink : `${upLink} gap-[5px]`}>
-      {children}
+      <span className={small ? "min-w-24" : "min-w-[78px]"}>{children}</span>
       {small ? <SmallArrowUpRightIcon className="-mt-0.5" /> : <ArrowUpRightIcon />}
     </Link>
   );
@@ -22,7 +22,7 @@ export function AccountsLink({ small, children }: { small?: boolean; children: R
 export function FleetLink({ children }: { children: ReactNode }) {
   return (
     <Link to="/machines" className={`${upLink} gap-3.5 pr-1.5`}>
-      {children}
+      <span className="min-w-[97px]">{children}</span>
       <ArrowUpRightIcon />
     </Link>
   );
