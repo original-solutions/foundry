@@ -16,6 +16,17 @@ pub fn persona_answer(mark: &Mark, text: &str) -> Result<Vec<Finding>, String> {
         finding.whole()?;
         finding.personas.clear();
         finding.joined.clear();
+        let texts = [
+            &finding.title,
+            &finding.scenario,
+            &finding.fix,
+            &finding.evidence,
+            &finding.ruled_out,
+        ];
+        let sites = finding.sites.iter().map(|site| &site.path);
+        if texts.into_iter().chain(sites).any(|text| mark.is_in(text)) {
+            return Err("the mark is inside a finding".to_owned());
+        }
     }
     Ok(findings)
 }
