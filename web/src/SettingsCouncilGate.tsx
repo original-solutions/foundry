@@ -299,7 +299,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
       </section>
       <p className="mt-3 ml-0.5 text-[13px] leading-[18px] text-(--set-muted)">Each seat reviews the PR independently. Review Gate makes the final decision.</p>
       {!on && unable && (
-        <Link {...councilPage} className={`mt-4 ${fillButton} ${narrowButton}`}>
+        <Link {...councilPage} className={`mt-3.5 ${fillButton} ${narrowButton}`}>
           Set up Council
         </Link>
       )}
@@ -402,7 +402,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const narrowSeats = (
     <>
       {diversity && (
-        <section aria-label="Providers" className={`mt-[26px] rounded-[13px] px-4 pt-[15px] pb-[11px] ${card}`}>
+        <section aria-label="Providers" className={`mt-3.5 rounded-[13px] px-4 pt-[15px] pb-[11px] ${card}`}>
           <p className="text-[13px] leading-4 text-(--set-muted)">{diversity.title}</p>
           <p className="mt-2 text-[22px] leading-[27px] text-(--set-text)">{plural(seats.length, "independent review")}</p>
           <p className="mt-[7px] text-[13px] leading-[17px] text-(--set-muted)">{diversity.one ? "A second provider may catch issues these seats miss." : diversity.text}</p>
@@ -415,7 +415,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
       )}
       <div className="mt-[26px] flex items-baseline justify-between">
         <h2 className={narrowHeading}>Review seats</h2>
-        <button type="button" disabled={locked} onClick={addASeat} className={`rounded-sm disabled:opacity-50 ${accentLink} ${focusRing}`}>
+        <button type="button" disabled={locked} onClick={addASeat} className={`mr-7 rounded-sm disabled:opacity-50 ${accentLink} ${focusRing}`}>
           Add seat +
         </button>
       </div>
@@ -426,11 +426,11 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
       </ul>
       {warnings}
       {bar}
-      <div className="mt-3 flex gap-3">
-        <button type="button" disabled={locked} onClick={addALens} className={`flex-1 ${outlineButton} ${narrowButton}`}>
+      <div className="mt-3 flex gap-2.5">
+        <button type="button" disabled={locked} onClick={addALens} className={`flex-[158] ${outlineButton} ${narrowButton}`}>
           Add lens
         </button>
-        <button ref={addSeat} type="button" disabled={locked} onClick={addASeat} className={`flex-1 ${fillButton} ${narrowButton}`}>
+        <button ref={addSeat} type="button" disabled={locked} onClick={addASeat} className={`flex-[190] ${fillButton} ${narrowButton}`}>
           Add seat
         </button>
       </div>
@@ -440,7 +440,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   );
 
   const membersLink = (
-    <Link {...councilPage} className={`mt-[26px] flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}>
+    <Link {...councilPage} className={`mt-3 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}>
       Council members
       <ChevronRightIcon className="text-(--set-muted)" />
     </Link>
@@ -452,7 +452,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     <div ref={root}>
       <Page title="Council Review Gate" intro={narrow ? undefined : intro} action={narrow || !on ? undefined : <div className="flex gap-4">{headerButtons}</div>}>
         {narrow ? (
-          <div className="-mt-2">
+          <div className="-mt-1.5">
             {narrowAvailability}
             {notices}
             {!on && <HowReviewsWork narrow />}

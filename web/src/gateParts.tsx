@@ -70,7 +70,7 @@ export function GateNotice({ tone, icon, title, children, className = "" }: { to
 export function HowReviewsWork({ narrow }: { narrow: boolean }) {
   if (narrow) {
     return (
-      <section aria-labelledby="how-reviews-work" className="mt-[26px]">
+      <section aria-labelledby="how-reviews-work" className="mt-[27px]">
         <h2 id="how-reviews-work" className={narrowHeading}>
           How reviews work
         </h2>

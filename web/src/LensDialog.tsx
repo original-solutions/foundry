@@ -55,7 +55,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
               <div className="flex flex-col md:px-[26px]">
                 {adding && (
                   <>
-                    <label htmlFor={`${id}-name`} className={`mt-8 max-md:mt-[22px] ${label}`}>
+                    <label htmlFor={`${id}-name`} className={`mt-8 max-md:mt-[13px] ${label}`}>
                       Lens name
                     </label>
                     <input
@@ -71,7 +71,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
                     />
                   </>
                 )}
-                <label htmlFor={`${id}-question`} className={`${adding ? "mt-[25px] max-md:mt-4" : "mt-8 max-md:mt-[22px]"} ${label}`}>
+                <label htmlFor={`${id}-question`} className={`${adding ? "mt-[25px] max-md:mt-4" : "mt-8 max-md:mt-[13px]"} ${label}`}>
                   Review question
                 </label>
                 <textarea
@@ -119,7 +119,7 @@ export function LensDialog({ lens, builtIn, seats, fleet, disabled, problem, onE
                 )}
                 {error && <Alert className="mt-3">{error}</Alert>}
               </div>
-              <div className="mt-auto md:-mt-[9px]">
+              <div className="mt-5 md:-mt-[9px]">
                 <Foot look="compact">
                   {!adding && !builtIn && (
                     <div className="mr-auto flex min-w-0 flex-col items-start">
