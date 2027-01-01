@@ -6269,6 +6269,8 @@ mod factory_resume {
 
 mod council_seat;
 
+mod review_seat;
+
 mod seat_saved_output {
     use foundry_proto::factory::AccountStatus;
     use foundry_proto::settings::CouncilLens;
