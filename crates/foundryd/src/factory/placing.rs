@@ -5857,6 +5857,9 @@ mod tests {
         use super::*;
         use crate::git_auth::first_login_with_token;
         use crate::secrets::{MemorySecrets, Secrets, github_logins};
+        use foundry_proto::messages::LOGIN_CASE_SINCE;
+
+        const OLDER: u16 = LOGIN_CASE_SINCE - 1;
 
         #[test]
         fn a_gate_is_placed_where_the_login_is_held_in_another_case() {
@@ -5959,6 +5962,80 @@ mod tests {
                     "{acting}"
                 );
             }
+        }
+
+        fn too_old() -> String {
+            format!(
+                "no token for {LOGIN} in that letter case: speaks protocol {OLDER}, below LOGIN_CASE_SINCE"
+            )
+        }
+
+        #[test]
+        fn a_case_only_match_counts_from_the_build_that_finds_its_token() {
+            let held = holds(&["RawPHP"], true);
+            for need in [Need::Run, Need::Gate] {
+                let why = |speaks| not_held(Some(&held), speaks, LOGIN, need);
+                assert_eq!(why(Some(OLDER)), Some(too_old()), "{need:?}");
+                assert_eq!(why(Some(LOGIN_CASE_SINCE)), None, "{need:?}");
+                assert_eq!(why(Some(LOGIN_CASE_SINCE + 1)), None, "{need:?}");
+            }
+            let unknown = not_held(Some(&held), None, LOGIN, Need::Gate);
+            assert_eq!(
+                unknown.as_deref(),
+                Some(
+                    "no token for rawphp in that letter case: its protocol is not known, so it may be below LOGIN_CASE_SINCE"
+                )
+            );
+        }
+
+        #[test]
+        fn an_exact_match_counts_on_any_build() {
+            for logins in [&[LOGIN][..], &["RawPHP", LOGIN]] {
+                let held = holds(logins, true);
+                assert_eq!(not_held(Some(&held), Some(OLDER), LOGIN, Need::Run), None);
+                assert_eq!(not_held(Some(&held), None, LOGIN, Need::Gate), None);
+            }
+        }
+
+        #[test]
+        fn a_run_passes_over_an_older_machine_for_one_that_finds_the_token() {
+            let (mac, vps, settings) = two();
+            let fleet = |of_mac: &str| {
+                StoreView::builder()
+                    .sample(sample(mac, 0, 0.1))
+                    .sample(sample(vps, 2, 0.8))
+                    .held(mac, holds(&[of_mac], true))
+                    .held(vps, holds(&["RawPHP"], true))
+                    .online(mac)
+                    .online(vps)
+                    .speaks(mac, OLDER)
+                    .build()
+            };
+            let placed =
+                |view: &StoreView| place_run(view, &settings, LOGIN, &mut Reserved::default());
+            assert_eq!(placed(&fleet("RawPHP")), Ok(Target::Machine(vps)));
+            assert_eq!(placed(&fleet(LOGIN)), Ok(Target::Machine(mac)));
+        }
+
+        #[test]
+        fn an_older_machine_is_kept_only_for_a_login_it_holds_exactly() {
+            let (mac, _, settings) = two();
+            let placed = |held: &str, speaks| {
+                let view = one(mac, 0, holds(&[LOGIN, held], true), speaks);
+                place_claim(
+                    &view,
+                    &settings,
+                    LOGIN,
+                    &mut Reserved::default(),
+                    &[kept("fm_bot", "alpha")],
+                    &[],
+                )
+                .map_err(|refused| refused.reasons)
+            };
+            let kept_back = Err(vec!["mac: kept for alpha".to_owned()]);
+            assert_eq!(placed("FM_BOT", OLDER), Ok(Target::Machine(mac)));
+            assert_eq!(placed("FM_BOT", LOGIN_CASE_SINCE), kept_back);
+            assert_eq!(placed("fm_bot", OLDER), kept_back);
         }
     }
 }
