@@ -387,6 +387,7 @@ ExecStart=\"{program}\" run\n\
 Restart=always\n\
 RestartSec=10\n\
 KillMode=process\n\
+OOMPolicy=continue\n\
 \n\
 [Install]\n\
 WantedBy=multi-user.target\n"
@@ -742,6 +743,77 @@ mod tests {
         assert!(text.contains("\nRestart=always\n"), "{text}");
         assert!(text.contains("\nExecStart=\"/data/foundry/current/foundryd\" run\n"));
         assert!(text.contains("WantedBy=multi-user.target"));
+    }
+
+    fn section<'a>(text: &'a str, name: &str) -> Vec<&'a str> {
+        text.lines()
+            .skip_while(|line| *line != name)
+            .skip(1)
+            .take_while(|line| !line.starts_with('['))
+            .filter(|line| !line.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn the_unit_keeps_running_when_the_kernel_kills_one_of_its_processes() {
+        let text = unit(&program(), &env(&[]), "foundry").unwrap();
+
+        let service = section(&text, "[Service]");
+        for line in [
+            "OOMPolicy=continue",
+            "KillMode=process",
+            "Restart=always",
+            "RestartSec=10",
+        ] {
+            assert!(service.contains(&line), "{line} in [Service]: {text}");
+        }
+        assert_eq!(text.matches("OOMPolicy").count(), 1, "{text}");
+        assert!(
+            text.find("\n[Service]\n") < text.find("\n[Install]\n"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn writing_the_unit_over_one_with_no_oom_policy_adds_it_and_keeps_the_environment() {
+        let home = tempfile::tempdir().unwrap();
+        let file = home.path().join(UNIT_NAME);
+        fs::write(
+            &file,
+            "[Unit]\n\
+Description=Foundry daemon\n\
+After=network-online.target\n\
+Wants=network-online.target\n\
+\n\
+[Service]\n\
+User=foundry\n\
+ExecStart=\"/data/foundry/current/foundryd\" run\n\
+Environment=\"FOUNDRY_HOME=/data/foundry\"\n\
+Environment=\"PATH=/old/bin:/usr/bin\"\n\
+Environment=\"FOUNDRY_GATEWAY_URL=https://old.example\"\n\
+Environment=\"FOUNDRY_PORT=7444\"\n\
+Restart=always\n\
+RestartSec=10\n\
+KillMode=process\n\
+\n\
+[Install]\n\
+WantedBy=multi-user.target\n",
+        )
+        .unwrap();
+        let old = old_service(&file, unit_environment).unwrap();
+
+        write_unit(home.path(), "foundry", &old, shell(&[])).unwrap();
+
+        let text = fs::read_to_string(&file).unwrap();
+        let service = section(&text, "[Service]");
+        for line in [
+            "OOMPolicy=continue",
+            "Environment=\"PATH=/old/bin:/usr/bin\"",
+            "Environment=\"FOUNDRY_GATEWAY_URL=https://old.example\"",
+            "Environment=\"FOUNDRY_PORT=7444\"",
+        ] {
+            assert!(service.contains(&line), "{line} in [Service]: {text}");
+        }
     }
 
     #[test]

@@ -128,6 +128,24 @@ sudo systemctl restart foundryd
 
 The unit runs as your user. Read the log with `journalctl -u foundryd`.
 
+The unit sets `OOMPolicy=continue`: when the kernel kills one process for lack of memory, such as a compile in a session, `foundryd` keeps running. A machine set up before this line was added keeps its old unit, because an update replaces the binaries and not the unit. systemd then stops the whole service on such a kill and starts it again 10 seconds later. To bring the unit up to date on such a machine:
+
+1. Update the machine to a release that writes the line.
+2. As the service user, run `install` from the installed version, with `FOUNDRY_HOME` set if you use it:
+
+   ```sh
+   <home>/current/foundryd install
+   ```
+
+3. Run the `sudo` lines it prints. The last one restarts the daemon. Terminals keep running.
+4. Check the unit. This prints `OOMPolicy=continue`:
+
+   ```sh
+   systemctl show foundryd -p OOMPolicy
+   ```
+
+`install` writes the whole unit again. From the old one it keeps only `FOUNDRY_GATEWAY_URL`, `FOUNDRY_GATEWAY_KEYS`, `PATH`, `FOUNDRY_PORT` and `CLAUDE_CONFIG_DIR`, each only when your shell does not set it ([Change a setting](#change-a-setting)). Any other variable or line you added to the unit by hand is lost. Before step 3, move each one to a drop-in with `sudo systemctl edit foundryd`, which `install` does not change.
+
 ### Factory runs on Linux
 
 A Linux machine that takes factory runs needs `bwrap`, `socat` and unprivileged user namespaces, which Claude Code's sandbox uses. On Debian and Ubuntu:
