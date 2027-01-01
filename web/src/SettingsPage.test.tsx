@@ -164,7 +164,7 @@ describe("SettingsPage's All settings on a phone", () => {
     const links = within(sheet).getAllByRole("link");
     const row = document.querySelector<HTMLElement>('nav[aria-label="Settings"]')!;
     expect(links.map((l) => l.getAttribute("href"))).toEqual([...row.querySelectorAll("a")].map((l) => l.getAttribute("href")));
-    expect([...sheet.querySelectorAll("p.uppercase")].map((p) => p.textContent)).toEqual(["Operations", "Intelligence", "Integrations", "Personal"]);
+    expect([...sheet.querySelectorAll("p.uppercase")].map((p) => p.textContent)).toEqual(["Operations", "Intelligence", "Review Gates", "Integrations", "Personal"]);
     expect(within(sheet).getByRole("link", { name: "Machines 1 offline 2 machines · Vims" })).toBeDefined();
     expect(within(sheet).queryByRole("link", { name: /build-box|studio/ })).toBeNull();
     expect(within(sheet).getByRole("link", { name: /^Vims/ }).textContent).toContain("8 vCPU");
@@ -218,7 +218,7 @@ describe("SettingsPage AI accounts nav palette", () => {
 });
 
 describe("SettingsPage's menu look", () => {
-  const colours = { Operations: "--set-operations", Intelligence: "--set-intelligence", Integrations: "--set-integrations", Personal: "--set-personal" };
+  const colours = { Operations: "--set-operations", Intelligence: "--set-intelligence", "Review Gates": "--set-review-gates", Integrations: "--set-integrations", Personal: "--set-personal" };
   const headings = (scope: HTMLElement) => [...scope.querySelectorAll<HTMLElement>("p.uppercase")];
   const groupColour = (element: Element) => element.closest<HTMLElement>("[data-group]")!.style.getPropertyValue("--group");
 
@@ -226,7 +226,7 @@ describe("SettingsPage's menu look", () => {
     await at("/settings/factory");
     expect(Object.fromEntries(headings(nav()).map((h) => [h.textContent, groupColour(h)]))).toEqual(Object.fromEntries(Object.entries(colours).map(([title, token]) => [title, `var(${token})`])));
     const icons = headings(nav()).map((h) => h.querySelector("svg[aria-hidden]")!.innerHTML);
-    expect(new Set(icons).size).toBe(4);
+    expect(new Set(icons).size).toBe(5);
     for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Vims", colours.Integrations], ["This browser", colours.Personal]]) {
       expect(groupColour(within(nav()).getByRole("link", { name: new RegExp(`^${name}`) }))).toBe(`var(${token})`);
     }
