@@ -14,6 +14,7 @@ use super::directing::refusal;
 use super::progress::{Seen, read_progress};
 use super::question::{self, Told};
 use super::ruling::NO_SETTLES_READER;
+use crate::factory::acting::{acting_on, no_login};
 use crate::factory::decision::{self, Asked, ChoiceKind};
 use crate::factory::github::write::Retried;
 use crate::factory::github::{Commenting, DirectorPoster, IssueHost, NoPoster, TrackerError};
@@ -22,7 +23,7 @@ use crate::factory::lifecycle::State;
 use crate::factory::placing;
 use crate::factory::run_answers::{RunAnswerError, RunAnswers, tried_under};
 use crate::factory::worker::{Guard, StoreView};
-use crate::factory::{Leases, Watched, config, issue_url, watched};
+use crate::factory::{Leases, Watched, config, issue_url};
 use crate::lock::lock;
 use crate::store::Store;
 
@@ -492,23 +493,8 @@ impl Desk {
         let settings = lock(&self.store)
             .settings()
             .map_err(|error| self.failed(&error))?;
-        let Some(watched) = watched(&settings)
-            .into_iter()
-            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
-        else {
-            return Err(Refused::Conflict(format!(
-                "no project whose factory is on works {repo}, so nothing was changed"
-            )));
-        };
-        let Some((guard, generation)) = self
-            .leases
-            .of_repo(repo)
-            .and_then(|(_, leased)| leased.holding())
-        else {
-            return Err(Refused::Conflict(format!(
-                "this machine does not hold the lease of {repo}, so nothing was changed; try again"
-            )));
-        };
+        let (watched, (guard, generation)) =
+            acting_on(&settings, &self.leases, repo).map_err(Refused::Conflict)?;
         let ledger = Ledger::new(self.store.clone(), self.me, generation, self.hide.clone());
         let events = ledger.read(run).map_err(|error| self.failed(&error))?;
         let (Some(Told::Asked(asked)), Some(told)) =
@@ -522,9 +508,7 @@ impl Desk {
             .map_err(|error| self.failed(&error))?;
         let open = question::waits(&events, &seen) && next == run.attempt() + 1;
         let Some(tracker) = (self.answering.reach)(&watched, self.hide.clone()) else {
-            return Err(Refused::Unavailable(format!(
-                "this machine holds no GitHub login of {repo}, so nothing was changed"
-            )));
+            return Err(Refused::Unavailable(no_login(repo)));
         };
         Ok(Held {
             watched,

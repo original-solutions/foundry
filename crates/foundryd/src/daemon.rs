@@ -1266,10 +1266,7 @@ impl crate::factory::github::DirectorPostings for FactoryRetrier {
         settings: &foundry_proto::settings::SharedSettings,
         repo: &str,
     ) -> crate::factory::github::DirectorPosting {
-        match crate::factory::watched(settings)
-            .into_iter()
-            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
-        {
+        match crate::factory::watched_on(settings, repo) {
             Some(watched) => self
                 .trackers
                 .director_posting(&watched.repo, &watched.logins),

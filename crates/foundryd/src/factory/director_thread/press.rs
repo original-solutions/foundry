@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::acts::{Cards, Pressed};
 use crate::factory::github::IssueHost;
-use crate::factory::{Trackers, watched};
+use crate::factory::{Trackers, watched_on};
 use crate::lock::lock;
 use crate::store::Store;
 use crate::sync::call::{CALL_LIMIT, loopback};
@@ -60,9 +60,7 @@ impl Cards for Presses {
 
     fn labels(&self, repo: &str, issue: IssueKey) -> Option<Vec<String>> {
         let settings = lock(&self.store).settings().ok()?;
-        let watched = watched(&settings)
-            .into_iter()
-            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))?;
+        let watched = watched_on(&settings, repo)?;
         let (gh, _) = self.trackers.tracker(&watched.repo, &watched.logins)?;
         let held = gh.issue_labels(&watched.repo, &[issue]).ok()?;
         held.get(&issue).map(|read| read.labels.clone())
