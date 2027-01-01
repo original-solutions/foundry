@@ -13,6 +13,7 @@ use super::{Backoff, Inner, SessionError, Sessions, blocking, is_busy, lock, tol
 use crate::store::{Store, StoreError};
 
 pub(super) const DELETED_A_PASS: usize = 50;
+pub(super) const FAILED_A_PASS: usize = 100;
 const CLAUDE_KEEPS_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub(super) const STILL_RUNNING: &str =
     "its review is still running; it can be resumed once the review has ended";
@@ -21,6 +22,57 @@ pub(super) const STILL_RUNNING: &str =
 pub(super) struct Reviews {
     rounds: Mutex<HashMap<(ProjectId, u64), u32>>,
     running: Mutex<HashSet<WorkspaceId>>,
+    failed: Mutex<HashMap<SessionId, u32>>,
+}
+
+impl Reviews {
+    fn least_failed_first(&self, mut due: Vec<SessionId>) -> Vec<SessionId> {
+        let mut failed = lock(&self.failed);
+        let held: HashSet<SessionId> = due.iter().copied().collect();
+        failed.retain(|id, _| held.contains(id));
+        due.sort_by_key(|id| failed.get(id).copied().unwrap_or(0));
+        due
+    }
+
+    fn count_failed(&self, id: SessionId) {
+        *lock(&self.failed).entry(id).or_insert(0) += 1;
+    }
+}
+
+pub(super) struct Conversations {
+    version: u64,
+    of: HashMap<SessionId, String>,
+}
+
+impl Conversations {
+    fn read(store: &Store, me: MachineId) -> Result<Self, StoreError> {
+        Ok(Self::of(store.sessions_of(me)?))
+    }
+
+    fn of(records: Vec<Record<Session>>) -> Self {
+        let mut held = Self {
+            version: 0,
+            of: HashMap::new(),
+        };
+        for record in records {
+            held.take(record);
+        }
+        held
+    }
+
+    fn take(&mut self, record: Record<Session>) {
+        self.version = self.version.max(record.version);
+        match record.body.conversation {
+            Some(conversation) if !record.deleted => self.of.insert(record.body.id, conversation),
+            _ => self.of.remove(&record.body.id),
+        };
+    }
+
+    fn another_has(&self, conversation: &str, id: SessionId) -> bool {
+        self.of
+            .iter()
+            .any(|(other, held)| *other != id && held == conversation)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -129,25 +181,31 @@ fn due(seen: &Seen, body: &Session, now: u64) -> bool {
             || seen.replaced(body.workspace, review))
 }
 
-fn all_due(store: &Store, me: MachineId, now: u64) -> Result<Vec<SessionId>, StoreError> {
-    let mine: Vec<Session> = store
-        .sessions_of(me)?
-        .into_iter()
-        .map(|record| record.body)
-        .filter(|body| body.review.is_some())
+fn all_due(
+    store: &Store,
+    me: MachineId,
+    now: u64,
+) -> Result<(Vec<SessionId>, Conversations), StoreError> {
+    let records = store.sessions_of(me)?;
+    let mine: Vec<Session> = records
+        .iter()
+        .filter(|record| record.body.review.is_some())
+        .map(|record| record.body.clone())
         .collect();
+    let conversations = Conversations::of(records);
     if mine.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), conversations));
     }
     let seen = Seen::read(store).unwrap_or_else(|error| {
         tracing::warn!(%error, "which reviews were replaced could not be read, so this pass deletes review sessions only by their age");
         Seen::default()
     });
-    Ok(mine
+    let due = mine
         .iter()
         .filter(|body| due(&seen, body, now))
         .map(|body| body.id)
-        .collect())
+        .collect();
+    Ok((due, conversations))
 }
 
 fn judged(body: Session, outcome: ReviewOutcome) -> Session {
@@ -255,25 +313,27 @@ impl Sessions {
             .inner
             .on_store(move |store| all_due(store, me, now))
             .await;
-        let found = match found {
+        let (found, mut conversations) = match found {
             Ok(found) => found,
             Err(error) => {
                 tracing::warn!(%error, "the review sessions to delete could not be read");
                 return;
             }
         };
-        let mut deleted = 0;
-        for id in found {
-            if deleted == DELETED_A_PASS {
+        let (mut deleted, mut failed) = (0, 0);
+        for id in self.inner.reviews.least_failed_first(found) {
+            if deleted == DELETED_A_PASS || failed == FAILED_A_PASS {
                 break;
             }
-            match self.delete_review_session(id).await {
+            match self.delete_review_session(id, &mut conversations).await {
                 Ok(true) => {
                     deleted += 1;
                     tracing::info!(session = %id, "a review's session was deleted");
                 }
                 Ok(false) => {}
                 Err(error) => {
+                    failed += 1;
+                    self.inner.reviews.count_failed(id);
                     tracing::warn!(session = %id, %error, "a review's session was not deleted");
                 }
             }
@@ -299,7 +359,11 @@ impl Sessions {
         self.inner.judge_one(id, ReviewOutcome::Incomplete).await
     }
 
-    async fn delete_review_session(&self, id: SessionId) -> Result<bool, SessionError> {
+    pub(super) async fn delete_review_session(
+        &self,
+        id: SessionId,
+        conversations: &mut Conversations,
+    ) -> Result<bool, SessionError> {
         let turn = Turn::take(&self.inner.unsettle, id);
         let _held = turn.held.lock().await;
         if self.inner.live(id).is_some() {
@@ -325,7 +389,7 @@ impl Sessions {
         let Some((body, there)) = found else {
             return Ok(false);
         };
-        match self.remove_transcript(&body).await {
+        match self.remove_transcript(&body, conversations).await {
             Err(error @ SessionError::TranscriptKept(_))
                 if ended_for(CLAUDE_KEEPS_FOR, body.since, self.inner.wall_now()) =>
             {
@@ -339,7 +403,18 @@ impl Sessions {
         Ok(true)
     }
 
-    pub(super) async fn remove_transcript(&self, body: &Session) -> Result<(), SessionError> {
+    pub(super) async fn conversations(&self) -> Result<Conversations, SessionError> {
+        let me = self.inner.me;
+        self.inner
+            .on_store(move |store| Conversations::read(store, me))
+            .await
+    }
+
+    pub(super) async fn remove_transcript(
+        &self,
+        body: &Session,
+        conversations: &mut Conversations,
+    ) -> Result<(), SessionError> {
         if body.review.is_none() {
             return Ok(());
         }
@@ -347,16 +422,17 @@ impl Sessions {
         else {
             return Ok(());
         };
-        let (me, id, said) = (self.inner.me, body.id, conversation.clone());
-        let shared = self
+        let (me, id, held) = (self.inner.me, body.id, conversations.version);
+        let newer = self
             .inner
-            .on_store(move |store| {
-                Ok(store.sessions_of(me)?.iter().any(|record| {
-                    record.body.id != id && record.body.conversation.as_ref() == Some(&said)
-                }))
-            })
+            .on_store(move |store| store.since(me, held))
             .await?;
-        if shared {
+        for record in newer {
+            if let AnyRecord::Session(record) = record {
+                conversations.take(record);
+            }
+        }
+        if conversations.another_has(&conversation, id) {
             tracing::warn!(session = %id, "a review session's transcript was left: another session has it");
             return Ok(());
         }

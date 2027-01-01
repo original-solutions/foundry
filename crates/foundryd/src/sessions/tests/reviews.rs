@@ -5,7 +5,7 @@ use foundry_proto::record::{ReviewOutcome, ReviewSession, SessionAccount, Worksp
 use super::start_on_an_account::{ORG, account, held_login};
 use super::unsettle::{ended, put};
 use super::*;
-use crate::sessions::reviews::{DELETED_A_PASS, STILL_RUNNING};
+use crate::sessions::reviews::{DELETED_A_PASS, FAILED_A_PASS, STILL_RUNNING};
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 const PULL_REQUEST: u64 = 7;
@@ -600,6 +600,29 @@ mod a_transcript_that_cannot_be_deleted_now {
     }
 
     #[tokio::test]
+    async fn one_pass_fails_at_most_its_share_and_the_next_starts_with_the_untried() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let mut made: Vec<Made> = (0..=FAILED_A_PASS)
+            .map(|_| ended_days_ago(&pulls, 8))
+            .collect();
+        let order = f.store.lock().unwrap().sessions_of(f.me).unwrap();
+        let place = |id| order.iter().position(|record| record.body.id == id);
+        made.sort_by_key(|one| place(one.id));
+        let last = made.pop().unwrap();
+        for one in &made {
+            readable(one, false);
+        }
+
+        f.sessions.expire_reviews().await;
+        assert!(kept(&f, &last));
+
+        f.sessions.expire_reviews().await;
+        assert!(!kept(&f, &last));
+        assert!(made.iter().all(|one| kept(&f, one)));
+    }
+
+    #[tokio::test]
     async fn one_pass_still_deletes_at_most_its_share() {
         let f = Fixture::new("[]").await;
         let pulls = Pulls::new(&f);
@@ -610,6 +633,74 @@ mod a_transcript_that_cannot_be_deleted_now {
         f.sessions.expire_reviews().await;
 
         assert_eq!(made.iter().filter(|one| kept(&f, one)).count(), 1);
+    }
+}
+
+mod the_conversations_a_pass_read {
+    use super::*;
+    use crate::store::Op;
+
+    #[tokio::test]
+    async fn serve_every_deletion_without_reading_all_sessions_again() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let due = [pulls.review(1, FINISHED), pulls.review(2, FINISHED)];
+        let mut held = f.sessions.conversations().await.unwrap();
+        f.store.lock().unwrap().fail(Op::SessionsOf, 1);
+
+        for made in due.iter().flatten() {
+            let deleted = f.sessions.delete_review_session(made.id, &mut held).await;
+            assert!(deleted.unwrap());
+        }
+
+        assert_eq!(f.store.lock().unwrap().failing(Op::SessionsOf), 1);
+        f.store.lock().unwrap().clear_faults();
+        assert!(due.iter().flatten().all(|made| !kept(&f, made)));
+    }
+
+    #[tokio::test]
+    async fn learn_of_a_session_that_took_or_left_one_since() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [taken, left] = pulls.review(1, FINISHED);
+        let at = workspace(&f, pulls.project, f.me);
+        let named = |made: &Made| f.record(made.id).unwrap().body.conversation;
+        let sharer = Session {
+            conversation: named(&left),
+            ..pulls.session(at, None)
+        };
+        put(&f, f.me, false, sharer.clone());
+        let mut held = f.sessions.conversations().await.unwrap();
+        put(
+            &f,
+            f.me,
+            false,
+            Session {
+                conversation: named(&taken),
+                ..sharer
+            },
+        );
+
+        for made in [&taken, &left] {
+            let deleted = f.sessions.delete_review_session(made.id, &mut held).await;
+            assert!(deleted.unwrap());
+        }
+
+        assert!(taken.transcript.exists());
+        assert!(!left.transcript.exists());
+    }
+
+    #[tokio::test]
+    async fn delete_nothing_when_what_changed_since_cannot_be_read() {
+        let f = Fixture::new("[]").await;
+        let [made, _] = Pulls::new(&f).review(1, FINISHED);
+        let mut held = f.sessions.conversations().await.unwrap();
+        f.store.lock().unwrap().fail(Op::Since, 1);
+
+        let refused = f.sessions.delete_review_session(made.id, &mut held).await;
+
+        assert!(refused.is_err());
+        assert!(kept(&f, &made));
     }
 }
 
@@ -698,6 +789,30 @@ mod a_store_that_fails {
         let [_, _, newest] = [1, 2, 3].map(|round| pulls.review(round, FINISHED));
         let spoilt = f.record(newest[0].id).unwrap().body.workspace;
         super::super::unsettled_expiry::spoil_the_workspace(&f, spoilt);
+
+        let next = |number| f.sessions.next_round(pulls.project, number);
+
+        assert_eq!(next(PULL_REQUEST).await.unwrap(), 4);
+        assert_eq!(next(PULL_REQUEST + 1).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_newest_review_whose_workspace_has_not_arrived_still_counts_its_round() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        for round in [1, 2] {
+            pulls.review(round, FINISHED);
+        }
+        let missing = WorkspaceId::random();
+        pulls.put(pulls.session(missing, Some(pulls.of(3, "security", FINISHED))));
+        assert!(
+            f.store
+                .lock()
+                .unwrap()
+                .workspace(missing)
+                .unwrap()
+                .is_none()
+        );
 
         let next = |number| f.sessions.next_round(pulls.project, number);
 

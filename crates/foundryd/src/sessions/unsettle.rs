@@ -311,7 +311,11 @@ impl Sessions {
         if self.finish_half_done(id).await?.is_some() {
             return Ok(Forgot::Done);
         }
-        self.remove_transcript(&found.record.body).await?;
+        if found.record.body.review.is_some() {
+            let mut conversations = self.conversations().await?;
+            self.remove_transcript(&found.record.body, &mut conversations)
+                .await?;
+        }
         self.close_and_forget(found.record.body, found.terminal_there)
             .await?;
         Ok(Forgot::Done)
