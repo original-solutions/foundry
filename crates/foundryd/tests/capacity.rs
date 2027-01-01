@@ -318,6 +318,31 @@ mod passes_on {
     }
 
     #[test]
+    fn a_compile_runs_as_itself_when_no_process_can_be_started_for_it() {
+        let bench = Bench::new();
+        let wrapper = bench.wrapper("acme", &["/bin/echo", "lib.rs"]);
+        let mut limited = Command::new("bash");
+        limited
+            .args(["-c", "ulimit -u 1 && exec \"$0\" \"$@\""])
+            .arg(wrapper.get_program())
+            .args(wrapper.get_args());
+        for (name, value) in wrapper.get_envs() {
+            match value {
+                Some(value) => limited.env(name, value),
+                None => limited.env_remove(name),
+            };
+        }
+        if let Some(folder) = wrapper.get_current_dir() {
+            limited.current_dir(folder);
+        }
+        let output = limited.output().unwrap();
+        assert_eq!(text(&output.stderr), "");
+        assert_eq!(output.status.code(), Some(0));
+        assert_eq!(text(&output.stdout), "lib.rs\n");
+        assert_eq!(bench.report(), "No compile runs or waits\n");
+    }
+
+    #[test]
     fn no_command_is_a_usage_error_and_the_binarys_own_name_changes_nothing() {
         let bench = Bench::new();
         let output = bench.wrapper("acme", &[]).output().unwrap();

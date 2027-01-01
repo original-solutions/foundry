@@ -181,12 +181,10 @@ fn compile(
     let _ = fcntl(runner.life(), FcntlArg::F_SETFD(FdFlag::empty()));
     let _entered = runtime.enter();
     let arrivals = listen();
-    let child = match compiler.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            runner.finish(queue, world, LAST_PATIENCE);
-            return not_started(command, &error);
-        }
+    let Ok(child) = compiler.spawn() else {
+        runner.finish(queue, world, LAST_PATIENCE);
+        note.remove();
+        return run_at_once(command);
     };
     let mut watched = Watched {
         child,
