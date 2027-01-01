@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { BUILDER_SINCE } from "../src/generated/limits";
 import type { Api, Snapshot } from "./visual";
 
 interface Named {
@@ -10,6 +11,7 @@ interface Named {
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
 const base = fleet.snapshot as Snapshot & { settings: Record<string, unknown> & { machines: Named[] }; held: Record<string, object> };
 const overview = fleet.api["GET /api/factory"] as { settings: object };
+const protocol = Math.max(BUILDER_SINCE, (base as unknown as { protocol: number }).protocol);
 const me = base.settings.machines[0]!.id;
 const LOGIN = "tomkaczocha";
 
@@ -78,7 +80,7 @@ export const drawnProjects = {
   api: { ...fleet.api, ...Object.fromEntries(PROJECTS.flatMap(({ id }) => [[`GET /api/projects/${id}/merge-queue`, { open: true, waits_for: [], refused: "" }], [`GET /api/projects/${id}/factory-config`, { text: "", head: "0123456", branch: "main" }]])), "GET /api/factory": { ...overview, settings: machineSettings, projects: entries } },
   snapshot: {
     ...base,
-    protocol: 95,
+    protocol,
     settings: {
       ...base.settings,
       projects: entries.map(({ id, name }) => ({ id, name, repo: `https://github.com/tomkaczocha/${name.toLowerCase().replaceAll(" ", "-")}` })),
@@ -87,7 +89,7 @@ export const drawnProjects = {
     },
     held: Object.fromEntries(Object.entries(base.held).map(([id, held]) => [id, { ...held, logins: [LOGIN], default: LOGIN }])),
   },
-  events: entries.map(({ status }) => ({ type: "factory_status", protocol: 95, status })),
+  events: entries.map(({ status }) => ({ type: "factory_status", protocol, status })),
 } as unknown as { now: number; api: Api; snapshot: Snapshot; events: object[] };
 
 const LONG = "a-very-long-project-name-that-no-cell-of-the-table-could-ever-hold-on-one-line";
@@ -105,5 +107,5 @@ export const longProjects = {
       project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, model: LONG_MODEL, login: LONG_LOGIN, logins: [LONG_LOGIN], follows: { ...factory.follows, login: false } }])),
     },
   },
-  events: entries.map(({ status }) => ({ type: "factory_status", protocol: 95, status: { ...status, idle: WORDS, config_missing: status.config_missing } })),
+  events: entries.map(({ status }) => ({ type: "factory_status", protocol, status: { ...status, idle: WORDS, config_missing: status.config_missing } })),
 } as unknown as typeof drawnProjects;

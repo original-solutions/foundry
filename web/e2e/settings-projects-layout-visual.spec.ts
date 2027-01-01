@@ -89,3 +89,34 @@ for (const [name, address] of Object.entries(ADDRESSES)) {
     expect(await sideways(page)).toEqual([]);
   });
 }
+
+for (const width of [800, 900]) {
+  for (const [name, address] of Object.entries(ADDRESSES)) {
+    longTest(`${width}: longer text in the ${name} stays in its place and scrolls nothing sideways`, async ({ page, guard }) => {
+      await page.setViewportSize({ width, height: 1100 });
+      const pane = await openSettings(page, guard, "light", address);
+      expect(await spilled(pane)).toEqual([]);
+      expect(await sideways(page)).toEqual([]);
+    });
+  }
+
+  test(`${width}: an open project has one way back to the list`, async ({ page, guard }) => {
+    await page.setViewportSize({ width, height: 1100 });
+    const pane = await openSettings(page, guard, "light", OPEN);
+    const back = page.getByRole("button", { name: "All projects" }).filter({ visible: true });
+    await expect(back).toHaveCount(1);
+    await back.click();
+    await expect(pane.getByRole("button", { name: "Edit MyPick" })).toBeVisible();
+  });
+}
+
+test("text typed in Factory config stays when the window crosses between the two layouts", async ({ page, guard }) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const pane = await openSettings(page, guard, "light", OPEN);
+  const config = pane.getByRole("textbox", { name: "Factory config" });
+  await config.fill("typed: true");
+  for (const width of [900, 390, 1440]) {
+    await page.setViewportSize({ width, height: 1100 });
+    await expect(config).toHaveValue("typed: true");
+  }
+});
