@@ -9,7 +9,7 @@ import { ComposerDraftsProvider } from "./composerDraft";
 import { emptyState } from "./fleet";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
-import type { CleanupsAnswer, CouncilMembers, FactoryConfig, MachineList, MergeQueueGate, Placement, PlacementPreview, ReadyPull, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
+import type { CleanupsAnswer, CouncilMembers, CouncilReviewSeats, FactoryConfig, MachineList, MergeQueueGate, Placement, PlacementPreview, ReadyPull, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { makeQueryClient } from "./queryClient";
 import { paths, rootSearch } from "./routing";
@@ -74,6 +74,7 @@ const daemonDefaults: Routes = {
   "/api/machines/:id/storage": () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [] } satisfies StorageAnswer),
   "/api/machines/:id/cleanups": () => json(200, { rows: [], freed: 0 } satisfies CleanupsAnswer),
   "GET /api/council/members": () => json(200, {} satisfies CouncilMembers),
+  "GET /api/council/seats": () => json(200, {} satisfies CouncilReviewSeats),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),
   "GET /api/projects/:id/merge-queue": () => json(200, { open: false } satisfies MergeQueueGate),
   "/api/factory/runs/:id/findings": () => json(200, { findings: [] } satisfies RunFindings),

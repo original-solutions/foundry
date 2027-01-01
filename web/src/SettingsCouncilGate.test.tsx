@@ -1,0 +1,596 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FactoryOverview } from "./api";
+import { emptyState, type FleetState, type MachineView } from "./fleet";
+import { COUNCIL_GATE_SINCE } from "./generated/limits";
+import type { AccountRecord, CouncilSeat, CouncilSettings, ProjectFactory } from "./generated/wire";
+import { SettingsCouncilGate } from "./SettingsCouncilGate";
+import { settingsToFind } from "./settingSpots";
+import { ME, settings } from "./test-fixtures";
+import { fakeDaemon, json, pageProps, renderApp, type Reply } from "./test-utils";
+
+const seatsOn = vi.hoisted(() => ({ antigravity: false }));
+
+vi.mock("./generated/limits", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./generated/limits")>()),
+  get ANTIGRAVITY_SEATS_OPEN() {
+    return seatsOn.antigravity;
+  },
+}));
+
+const { scrollIntoView, animate } = Element.prototype;
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  seatsOn.antigravity = false;
+  Element.prototype.scrollIntoView = scrollIntoView;
+  Element.prototype.animate = animate;
+});
+
+const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
+const account = (provider: string, identity: string, email: string, owner = ME) => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
+const accounts = [account("claude", "c-work", "Work"), account("codex", "x-work", "Work"), account("codex", "x-home", "Home", "other")];
+const held = {
+  [ME]: { agents: [{ provider: "codex", models: [{ model: "gpt-5.4", efforts: ["medium", "high"] }] }] },
+  other: { agents: [{ provider: "codex", models: [{ model: "gpt-6-mini", efforts: ["low"] }] }] },
+} as unknown as FleetState["held"];
+
+const members: CouncilSeat[] = [{ account: "c-work" }, { account: "x-work", codex: { model: "gpt-5.4", effort: "high" } }];
+const codex = { model: "gpt-5.4", effort: "high" };
+const keyboard = { id: "l-1", name: "Accessibility", question: "Can it be used with a keyboard?" };
+const ON: CouncilSettings = { members, gate: "advises" };
+
+interface Given {
+  council?: CouncilSettings;
+  routes?: Record<string, Reply>;
+  more?: Partial<FleetState>;
+  machines?: MachineView[];
+  href?: string;
+  narrow?: boolean;
+}
+
+async function show({ council = ON, routes = {}, more = {}, machines = [], href, narrow }: Given = {}) {
+  if (narrow) vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({ width: 358 } as DOMRect);
+  let stored = council;
+  const daemon = fakeDaemon({
+    "GET /api/factory": () => json(200, overview),
+    "GET /api/council/members": () => json(200, {}),
+    "GET /api/council/seats": () => json(200, {}),
+    "POST /api/council/settings": (init) => {
+      const sent = JSON.parse(String(init.body)) as CouncilSettings;
+      stored = { ...stored, ...sent, ...(sent.lenses && { lenses: sent.lenses.map((l, at) => ({ ...l, id: l.id ?? `new-${at}` })) }) };
+      return json(200, { settings: stored });
+    },
+    ...routes,
+  });
+  const first = { ...emptyState, synced: true, accounts, held, settings: settings({ council }), ...more };
+  let hear: (state: FleetState) => void = () => undefined;
+  const Page = () => {
+    const [state, setState] = useState<FleetState>(first);
+    hear = setState;
+    return <SettingsCouncilGate {...pageProps({ state, machines })} />;
+  };
+  const view = await renderApp(<Page />, href);
+  await screen.findByRole("heading", { name: "Council Review Gate" });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 10)));
+  return {
+    ...daemon,
+    view,
+    hearState: (now: Partial<FleetState>) => act(async () => hear({ ...first, ...now })),
+    savedElsewhere: (next: CouncilSettings) => act(async () => hear({ ...first, settings: settings({ seq: 2, council: next }) })),
+    posts: () => daemon.reads.filter((c) => c.method === "POST").map((c) => c.body),
+  };
+}
+
+const gate = () => screen.getByRole("switch", { name: "Council Review Gate" }) as HTMLInputElement;
+const rows = () => within(screen.getByRole("list", { name: "Review seats" })).getAllByRole("listitem");
+const control = (name: string) => screen.getByLabelText(name) as HTMLSelectElement;
+const shownIn = (name: string) => control(name).options[control(name).selectedIndex]?.textContent;
+const lensesShown = () => rows().map((r) => within(r).getByLabelText(/ lens$/) as HTMLSelectElement).map((s) => s.options[s.selectedIndex]?.textContent);
+const click = (el: HTMLElement) => act(async () => fireEvent.click(el));
+const press = (name: string | RegExp, within_: Pick<typeof screen, "getByRole"> = screen) => click(within_.getByRole("button", { name }));
+const choose = (select: HTMLElement, value: string) => act(async () => fireEvent.change(select, { target: { value } }));
+const write = choose;
+const bar = () => screen.queryByRole("region", { name: "Pending changes" });
+const save = () => press(/^Save/, within(bar()!));
+const missing = (kind: string, said: string) => ({ [`GET /api/council/${kind}`]: () => json(200, { missing: said }) });
+const factoryConfig = (review: string) => ({ "GET /api/projects/p-1/factory-config": () => json(200, { text: "", head: "h", branch: "main", errors: [], review }) });
+const speaks = (protocol: number) => ({ protocols: { other: protocol } });
+const acting = [{ id: "other", name: "other", listed: true, status: "online", acting: true, workspaces: [] }] as unknown as MachineView[];
+
+describe("the Council Review Gate page", () => {
+  describe("the switch", () => {
+    it("turns the gate on and off, a save each", async () => {
+      const { posts } = await show({ council: { members } });
+      expect(screen.getByText("Council is ready")).toBeDefined();
+      expect(screen.getByText("Enable this gate to use the three starting lenses below, with one seat each. You can add or remove lenses and seats.")).toBeDefined();
+      expect(gate().checked).toBe(false);
+      await click(gate());
+      expect(gate().checked).toBe(true);
+      expect(screen.getByText("Council reviews alongside Review Gate. Its findings never block a pull request.")).toBeDefined();
+      await click(gate());
+      expect(gate().checked).toBe(false);
+      expect(posts()).toEqual([{ gate: "advises" }, { gate: "off" }]);
+    });
+
+    it("sends a person without voting members to Council, with no switch to turn", async () => {
+      await show({ council: {} });
+      expect(screen.getByText("Set up Council first")).toBeDefined();
+      expect(screen.getByText("Council needs voting members before you can enable this gate. Setting up Council leaves the gate off.")).toBeDefined();
+      expect(screen.getByRole("link", { name: "Set up Council" }).getAttribute("href")).toBe("/settings/council");
+      expect(screen.queryByRole("switch")).toBeNull();
+      expect(rows()).toHaveLength(3);
+      expect(screen.getByRole("button", { name: "Add seat" })).toBeDefined();
+    });
+
+    it("says what the members lack while Council cannot answer, and offers no switch", async () => {
+      await show({ council: { members }, routes: missing("members", "The council cannot answer questions: no machine is signed in to Work.") });
+      expect(screen.getByText("Set up Council first")).toBeDefined();
+      expect(screen.getByText("No machine is signed in to Work.")).toBeDefined();
+      expect(screen.queryByRole("switch")).toBeNull();
+    });
+
+    it("stays off and says what is missing while no machine can run the seats", async () => {
+      await show({ council: { members }, routes: missing("seats", "No machine can run the council's seats: no machine runs Grok.") });
+      expect(screen.getByText("No machine can run the council's seats.")).toBeDefined();
+      expect(screen.getByText("No machine runs Grok.")).toBeDefined();
+      expect(gate().disabled).toBe(true);
+      expect(rows()).toHaveLength(3);
+    });
+
+    it.each(["members", "seats"])("stays off when Foundry could not check the %s", async (kind) => {
+      await show({ council: { members }, routes: { [`GET /api/council/${kind}`]: () => json(500, { error: "no" }) } });
+      await waitFor(() => expect(screen.getByText(`Foundry could not check the ${kind}.`)).toBeDefined());
+      expect(gate().disabled).toBe(true);
+    });
+
+    it("stays on with a notice when Council can no longer answer, and can still be turned off", async () => {
+      const { posts } = await show({ routes: missing("members", "The council cannot answer questions: no machine is signed in to Work.") });
+      expect(screen.getByText("Council cannot answer questions. This gate stays on until you turn it off.")).toBeDefined();
+      expect(screen.getByText("No machine is signed in to Work.")).toBeDefined();
+      expect(gate().disabled).toBe(false);
+      await click(gate());
+      expect(posts()).toEqual([{ gate: "off" }]);
+    });
+
+    it("stays on with a notice when its last member is gone", async () => {
+      await show({ council: { gate: "advises" } });
+      expect(screen.getByText("Council cannot answer questions. This gate stays on until you turn it off.")).toBeDefined();
+      expect(screen.getByText("Council has no voting members.")).toBeDefined();
+      expect(gate().disabled).toBe(false);
+    });
+
+    it("stays on with a notice when no machine can run the seats", async () => {
+      await show({ routes: missing("seats", "No machine can run the council's seats: no machine runs Grok.") });
+      expect(screen.getByText("No machine can run these seats, so no review can start.")).toBeDefined();
+      expect(screen.getByText("No machine runs Grok.")).toBeDefined();
+      expect(gate().disabled).toBe(false);
+    });
+
+    it("shows the daemon's refusal and stays as it was", async () => {
+      await show({ council: { members }, routes: { "POST /api/council/settings": () => json(422, { error: "No machine can run the council's seats: no machine runs Grok.", field: "gate" }) } });
+      await click(gate());
+      expect(screen.getByRole("alert").textContent).toContain("no machine runs Grok");
+      expect(gate().checked).toBe(false);
+    });
+
+    it("asks again what is missing once the seats are saved", async () => {
+      const { reads } = await show();
+      const count = () => reads.filter((c) => c.url === "/api/council/seats").length;
+      const before = count();
+      await choose(control("Intent effort"), "low");
+      await save();
+      await waitFor(() => expect(count()).toBeGreaterThan(before));
+    });
+  });
+
+  describe("the projects", () => {
+    const project = (id: string, name: string, factory: Partial<ProjectFactory>) => ({ id, name, factory });
+    const withProjects = (council: CouncilSettings, ...projects: ReturnType<typeof project>[]) => ({
+      council,
+      more: {
+        settings: settings({
+          council,
+          projects: projects.map(({ id, name }) => ({ id, name })) as FleetState["settings"]["projects"],
+          project_factory: Object.fromEntries(projects.map(({ id, factory }) => [id, { on: true, logins: [], paused: false, priority: 2, ...factory } as unknown as ProjectFactory])),
+        }),
+      },
+    });
+
+    it("names each project whose own value differs from the default, and no other", async () => {
+      await show(withProjects(ON, project("p-1", "foundry", { council_gate: "off" }), project("p-2", "vims", { council_gate: "advises" }), project("p-3", "site", {})));
+      expect(screen.getByText(/On foundry it is off\./)).toBeDefined();
+      expect(screen.queryByText(/On vims|On site/)).toBeNull();
+      expect(screen.getByRole("link", { name: "Projects" }).getAttribute("href")).toBe("/settings/projects");
+    });
+
+    it("names a project that advises while the default is off", async () => {
+      await show(withProjects({ members }, project("p-1", "foundry", { council_gate: "off" }), project("p-2", "vims", { council_gate: "advises" })));
+      expect(screen.getByText(/On vims it advises\./)).toBeDefined();
+      expect(screen.queryByText(/On foundry/)).toBeNull();
+    });
+
+    it("says which lens no seat checks where the council decides and the queue merges on its own", async () => {
+      const council = { ...ON, seats: [{ lens: "correctness" }, { lens: "intent" }] } as CouncilSettings;
+      await show({ ...withProjects(council, project("p-1", "foundry", { merge_queue: "auto" })), routes: factoryConfig("council") });
+      expect(await screen.findByText("No seat checks shipping risk. foundry can merge without it.")).toBeDefined();
+    });
+
+    it.each([
+      ["the council does not decide", "shadow", "auto"],
+      ["a person merges", "council", "press"],
+    ])("does not say it where %s", async (_, review, queue) => {
+      const council = { ...ON, seats: [{ lens: "correctness" }] } as CouncilSettings;
+      await show({ ...withProjects(council, project("p-1", "foundry", { merge_queue: queue as ProjectFactory["merge_queue"] })), routes: factoryConfig(review) });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(screen.queryByText(/No seat checks/)).toBeNull();
+    });
+  });
+
+  describe("the seats", () => {
+    const four: CouncilSettings = { ...ON, seats: [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "correctness", codex }, { lens: "intent" }] };
+
+    it("lists each seat with its lens, agent and account, model and effort", async () => {
+      await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work" }, { lens: "intent", account: "x-work", codex }] } });
+      expect(lensesShown()).toEqual(["Correctness", "Intent"]);
+      expect(shownIn("Correctness agent and account")).toBe("Claude · Work");
+      await waitFor(() => expect(control("Correctness model").textContent).toBe("Factory (opus)"));
+      expect(shownIn("Correctness effort")).toBe("Factory (high)");
+      expect(shownIn("Intent agent and account")).toBe("Codex · Work");
+      expect(control("Intent model").value).toBe("gpt-5.4");
+      expect(control("Intent effort").value).toBe("high");
+      expect(bar()).toBeNull();
+    });
+
+    it("lists the three built-in lenses when nothing is stored, and numbers seats that share one", async () => {
+      const { view } = await show();
+      expect(lensesShown()).toEqual(["Correctness", "Shipping risk", "Intent"]);
+      view.unmount();
+      await show({ council: four });
+      expect(screen.getAllByRole("button", { name: /^Remove / }).map((b) => b.getAttribute("aria-label"))).toEqual(["Remove Correctness 1", "Remove Shipping risk", "Remove Correctness 2", "Remove Intent"]);
+    });
+
+    it("saves one changed seat in a list that keeps every other seat as it is stored", async () => {
+      const later = { provider: "antigravity", model: "gemini-3-pro" } as CouncilSeat["agent"];
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work" }, { lens: "intent", agent: later, account: "g-work" }, { lens: "shipping_risk", codex }] } });
+      await choose(control("Correctness effort"), "low");
+      expect(within(bar()!).getByText("1 pending change")).toBeDefined();
+      expect(within(bar()!).getByText("Changed seat 01 (Correctness).")).toBeDefined();
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "correctness", effort: "low", account: "c-work" }, { lens: "intent", agent: later, account: "g-work" }, { lens: "shipping_risk", codex, account: "" }] }]);
+      expect(bar()).toBeNull();
+      expect(screen.getByText("Shadow review settings saved. All three seats will review the next pull request.")).toBeDefined();
+    });
+
+    it("says the seats wait for the gate when they are saved while it is off", async () => {
+      await show({ council: { members } });
+      await choose(control("Correctness effort"), "low");
+      await save();
+      expect(screen.getByText("Shadow review settings saved. The seats review once the gate is on.")).toBeDefined();
+    });
+
+    it("clears the account, model and effort of a seat that changes its agent", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work", model: "opus" }] } });
+      await choose(control("Correctness agent and account"), "codex|");
+      await save();
+      expect(within(rows()[0]!).getByText("Choose a Codex model and an effort for this seat.")).toBeDefined();
+      await choose(control("Correctness model"), "gpt-5.4");
+      await choose(control("Correctness effort"), "medium");
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "correctness", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
+    });
+
+    it("sends nothing while a seat is half chosen", async () => {
+      const { posts } = await show();
+      await choose(control("Intent agent and account"), "codex|x-work");
+      await save();
+      expect(posts()).toEqual([]);
+      expect(screen.getAllByText("Choose a Codex model and an effort for this seat.")).toHaveLength(1);
+      await choose(control("Intent agent and account"), "claude|");
+      expect(bar()).toBeNull();
+    });
+
+    it("offers the models of the machines signed in to the chosen account, and every one for none", async () => {
+      await show();
+      const offered = () => [...control("Intent model").options].map((o) => o.value).filter(Boolean);
+      await choose(control("Intent agent and account"), "codex|x-home");
+      expect(offered()).toEqual(["gpt-6-mini"]);
+      await choose(control("Intent agent and account"), "codex|");
+      expect(offered().sort()).toEqual(["gpt-5.4", "gpt-6-mini"]);
+    });
+
+    it("takes a typed Grok model with an effort, and posts both", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent" }] } });
+      await choose(control("Intent agent and account"), "grok|");
+      const typed = control("Intent model") as unknown as HTMLInputElement;
+      await write(typed, "grok-5");
+      await act(async () => fireEvent.blur(typed));
+      await choose(control("Intent effort"), "high");
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "grok", model: "grok-5", effort: "high" }, account: "" }] }]);
+    });
+
+    it("asks an Antigravity seat for a model alone once those seats are open", async () => {
+      seatsOn.antigravity = true;
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent" }] } });
+      await choose(control("Intent agent and account"), "antigravity|");
+      await save();
+      expect(screen.getByText("Choose an Antigravity model for this seat.")).toBeDefined();
+      expect(control("Intent effort").matches(":disabled")).toBe(true);
+      const typed = control("Intent model") as unknown as HTMLInputElement;
+      await write(typed, "gemini-3-pro");
+      await act(async () => fireEvent.blur(typed));
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", agent: { provider: "antigravity", model: "gemini-3-pro" }, account: "" }] }]);
+    });
+
+    it("still shows a stored model no machine reports", async () => {
+      await show({ council: { ...ON, seats: [{ lens: "intent", codex: { model: "gpt-old", effort: "high" } }] } });
+      expect(control("Intent model").value).toBe("gpt-old");
+    });
+
+    it("keeps a seat on a lens this build does not know, and lets a person choose another", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "gone-lens" }, { lens: "intent" }] as CouncilSettings["seats"] } });
+      const lens = control("Unknown lens lens");
+      expect(lens.value).toBe("gone-lens");
+      await choose(lens, "shipping_risk");
+      await save();
+      expect((posts()[0] as CouncilSettings).seats?.map((s) => s.lens)).toEqual(["shipping_risk", "intent"]);
+    });
+
+    it("removes a seat from the middle, brings it back with Discard, and saves the rest in order", async () => {
+      const { posts } = await show({ council: four });
+      await press("Remove Shipping risk");
+      expect(within(bar()!).getByText("Removed seat 02 (Shipping risk).")).toBeDefined();
+      await press("Discard", within(bar()!));
+      expect(rows()).toHaveLength(4);
+      expect(bar()).toBeNull();
+      await press("Remove Shipping risk");
+      await save();
+      expect((posts()[0] as CouncilSettings).seats?.map((s) => s.lens)).toEqual(["correctness", "correctness", "intent"]);
+    });
+
+    it("removes down to one seat and no further", async () => {
+      await show({ council: { ...ON, seats: [{ lens: "correctness" }, { lens: "intent" }] } });
+      await press("Remove Correctness");
+      expect((screen.getByRole("button", { name: "Remove Intent" }) as HTMLButtonElement).disabled).toBe(true);
+    });
+
+    it("puts the daemon's refusal on the seat it names, and keeps the edit", async () => {
+      await show({ council: four, routes: { "POST /api/council/settings": () => json(422, { error: "That effort is not known.", field: "seats_2_effort" }) } });
+      await press("Remove Shipping risk");
+      await save();
+      expect(within(rows()[2]!).getByRole("alert").textContent).toBe("That effort is not known.");
+      expect(within(rows()[0]!).queryByRole("alert")).toBeNull();
+      expect(bar()).not.toBeNull();
+    });
+
+    it("says the list changed elsewhere under an edit, keeps the edit, and shows the new list after Discard", async () => {
+      const { savedElsewhere } = await show({ council: four });
+      await choose(control("Intent effort"), "low");
+      await savedElsewhere({ ...ON, seats: [{ lens: "intent" }] });
+      expect(screen.getByText("The list of seats changed elsewhere since you edited it. Save replaces it with this one; Discard shows it.")).toBeDefined();
+      expect(rows()).toHaveLength(4);
+      expect(control("Intent effort").value).toBe("low");
+      await press("Discard", within(bar()!));
+      expect(rows()).toHaveLength(1);
+    });
+
+    it("follows a list saved elsewhere when nothing is edited", async () => {
+      const { savedElsewhere } = await show({ council: four });
+      await savedElsewhere({ ...ON, seats: [{ lens: "intent" }] });
+      expect(rows()).toHaveLength(1);
+      expect(bar()).toBeNull();
+    });
+  });
+
+  describe("adding a seat", () => {
+    const dialog = () => within(screen.getByTestId("seat-dialog"));
+
+    it("adds a seat with the account, model and effort chosen in the dialog, and saves the list", async () => {
+      const fleet = [ME, "other"].map((id) => ({ id, name: id, listed: true, status: "online", workspaces: [] })) as unknown as MachineView[];
+      const { posts } = await show({ machines: fleet });
+      await press("Add seat");
+      expect(dialog().getByText("A fourth seat adds another independent review without blocking the PR.")).toBeDefined();
+      await click(dialog().getByRole("button", { name: /^Agent & connected account/ }));
+      await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Codex · Work, signed in on 1 of 2 machines$/ }));
+      const add = () => dialog().getByRole("button", { name: "Add seat" }) as HTMLButtonElement;
+      expect(add().disabled).toBe(true);
+      await click(dialog().getByLabelText("Model on Codex · Work"));
+      await click(within(screen.getByTestId("models-menu")).getByText("gpt-5.4"));
+      await choose(dialog().getByLabelText("Effort"), "high");
+      await click(add());
+      expect(screen.queryByTestId("seat-dialog")).toBeNull();
+      expect(rows()).toHaveLength(4);
+      expect(within(rows()[3]!).getByText("Added")).toBeDefined();
+      expect(within(bar()!).getByText("Added a Correctness seat using Codex · Work and gpt-5.4.")).toBeDefined();
+      expect(posts()).toEqual([]);
+      await save();
+      expect((posts()[0] as CouncilSettings).seats?.[3]).toEqual({ lens: "correctness", codex, account: "x-work" });
+      expect(screen.getByText("Shadow review settings saved. All four seats will review the next pull request.")).toBeDefined();
+    });
+
+    it("points out a seat that repeats an account and a lens", async () => {
+      await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work" }] } });
+      await press("Add seat");
+      await click(dialog().getByRole("button", { name: /^Agent & connected account/ }));
+      await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Claude · Work/ }));
+      expect(dialog().getByTestId("seat-advice").textContent).toBe("Seat 01 uses this account and lens. Choose another provider for an independent perspective.");
+      await click(within(dialog().getByRole("radiogroup", { name: "Review lens" })).getByRole("radio", { name: /^Intent/ }));
+      expect(dialog().getByTestId("seat-advice").textContent).not.toContain("uses this account and lens");
+    });
+
+    it("adds nothing on Cancel", async () => {
+      await show();
+      await press("Add seat");
+      await click(dialog().getByRole("button", { name: "Cancel" }));
+      expect(rows()).toHaveLength(3);
+      expect(bar()).toBeNull();
+    });
+
+    it("saves a lens made on the way and chooses it for the seat", async () => {
+      const { posts } = await show();
+      await press("Add seat");
+      await click(dialog().getByRole("button", { name: /Add lens/ }));
+      const lens = within(screen.getByTestId("lens-dialog"));
+      await write(lens.getByLabelText("Lens name"), "Accessibility");
+      await write(lens.getByLabelText("Review question"), "Can it be used with a keyboard?");
+      await click(lens.getByRole("button", { name: "Add lens" }));
+      expect(posts()).toEqual([{ lenses: [{ name: "Accessibility", question: "Can it be used with a keyboard?" }] }]);
+      expect((dialog().getByRole("radio", { name: /^Accessibility/ }) as HTMLInputElement).checked).toBe(true);
+      await click(dialog().getByRole("button", { name: "Add seat" }));
+      expect(lensesShown()[3]).toBe("Accessibility");
+    });
+  });
+
+  describe("the lenses", () => {
+    const dialog = () => within(screen.getByTestId("lens-dialog"));
+
+    it("adds a lens at once, and says it waits for a seat", async () => {
+      const { posts } = await show();
+      await press("Add lens");
+      await write(dialog().getByLabelText("Lens name"), " Accessibility ");
+      await write(dialog().getByLabelText("Review question"), "Can it be used with a keyboard?");
+      await press("Add lens", dialog());
+      expect(posts()).toEqual([{ lenses: [{ name: "Accessibility", question: "Can it be used with a keyboard?" }] }]);
+      expect(screen.queryByTestId("lens-dialog")).toBeNull();
+      expect(screen.getByText("Accessibility is ready. Assign a seat to include it in pull request reviews.")).toBeDefined();
+      expect(screen.getByRole("button", { name: /^Accessibility.*0 seats/ })).toBeDefined();
+    });
+
+    it("asks for a name and a question before it saves", async () => {
+      const { posts } = await show();
+      await press("Add lens");
+      await press("Add lens", dialog());
+      expect(dialog().getByText("Enter a name for this lens.")).toBeDefined();
+      await write(dialog().getByLabelText("Lens name"), "Accessibility");
+      expect(dialog().getByText("Enter the question this lens asks.")).toBeDefined();
+      expect(posts()).toEqual([]);
+    });
+
+    it("shows the daemon's refusal of a name that is taken, and keeps the dialog", async () => {
+      await show({ routes: { "POST /api/council/settings": () => json(422, { error: "A lens with this name exists.", field: "lenses_0_name" }) } });
+      await press("Add lens");
+      await write(dialog().getByLabelText("Lens name"), "Intent");
+      await write(dialog().getByLabelText("Review question"), "Why?");
+      await press("Add lens", dialog());
+      expect(dialog().getByRole("alert").textContent).toBe("A lens with this name exists.");
+    });
+
+    it("edits an added lens's question and keeps its id and the other lenses", async () => {
+      const other = { id: "l-2", name: "Speed", question: "Is it fast?" };
+      const { posts } = await show({ council: { ...ON, lenses: [keyboard, other] } });
+      await press(/^Accessibility.*0 seats/);
+      await write(dialog().getByLabelText("Review question"), "Does focus stay visible?");
+      await press("Save lens", dialog());
+      expect(posts()).toEqual([{ lenses: [{ ...keyboard, question: "Does focus stay visible?" }, other] }]);
+    });
+
+    it("removes an added lens no seat uses", async () => {
+      const { posts } = await show({ council: { ...ON, lenses: [keyboard] } });
+      await press(/^Accessibility.*0 seats/);
+      await press("Remove lens", dialog());
+      expect(posts()).toEqual([{ lenses: [] }]);
+      expect(screen.queryByRole("button", { name: /^Accessibility/ })).toBeNull();
+    });
+
+    it("keeps a lens a seat uses, and says to change the seat first", async () => {
+      await show({ council: { ...ON, lenses: [keyboard], seats: [{ lens: "l-1" }, { lens: "intent" }] as CouncilSettings["seats"] } });
+      await press(/^Accessibility.*1 seat/);
+      expect((dialog().getByRole("button", { name: "Remove lens" }) as HTMLButtonElement).disabled).toBe(true);
+      expect(dialog().getByText("Change its seats first.")).toBeDefined();
+    });
+
+    it("opens a built-in lens with its question to read only", async () => {
+      await show();
+      await press(/^Correctness.*1 seat/);
+      const question = dialog().getByLabelText("Review question") as HTMLTextAreaElement;
+      expect(question.value).toBe("Does the change work, and is it tested?");
+      expect(question.readOnly).toBe(true);
+      expect(dialog().getByText("This lens comes with Council. Its name and question cannot be changed.")).toBeDefined();
+      expect(dialog().queryByRole("button", { name: /Remove lens|Save lens/ })).toBeNull();
+    });
+  });
+
+  describe("while the acting coordinator cannot hold the gate", () => {
+    it("locks every control and says why", async () => {
+      const { posts } = await show({ more: speaks(COUNCIL_GATE_SINCE - 1), machines: acting });
+      expect(screen.getByText(new RegExp(`speaks protocol ${COUNCIL_GATE_SINCE}`))).toBeDefined();
+      expect(gate().disabled).toBe(true);
+      for (const name of ["Correctness lens", "Correctness agent and account", "Correctness model", "Correctness effort", "Remove Correctness"]) expect(control(name).matches(":disabled")).toBe(true);
+      for (const button of screen.getAllByRole("button", { name: /Add (seat|lens)/ })) expect((button as HTMLButtonElement).disabled).toBe(true);
+      expect(posts()).toEqual([]);
+    });
+
+    it("keeps an edit it cannot save, and saves it once support is back", async () => {
+      const { posts, hearState } = await show({ more: speaks(COUNCIL_GATE_SINCE), machines: acting });
+      await choose(control("Intent effort"), "low");
+      await hearState(speaks(COUNCIL_GATE_SINCE - 1));
+      expect(control("Intent effort").value).toBe("low");
+      expect((within(bar()!).getByRole("button", { name: /^Save/ }) as HTMLButtonElement).disabled).toBe(true);
+      await hearState(speaks(COUNCIL_GATE_SINCE));
+      await save();
+      expect(posts()).toHaveLength(1);
+    });
+
+    it("holds the seats still while a save is under way, and opens them when it is refused", async () => {
+      let answer: (response: Response) => void = () => undefined;
+      await show({ routes: { "POST /api/council/settings": () => new Promise<Response>((resolve) => (answer = resolve)) } });
+      await choose(control("Intent effort"), "low");
+      await save();
+      expect(control("Intent effort").matches(":disabled")).toBe(true);
+      await act(async () => answer(json(500, { error: "the disk is full" })));
+      expect(control("Intent effort").matches(":disabled")).toBe(false);
+      expect(screen.getByRole("alert").textContent).toContain("the disk is full");
+    });
+  });
+
+  describe("on a phone", () => {
+    it("says what the switch needs, opens a seat in a dialog, and saves what changed there", async () => {
+      const { posts } = await show({ narrow: true });
+      expect(screen.getByText("Findings never block a PR.")).toBeDefined();
+      expect(screen.queryByRole("list", { name: "Review seats" })?.querySelector("select") ?? null).toBeNull();
+      await press("Edit Intent");
+      const dialog = within(screen.getByRole("dialog", { name: "Edit seat 03" }));
+      await choose(dialog.getByLabelText("Effort"), "low");
+      await press("Done", dialog);
+      await save();
+      expect((posts()[0] as CouncilSettings).seats?.[2]).toEqual({ lens: "intent", effort: "low", account: "" });
+    });
+
+    it("keeps the switch off and leads to Council without members", async () => {
+      await show({ council: {}, narrow: true });
+      expect(screen.getByText("Set up Council to enable review.")).toBeDefined();
+      expect(gate().disabled).toBe(true);
+      expect(screen.getByRole("link", { name: "Set up Council" }).getAttribute("href")).toBe("/settings/council");
+    });
+  });
+
+  describe("landing from the jump palette", () => {
+    const found = () => settingsToFind({ machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" }).filter((s) => s.href.startsWith("/settings/council-gate#"));
+
+    it("lands on each seat setting the palette finds, with its control focused", async () => {
+      expect(found().map((s) => s.href.split("#")[1])).toEqual(["correctness", "shipping_risk", "intent"].flatMap((lens) => ["agent", "model", "effort"].map((part) => `${lens}_${part}`)));
+      for (const setting of found()) {
+        const { view } = await show({ href: setting.href });
+        const spot = setting.href.split("#")[1]!;
+        const [, lens, part] = /^(.*)_(agent|model|effort)$/.exec(spot)!;
+        const label = { correctness: "Correctness", shipping_risk: "Shipping risk", intent: "Intent" }[lens!]!;
+        await waitFor(() => expect(document.activeElement).toBe(control(`${label} ${part === "agent" ? "agent and account" : part}`)));
+        view.unmount();
+      }
+    });
+
+    it("scrolls the seat into view and lights it once", async () => {
+      const scrolled = vi.fn();
+      const lit = vi.fn();
+      Element.prototype.scrollIntoView = scrolled;
+      Element.prototype.animate = lit;
+      await show({ href: "/settings/council-gate#intent_model" });
+      await waitFor(() => expect(scrolled.mock.contexts).toEqual([rows()[2]!.closest("[data-row]") ?? rows()[2]!.querySelector("[data-row]")]));
+      expect(lit).toHaveBeenCalledTimes(1);
+    });
+  });
+});
