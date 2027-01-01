@@ -208,10 +208,10 @@ pub enum SignInError {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GrokRemoval {
+pub enum AccountRemoval {
     Removed,
     Unknown,
-    NotGrok,
+    OtherProvider,
 }
 
 type Set = Vec<(String, String)>;
@@ -770,7 +770,7 @@ impl SignIns {
         Ok((id, terminal))
     }
 
-    pub async fn remove_grok(&self, account: AccountId) -> Result<GrokRemoval, StoreError> {
+    pub async fn remove_account(&self, account: AccountId) -> Result<AccountRemoval, StoreError> {
         let me = self.inner.me;
         on_store(&self.inner.store, move |store| {
             let held = store
@@ -778,10 +778,10 @@ impl SignIns {
                 .into_iter()
                 .find(|record| record.id == account && record.owner == me);
             let Some(record) = held else {
-                return Ok(GrokRemoval::Unknown);
+                return Ok(AccountRemoval::Unknown);
             };
             if !matches!(record.provider, Provider::Grok | Provider::Antigravity) {
-                return Ok(GrokRemoval::NotGrok);
+                return Ok(AccountRemoval::OtherProvider);
             }
             if !record.removed {
                 let removed = AccountRecord {
@@ -790,7 +790,7 @@ impl SignIns {
                 };
                 store.write_own_factory(me, FactoryBody::Account(removed))?;
             }
-            Ok(GrokRemoval::Removed)
+            Ok(AccountRemoval::Removed)
         })
         .await
     }

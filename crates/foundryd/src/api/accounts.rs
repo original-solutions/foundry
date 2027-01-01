@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use super::{Api, ApiError, Body, carry, error, on_store, parse_id, unprocessable};
 use crate::accounts::{
-    GrokRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
+    AccountRemoval, Hidden, KeyError, Keys, NewKey, NotOrdered, SignInError, SignIns,
 };
 use crate::coordinator::{
     ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES, ANTIGRAVITY_HAS_NO_ACCOUNTS, Coordinator,
@@ -222,7 +222,7 @@ pub(crate) fn sign_in_bare(sign_ins: SignIns) -> Router {
         )
         .route(
             "/api/machines/{id}/accounts/{account}/remove",
-            post(remove_grok),
+            post(remove_account),
         )
         .with_state(Arc::new(sign_ins))
 }
@@ -421,7 +421,7 @@ async fn cancel(
     }
 }
 
-async fn remove_grok(
+async fn remove_account(
     State(sign_ins): State<Arc<SignIns>>,
     Path((id, account)): Path<(String, String)>,
 ) -> Response {
@@ -432,13 +432,13 @@ async fn remove_grok(
         Ok(account) => account,
         Err(not_found) => return not_found.into_response(),
     };
-    match sign_ins.remove_grok(account).await {
-        Ok(GrokRemoval::Removed) => StatusCode::OK.into_response(),
-        Ok(GrokRemoval::Unknown) => error(
+    match sign_ins.remove_account(account).await {
+        Ok(AccountRemoval::Removed) => StatusCode::OK.into_response(),
+        Ok(AccountRemoval::Unknown) => error(
             StatusCode::NOT_FOUND,
             format!("this machine holds no account {account}"),
         ),
-        Ok(GrokRemoval::NotGrok) => error(
+        Ok(AccountRemoval::OtherProvider) => error(
             StatusCode::UNPROCESSABLE_ENTITY,
             "Only a Grok account is removed on its own machine.".to_owned(),
         ),
@@ -2574,7 +2574,7 @@ mod antigravity {
             );
 
             let path = Path((me, record.id.to_string()));
-            let answer = remove_grok(State(sign_ins), path).await;
+            let answer = remove_account(State(sign_ins), path).await;
             assert_eq!(answer.status(), StatusCode::OK);
             assert_eq!(
                 rig.only(),

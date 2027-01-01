@@ -551,8 +551,8 @@ async fn remove_keeps_the_folder_and_the_label_comes_back_with_it() {
         signed_in_at(Path::new(&record.directory), SECRET);
 
         assert_eq!(
-            rig.sign_ins.remove_grok(record.id).await.unwrap(),
-            GrokRemoval::Removed
+            rig.sign_ins.remove_account(record.id).await.unwrap(),
+            AccountRemoval::Removed
         );
 
         assert_eq!(
@@ -586,7 +586,7 @@ async fn an_account_removed_while_it_signs_in_again_stays_removed() {
     let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
     let begun = rig.begins().await;
     rig.signs_in().await;
-    rig.sign_ins.remove_grok(record.id).await.unwrap();
+    rig.sign_ins.remove_account(record.id).await.unwrap();
 
     assert_eq!(rig.exits(begun).await, failed(NOT_KEPT));
     assert!(rig.only().removed);

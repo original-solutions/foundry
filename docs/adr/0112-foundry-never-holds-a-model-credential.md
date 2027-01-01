@@ -34,7 +34,7 @@ An API key is not a subscription. The vendor issues it to be put in a program, a
 ## Code
 
 - `crates/foundryd/src/secrets.rs`: `storable`, `is_hidden_name`
-- `crates/foundryd/src/accounts.rs`: `SignIns`, `start_codex`, `start_antigravity`, `start_antigravity_account`, `start_grok`, `remove_grok`, `works_again`, `live_of`, `removed_of`, `sweep`
+- `crates/foundryd/src/accounts.rs`: `SignIns`, `start_codex`, `start_antigravity`, `start_antigravity_account`, `start_grok`, `remove_account`, `works_again`, `live_of`, `removed_of`, `sweep`
 - `crates/foundry-proto/src/factory.rs`: `read_auth_status`, `RawAuthStatus`, `AuthStatus`, `SignIn`, `AccountRecord`, `AtLimit`, `AccountKind`
 - `crates/foundryd/src/claude_auth.rs`: `CONFIG_DIR_VAR`
 - `crates/foundryd/src/antigravity.rs`: `agy_env`, `AgyEnv`, `account_env`, `AccountEnv`, `account_signed_in`, `account_sign_ins`
