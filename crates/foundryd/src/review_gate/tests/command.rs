@@ -4,7 +4,7 @@ use clap::Parser;
 use foundry_proto::ids::ProjectId;
 use foundry_proto::settings::Project;
 
-use super::super::command::{TryArgs, asked, project};
+use super::super::command::{TryArgs, asked, project, unanswered};
 use super::patch::git_in;
 
 #[derive(Parser)]
@@ -160,4 +160,23 @@ fn a_folder_that_is_no_repository_and_a_file_that_is_missing_are_named() {
     );
     let why = asked(&args, id()).unwrap_err();
     assert!(why.contains("/nowhere/i.md"), "{why}");
+}
+
+#[test]
+fn a_start_that_takes_too_long_says_what_the_daemon_may_still_be_doing() {
+    let late = || ureq::Error::Timeout(ureq::Timeout::Global);
+    let starting = unanswered(7, "http://x/tries", true, &late());
+    for part in ["10 minutes", "may still be", "archives", "starts no review"] {
+        assert!(starting.contains(part), "{part}: {starting}");
+    }
+    let looking = unanswered(7, "http://x/tries", false, &late());
+    assert!(
+        looking.starts_with("cannot read http://x/tries: "),
+        "{looking}"
+    );
+    let refused = ureq::Error::Io(std::io::ErrorKind::ConnectionRefused.into());
+    for error in [refused, ureq::Error::ConnectionFailed] {
+        let why = unanswered(7, "http://x/tries", true, &error);
+        assert_eq!(why, "no daemon is running on 127.0.0.1:7");
+    }
 }

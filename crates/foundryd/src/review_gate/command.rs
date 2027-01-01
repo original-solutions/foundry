@@ -247,13 +247,21 @@ fn ask(
     };
     match answer {
         Ok(response) => Ok((url, response)),
-        Err(ureq::Error::Io(error)) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
-            Err(format!("no daemon is running on 127.0.0.1:{port}"))
+        Err(error) => Err(unanswered(port, &url, body.is_some(), &error)),
+    }
+}
+
+pub(super) fn unanswered(port: u16, url: &str, starting: bool, error: &ureq::Error) -> String {
+    match error {
+        ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused => {
+            format!("no daemon is running on 127.0.0.1:{port}")
         }
-        Err(ureq::Error::ConnectionFailed) => {
-            Err(format!("no daemon is running on 127.0.0.1:{port}"))
-        }
-        Err(error) => Err(format!("cannot read {url}: {error}")),
+        ureq::Error::ConnectionFailed => format!("no daemon is running on 127.0.0.1:{port}"),
+        ureq::Error::Timeout(_) if starting => format!(
+            "the daemon did not have the review's workspace ready within {} minutes. It may still be making it: when it is ready, the daemon archives it and starts no review",
+            BEGIN_WITHIN.as_secs() / 60
+        ),
+        error => format!("cannot read {url}: {error}"),
     }
 }
 

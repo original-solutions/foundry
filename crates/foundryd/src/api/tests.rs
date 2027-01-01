@@ -6812,6 +6812,8 @@ mod factory_resume_by_comment;
 
 mod council_seat;
 
+mod dropped_review_try;
+
 mod skill_placement {
     use foundry_proto::factory::{HubSkill, MachineHeld};
 

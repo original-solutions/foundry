@@ -14,6 +14,7 @@ use foundry_proto::factory::Provider;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
+use tokio::sync::oneshot;
 
 use super::error::Body;
 use super::session_job::Failed;
@@ -37,6 +38,7 @@ const MODEL: &str = "opus";
 const EFFORT: &str = "high";
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
 const NAME_CHARS: usize = 60;
+const LEFT: &str = "the caller left before the review began, so it was not started";
 const BROKE_OFF: &str = "the review broke off inside the daemon; its log says where";
 
 pub(super) const BODY_LIMIT: usize = 16 * 1024 * 1024;
@@ -127,7 +129,7 @@ impl Tries {
         self.jobs.stop(workspace);
     }
 
-    async fn begin(&self, asked: TryAsked) -> Result<WorkspaceId, ApiError> {
+    async fn begin(&self, asked: TryAsked, caller: &Caller) -> Result<WorkspaceId, ApiError> {
         let prompts = prompts(&asked)?;
         let short: String = asked.head.chars().take(12).collect();
         let others = [Some(asked.base.clone()), asked.since.clone()]
@@ -144,6 +146,13 @@ impl Tries {
                 &asked.checkout,
             )
             .await?;
+        if caller.gone() {
+            put_away(&self.workspaces, workspace).await;
+            return Err(ApiError::Rejected(
+                StatusCode::REQUEST_TIMEOUT,
+                LEFT.to_owned(),
+            ));
+        }
         let workspaces = self.workspaces.clone();
         let host = LiveReview {
             workspaces: self.workspaces.clone(),
@@ -185,14 +194,18 @@ impl Tries {
             if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&copies).await) {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's copies were not removed");
             }
-            if !stopped.load(Ordering::Relaxed)
-                && let Err(error) = workspaces.archive(workspace, true).await
-            {
-                tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's workspace was not archived");
+            if !stopped.load(Ordering::Relaxed) {
+                put_away(&workspaces, workspace).await;
             }
             reviewed
         });
         Ok(workspace)
+    }
+}
+
+async fn put_away(workspaces: &Arc<Workspaces>, workspace: WorkspaceId) {
+    if let Err(error) = workspaces.archive(workspace, true).await {
+        tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's workspace was not archived");
     }
 }
 
@@ -274,19 +287,32 @@ pub(super) async fn begin(
     State(api): State<Api>,
     Body(asked): Body<TryAsked>,
 ) -> Result<Response, ApiError> {
-    let begun = even_if_dropped(async move { api.tries.begin(asked).await });
+    let begun = for_caller(|caller| async move { api.tries.begin(asked, &caller).await });
     Ok(created(begun.await?))
 }
 
-async fn even_if_dropped<T: Send + 'static>(
-    work: impl Future<Output = Result<T, ApiError>> + Send + 'static,
-) -> Result<T, ApiError> {
-    tokio::spawn(work).await.unwrap_or_else(|_| {
-        Err(ApiError::Rejected(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            BROKE_OFF.to_owned(),
-        ))
-    })
+struct Caller(oneshot::Sender<()>);
+
+impl Caller {
+    fn gone(&self) -> bool {
+        self.0.is_closed()
+    }
+}
+
+async fn for_caller<T, Fut>(work: impl FnOnce(Caller) -> Fut) -> Result<T, ApiError>
+where
+    T: Send + 'static,
+    Fut: Future<Output = Result<T, ApiError>> + Send + 'static,
+{
+    let (caller, _waiting) = oneshot::channel();
+    tokio::spawn(work(Caller(caller)))
+        .await
+        .unwrap_or_else(|_| {
+            Err(ApiError::Rejected(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                BROKE_OFF.to_owned(),
+            ))
+        })
 }
 
 pub(super) async fn read(
