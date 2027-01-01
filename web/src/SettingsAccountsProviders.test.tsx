@@ -193,10 +193,10 @@ describe("SettingsAccounts Codex sign-in", () => {
     expect(within(row("Work")).getByText(line)).toBeDefined();
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
+    expect(document.activeElement?.textContent).toBe("Sign in with a device code");
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
     expect(within(dialog()).queryByRole("button", { name: /^Provider/ })).toBeNull();
     expect(isPicked(accountOption("name-w5"))).toBe(true);
-    expect(document.activeElement?.textContent).toBe("Sign in with a device code");
     press("Sign in with a device code");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work", device_auth: true }]]);
