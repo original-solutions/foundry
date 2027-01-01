@@ -1516,6 +1516,22 @@ impl Log {
         }
     }
 
+    fn failed_on_a_conflict(&self, attempt: u32) -> bool {
+        self.failing
+            .get(&attempt)
+            .is_some_and(|kind| Kind::of(kind) == Some(Kind::Conflict))
+    }
+
+    fn follows_a_conflict(&self, attempt: u32) -> bool {
+        attempt
+            .checked_sub(1)
+            .is_some_and(|before| self.failed_on_a_conflict(before))
+    }
+
+    fn is_a_lone_conflict(&self, attempt: u32) -> bool {
+        self.failed_on_a_conflict(attempt) && !self.follows_a_conflict(attempt)
+    }
+
     fn tally(&self, attempt: u32) -> Tally {
         let review_rounds = self
             .failing
@@ -1532,6 +1548,16 @@ impl Log {
             .filter(|moved| **moved < attempt && **moved >= self.base_attempt)
             .count();
         let free_moves = u64::try_from(free_moves).unwrap_or(u64::MAX);
+        let lone_conflicts = self
+            .failing
+            .keys()
+            .filter(|failed| {
+                **failed < attempt
+                    && self.is_a_lone_conflict(**failed)
+                    && !self.free_moves.contains(failed)
+            })
+            .count();
+        let lone_conflicts = u64::try_from(lone_conflicts).unwrap_or(u64::MAX);
         let mut sent_back: Vec<&SavedRound> = Vec::new();
         for round in self.saved.iter().rev() {
             let failed_review = self
@@ -1554,7 +1580,8 @@ impl Log {
             gate_retries: attempts
                 .saturating_sub(1)
                 .saturating_sub(review_rounds)
-                .saturating_sub(free_moves),
+                .saturating_sub(free_moves)
+                .saturating_sub(lone_conflicts),
             review_rounds,
             last_review: last_review.cloned(),
             repeated,
@@ -4441,9 +4468,12 @@ impl Gate<'_, '_> {
     }
 
     fn after_moved(&self, attempt: u32, log: &Log, kind: Move) -> Result<GateStep, RunError> {
-        let spend = log
-            .tally(attempt)
-            .spend(kind.event(), &self.ctx.config.limits);
+        let event = if log.is_a_lone_conflict(attempt) {
+            gate_spend::Event::LoneConflict
+        } else {
+            kind.event()
+        };
+        let spend = log.tally(attempt).spend(event, &self.ctx.config.limits);
         if spend.stuck.is_some() {
             return self.stuck(StuckCode::HeadKeptMoving, Stop::new(HEAD_KEPT_MOVING));
         }

@@ -1425,7 +1425,7 @@ fn mergeable_conflicting_during_running_review_stops_review_and_sends_back_confl
     assert!(!gate_holds_slot(&flow.rig.events(&flow.run)));
     let events = flow.rig.events(&flow.run);
     let tally = Log::read(&events).tally(2);
-    assert_eq!(tally.gate_retries, 1);
+    assert_eq!(tally.gate_retries, 0);
     assert_eq!(tally.review_rounds, 0);
 }
 

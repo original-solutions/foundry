@@ -3048,7 +3048,17 @@ mod conflict_during_gating {
 
     #[test]
     fn a_new_head_pushed_while_the_conflict_waits_to_be_sent_is_gated_in_its_place() {
+        gated_in_place_of_the_conflict(started_after_the_pass());
+    }
+
+    #[test]
+    fn a_new_head_pushed_while_a_lone_conflict_waits_does_not_end_a_run_with_no_gate_retries() {
         let mut flow = started_after_the_pass();
+        flow.rig.config.limits.gate_retries = 0;
+        gated_in_place_of_the_conflict(flow);
+    }
+
+    fn gated_in_place_of_the_conflict(mut flow: Flow) {
         flow.hub.set_mergeable("CONFLICTING");
         builder_is(&mut flow, SessionState::Working);
         stopped_and_owed(&flow.rig, &flow.run, 1);

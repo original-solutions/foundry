@@ -141,7 +141,7 @@ fn a_later_failed_command_does_not_count_the_earlier_lone_conflicts() {
         &run,
         &step,
         "gate-retries-used-up",
-        "the gate failed after 3 attempts: `cargo test` failed (exit 101)",
+        "the gate failed after 3 attempts: `cargo test` failed (exit code 101)",
     );
 }
 
