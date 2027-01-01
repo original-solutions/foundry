@@ -9,13 +9,15 @@ export const themes: Theme[] = ["light", "dark"];
 
 export const MAX_DIFF_PIXELS = 100;
 
-const references = path.resolve(import.meta.dirname, "../../docs/specs/settings-design");
+const SETTINGS_DESIGN = path.resolve(import.meta.dirname, "../../docs/specs/settings-design");
 const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const WINDOW = { width: 1440, height: 1024 };
 
 interface Leave<Part> {
   remove?: Part[];
   blank?: Part[];
+  unlabel?: Part[];
+  unfill?: Part[];
 }
 
 export interface Comparison {
@@ -24,14 +26,19 @@ export interface Comparison {
   open: string | ((page: Page, guard: Guard, theme: Theme) => Promise<Locator>);
   name?: string;
   layer?: string;
+  height?: number;
+  covers?: boolean;
   reference?: Leave<string>;
   app?: (pane: Locator) => Leave<Locator>;
+  hover?: (pane: Locator) => Locator;
   timeout?: number;
 }
 
-export function settingsTest({ frames, api, snapshot, now }: { frames: string[]; api: Api; snapshot: Snapshot; now: number }) {
-  const test = base.extend<{ guard: Guard }>({
-    guard: async ({ page }, provide) => {
+export function settingsTest({ frames, api: drawnApi, snapshot: drawnSnapshot, now, references = SETTINGS_DESIGN }: { frames: string[]; api: Api; snapshot: Snapshot; now: number; references?: string }) {
+  const test = base.extend<{ api: Api; snapshot: Snapshot; guard: Guard }>({
+    api: [drawnApi, { option: true }],
+    snapshot: [drawnSnapshot, { option: true }],
+    guard: async ({ page, api, snapshot }, provide) => {
       const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot] });
       await provide(guard);
       guard.check();
@@ -64,9 +71,9 @@ export async function openReference(page: Page, guard: Guard, theme: Theme, fram
   return found;
 }
 
-export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>): Promise<string[]> {
+export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], unfill = [] }: Leave<string>): Promise<string[]> {
   return page.evaluate(
-    ({ remove, blank }) => {
+    ({ remove, blank, unlabel, unfill }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
         const found = document.querySelectorAll<HTMLElement>(
@@ -80,22 +87,28 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);
+      const unlabelled = unlabel.map(find);
+      const unfilled = unfill.map(find);
       for (const layer of removed) layer?.remove();
       for (const layer of blanked) layer?.style.setProperty("visibility", "hidden", "important");
+      for (const layer of unlabelled) layer?.style.setProperty("color", "transparent", "important");
+      for (const layer of unfilled) layer?.style.setProperty("background", "none", "important");
       return wrong;
     },
-    { remove, blank },
+    { remove, blank, unlabel, unfill },
   );
 }
 
-async function leaveOutOfApp({ remove = [], blank = [] }: Leave<Locator>) {
-  for (const part of [...remove, ...blank]) await expect(part, "a part of the app the test leaves out").toHaveCount(1);
+async function leaveOutOfApp({ remove = [], blank = [], unlabel = [], unfill = [] }: Leave<Locator>) {
+  for (const part of [...remove, ...blank, ...unlabel, ...unfill]) await expect(part, "a part of the app the test leaves out").toHaveCount(1);
   for (const part of blank) await part.evaluate((element) => (element as HTMLElement).style.setProperty("visibility", "hidden", "important"));
+  for (const part of unlabel) await part.evaluate((element) => (element as HTMLElement).style.setProperty("color", "transparent", "important"));
+  for (const part of unfill) await part.evaluate((element) => (element as HTMLElement).style.setProperty("background", "none", "important"));
   for (const part of remove) await part.evaluate((element) => (element as HTMLElement).style.setProperty("display", "none", "important"));
 }
 
-export function shownLines(region: Locator): Promise<string[]> {
-  return region.evaluate((element) => {
+export function shownLines(region: Locator, covers = false): Promise<string[]> {
+  return region.evaluate((element, covers) => {
     const frame = element.getBoundingClientRect();
     const blocks = new Map<Element, string>();
     const within = (box: DOMRect) => {
@@ -109,13 +122,13 @@ export function shownLines(region: Locator): Promise<string[]> {
       }
       return false;
     };
-    const shown = (node: Element) => node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !onlyRead(node);
+    const shown = (node: Element) => node.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && getComputedStyle(node).color !== "rgba(0, 0, 0, 0)" && !onlyRead(node);
     const add = (parent: Element, text: string) => {
       let block = parent;
       while (block.parentElement && getComputedStyle(block).display === "inline") block = block.parentElement;
       blocks.set(block, (blocks.get(block) ?? "") + text);
     };
-    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
+    const walker = document.createTreeWalker(covers ? element : document.body, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (node instanceof HTMLInputElement || node instanceof HTMLTextAreaElement || node instanceof HTMLSelectElement) {
         if (["checkbox", "radio", "hidden", "range"].includes(node.type) || !within(node.getBoundingClientRect()) || !shown(node)) continue;
@@ -130,7 +143,7 @@ export function shownLines(region: Locator): Promise<string[]> {
       .map((line) => line.replace(/\s+/g, " ").trim())
       .filter((line) => line !== "")
       .sort();
-  });
+  }, covers);
 }
 
 async function fitWindow(page: Page, pane: Locator, wanted: { width: number; height: number }) {
@@ -143,17 +156,19 @@ async function fitWindow(page: Page, pane: Locator, wanted: { width: number; hei
   }
 }
 
-export async function compareSettings(page: Page, guard: Guard, { theme, frame, open, name = frame, layer = "Page", reference = {}, app, timeout }: Comparison) {
+export async function compareSettings(page: Page, guard: Guard, { theme, frame, open, name = frame, layer = "Page", height, covers, reference = {}, app, hover, timeout }: Comparison) {
   await page.setViewportSize(WINDOW);
   const drawn = await openReference(page, guard, theme, frame, layer);
   expect(await leaveOut(page, reference), "the layers the reference does not hold exactly once").toEqual([]);
-  const expected = { png: await drawn.screenshot(SHOT), text: await shownLines(drawn), box: (await drawn.boundingBox())! };
+  if (height !== undefined) await drawn.evaluate((element, px) => (element as HTMLElement).style.setProperty("height", `${px}px`), height);
+  const expected = { png: await drawn.screenshot(SHOT), text: await shownLines(drawn, covers), box: (await drawn.boundingBox())! };
 
   const pane = typeof open === "string" ? await openSettings(page, guard, theme, open) : await open(page, guard, theme);
   await expect(pane, "the part of the app to compare").toHaveCount(1);
   await fitWindow(page, pane, expected.box);
   await leaveOutOfApp(app?.(pane) ?? {});
   await settle(page, guard);
+  await hover?.(pane).hover();
 
   const stem = `${name}-${theme}`;
   snapshotOf(renders, `${stem}.png`, expected.png);
@@ -170,6 +185,6 @@ export async function compareSettings(page: Page, guard: Guard, { theme, frame, 
     }
   };
   await collect(() => expect(pane, `the ${theme} page against the ${frame} frame`).toHaveScreenshot(`${stem}.png`, { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS, ...(timeout !== undefined && { timeout }) }));
-  await collect(async () => expect(await shownLines(pane), `the ${theme} page's text against the ${frame} frame`).toEqual(expected.text));
+  await collect(async () => expect(await shownLines(pane, covers), `the ${theme} page's text against the ${frame} frame`).toEqual(expected.text));
   if (failures.length > 0) throw new Error(failures.join("\n\n"));
 }

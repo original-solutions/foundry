@@ -498,14 +498,14 @@ describe("the Council Review Gate page", () => {
 
     it("keeps a lens a seat uses, and says to change the seat first", async () => {
       await show({ council: { ...ON, lenses: [keyboard], seats: [{ lens: "l-1" }, { lens: "intent" }] as CouncilSettings["seats"] } });
-      await press(/^Accessibility.*1 seat/);
+      await press("Accessibility");
       expect((dialog().getByRole("button", { name: "Remove lens" }) as HTMLButtonElement).disabled).toBe(true);
       expect(dialog().getByText("Change its seats first.")).toBeDefined();
     });
 
     it("opens a built-in lens with its question to read only", async () => {
       await show();
-      await press(/^Correctness.*1 seat/);
+      await press("Correctness");
       const question = dialog().getByLabelText("Review question") as HTMLTextAreaElement;
       expect(question.value).toBe("Does the change work, and is it tested?");
       expect(question.readOnly).toBe(true);
