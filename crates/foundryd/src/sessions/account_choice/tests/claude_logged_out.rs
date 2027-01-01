@@ -302,6 +302,7 @@ mod stored_gateway_url {
             login.round().await;
             assert_eq!(fake.asked(), 1, "auth status was asked");
             assert_eq!(login.signed_in_unnamed(), Some(said));
+            assert_eq!(login.logged_out(), None);
         }
     }
 }
