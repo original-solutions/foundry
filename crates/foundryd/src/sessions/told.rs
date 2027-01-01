@@ -333,7 +333,10 @@ impl Inner {
     }
 
     async fn why_held(&self, terminal: TerminalId) -> &'static str {
-        half_typed(self.terminals.held(terminal).await.unwrap_or_default())
+        match self.terminals.held_by(terminal).await {
+            Ok(Some(held)) => half_typed(held),
+            Ok(None) | Err(_) => "",
+        }
     }
 
     fn untellable(&self, session: SessionId) -> Option<&'static str> {

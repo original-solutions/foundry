@@ -703,8 +703,10 @@ impl Terminals {
         self.with_draft(id, Draft::handled, None).await.ok();
     }
 
-    pub(crate) async fn held(&self, id: TerminalId) -> Result<Held, TerminalError> {
-        Ok(self.inner.entry(id)?.draft.lock().await.held())
+    pub(crate) async fn held_by(&self, id: TerminalId) -> Result<Option<Held>, TerminalError> {
+        let entry = self.inner.entry(id)?;
+        let draft = entry.draft.lock().await;
+        Ok((!draft.is_clear()).then(|| draft.held()))
     }
 
     pub async fn asking(&self, id: TerminalId) {
@@ -4167,7 +4169,7 @@ mod tests {
             terminals.reattach_all().await.unwrap();
             assert!(terminals.claim(id).await.unwrap().is_none());
             terminals.prompted(id).await;
-            assert_eq!(terminals.held(id).await.unwrap(), Held::Unseen);
+            assert_eq!(terminals.held_by(id).await.unwrap(), Some(Held::Unseen));
             let line = Typed::Input(Bytes::from_static(b"a line\r"));
             terminals.type_into(id, None, line).await.unwrap();
             terminals.prompted(id).await;
@@ -4212,7 +4214,7 @@ mod tests {
             let (terminals, _) = setup.daemon();
             terminals.reattach_all().await.unwrap();
 
-            assert_eq!(terminals.held(id).await.unwrap(), Held::Unseen);
+            assert_eq!(terminals.held_by(id).await.unwrap(), Some(Held::Unseen));
             assert!(!terminals.inner.clear(id).exists());
         }
 

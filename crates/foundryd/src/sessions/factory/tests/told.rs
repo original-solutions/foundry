@@ -538,3 +538,120 @@ async fn lines_an_agent_took_as_one_prompt_do_not_lengthen_a_later_slash_command
         Heard::Answered("all settled".into())
     );
 }
+
+const STILL_QUEUED: &str = "A line sent to the session may still be waiting for its turn.";
+
+#[tokio::test]
+async fn a_queued_line_holds_back_a_message_through_a_turn_it_did_not_begin() {
+    let (f, id) = own(&answering(
+        &format!(
+            "{STARTED}- wait_line: one
+- wait_line: two
+- hook: {{event: UserPromptSubmit}}
+- stop: {{last_assistant_message: first}}
+- hook: {{event: UserPromptSubmit, prompt: \"<task-notification>\"}}
+- print: \"notice began\"
+- wait_line: go
+- stop: {{last_assistant_message: noticed}}
+- hook: {{event: UserPromptSubmit}}
+- print: \"second began\"
+- wait_line: go
+- stop: {{last_assistant_message: second}}
+"
+        ),
+        "its own answer",
+    ))
+    .await;
+    idle(&f, id).await;
+    let ask = ask(id);
+
+    typed(&f, id, "one\r").await;
+    typed(&f, id, "two\r").await;
+    f.shown(id, |seen| seen.contains("notice began")).await;
+    tokio::time::sleep(Duration::from_millis(600)).await;
+
+    assert_eq!(f.state(id), Some(SessionState::Working));
+    let claim = f.terminals.claim(f.terminal_of(id)).await.unwrap();
+    assert!(claim.is_none(), "the queued line was dropped mid-turn");
+    f.type_keys(id, b"go\n".to_vec()).await;
+    f.shown(id, |seen| seen.contains("second began")).await;
+    assert_eq!(
+        tell(&f, &ask).await,
+        Heard::Waiting("The session is working.".into())
+    );
+    f.type_keys(id, b"go\n".to_vec()).await;
+
+    assert_eq!(
+        heard(&f, &ask, is_answered).await,
+        Heard::Answered("its own answer".into())
+    );
+}
+
+#[tokio::test]
+async fn a_line_taken_into_a_resumed_conversation_stops_holding_back_a_message() {
+    let (f, id) = own(&answering(
+        &format!(
+            "{STARTED}- wait_line: /resume
+- wait_line: old work
+- hook: {{event: SessionStart, source: resume}}
+"
+        ),
+        "resumed",
+    ))
+    .await;
+    idle(&f, id).await;
+
+    typed(&f, id, "/resume\r").await;
+    typed(&f, id, "old work\r").await;
+
+    assert_eq!(
+        heard(&f, &ask(id), is_answered).await,
+        Heard::Answered("resumed".into())
+    );
+}
+
+#[tokio::test]
+async fn a_message_behind_a_queued_line_says_what_it_waits_for() {
+    let (f, id) = own(&answering(
+        &format!(
+            "{STARTED}- wait_line: one
+- wait_line: two
+- hook: {{event: UserPromptSubmit}}
+- print: \"one taken\"
+- wait_line: go
+- stop: {{last_assistant_message: first}}
+"
+        ),
+        "after the queue",
+    ))
+    .await;
+    idle(&f, id).await;
+    let ask = ask(id);
+
+    typed(&f, id, "one\r").await;
+    typed(&f, id, "two\r").await;
+    f.shown(id, |seen| seen.contains("one taken")).await;
+    let working = Heard::Waiting("The session is working.".into());
+    assert_eq!(tell(&f, &ask).await, working);
+    f.type_keys(id, b"go\n".to_vec()).await;
+
+    let next = heard(&f, &ask, |heard| *heard != working).await;
+    assert_eq!(next, Heard::Waiting(STILL_QUEUED.into()));
+    assert_eq!(
+        heard(&f, &ask, is_answered).await,
+        Heard::Answered("after the queue".into())
+    );
+}
+
+#[tokio::test]
+async fn a_message_dropped_from_a_session_with_nothing_queued_blames_no_line() {
+    let (f, id) = own(&answering(STARTED, "unasked")).await;
+    idle(&f, id).await;
+    let late = Tell {
+        send: false,
+        ..ask(id)
+    };
+
+    assert_eq!(tell(&f, &late).await, Heard::Waiting(String::new()));
+    assert_eq!(tell(&f, &late).await, Heard::Dropped);
+}
