@@ -112,6 +112,19 @@ impl Machine {
         assert!(store.apply_settings(settings).unwrap());
     }
 
+    #[cfg(unix)]
+    fn every_plan_is_signed_in(&self) {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let codex = self.dir.path().join("codex");
+        std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+        self.api
+            .sessions
+            .login()
+            .set_codex(vec![codex.display().to_string()]);
+    }
+
     fn interrupted(&self, provider: Provider) -> SessionId {
         let id = SessionId::random();
         let me = self.api.peers.me();
@@ -165,6 +178,7 @@ async fn said(answered: Result<Response, ApiError>) -> (StatusCode, String) {
     (status, String::from_utf8_lossy(&bytes).into_owned())
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn a_start_or_resume_with_no_ready_candidate_is_refused_and_starts_nothing() {
     for (accounts, refusal) in [
@@ -186,6 +200,7 @@ async fn a_start_or_resume_with_no_ready_candidate_is_refused_and_starts_nothing
         ),
     ] {
         let machine = Machine::new().await;
+        machine.every_plan_is_signed_in();
         for (kind, label, status) in &accounts {
             machine.account(*kind, label, *status);
         }
@@ -227,17 +242,8 @@ async fn a_ready_key_passes_the_check_and_claude_is_never_asked_for_one() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_ready_chatgpt_plan_passes_the_check_of_a_start_and_a_resume() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let machine = Machine::new().await;
-    let codex = machine.dir.path().join("codex");
-    std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
-    machine
-        .api
-        .sessions
-        .login()
-        .set_codex(vec![codex.display().to_string()]);
+    machine.every_plan_is_signed_in();
     let (_, said) = machine.started("codex").await;
     assert!(said.contains(NO_ACCOUNT), "{said}");
 

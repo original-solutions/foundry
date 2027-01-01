@@ -1272,7 +1272,7 @@ pub(crate) fn no_factory_account(
     machine: MachineId,
 ) -> Option<String> {
     let Some(account) = factory_candidate(accounts, settings, machine, Provider::Codex) else {
-        return Some("no OpenAI API key or endpoint".to_owned());
+        return Some("no Codex account".to_owned());
     };
     let status = match account.status {
         AccountStatus::Ready => return None,

@@ -20,7 +20,8 @@ use crate::sandbox::LISTING_REASON;
 
 pub(super) const KEY_VAR: &str = "FOUNDRY_PROVIDER_KEY";
 const OPENAI_URL: &str = "https://api.openai.com/v1";
-const KEY_PROVIDER: &str = "foundry";
+const PROVIDER: &str = "foundry";
+const PLAN_PROVIDER_NAME: &str = "OpenAI";
 const EFFORT: &str = "model_reasoning_effort";
 const SHORT_HOOK_SECONDS: i64 = 3;
 const PERMISSIONS: &str = "default_permissions";
@@ -238,20 +239,26 @@ impl Profile<'_> {
             table([(trusted, table([("trust_level", "trusted".into())]))]),
         );
         set("hooks", self.hooks());
+        let one_attempt = matches!(self.bounds, Bounds::Seat { .. } | Bounds::Build { .. });
+        let mut provider = Table::new();
         if let Some(key) = self.key {
-            set("model_provider", KEY_PROVIDER.into());
             let base_url = key.base_url.as_deref().unwrap_or(OPENAI_URL);
-            let mut provider = Table::new();
             provider.insert("name".into(), "Foundry".into());
             provider.insert("base_url".into(), base_url.into());
             provider.insert("env_key".into(), KEY_VAR.into());
-            if let Bounds::Seat { .. } | Bounds::Build { .. } = self.bounds {
-                provider.insert("request_max_retries".into(), 0.into());
-                provider.insert("stream_max_retries".into(), 0.into());
-            }
-            set("model_providers", table([(KEY_PROVIDER, provider.into())]));
             let filters = table([(KEY_VAR, "exclude".into())]);
             set("shell_environment_policy", table([("filters", filters)]));
+        } else if one_attempt {
+            provider.insert("name".into(), PLAN_PROVIDER_NAME.into());
+            provider.insert("requires_openai_auth".into(), true.into());
+        }
+        if one_attempt {
+            provider.insert("request_max_retries".into(), 0.into());
+            provider.insert("stream_max_retries".into(), 0.into());
+        }
+        if !provider.is_empty() {
+            set("model_provider", PROVIDER.into());
+            set("model_providers", table([(PROVIDER, provider.into())]));
         }
         toml::to_string(&profile).map_err(|source| SessionError::Io {
             what: "write a Codex profile as TOML".into(),
@@ -3120,6 +3127,54 @@ pub(crate) mod tests {
             }
 
             assert_eq!(parsed(&settings(None, None)), wanted);
+        }
+
+        mod a_plan_that_pays_for_factory_work {
+            use super::*;
+
+            fn on_a_plan(bounds: Bounds<'_>) -> toml::Table {
+                parsed(&Profile {
+                    bounds,
+                    ..settings(None, None)
+                })
+            }
+
+            #[test]
+            fn a_seat_and_a_build_make_one_attempt_on_the_sign_in() {
+                let files = Files::new();
+                let seat = Bounds::Seat {
+                    messages: "/data/s/messages",
+                    program: "/usr/lib/codex",
+                };
+                let build = Bounds::Build {
+                    messages: "/data/s/messages",
+                    lessons: None,
+                    files: &files,
+                    hosts: &[],
+                };
+                for bounds in [seat, build] {
+                    let profile = on_a_plan(bounds);
+
+                    assert_eq!(profile["model_provider"].as_str(), Some("foundry"));
+                    let provider = toml::toml! {
+                        [foundry]
+                        name = "OpenAI"
+                        requires_openai_auth = true
+                        request_max_retries = 0
+                        stream_max_retries = 0
+                    };
+                    assert_eq!(profile["model_providers"], toml::Value::Table(provider));
+                    assert!(!profile.contains_key("shell_environment_policy"));
+                }
+            }
+
+            #[test]
+            fn a_persons_session_keeps_codexs_own_provider() {
+                let profile = on_a_plan(Bounds::Person { lessons: None });
+
+                assert!(!profile.contains_key("model_provider"));
+                assert!(!profile.contains_key("model_providers"));
+            }
         }
 
         #[test]

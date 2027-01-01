@@ -115,7 +115,7 @@ mod factory_candidate {
             (&["plan", "endpoint", "a"], "plan"),
             (&["endpoint", "plan", "a"], "endpoint"),
             (&["b", "endpoint"], "b"),
-            (&[], "a"),
+            (&[], "plan"),
         ] {
             let settings = ordered(me, order);
             assert_eq!(codex(&records, &settings, me), Some(first), "{order:?}");

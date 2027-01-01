@@ -1991,7 +1991,7 @@ impl Sessions {
     ) -> Result<(), SessionError> {
         self.inner
             .login
-            .choose_codex_for_factory_work(account, false)
+            .choose_codex(account, false)
             .await
             .map(drop)
     }

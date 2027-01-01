@@ -1286,16 +1286,12 @@ impl Inner {
                     "this Codex session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
-            None if parts.factory.is_some() => {
-                let named = parts.factory.and_then(|launch| launch.account.as_ref());
-                self.login
-                    .choose_codex_for_factory_work(named, choice.try_again)
-                    .await?
-            }
             None => {
-                self.login
-                    .choose_codex(choice.account.as_ref(), choice.try_again)
-                    .await?
+                let named = match parts.factory {
+                    Some(launch) => launch.account.as_ref(),
+                    None => choice.account.as_ref(),
+                };
+                self.login.choose_codex(named, choice.try_again).await?
             }
         };
         let shared = self.on_store(|store| store.settings_shared()).await?;

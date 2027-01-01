@@ -617,7 +617,14 @@ fn is_on_the_plan(c: &Codex, id: SessionId, shown: &str) {
         command.starts_with("/usr/bin/env -u OPENAI_API_KEY -u CODEX_API_KEY "),
         "{command}"
     );
-    assert_eq!(c.table(id).get("model_providers"), None);
+    let table = c.table(id);
+    let provider = &table["model_providers"]["foundry"];
+    assert_eq!(table["model_provider"].as_str(), Some("foundry"));
+    assert_eq!(provider["requires_openai_auth"].as_bool(), Some(true));
+    assert_eq!(provider["request_max_retries"].as_integer(), Some(0));
+    assert_eq!(provider["stream_max_retries"].as_integer(), Some(0));
+    assert_eq!(provider.get("env_key"), None);
+    assert_eq!(provider.get("base_url"), None);
     let body = c.f.record(id).unwrap().body;
     assert_eq!(body.account, Some(c.account(None)));
 }

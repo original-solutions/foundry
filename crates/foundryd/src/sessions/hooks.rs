@@ -2160,6 +2160,13 @@ const CODEX_PASSING_TEXTS: [&str; 3] = [
 
 const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
 
+const CODEX_PLAN_LIMITS: [&str; 4] = [
+    " usage limit ",
+    " usage limits ",
+    " plan limit ",
+    " plan limits ",
+];
+
 const CODEX_SHORT_WINDOWS: [&str; 3] = [" per second ", " per minute ", " per hour "];
 
 const CODEX_TIME_FOLLOWS: [&str; 3] = [" retry in ", " retry after ", " try again in "];
@@ -2196,6 +2203,7 @@ fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static st
     match codex_status(message) {
         Some(401 | 403) => refused,
         Some(402) => unpaid,
+        _ if says_the_plan_is_at_its_limit(message) => unpaid,
         Some(429) if says_the_quota_is_spent(message) => unpaid,
         None if message == CODEX_SPENT_QUOTA => unpaid,
         Some(429 | 500..=599) => SERVER_ERROR,
@@ -2217,6 +2225,12 @@ fn codex_status(message: &str) -> Option<u16> {
         .find_map(|before| message.strip_prefix(before))?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     (digits.len() == 3).then(|| digits.parse().ok()).flatten()
+}
+
+fn says_the_plan_is_at_its_limit(message: &str) -> bool {
+    let said = message.split(", url: ").next().unwrap_or_default();
+    let words = spaced_words(said);
+    CODEX_PLAN_LIMITS.iter().any(|text| words.contains(text))
 }
 
 fn says_the_quota_is_spent(message: &str) -> bool {

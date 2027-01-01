@@ -191,7 +191,7 @@ function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStar
         {provider === "codex" && (
           <>
             <p className={muted}>Use the same name on each machine for the same ChatGPT account.</p>
-            <p className={muted}>A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.</p>
+            <p className={muted}>A ChatGPT plan runs your sessions, builds and council seats. OpenAI recommends an API key for automated work, and its plan exception is for private repositories and one job at a time.</p>
           </>
         )}
         <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{signInWords[provider]}</p>

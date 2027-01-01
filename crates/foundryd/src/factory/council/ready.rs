@@ -69,10 +69,7 @@ pub fn missing_on(
     machine: MachineId,
 ) -> Vec<String> {
     match On::of(settings, view, machine) {
-        Some(on) => distinct(
-            list.iter()
-                .filter_map(|entry| on.missing(entry).or_else(|| on.never_pays(entry))),
-        ),
+        Some(on) => distinct(list.iter().filter_map(|entry| on.missing(entry))),
         None => vec!["has not reported what it can run".to_owned()],
     }
 }
@@ -198,16 +195,6 @@ impl<'a> On<'a> {
                     .then(|| format!("{} is not signed in", self.called(identity))),
                 None => self.no_account(entry.provider),
             })
-    }
-
-    fn never_pays(&self, entry: &Wanted) -> Option<String> {
-        let record = self.named(entry.provider, entry.account.as_ref()?)?;
-        (!account_choice::takes_factory_work(entry.provider, record)).then(|| {
-            format!(
-                "{} is a ChatGPT plan, and a Codex seat needs an OpenAI API key or an endpoint",
-                record.email
-            )
-        })
     }
 
     fn cannot_run(&self, provider: Provider) -> Option<String> {

@@ -544,11 +544,11 @@ mod readiness {
     }
 
     #[test]
-    fn a_codex_entry_with_no_account_is_not_run_on_a_plan() {
+    fn a_codex_entry_with_no_account_runs_on_a_plan() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
         let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
-        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), []);
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), [mac]);
         assert_eq!(fleet.ready(&[with(codex("gpt-5.5"), &plan)]), [mac]);
         fleet.of_kind(
             mac,
