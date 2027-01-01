@@ -129,3 +129,31 @@ describe("each agent's state in the AI accounts rows", () => {
     expect(screen.getByRole("link", { name: "Manage priority" }).getAttribute("href")).toBe("/settings/accounts");
   });
 });
+
+describe("the AI accounts rows on a phone", () => {
+  const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  const line = (provider: string) => screen.getByRole("listitem", { name: provider });
+
+  it.each([
+    ["Claude", { accounts: [account({ status: "signed_out" })] }, ["ann@acme.dev · Signed out", "Sign in"]],
+    ["Claude", { accounts: [account({ status: "failed" })] }, ["ann@acme.dev · Failed", "Sign in"]],
+    ["Codex", { accounts: [account({ provider: "codex" as const, status: "at_limit" })], agents: [{ provider: "codex" as const }] }, ["ann@acme.dev", "At limit"]],
+    ["Grok", { agents: [{ provider: "grok" as const, signed_in: false }] }, ["No account", "Sign in"]],
+    ["Grok", {}, ["Not installed"]],
+    ["Antigravity", {}, ["Not installed"]],
+  ])("says %s's own state in its row", async (provider, given, words) => {
+    phone();
+    await show(given);
+    for (const word of words) expect(within(line(provider)).getByText(word)).toBeDefined();
+  });
+
+  it("makes the whole row the way to the account's actions", async () => {
+    phone();
+    await show({ accounts: [account({ status: "ready" })] });
+    unfold("Claude");
+    expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Sign in to another account", "Open AI accounts"]);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    fireEvent.click(install("Codex"));
+    expect(screen.getByRole("dialog", { name: "Sign in to Codex" })).toBeDefined();
+  });
+});

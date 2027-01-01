@@ -35,8 +35,9 @@ function at(owner: string, version: number, update: Partial<Pick<MachineSample, 
 
 function show(id: string, extra: { records?: AnyRecord[]; given?: SharedSettings; online?: string[]; here?: string; capabilities?: Record<string, Capabilities>; held?: Record<string, MachineHeld>; path?: string } = {}) {
   const given = extra.given ?? limited;
-  const machines = fleet(extra.records ?? [at(ME, 1), at(OTHER, 1)], given, {}, extra.online ?? [ME, OTHER]);
-  const state = { ...emptyState, synced: true, settings: given, capabilities: extra.capabilities ?? {}, held: extra.held ?? {} };
+  const records = extra.records ?? [at(ME, 1), at(OTHER, 1)];
+  const machines = fleet(records, given, {}, extra.online ?? [ME, OTHER]);
+  const state = { ...emptyState, synced: true, settings: given, records, capabilities: extra.capabilities ?? {}, held: extra.held ?? {} };
   return renderApp(<SettingsMachine {...pageProps({ state, machines, here: extra.here ?? ME })} machineId={id} />, extra.path);
 }
 
@@ -1373,5 +1374,69 @@ describe("the machine's own header", () => {
     expect(header.textContent).toContain("3 overrides");
     expect(screen.getByRole("link", { name: "studio" }).getAttribute("href")).toBe(`/settings/machines/${ME}`);
     expect(screen.queryByText(/Local credentials/)).toBeNull();
+  });
+});
+
+describe("a machine's page on a phone", () => {
+  const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+  const open = (label: string) => fireEvent.click(within(row(label)).getByRole("button", { expanded: false }));
+
+  it("sums the machine up, then follows its frame's order", async () => {
+    phone();
+    await show(OTHER);
+    const summary = within(screen.getByRole("group", { name: "Machine summary" }));
+    expect(summary.getByText("Online · 2nd in coordinator order")).toBeDefined();
+    expect(summary.getByText(/of 4 sessions running$/)).toBeDefined();
+    expect(summary.getByText(/load per core · [\d.]+ GB free$/)).toBeDefined();
+    const titles = screen.getAllByRole("heading").map((h) => h.textContent);
+    expect(titles.slice(0, 4)).toEqual(["laptop", "Placement limits", "AI accounts", "On this machine"]);
+    expect(screen.queryByRole("navigation", { name: "Breadcrumb" })).toBeNull();
+    expect(screen.queryByText("Local credentials")).toBeNull();
+    expect(screen.getByRole("link", { name: "Storage" }).getAttribute("href")).toBe(`/machines/${OTHER}/storage`);
+    expect(screen.getByRole("link", { name: "Open Machines view" }).getAttribute("href")).toBe("/machines");
+    expect(screen.getByRole("switch", { name: "Take new work" })).toBeDefined();
+    expect(screen.getByRole("heading", { name: "Kept on this machine" })).toBeDefined();
+  });
+
+  it("opens a limit to set it, and gives it back to the fleet", async () => {
+    phone();
+    const own = settings({ ...limited, fleet_limits: { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 }, limits: { [OTHER]: { max_sessions: 4, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } });
+    const calls = mockFetch(new Response(null, { status: 204 }));
+    await show(OTHER, { given: own });
+    expect(row("Max sessions").textContent).toContain("Fleet default · 2");
+    expect(row("Max load per core").textContent).toContain("Inherited from fleet");
+    expect(screen.queryByRole("spinbutton")).toBeNull();
+    open("Max load per core");
+    expect(within(row("Max load per core")).getByText(/load per core now$/)).toBeDefined();
+    type("Max load per core", "1");
+    expect(row("Max load per core").textContent).toContain("Fleet default · 2");
+    open("Max sessions");
+    fireEvent.click(screen.getByRole("button", { name: "Use default for Max sessions" }));
+    expect(row("Max sessions").textContent).toContain("Inherited from fleet");
+    fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ }));
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toMatchObject({ max_load_per_core: 1 });
+  });
+
+  it("resets every limit at once and renames the machine from its summary", async () => {
+    phone();
+    await show(OTHER);
+    fireEvent.click(reset());
+    expect(limitLabels.every((label) => row(label).textContent?.includes("Inherited from fleet"))).toBe(true);
+    expect(reset().disabled).toBe(true);
+    type("Name", "attic");
+    expect(bar()).not.toBeNull();
+  });
+
+  it("opens the limit a link names", async () => {
+    phone();
+    await show(OTHER, { path: `/settings/machines/${OTHER}#max_sessions` });
+    expect(screen.getByRole("spinbutton", { name: "Max sessions" })).toBeDefined();
+  });
+
+  it("says why a limit at 0 stops work without opening it", async () => {
+    phone();
+    await show(OTHER, { given: settings({ ...limited, limits: { [OTHER]: { max_sessions: 0, max_load_per_core: 1, min_free_disk: 0 } } }) });
+    expect(within(row("Max sessions")).getByText(PAUSED_AT_0)).toBeDefined();
   });
 });

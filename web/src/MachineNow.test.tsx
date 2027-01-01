@@ -1,5 +1,5 @@
 import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState, fleet, type FleetState } from "./fleet";
 import { MachineNow, workOn } from "./MachineNow";
 import { factoryStatus, ME, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
@@ -15,6 +15,8 @@ const status = factoryStatus("p1", { [RUN]: ["w1"] }, { [HELD]: { kind: "stuck",
 status.p1.runs[0] = { ...status.p1.runs[0], title: "Add a till", sessions: ["s1"], minutes_used: 30, limits_minutes: 120 };
 const state: FleetState = { ...emptyState, synced: true, settings: settings(), records, factory: status };
 const studio = fleet(records, state.settings, {}, [ME]).find((m) => m.id === ME)!;
+
+afterEach(() => vi.unstubAllGlobals());
 
 describe("what runs on a machine", () => {
   it("lists factory runs, then held runs, then sessions no run claims, each once", () => {
@@ -54,5 +56,16 @@ describe("the way to the Machines view", () => {
   it("opens it from the card, whether or not anything runs", async () => {
     await renderApp(<MachineNow state={state} machine={studio} limits={undefined} running={1} />);
     expect(screen.getByRole("link", { name: "Open in Machines view →" }).getAttribute("href")).toBe("/machines");
+  });
+});
+
+describe("what runs on a machine, on a phone", () => {
+  it("gives each run its minutes or its state, and leads to the Machines view", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    await renderApp(<MachineNow state={state} machine={studio} limits={undefined} running={1} />);
+    expect(screen.getByText(/^\d+ min$/)).toBeDefined();
+    expect(screen.getByText("Failed").className).toContain("--set-err");
+    expect(screen.getByText("Fix the cart")).toBeDefined();
+    expect(screen.getByRole("link", { name: "Open Machines view" }).getAttribute("href")).toBe("/machines");
   });
 });
