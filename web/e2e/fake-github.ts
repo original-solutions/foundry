@@ -73,6 +73,7 @@ function unfilled(args: string[], out: string): boolean {
 export class FakeGithub {
   readonly unknown: string[] = [];
   readonly comments: Comment[] = [];
+  checksPass = false;
   private readonly issues = new Map<string, Issue>();
   private readonly pulls: Pull[] = [];
   private nextComment = 9000;
@@ -173,6 +174,46 @@ export class FakeGithub {
     return found.filter(Boolean);
   }
 
+  private async pullAt(repo: string, sha: string): Promise<Pull | undefined> {
+    for (const pull of this.pulls) if (pull.repo === repo && (await this.tip(repo, pull.head)) === sha) return pull;
+    return undefined;
+  }
+
+  private async runJson({ repo, number, head }: Pull) {
+    return {
+      event: "pull_request",
+      head_sha: await this.tip(repo, head),
+      head_branch: head,
+      head_repository: { full_name: repo },
+      pull_requests: [{ number, base: { ref: "main" } }],
+    };
+  }
+
+  private async restPullJson(pull: Pull) {
+    return {
+      number: pull.number,
+      title: this.issues.get(`${pull.repo}#${pull.issue}`)?.title ?? "",
+      user: { login: pull.author, type: "User" },
+      state: "open",
+      draft: pull.draft,
+      merged: false,
+      merged_by: null,
+      merge_commit_sha: null,
+      mergeable: null,
+      head: { ref: pull.head, sha: await this.tip(pull.repo, pull.head), repo: { full_name: pull.repo } },
+      base: { ref: "main" },
+    };
+  }
+
+  private async filesJson({ repo, head }: Pull) {
+    const changed = await this.git(["--git-dir", this.origin(repo), "diff", "--numstat", `refs/heads/main...refs/heads/${head}`]);
+    return changed
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => line.split("\t"))
+      .map(([additions, deletions, filename]) => ({ filename, additions: Number(additions), deletions: Number(deletions) }));
+  }
+
   async answer(args: string[], token: string): Promise<Answered> {
     const login = this.logins[token] ?? "nobody";
     const answered = await this.known(args, login);
@@ -255,7 +296,19 @@ export class FakeGithub {
         })),
       );
     }
-    if (/^issues\/\d+\/dependencies\/blocked_by$/.test(where) || /^commits\/[^/]+\/check-runs$/.test(where)) return said([]);
+    const checked = /^commits\/([^/]+)\/check-runs$/.exec(where);
+    if (checked && this.checksPass && query.includes("app_id=")) {
+      const pull = await this.pullAt(repo, checked[1]);
+      const page = `https://github.com/${repo}/actions/runs/${pull?.number}/job/1`;
+      return said(pull ? [{ name: "check", status: "completed", conclusion: "success", html_url: page, app_id: 15368 }] : []);
+    }
+    if (checked || /^issues\/\d+\/dependencies\/blocked_by$/.test(where)) return said([]);
+    if (where === "actions/runs" || where === "git/matching-refs/heads/foundry-queue" || /^issues\/\d+\/labels$/.test(where)) return said([]);
+    const ran = /^actions\/runs\/(\d+)$/.exec(where);
+    const read = /^pulls\/(\d+)(\/files)?$/.exec(where);
+    const pull = this.pull(repo, Number((ran ?? read)?.[1]));
+    if (pull && ran) return said(await this.runJson(pull));
+    if (pull && read) return said(read[2] ? await this.filesJson(pull) : await this.restPullJson(pull));
     const issue = /^issues\/(\d+)$/.exec(where);
     if (issue) return this.issues.has(`${repo}#${issue[1]}`) ? said({ number: Number(issue[1]), state: "open" }) : notFound;
     const branch = /^git\/ref\/heads\/(.+)$/.exec(where);
@@ -325,9 +378,11 @@ export class FakeGithub {
       const heads = [...query.matchAll(/(b\d+): pullRequests\(/g)].map(([, alias]) => [alias, { totalCount: 0, nodes: [] }]);
       return said({ data: { repository: { issue: unedited, ...Object.fromEntries([...asked, ...heads]) } } });
     }
-    for (const page of ["reviewThreads", "latestOpinionatedReviews"]) {
-      const none = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] };
-      if (query.includes(`${page}(first: 100, after: $after)`)) return said({ data: { repository: { pullRequest: { [page]: none } } } });
+    const listed = ["reviewThreads", "latestOpinionatedReviews"].find((name) => query.includes(`${name}(`));
+    if (listed) return said({ data: { repository: { pullRequest: { [listed]: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } } } } });
+    if (query.includes("associatedPullRequests")) {
+      const headRef = { associatedPullRequests: { nodes: [{ number }] } };
+      return said({ data: { repository: { pullRequest: { headRefName: this.pull(repo, number)?.head, timelineItems: { nodes: [] }, headRef } } } });
     }
     if (query.includes("pullRequest(number:")) {
       const nodes = this.commentsOn(repo, number).map(({ id, login, body, created }) => ({

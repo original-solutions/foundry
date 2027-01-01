@@ -62,7 +62,7 @@ export function MachineKept(props: { machine: MachineView; held?: MachineHeld; c
   );
 }
 
-function KeyIcon() {
+export function KeyIcon() {
   return (
     <svg aria-hidden="true" width="15" height="15" viewBox="0 0 15 15" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" className="shrink-0 text-(--set-muted)">
       <circle cx="9.6" cy="5.4" r="3.9" />

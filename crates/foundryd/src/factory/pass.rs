@@ -424,6 +424,7 @@ impl release_managing::Room for ReleaseRoom<'_> {
         view: &dyn FleetView,
         shared: &SharedSettings,
         login: &str,
+        need: placing::Need,
         name: &str,
     ) -> Result<MachineId, placing::Refused> {
         let room = Queueing {
@@ -431,7 +432,7 @@ impl release_managing::Room for ReleaseRoom<'_> {
             ticket: self.ticket,
             pass: self.pass,
         };
-        room.place_alone(view, shared, login, placing::Need::ReleaseManager, name)
+        room.place_alone(view, shared, login, need, name)
     }
 }
 

@@ -202,4 +202,6 @@
 - [200. A script is started by one function that owns its whole life](0200-a-script-is-started-by-one-function-that-owns-its-whole-life.md)
 - [201. A sign-in's terminal is held in its own module, and four more rules have one owner](0201-a-sign-ins-terminal-is-held-in-its-own-module.md)
 - [202. An issue is named by a key that can carry a prefix](0202-an-issue-is-named-by-a-key-that-can-carry-a-prefix.md)
-- [203. The factory follows the council's gate](0203-the-factory-follows-the-council-s-gate.md)
+- [203. A note to the merge queue is held on its record](0203-a-note-to-the-merge-queue-is-held-on-its-record.md)
+- [204. The Credentials page sends the project default's spelling first](0204-the-credentials-page-sends-the-project-defaults-spelling-first.md)
+- [205. The factory follows the council's gate](0205-the-factory-follows-the-council-s-gate.md)

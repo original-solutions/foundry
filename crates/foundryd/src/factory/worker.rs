@@ -651,6 +651,8 @@ pub struct ReleaseManagerStart {
     pub waiting: Vec<Candidate>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub testing: Vec<Candidate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -660,6 +662,14 @@ pub enum ReleaseManagerResult {
         order: Vec<Placed>,
     },
     NoAnswer {
+        why: String,
+    },
+    Noted {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        order: Vec<Placed>,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
         why: String,
     },
     #[serde(other)]
@@ -5810,6 +5820,7 @@ mod tests {
                 head: "abc".into(),
                 waiting: vec![candidate()],
                 testing: Vec::new(),
+                note: None,
             };
             let sent = serde_json::to_value(&start).unwrap();
             assert_eq!(sent.get("testing"), None);
@@ -6722,6 +6733,7 @@ mod tests {
                 head: "b".repeat(40),
                 waiting: Vec::new(),
                 testing: Vec::new(),
+                note: None,
             };
             let (other, vim) = (WorkspaceId(id(20)), WorkspaceId(id(10)));
             routed.start_release_manager(other, start()).unwrap();

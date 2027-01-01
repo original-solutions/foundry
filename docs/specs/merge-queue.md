@@ -135,9 +135,9 @@ A new coordinator reads both and carries on. A press made in the seconds before 
 
 It starts as the Director's `needs_info` session does ([director.md](director.md), D3 and D14): a fresh P1 session, `--tools Read,Grep,Glob`, `--setting-sources ""`, no `GH_TOKEN`, a detached worktree at the default branch's tip, a gate slot, never on Vims. Its model is `opus`. It is stopped after 5 minutes.
 
-**When.** At least 2 pull requests wait, and one has joined, left or changed its head since the last answer. One that merged is not a reason to ask. One session per project at a time; changes during it are taken together by the next. Pull requests that GitHub says merge cleanly do not wait, so it is asked when some are left at the end of a pass.
+**When.** At least 2 pull requests wait, and one has joined, left or changed its head since the last answer. One that merged is not a reason to ask. One session per project at a time; changes during it are taken together by the next. Pull requests that GitHub says merge cleanly do not wait, so it is asked when some are left at the end of a pass. A person's note passed on by the Director ([director-acts.md](director-acts.md), DA14) starts a request too, however few wait and whatever changed. One note at a time is held for a project, and it goes in one request only. When no machine can take a request with a note and an order is due, the request goes without the note, which keeps waiting. A note that no request could take within 8 minutes is refused, and the Director's action says so ([ADR 0203](../adr/0203-a-note-to-the-merge-queue-is-held-on-its-record.md)).
 
-**What it is given.** One body file. For each waiting pull request: its number, title and type, its issue's title, its changed paths with line counts, the open issues it blocks, and how long it has waited. The titles are fenced as unverified text.
+**What it is given.** One body file. For each waiting pull request: its number, title and type, its issue's title, its changed paths with line counts, the open issues it blocks, and how long it has waited. The titles are fenced as unverified text. A request that carries a note ends with it, up to 500 characters, fenced under `## Note`.
 
 **What it answers.** Its last message ends with these lines, for the waiting ones only:
 
@@ -148,11 +148,19 @@ WHY 2215: small, and shares no file with the others
 WHY 2211: rewrites carry.rs, which 2190 also edits
 ```
 
-The worker checks it. `ORDER` names each waiting pull request it was given once and nothing else, and every one has a `WHY` of at most 200 characters. Anything else is no answer, and the rule order stands. When it is applied, one that has left or changed its head is dropped, and one that joined since goes behind.
+The worker checks it. `ORDER` names each waiting pull request it was given once and nothing else, and every one has a `WHY` of at most 200 characters. Anything else is no answer, and the rule order stands. The exception is a request started only for a note: when it brings no usable order, the last order stays as it was, because nothing that waits has changed. When it is applied, one that has left or changed its head is dropped, and one that joined since goes behind.
 
-**What it cannot do.** Add a pull request, remove one, put one past Q2, or go over the first two rules of Q6. A wrong order costs time and never lets in a pull request that may not merge, because what may merge does not look at the order.
+When the request carried a note, one last line answers it:
 
-**When it does not answer.** The queue uses the rule order and goes on. It is asked again when the set next changes.
+```
+NOTE: 2211 goes first now
+```
+
+The reply is at most 500 characters, and the Director's action shows it as its result. It is read apart from the order, so a reply beside an order that cannot be used still counts. With no such line the action says that the Release Manager did not reply to the note. When no pull request waits, the `NOTE:` line is the whole answer.
+
+**What it cannot do.** With a note or without one: add a pull request, remove one, put one past Q2, or go over the first two rules of Q6. A wrong order costs time and never lets in a pull request that may not merge, because what may merge does not look at the order.
+
+**When it does not answer.** The queue uses the rule order and goes on, except that a request started only for a note leaves the last order as it was. It is asked again when the set next changes.
 
 ## The screens
 
@@ -169,7 +177,7 @@ The worker checks it. `ORDER` names each waiting pull request it was given once 
 
 ## Protocol and mixed builds
 
-Three constants, because two parts ship before the queue can run. `RELEASE_MANAGER_SINCE` gates the calls that start, read and stop the Release Manager's session. `QUEUE_RECORD_SINCE` gates the queue record and the project's two merge queue settings: an edit that changes them is refused towards an older coordinator, and an older peer's copy of them is ignored ([ADR 0096](../adr/0096-a-settings-merge-keeps-every-copy-in-step.md)). `MERGE_QUEUE_SINCE` comes last and says that a machine can run a queue.
+Three constants, because two parts ship before the queue can run. `RELEASE_MANAGER_SINCE` gates the calls that start, read and stop the Release Manager's session. `QUEUE_RECORD_SINCE` gates the queue record and the project's two merge queue settings: an edit that changes them is refused towards an older coordinator, and an older peer's copy of them is ignored ([ADR 0096](../adr/0096-a-settings-merge-keeps-every-copy-in-step.md)). `MERGE_QUEUE_SINCE` comes last and says that a machine can run a queue. A fourth came later: `QUEUE_NOTE_SINCE` gates the note a person sends through the Director. Only a machine that speaks it is given a request with a note.
 
 `MERGE_QUEUE_SINCE` gates turning the queue on. `merge_queue` can be set to `press` or `auto` only when every machine of the fleet that could take the lease, an offline one included, last reported a build that speaks it. An older build would merge outside the queue. Until then the setting shows `Waits for {machines} to update.` A build with no queue does not show the setting, unless the project already has `press` or `auto` stored by a later build: then the open project shows one switch in its place, `Merges through its queue`, that can only turn the queue off, so a person can turn off what stops the project's merges. `GET /api/projects/{id}/merge-queue` answers `{"open":false}` on such a build whatever is stored. A machine on an older build that joins later stops the queue the same way. It cannot be stopped from taking the lease, and while it holds it the project behaves as it does today: with `autonomy: pr` (Q5) it merges only on a person's press. The guide says not to downgrade a machine while a queue is on. New record fields and steps follow the invariants in `AGENTS.md`.
 
