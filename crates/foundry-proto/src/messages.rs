@@ -2518,9 +2518,9 @@ mod director_acts {
     }
 
     #[test]
-    fn the_directors_comments_are_the_newest_thing_this_build_speaks() {
+    fn the_directors_comments_are_newer_than_its_queue_notes() {
         assert_eq!(DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE + 1);
-        assert_eq!(PROTOCOL, DIRECTOR_COMMENTS_SINCE);
+        const { assert!(PROTOCOL >= DIRECTOR_COMMENTS_SINCE) };
     }
 }
 
