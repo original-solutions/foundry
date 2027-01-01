@@ -71,6 +71,8 @@ pub struct Reviewed {
     pub open: Vec<Held>,
     pub fixed: Vec<Held>,
     pub binary: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<Earlier>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whole: Option<String>,
     pub score: u8,
@@ -256,6 +258,7 @@ impl<H: ReviewHost> Run<H> {
             open: outcome.open,
             fixed: outcome.fixed,
             binary: material.binary.clone(),
+            earlier: earlier.clone(),
             whole: material.whole.clone(),
         })
     }

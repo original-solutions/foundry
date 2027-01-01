@@ -1,0 +1,500 @@
+use std::collections::BTreeMap;
+use std::fmt;
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::comment::{Detail, Sheet, closing, is_closed, plain, stale, thread, thread_marker};
+use super::finding::State;
+use super::prompts::Prompts;
+use super::run::Reviewed;
+use super::state::{Kept, Past, Unread, blocks, joined_to, read};
+use crate::factory::github::read::gh_pages;
+use crate::factory::github::write::issue_comments;
+use crate::factory::github::{Gh, Hider, IssueComment, Poster, TrackerError, as_posted_body};
+use crate::factory::pull_url;
+use crate::factory::review::{POSTED_HANDED_OFF, POSTED_MARKER};
+use crate::factory::text::{for_comment, is_commit_id, reason_line};
+use crate::secrets::{if_read, is_login, redact};
+use crate::workspaces::{ReviewSettle, SETTLED_BY};
+
+const MOST_BYTES: usize = 65_000;
+const REASON_CHARS: usize = 4_000;
+const SITES_TRIED: usize = 3;
+
+pub struct PullRequest<'a, G: Gh + ?Sized> {
+    pub gh: &'a G,
+    pub repo: &'a str,
+    pub number: u64,
+    pub poster: &'a Poster,
+    pub hider: Hider,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Posted {
+    pub url: String,
+    pub moved: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Failure {
+    Moved,
+    Superseded,
+    HandedOff,
+    Corrupt(String),
+    Secrets,
+    GitHub { again: bool, why: String },
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Failure::Moved => {
+                out.write_str("the pull request moved during the review, so nothing was posted")
+            }
+            Failure::Superseded => {
+                out.write_str("a newer round is already posted, so nothing was posted")
+            }
+            Failure::HandedOff => out.write_str(
+                "the review's state no longer fits in its comment, so a person takes over",
+            ),
+            Failure::Corrupt(why) => write!(out, "the review's comment cannot be read: {why}"),
+            Failure::Secrets => {
+                out.write_str("the secrets to hide could not be read, so nothing was posted")
+            }
+            Failure::GitHub { why, .. } => write!(out, "GitHub: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for Failure {}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Thread {
+    pub id: u64,
+    pub finding: String,
+    pub body: String,
+}
+
+#[derive(Deserialize)]
+struct Row {
+    id: u64,
+    user: Option<Author>,
+    body: String,
+    #[serde(default)]
+    in_reply_to_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct Author {
+    login: String,
+}
+
+impl<G: Gh + ?Sized> PullRequest<'_, G> {
+    pub fn read(&self, settles: &[ReviewSettle]) -> Result<Past, Failure> {
+        let comments = self.comments()?;
+        let mut past = match self.own(&comments) {
+            Some(own) => read(&own.body).map_err(|why| self.unread(why))?,
+            None => Past::default(),
+        };
+        self.settle(&mut past, &comments)?;
+        for one in settles {
+            let reason = reason_line(&one.reason, REASON_CHARS);
+            settle(&mut past, &one.id, &format!("{SETTLED_BY}: {reason}"));
+        }
+        past.last_comment = comments
+            .iter()
+            .map(|one| one.id)
+            .max()
+            .unwrap_or(0)
+            .max(past.last_comment);
+        Ok(past)
+    }
+
+    pub fn threads(&self, epoch: &str) -> Result<Vec<Thread>, Failure> {
+        let args = args([
+            "api",
+            &format!(
+                "repos/{}/pulls/{}/comments?per_page=100",
+                self.repo, self.number
+            ),
+            "--paginate",
+        ]);
+        let rows: Vec<Row> = gh_pages(self.gh, &args, "the review comments of a pull request")
+            .map_err(|error| self.failed(&error))?;
+        let start = thread_marker(epoch, "");
+        let start = start.trim_end_matches(" -->");
+        Ok(rows
+            .into_iter()
+            .filter(|row| row.in_reply_to_id.is_none())
+            .filter(|row| self.is_ours(row.user.as_ref().map(|user| user.login.as_str())))
+            .filter_map(|row| {
+                let (id, _) = row.body.strip_prefix(start)?.split_once(" -->")?;
+                Some(Thread {
+                    id: row.id,
+                    finding: id.to_owned(),
+                    body: as_posted_body(&row.body),
+                })
+            })
+            .collect())
+    }
+
+    pub fn post(
+        &self,
+        head: &str,
+        reviewed: &Reviewed,
+        prompts: &Prompts,
+        past: &Past,
+    ) -> Result<Posted, Failure> {
+        let mut now = past.after(head, reviewed, prompts);
+        now.findings = self.hidden(&now.findings)?;
+        let sheet = self.hidden(&Sheet::of(&now, reviewed, prompts))?;
+        let state = blocks(&now);
+        let comments = self.comments()?;
+        let own = self.own(&comments);
+        if let Some(own) = own.filter(|own| own.body.contains(state.trim_end())) {
+            return self.look_again(own.id, head, &as_posted_body(&own.body));
+        }
+        let there = match own.map(|own| read(&own.body)) {
+            None => (0, String::new()),
+            Some(Ok(there)) => (there.round, there.head),
+            Some(Err(why)) => return Err(self.unread(why)),
+        };
+        if there != (past.round, past.head.clone()) {
+            return Err(Failure::Superseded);
+        }
+        if !self.head()?.eq_ignore_ascii_case(head) {
+            return Err(Failure::Moved);
+        }
+        let unthreaded = self.write_threads(&now, head, reviewed)?;
+        let body = self.body(&sheet, &unthreaded, &state)?;
+        let id = self.write_comment(own.map(|own| own.id), body.as_deref())?;
+        match body {
+            Some(body) => self.look_again(id, head, &body),
+            None => Err(Failure::HandedOff),
+        }
+    }
+
+    fn comments(&self) -> Result<Vec<IssueComment>, Failure> {
+        issue_comments(self.gh, self.repo, self.number).map_err(|error| self.failed(&error))
+    }
+
+    fn is_ours(&self, author: Option<&str>) -> bool {
+        author.is_some_and(|author| author.eq_ignore_ascii_case(&self.poster.login))
+    }
+
+    fn own<'c>(&self, comments: &'c [IssueComment]) -> Option<&'c IssueComment> {
+        comments
+            .iter()
+            .filter(|one| {
+                self.is_ours(one.author.as_deref()) && one.body.starts_with(POSTED_MARKER)
+            })
+            .min_by_key(|one| one.id)
+    }
+
+    fn settle(&self, past: &mut Past, comments: &[IssueComment]) -> Result<(), Failure> {
+        let open: Vec<String> = past
+            .findings
+            .iter()
+            .filter(|one| one.earlier.state == State::Open)
+            .map(|one| one.earlier.id.clone())
+            .collect();
+        let mut comments: Vec<&IssueComment> = comments
+            .iter()
+            .filter(|one| one.id > past.last_comment && !self.is_ours(one.author.as_deref()))
+            .collect();
+        comments.sort_by_key(|one| std::cmp::Reverse(one.id));
+        let mut writers = BTreeMap::new();
+        for comment in comments {
+            let Some(author) = comment.author.as_deref() else {
+                continue;
+            };
+            for line in comment.body.lines().rev() {
+                let Some((id, reason)) = settle_line(line) else {
+                    continue;
+                };
+                if !open.contains(&id) {
+                    continue;
+                }
+                let writer = match writers.get(author) {
+                    Some(known) => *known,
+                    None => {
+                        let writes = self.writes(author)?;
+                        writers.insert(author.to_owned(), writes);
+                        writes
+                    }
+                };
+                if writer {
+                    settle(past, &id, &format!("@{author}: {reason}"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn writes(&self, login: &str) -> Result<bool, Failure> {
+        let name = login.strip_suffix("[bot]");
+        if !is_login(name.unwrap_or(login)) {
+            return Ok(false);
+        }
+        let login = name.map_or_else(|| login.to_owned(), |name| format!("{name}%5Bbot%5D"));
+        let said = self.gh.gh(&args([
+            "api",
+            &format!("repos/{}/collaborators/{login}/permission", self.repo),
+            "--jq",
+            ".permission",
+        ]));
+        match said {
+            Ok(said) => Ok(matches!(said.trim(), "admin" | "write")),
+            Err(TrackerError::NotFound { .. }) => Ok(false),
+            Err(error) => Err(self.failed(&error)),
+        }
+    }
+
+    fn head(&self) -> Result<String, Failure> {
+        let said = self.ask(&[
+            "api",
+            &format!("repos/{}/pulls/{}", self.repo, self.number),
+            "--jq",
+            ".head.sha",
+        ])?;
+        let head = said.trim();
+        if is_commit_id(head) {
+            Ok(head.to_owned())
+        } else {
+            Err(Failure::GitHub {
+                again: true,
+                why: "the pull request's head could not be read".to_owned(),
+            })
+        }
+    }
+
+    fn write_threads(
+        &self,
+        now: &Past,
+        head: &str,
+        reviewed: &Reviewed,
+    ) -> Result<Vec<String>, Failure> {
+        let threads = self.threads(&now.epoch)?;
+        let mut without = Vec::new();
+        for one in &now.findings {
+            let id = &one.earlier.id;
+            let there = threads.iter().find(|thread| thread.finding == *id);
+            if let Some(end) = closing(one, head, joined_to(reviewed, id)) {
+                if let Some(there) = there.filter(|there| !is_closed(&there.body)) {
+                    let end = self.clean(&end)?;
+                    self.edit_thread(there.id, &format!("{}\n\n{end}", there.body))?;
+                }
+                continue;
+            }
+            if one.earlier.state != State::Open {
+                continue;
+            }
+            let body = format!(
+                "{}\n\n{}",
+                thread_marker(&now.epoch, id),
+                self.clean(&thread(one))?
+            );
+            match there {
+                Some(there) if there.body == as_posted_body(&body) => {}
+                Some(there) => self.edit_thread(there.id, &body)?,
+                None => {
+                    if !self.start_thread(one, head, &body)? {
+                        without.push(id.clone());
+                    }
+                }
+            }
+        }
+        Ok(without)
+    }
+
+    fn start_thread(&self, one: &Kept, head: &str, body: &str) -> Result<bool, Failure> {
+        for site in one.earlier.finding.sites.iter().take(SITES_TRIED) {
+            let said = self.gh.gh(&args([
+                "api",
+                &format!("repos/{}/pulls/{}/comments", self.repo, self.number),
+                "--method",
+                "POST",
+                "--raw-field",
+                &format!("body={body}"),
+                "--raw-field",
+                &format!("commit_id={head}"),
+                "--raw-field",
+                &format!("path={}", site.path),
+                "--field",
+                &format!("line={}", site.first),
+                "--raw-field",
+                "side=RIGHT",
+                "--jq",
+                ".id",
+            ]));
+            match said {
+                Ok(_) => return Ok(true),
+                Err(error) if error.refused() => {}
+                Err(error) => return Err(self.failed(&error)),
+            }
+        }
+        Ok(false)
+    }
+
+    fn edit_thread(&self, id: u64, body: &str) -> Result<(), Failure> {
+        self.edit(&format!("repos/{}/pulls/comments/{id}", self.repo), body)
+    }
+
+    fn edit_comment(&self, id: u64, body: &str) -> Result<(), Failure> {
+        self.edit(&format!("repos/{}/issues/comments/{id}", self.repo), body)
+    }
+
+    fn edit(&self, path: &str, body: &str) -> Result<(), Failure> {
+        self.ask(&[
+            "api",
+            path,
+            "--method",
+            "PATCH",
+            "--raw-field",
+            &format!("body={body}"),
+            "--jq",
+            ".id",
+        ])
+        .map(drop)
+    }
+
+    fn write_comment(&self, own: Option<u64>, body: Option<&str>) -> Result<u64, Failure> {
+        let handed = format!(
+            "{POSTED_MARKER}\n{POSTED_HANDED_OFF}\n\nThis review's findings no longer fit in one comment. A person takes over from here.\n"
+        );
+        let body = body.unwrap_or(&handed);
+        if let Some(id) = own {
+            self.edit_comment(id, body)?;
+            return Ok(id);
+        }
+        let said = self.ask(&[
+            "api",
+            &format!("repos/{}/issues/{}/comments", self.repo, self.number),
+            "--method",
+            "POST",
+            "--raw-field",
+            &format!("body={body}"),
+            "--jq",
+            ".id",
+        ])?;
+        said.trim().parse().map_err(|_| Failure::GitHub {
+            again: true,
+            why: "the new comment's id could not be read".to_owned(),
+        })
+    }
+
+    fn look_again(&self, id: u64, head: &str, body: &str) -> Result<Posted, Failure> {
+        let moved = !self.head()?.eq_ignore_ascii_case(head);
+        if let Some(body) = stale(body).filter(|_| moved) {
+            self.edit_comment(id, &body)?;
+        }
+        Ok(Posted {
+            url: format!("{}#issuecomment-{id}", pull_url(self.repo, self.number)),
+            moved,
+        })
+    }
+
+    fn body(
+        &self,
+        sheet: &Sheet,
+        unthreaded: &[String],
+        state: &str,
+    ) -> Result<Option<String>, Failure> {
+        for detail in Detail::ALL {
+            let shown = self.clean(&sheet.text(detail, unthreaded))?;
+            let body = format!("{POSTED_MARKER}\n{shown}\n{state}");
+            if body.len() <= MOST_BYTES {
+                return Ok(Some(body));
+            }
+        }
+        Ok(None)
+    }
+
+    fn ask(&self, parts: &[&str]) -> Result<String, Failure> {
+        let args: Vec<String> = parts.iter().map(|part| (*part).to_owned()).collect();
+        self.gh.gh(&args).map_err(|error| self.failed(&error))
+    }
+
+    fn clean(&self, text: &str) -> Result<String, Failure> {
+        let text = redact(&self.without_token(text));
+        if_read(&text, (self.hider)(&text)).ok_or(Failure::Secrets)
+    }
+
+    fn without_token(&self, text: &str) -> String {
+        if self.poster.token.is_empty() {
+            text.to_owned()
+        } else {
+            text.replace(&self.poster.token, "***")
+        }
+    }
+
+    fn hidden<T: Serialize + DeserializeOwned>(&self, value: &T) -> Result<T, Failure> {
+        let mut value = serde_json::to_value(value).map_err(|_| Failure::Secrets)?;
+        self.hide(&mut value)?;
+        serde_json::from_value(value).map_err(|_| Failure::Secrets)
+    }
+
+    fn hide(&self, value: &mut Value) -> Result<(), Failure> {
+        match value {
+            Value::String(text) => *text = self.clean(text)?,
+            Value::Array(all) => {
+                for one in all {
+                    self.hide(one)?;
+                }
+            }
+            Value::Object(all) => {
+                for one in all.values_mut() {
+                    self.hide(one)?;
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) => {}
+        }
+        Ok(())
+    }
+
+    fn failed(&self, error: &TrackerError) -> Failure {
+        let why = for_comment(&self.without_token(&error.to_string()));
+        Failure::GitHub {
+            again: !error.refused(),
+            why: self
+                .clean(&why)
+                .unwrap_or_else(|_| "it failed, and why could not be told".to_owned()),
+        }
+    }
+
+    fn unread(&self, why: Unread) -> Failure {
+        match why {
+            Unread::HandedOff => Failure::HandedOff,
+            Unread::Corrupt(why) => Failure::Corrupt(self.clean(&plain(&why)).unwrap_or_default()),
+        }
+    }
+}
+
+fn args<const N: usize>(parts: [&str; N]) -> Vec<String> {
+    parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+fn settle(past: &mut Past, id: &str, reason: &str) {
+    if let Some(one) = past
+        .findings
+        .iter_mut()
+        .find(|one| one.earlier.state == State::Open && one.earlier.id.eq_ignore_ascii_case(id))
+    {
+        one.earlier.state = State::Settled;
+        one.earlier.changed.clear();
+        reason.clone_into(&mut one.reason);
+    }
+}
+
+fn settle_line(line: &str) -> Option<(String, String)> {
+    let (head, reason) = line.trim().split_once(':')?;
+    let (word, id) = head.split_once([' ', '\t'])?;
+    if !word.eq_ignore_ascii_case("settle") {
+        return None;
+    }
+    let reason = reason_line(reason, REASON_CHARS);
+    (!reason.is_empty() && !(reason.starts_with('<') && reason.ends_with('>')))
+        .then(|| (id.trim().to_ascii_lowercase(), reason))
+}
