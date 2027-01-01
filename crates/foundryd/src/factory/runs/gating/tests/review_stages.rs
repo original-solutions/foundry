@@ -3139,6 +3139,66 @@ mod conflict_during_gating {
         assert_eq!(Log::read(&rig.events(&run)).tally(2).gate_retries, 1);
     }
 
+    fn moved_off_attempt_spends_a_gate_retry(
+        attempt: u32,
+        start: impl Fn() -> (Rig, RunId, Arc<Hub>),
+    ) {
+        for retries in [0, 1] {
+            let (mut rig, run, hub) = start();
+            rig.config.limits.gate_retries = retries;
+            hub.set_mergeable("MERGEABLE");
+            hub.set_head(MOVED);
+            done_again(&mut rig, &run, 2);
+            let step = go(&rig, &run);
+            assert!(has_step(&rig, &run, &format!("gate-head-moved {attempt} ")));
+            if retries == 0 {
+                assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+                assert_eq!(stuck_code(&rig, &run), "head-kept-moving");
+            } else {
+                assert!(!matches!(step, GateStep::Stuck { .. }), "{step:?}");
+            }
+            let tally = Log::read(&rig.events(&run)).tally(attempt + 1);
+            assert_eq!(tally.gate_retries, 1);
+        }
+    }
+
+    #[test]
+    fn a_new_head_after_a_second_conflict_in_a_row_spends_a_gate_retry() {
+        moved_off_attempt_spends_a_gate_retry(2, || {
+            conflict_recorded_while_ci_runs_on(after_a_conflict(on()))
+        });
+    }
+
+    fn reviewed_in_its_own_workspace() -> Flow {
+        let mut flow = Flow::ci();
+        flow.accepted();
+        let machine = machine().0;
+        let workspace = uuid::Uuid::from_u128(0xc02);
+        for step in [
+            format!("review-requested 1 2 {HEAD} {machine}"),
+            format!("gate-created 2 {workspace}"),
+        ] {
+            flow.rig.step(&flow.run, &step);
+        }
+        flow
+    }
+
+    #[test]
+    fn a_new_head_after_open_findings_wait_beside_a_conflict_spends_a_gate_retry() {
+        for saved in [true, false] {
+            moved_off_attempt_spends_a_gate_retry(1, || {
+                let flow = review_recorded_as_ended(reviewed_in_its_own_workspace, 10, saved);
+                flow.rig
+                    .worker
+                    .on_archive(Err(WorkerError::Unreachable("a blip".into())));
+                assert_eq!(flow.go(), GateStep::NotReady);
+                assert_eq!(merge_lines(&flow.rig, &flow.run), [1]);
+                assert!(!has_step(&flow.rig, &flow.run, "gate-failing"));
+                (flow.rig, flow.run, flow.hub)
+            });
+        }
+    }
+
     fn sent_back_after_the_archive_wait(rig: &Rig, run: &RunId, hub: &Hub) {
         rig.worker
             .on_archive(Err(WorkerError::Unreachable("a blip".into())));
@@ -3257,7 +3317,13 @@ mod conflict_during_gating {
     }
 
     fn conflict_recorded_while_ci_runs() -> (Rig, RunId, Arc<Hub>) {
-        let (mut rig, run, hub) = on();
+        conflict_recorded_while_ci_runs_on(on())
+    }
+
+    fn conflict_recorded_while_ci_runs_on(
+        (mut rig, run, hub): (Rig, RunId, Arc<Hub>),
+    ) -> (Rig, RunId, Arc<Hub>) {
+        let failing = step_count(&rig, &run, "gate-failing ");
         rig.config.review_gate = false;
         pending(&hub);
         assert_eq!(go(&rig, &run), GateStep::ChecksPending);
@@ -3265,7 +3331,7 @@ mod conflict_during_gating {
         view_at(&mut rig, &run, SessionState::Unreachable, None, None, 1);
         assert_eq!(go(&rig, &run), GateStep::NotReady);
         assert_eq!(merge_lines(&rig, &run), [1]);
-        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert_eq!(step_count(&rig, &run, "gate-failing "), failing);
         (rig, run, hub)
     }
 
