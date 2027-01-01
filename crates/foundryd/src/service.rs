@@ -1676,6 +1676,38 @@ Environment=\"FOUNDRY_TAB=a\\tb\\nc\"\n";
         assert_eq!(back.as_deref(), Some("v0.2.0"));
     }
 
+    mod hold_copy {
+        use super::*;
+
+        #[test]
+        fn an_install_puts_the_copy_of_the_version_it_placed() {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            let (two, one) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            binaries(two.path(), "two");
+            binaries(one.path(), "one");
+            let held = || fs::read_to_string(crate::home::hold_copy(home.path())).unwrap();
+
+            stage(home.path(), &two.path().join("foundryd"), "0.2.0").unwrap();
+            assert_eq!(held(), "two");
+            stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap();
+            assert_eq!(held(), "one");
+        }
+
+        #[test]
+        fn an_install_that_cannot_put_the_copy_says_so() {
+            let home = tempfile::tempdir().unwrap();
+            fs::set_permissions(home.path(), fs::Permissions::from_mode(0o700)).unwrap();
+            fs::write(home.path().join(crate::home::BIN), "in the way").unwrap();
+            let one = tempfile::tempdir().unwrap();
+            binaries(one.path(), "one");
+
+            let error = stage(home.path(), &one.path().join("foundryd"), "0.1.0").unwrap_err();
+
+            assert!(error.to_string().contains("Rust compiles"), "{error}");
+        }
+    }
+
     #[test]
     fn the_placed_note_names_a_go_back_and_says_nothing_otherwise() {
         let home = Path::new("/data");
