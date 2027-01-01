@@ -16,7 +16,6 @@ import { SettingsIntegrations } from "./SettingsIntegrations";
 import { SettingsLabs } from "./SettingsLabs";
 import { SettingsMachine } from "./SettingsMachine";
 import { SettingsMachines } from "./SettingsMachines";
-import { SettingsPlugins } from "./SettingsPlugins";
 import { SettingsProjects } from "./SettingsProjects";
 import { SettingsSchedules } from "./SettingsSchedules";
 import type { PageProps } from "./SettingsRow";
@@ -30,7 +29,7 @@ const nowhere = () => undefined;
 
 export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys }: PageProps) {
   const { category: named, machine, integration, project } = useParams({ strict: false });
-  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "plugins") : project !== undefined ? "projects" : categoryOf(named);
+  const category: Category = machine !== undefined ? "machines" : integration !== undefined ? (integrationOf(integration)?.id ?? "vims") : project !== undefined ? "projects" : categoryOf(named);
   const watching = category === "browser" && named === "watching";
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
@@ -53,7 +52,7 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
     factoryTodo: todoCount(readFactory(overview, state.factory, state.settings, (id) => id)),
   });
   const props: PageProps = { state, machines, here, notify, onSchedule, onKeys };
-  const where = { category, machine, deeper: machine !== undefined || (category === "plugins" && integration !== undefined) };
+  const where = { category, machine, deeper: machine !== undefined || (integration !== undefined && !integrationOf(integration)) };
   const nav = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useLanding(content, "browser", category === "browser" && !watching ? spotOn("browser") : nowhere);
@@ -108,10 +107,8 @@ function PageFor({ category, machine, integration, project, watching, props }: {
       return null;
     case "credentials":
       return <SettingsCredentials {...props} />;
-    case "plugins":
-      return integration !== undefined ? <SettingsIntegrations {...props} integration={integration} /> : <SettingsPlugins {...props} />;
     case "vims":
-      return <SettingsIntegrations {...props} integration={category} />;
+      return <SettingsIntegrations {...props} integration={integration ?? category} />;
     case "browser":
       return watching ? <SettingsAway {...props} holds={(id) => props.state.held[id]?.notify_webhook} /> : <SettingsBrowser {...props} />;
     case "labs":

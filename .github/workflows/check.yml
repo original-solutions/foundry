@@ -27,8 +27,7 @@
 #            Tests in crates/foundryd/src/factory/config.rs run its script. They fail when its
 #            module lists differ from the ones macos-check and release-cfg test, when CHECKS differs
 #            from factory.required_checks, and when no flag is set for: a file outside crates/ that
-#            a Rust test names through include_str!, include_bytes! or CARGO_MANIFEST_DIR; a schema
-#            in docs/guide/contracts/; a file
+#            a Rust test names through include_str!, include_bytes! or CARGO_MANIFEST_DIR; a file
 #            that docs/code-map.md or an ADR names; one of the daemon files the web tests read; a
 #            path that README.md or docs/specs/README.md names, when it is deleted. They also fail
 #            when a daemon source file that names target_os = "macos" or not(target_os = "linux")
@@ -202,14 +201,14 @@ jobs:
           # index pages (README.md and docs/specs/README.md), and every file that the ADRs and
           # docs/code-map.md name. The web tests also read every Markdown page, the guide's images,
           # the flow board's reference and three daemon files.
-          rust='crates/|web/|README\.md$|docs/(adr/|code-map\.md$|install\.md$|guide/contracts/|[^/]*-contract\.md$|specs/(README|agent-providers|antigravity|grok|plugin-architecture)\.md$)'
+          rust='crates/|web/|README\.md$|docs/(adr/|code-map\.md$|install\.md$|[^/]*-contract\.md$|specs/(README|agent-providers|antigravity|grok)\.md$)'
           web='web/|README\.md$|docs/(.*\.md$|guide/images/|specs/flow-board/)|crates/foundryd/src/(attention|raise|factory/status)\.rs$'
           if [ -n "$deleted" ]; then
             web='.*'
           fi
           flag rust "$rust"
           flag web "$web"
-          flag e2e "$rust|$web|docs/specs/(flow-board|plugins|ai-accounts|settings-design)/"
+          flag e2e "$rust|$web|docs/specs/(flow-board|workflow|ai-accounts|settings-design)/"
           flag release_cfg "$shared|crates/foundryd/src/($RELEASE_CFG_MODULES)"
           flag macos "$shared|crates/foundryd/src/(lib\.rs$|main\.rs$|$MACOS_MODULES|$MACOS_CODE)|crates/foundryd/tests/($MACOS_TESTS)"
 

@@ -1,10 +1,10 @@
 # 193. A tracker's client names the contract on every message and follows no redirect
 
-Status: accepted, 2026-12-31.
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
-[plugins.md](../specs/plugins.md) says what a tracker serves and promises. It says that each contract has a version in every message, that every call carries the connection's id and that every write carries an idempotency key. It does not say where these go. Trackers are built outside this repo, so a choice made here is hard to take back.
+The plugins spec, removed since, said what a tracker serves and promises. It says that each contract has a version in every message, that every call carries the connection's id and that every write carries an idempotency key. It does not say where these go. Trackers are built outside this repo, so a choice made here is hard to take back.
 
 The spec also asks for one suite, `foundryd tracker check`, that runs against any tracker. Most promises need a press of Ready, which only a signed-in person can make.
 
@@ -25,11 +25,3 @@ The spec also asks for one suite, `foundryd tracker check`, that runs against an
 - A tracker behind an address that redirects has to be given its final address.
 - A person who does not act is waited for, 15 minutes for each act, and then the check stops and cleans up.
 - The check cannot show that no other token can press Ready. The guide says that this part is the tracker's word.
-
-## Code
-
-- `crates/foundryd/src/factory/tracker/contract.rs`: `CONTRACT`, `CONTRACT_HEADER`, `CONNECTION_HEADER`, `WRITE_KEY_HEADER`
-- `crates/foundryd/src/factory/tracker/client.rs`: `Address`, `Kind`, `CallError`, `Client`
-- `crates/foundryd/src/factory/tracker/acts.rs`: `Act`, `Hands`
-- `crates/foundryd/src/factory/tracker/check.rs`: `check`
-- `crates/foundryd/src/factory/tracker/fake.rs`: `Board`, `Fault`

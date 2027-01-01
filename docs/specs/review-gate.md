@@ -135,7 +135,7 @@ The marker, the state block, the verdict line that `factory/review.rs` reads, an
 
 An edited prompt's text is never posted. Known secrets are hidden first, as everywhere.
 
-What the old state block cannot hold (the last line of a site, a finding's personas, each round's counts) is in a second hidden block, `foundry-review:more`, just before it. It counts only while it names the same round and head as the state block ([ADR 213](../adr/0213-the-built-in-review-keeps-the-python-program-s-comment-form.md)).
+What the old state block cannot hold (the last line of a site, a finding's personas, each round's counts) is in a second hidden block, `foundry-review:more`, just before it. It counts only while it names the same round and head as the state block ([ADR 215](../adr/0215-the-built-in-review-keeps-the-python-program-s-comment-form.md)).
 
 ## Which machines can review
 
