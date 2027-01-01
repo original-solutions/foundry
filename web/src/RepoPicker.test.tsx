@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RepoPicker } from "./RepoPicker";
 import { ME } from "./test-fixtures";
 import { endTest, fakeDaemon, json, renderApp } from "./test-utils";
@@ -142,6 +142,59 @@ describe("the repo dropdown", () => {
     await act(async () => second(json(200, { repos: [repo("newer", "2026-09-09T00:00:00Z", "hubot")], next: null })));
     await waitFor(() => expect(rows()).toEqual(["hubot/newerhubot", "octo/aocto"]));
     expect(highlighted()).toBe("octo/aocto");
+  });
+
+  describe("with rows 20 high in a list 50 high", () => {
+    const offset = (row: HTMLElement) => [...(row.parentElement?.children ?? [])].indexOf(row) * 20;
+    const list = () => screen.getByRole("listbox", { name: "Repos" });
+    const inView = () => offset(screen.getByRole("option", { selected: true })) - list().scrollTop;
+    const press = (key: string, times = 1) => {
+      for (let n = 0; n < times; n += 1) fireEvent.keyDown(box(), { key });
+    };
+    const day = (n: number) => `2026-09-${String(n).padStart(2, "0")}T00:00:00Z`;
+    const six = [9, 8, 7, 6, 5, 4].map((n) => repo(`r${n}`, day(n)));
+
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+        return offset(this);
+      });
+      vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(20);
+      vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockReturnValue(50);
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("leaves the highlighted row where it is when a page joins above it", async () => {
+      let second: (answer: Response) => void = () => {};
+      fakeDaemon({ [REPOS]: (init) => (bodyOf(init).page === 1 ? json(200, { repos: six, next: 2 }) : new Promise<Response>((resolve) => (second = resolve))) });
+      await show();
+      await waitFor(() => expect(rows()).toHaveLength(6));
+      press("ArrowDown", 3);
+      press("ArrowUp");
+      const before = inView();
+      expect(list().scrollTop).toBe(30);
+
+      await act(async () => second(json(200, { repos: [repo("x", day(20)), repo("y", day(19))], next: null })));
+      await waitFor(() => expect(rows()).toHaveLength(8));
+      expect(highlighted()).toBe("octo/r7");
+      expect(inView()).toBe(before);
+      expect(list().scrollTop).toBe(70);
+    });
+
+    it("scrolls just far enough to keep the highlighted row in view", async () => {
+      fakeDaemon({ [REPOS]: () => json(200, { repos: six, next: null }) });
+      await show();
+      await waitFor(() => expect(rows()).toHaveLength(6));
+      press("ArrowDown");
+      expect(list().scrollTop).toBe(0);
+      press("ArrowDown");
+      expect(list().scrollTop).toBe(10);
+      press("ArrowUp");
+      expect(list().scrollTop).toBe(10);
+      press("ArrowUp");
+      expect(list().scrollTop).toBe(0);
+      press("ArrowUp");
+      expect(list().scrollTop).toBe(70);
+    });
   });
 
   it("reads on past an empty page that has another after it", async () => {
