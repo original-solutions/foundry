@@ -55,7 +55,7 @@ A badge beside a category's name says something there wants a look:
 - **Skills**: how many new lessons wait, such as `2 new`.
 - **This browser**: `no webhook`, when you have set up **When nobody is watching** and no machine holds a webhook.
 
-Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
 
 On a narrow screen the list is not beside the page. Tap **‹ Settings** above the page: a dialog shows the whole list as on a wide screen, and one tap opens any category. A machine's page, an open project, its Workflow page and **When nobody is watching** go back to the page they belong to, such as **‹ All machines**. There, tap the sliders icon at the right to see the whole list.
 
@@ -257,36 +257,44 @@ Under the merge queue, a project whose repo is on GitHub has an **In effect** bl
 
 ## Schedules
 
-**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. **Add a schedule**, at the top of the page, opens New task already set to **Every day** at 09:00. Each row shows:
+**Settings → Schedules** lists every scheduled task in the fleet. You make one in the New task dialog. Its repeat menu reads **Don't repeat** until you pick **Every day**, **Weekdays** or **Every week**. **Add schedule**, at the top of the page, opens New task already set to **Every day** at 09:00.
 
-- the first line of the task;
+The **Today** card shows today's date and your browser's zone, over a line from 00:00 to 24:00. Each time a schedule runs today has a mark on it, in its project's colour: filled, with a tick beside its time, once it has fired; hollow while it is still to come; grey when the time passed and nothing fired. Hover a mark to read which projects it holds. The line also shows the time now, and the card names the next run and how long until it, such as `next: demo today 18:00 · in 3h 40m`, or `no run due`. A schedule in another zone has its mark at your browser's time for it. On a phone the card shows a short bar for each run time instead of the line.
+
+Below it, schedules are grouped by the task they run: those with the same task text and the same repeat share one head, which shows the first line of the task, the repeat and how many projects run it, such as `weekdays · 2 projects`. Each row shows:
+
 - its project, or `project removed`;
-- when it runs, in its zone, such as `Weekdays at 09:00 · Australia/Brisbane` or `Every week on Mon at 09:00 · Europe/London`;
-- `Next run Tue 1 Dec, 09:00`, `Paused`, or `—` when it will not run;
-- `Last fired Mon 30 Nov, 09:00`, or `Never fired`. A run that fired may still be waiting for a machine with room;
+- the time it runs, in its own zone;
+- `fired today 09:00` or `fired Sun 29 Nov 23:00`, or `never fired`. A run that fired may still be waiting for a machine with room;
+- `next Tue 1 Dec 09:00`, `paused`, or `—` when it will not run;
+- its zone, when it is not your browser's;
 - its model, its effort when it has one, and how long a run may work and what happens then: `120 min, then end` or `120 min, then tell`.
 
-Above the rows, **The week** shows when every schedule runs, Monday to Sunday, from 00 to 24: a dot on each day it runs, hollow while it is paused, with a count when several start in the same minute. Hover a dot to see which schedules it holds. It counts the runs a week, rings the next run, and names the busiest minute, such as `Busiest Mon 02:30 · 3 start together`, so you can spot runs that all start together. Hover a row, or tab into it, to light its dots; hover a dot to light its rows. On a wide screen The week stays in view as you scroll the list.
+On a phone, tap a row in a group of several to open it. A schedule alone in its group is always open.
+
+**The week →**, beside the page's name, opens **The week** under the Today card, and closes it again. It shows when every schedule runs, Monday to Sunday, from 00 to 24: a dot on each day it runs, hollow while it is paused, with a count when several start in the same minute. Hover a dot to see which schedules it holds. It counts the runs a week, rings the next run, and names the busiest minute, such as `Busiest Mon 02:30 · 3 start together`, so you can spot runs that all start together. Hover a row, or tab into it, to light its dots; hover a dot to light its rows. On a wide screen The week, while open, stays in view as you scroll the list.
 
 The week is also a way to add one. Point at a day's line and a hollow dot shows the day and the time under the pointer, to the quarter hour, such as `+ Wed 14:15`; click there, or tap on a phone, and New task opens set to **Every week** on that day at that time, in your browser's zone. Tab to a day's line and press Enter for that day at 09:00. Clicking a dot adds nothing; it is there to light its rows. You still write the task and pick the project, then **Schedule**.
 
-**Pause** stops a schedule from starting runs. **Resume** starts it again from its next time, and skips the times that passed while it was paused. A schedule whose project was removed runs no more, and has no **Pause**.
+The switch on a row pauses its schedule. Off, it starts no runs, and its marks leave the rest of today. On again, it runs from its next time, and skips the times that passed while it was paused. A schedule whose project was removed runs no more, and has no switch.
+
+The **⋯** button at the end of a row opens its menu: **Edit**, **History** and **Remove**.
 
 **Run now** starts one run of the schedule's task straight away, in a fresh workspace named like a fired run with `-now` on the end, such as `nightly-deps-261207-0805-now` for its zone's date and time, so it never takes the name a fired run uses. It asks `Do you want to choose the machine to run on or let Foundry choose?`: **Let Foundry choose** starts it on any machine with room, and it may wait for one; **Choose a machine** lets you pick this machine or another online one, then **Run**, and says so on the row if the machines could not be read; **Cancel** starts nothing. The row then says `Started`, followed by any warning Foundry gave about the machine and, once the session is listed, **Open its session**, or `Waiting for a machine with room`. If the run cannot start, the reason shows on the row. When the workspace was made but its session did not start, the reason says so, and the workspace stays. Run now leaves the schedule as it was: its next run and when it last fired do not change. A paused schedule can be run now too; one whose project was removed cannot.
 
-**Edit** turns the row into a form holding its task, its repeat (**Every day**, **Weekdays** or **Every week**, with its day), its time in its zone, its model, its effort, and its limit: **Stop after**, in minutes, and **Then**, **End it** or **Only tell me**. [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule) says what they do. A new limit applies to a run that is already working too. **Save** changes the schedule in place, and **Cancel** or Esc leaves it as it was. A schedule whose project was removed has no **Edit**.
+**Edit** opens a form under the row holding its task, its repeat (**Every day**, **Weekdays** or **Every week**, with its day), its time in its zone, its model, its effort, and its limit: **Stop after**, in minutes, and **Then**, **End it** or **Only tell me**. [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule) says what they do. A new limit applies to a run that is already working too. **Save** changes the schedule in place, and **Cancel** or Esc leaves it as it was. A schedule whose project was removed has no **Edit**.
 
 A schedule made before Foundry had limits reads as 120 minutes and **End it**. If you have a nightly job that takes longer than two hours, change its limit after updating, or Foundry ends it at two hours.
 
-A schedule made before scheduled tasks ran without asking used to follow the Claude Code settings of its machine. After updating, its next run asks nothing and has no sandbox, whatever those settings say. Pause or remove a schedule that you do not want to run like that. The page says so above the schedules: "A run does not ask before it edits a file or runs a command, and it has no sandbox." [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule) says what a run can reach.
+A schedule made before scheduled tasks ran without asking used to follow the Claude Code settings of its machine. After updating, its next run asks nothing and has no sandbox, whatever those settings say. Pause or remove a schedule that you do not want to run like that. The page says so below the schedules: "A run does not ask before it edits a file or runs a command, and it has no sandbox." [Repeat a task on a schedule](getting-started.md#repeat-a-task-on-a-schedule) says what a run can reach.
 
 **History**, under the row, lists that schedule's runs: the time each was due, the machine it ran on, how it ended and how long it took, then each thing that happened to it with its time. A time that fired but started nothing reads `fired at` with its time and `not started`. A run whose transcript file is no longer on its machine reads `transcript gone`. With no runs it says "No runs yet."
 
 **Remove** asks first. Click **Remove schedule** to confirm, or **Cancel**. A removed schedule is gone from every machine.
 
-Pause, Resume, Edit and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
+The switch, Edit and Remove are sent at once, not through the bar. If Foundry refuses one, the reason shows on the schedule's row.
 
-![Settings → Schedules with two schedules: Monday invoice audit paused, with Resume and Remove, and Weekly dependency check with its next run, with Pause and Remove](images/settings-schedules.png)
+![Settings → Schedules on a Thursday afternoon: the Today card with four runs already fired, then one task that runs every day in three projects and a dependency report that runs on weekdays in one, each row with its time, last and next run, Run now and its switch](images/settings-schedules.png)
 
 ## Skills
 
