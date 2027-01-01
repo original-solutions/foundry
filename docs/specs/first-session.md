@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to the first-run screen: a new person signs in to Claude, signs in to GitHub, picks a repo and starts a manual session.
 
-Status: draft, waiting for Tom's approval. Drafted by Claude on 2027-01-01 from Tom's direction in chat. Not reviewed by the council. Merging its pull request approves it. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2027-01-01. Drafted by Claude the same day from Tom's direction in chat. Not reviewed by the council. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
