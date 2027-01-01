@@ -87,7 +87,7 @@ describe("SettingsPage's way back on a phone", () => {
     return { ...view, row: screen.getByTestId("settings-back") };
   }
 
-  it.each(["/settings", "/settings/factory", "/settings/browser", "/settings/integrations/vims"])("goes back to the list of all settings from %s, in place of the row of categories", async (path) => {
+  it.each(["/settings", "/settings/factory", "/settings/browser", "/settings/integrations/vims", "/settings/projects", "/settings/projects#project:gone", "/settings/factory#project:p1"])("goes back to the list of all settings from %s, in place of the row of categories", async (path) => {
     const { row } = await back(path);
     expect(row.textContent).toBe("Settings");
     expect(within(row).queryByRole("link")).toBeNull();
@@ -98,7 +98,10 @@ describe("SettingsPage's way back on a phone", () => {
 
   it.each([
     ["/settings/machines/m1", "All machines", "/settings/machines"],
-    ["/settings/projects/p1/workflow", "All projects", "/settings/projects"],
+    ["/settings/projects#project:p1", "All projects", "/settings/projects"],
+    ["/settings/projects#project:p1/merge-queue", "All projects", "/settings/projects"],
+    ["/settings/projects/p1/workflow", "demo", "/settings/projects#project:p1"],
+    ["/settings/projects/gone/workflow", "All projects", "/settings/projects"],
     ["/settings/watching", "This browser", "/settings/browser"],
   ])("goes back to its parent from %s, and keeps every category two presses away", async (path, label, href) => {
     const { row } = await back(path);
