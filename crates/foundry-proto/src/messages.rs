@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = QUEUE_NOTE_SINCE;
+pub const PROTOCOL: u16 = LOGIN_CASE_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 

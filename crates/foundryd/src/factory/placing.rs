@@ -31,7 +31,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     ARBITER_SINCE, BUILDER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE,
-    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, QUEUE_NOTE_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE,
     RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE,
     SANDBOX_SINCE,
 };
@@ -493,7 +493,7 @@ pub struct Kept {
 
 impl Kept {
     fn wants(&self, machine: MachineId, held: &MachineHeld, speaks: Option<u16>) -> bool {
-        lists_login(&held.logins, &self.login)
+        no_token(held, speaks, &self.login).is_none()
             && (self.machines.is_empty() || self.machines.contains(&machine))
             && !(self.only_where_heard && has_not_heard(Some(held), self.project))
             && cannot_build_with(held, speaks, &self.builder).is_none()
@@ -1064,6 +1064,17 @@ pub(crate) fn no_skill(held: &MachineHeld, builder: &str) -> Option<String> {
 
 const NO_FACTORY_BUILD: &str = "no factory-build skill; see docs/install.md";
 
+fn no_token(held: &MachineHeld, speaks: Option<u16>, login: &str) -> Option<String> {
+    if held.logins.iter().any(|listed| listed == login) {
+        return None;
+    }
+    if !lists_login(&held.logins, login) {
+        return Some(format!("no token for {login}"));
+    }
+    below(speaks, LOGIN_CASE_SINCE, "LOGIN_CASE_SINCE")
+        .map(|why| format!("no token for {login} in that letter case: {why}"))
+}
+
 fn cannot_build_with(held: &MachineHeld, speaks: Option<u16>, builder: &str) -> Option<String> {
     if builder.is_empty() {
         return (!held.skill).then(|| NO_FACTORY_BUILD.to_owned());
@@ -1107,9 +1118,7 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
     };
     let mut why = Vec::new();
-    if !lists_login(&held.logins, login) {
-        why.push(format!("no token for {login}"));
-    }
+    why.extend(no_token(held, speaks, login));
     if need != Need::Gate {
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
     }
