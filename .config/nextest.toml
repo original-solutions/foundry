@@ -1,6 +1,11 @@
 # The Rust tests run with cargo-nextest: in the factory gate (.dw/config.yml) and on CI, split
 # across runners (.github/workflows/check.yml).
 
+[profile.default]
+# The factory sends a build session the end of the gate's output. The tests still running when one
+# fails push its message out of that end, so nextest prints the message again after the summary.
+failure-output = "immediate-final"
+
 [test-groups]
 # Each fleet factory test runs three daemons in a child process on a clock ten times as fast as the
 # wall clock. Under `cargo test`, `AT_ONCE` in tests/fleet/factory/mod.rs bounds how many children

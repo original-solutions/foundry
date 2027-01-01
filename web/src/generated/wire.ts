@@ -188,7 +188,7 @@ export type MachineHeld = { logins: Array<string>, skill: boolean, default: stri
 
 export type MachineId = string;
 
-export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, cleanup_failed?: number, };
+export type MachineSample = { load_per_core: number, free_memory: Bytes, free_disk: Bytes, sessions: number, update_refused: string | null, version: string | null, update_ready: string | null, archive_refused?: Array<ArchiveRefused>, cleanup_failed?: number, compiles_waiting?: number, longest_wait_secs?: number, };
 
 export type MachineStatus = "online" | "offline" | "unknown";
 
