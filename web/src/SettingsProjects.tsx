@@ -176,7 +176,7 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
   const parts = selected && { project: selected, shown: shownBy(selected), draft, state, machines, logins, menu, removal, renaming };
 
   const allProjects = (
-    <button type="button" onClick={() => openProject(undefined)} className={`flex shrink-0 items-center gap-2 font-medium text-(--set-accent-text) hover:underline ${focusRing}`}>
+    <button type="button" onClick={() => openProject(undefined)} className={`flex min-w-[105px] shrink-0 items-center gap-2 font-medium text-(--set-accent-text) hover:underline ${focusRing}`}>
       <ArrowLeftIcon size={17} />
       All projects
     </button>
@@ -206,10 +206,10 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
       {projects.length > 0 && !selected && !small && (
         <>
           <div className="flex min-h-[43px] items-center gap-x-[18px] pt-2">
-            <h3 className="-mt-0.5 text-base leading-[normal] font-semibold whitespace-nowrap text-(--set-text)">{counted(projects.length, "project", "projects")}</h3>
+            <h3 className="-mt-0.5 min-w-[82px] text-base leading-[normal] font-semibold whitespace-nowrap text-(--set-text)">{counted(projects.length, "project", "projects")}</h3>
             {context && <span className="mt-0.5 min-w-0 truncate text-[13px] text-(--set-muted)">{`${counted(projects.length - overridden, "uses", "use")} every default · ${counted(overridden, "has overrides", "have overrides")}`}</span>}
             <span className="ml-auto flex shrink-0 items-center gap-[23px]">
-              <span className="text-[13px] font-medium text-(--set-muted)">Default GitHub login</span>
+              <span className="min-w-[128px] text-[13px] font-medium text-(--set-muted)">Default GitHub login</span>
               <span>
                 <DefaultControl setting="login" label="Default GitHub login" draft={draft} logins={logins} look="scope" icon={<GitHubIcon17 />} className="w-[199px]" />
               </span>
@@ -234,7 +234,7 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
             </div>
           </div>
           <div className="mt-[21px] flex flex-wrap items-center gap-x-[33px] gap-y-2 text-xs font-medium text-(--set-muted)">
-            <span className="flex items-center gap-2">
+            <span className="flex min-w-[100px] items-center gap-2">
               <InheritIcon size={15} className="-mt-px text-(--set-rail)" />
               Uses default
             </span>
@@ -266,7 +266,7 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
                 </span>
               </nav>
               {changes.length === 0 && (
-                <span className="flex shrink-0 items-center gap-[7px] text-[13px] text-(--set-muted)">
+                <span className="flex min-w-[152px] shrink-0 items-center gap-[7px] text-[13px] text-(--set-muted)">
                   <CheckIcon />
                   No pending changes
                 </span>
@@ -348,7 +348,7 @@ function ProjectRow({ project: p, chosen, compact, onPick, words, config, draft 
         </span>
         {!compact && COLUMNS.map((setting) => <Mark key={setting} plain={!hasDefault(setting)} shown={saved ? shownOf(p.id, setting) : undefined} />)}
         <span className={`flex items-center justify-end gap-2 text-xs font-semibold ${compact ? "pr-[18px]" : "pr-3 @min-[62.5rem]:pr-7"} ${chosen ? "text-(--set-accent-text)" : "text-(--set-muted) group-hover:text-(--set-accent-text)"}`}>
-          {!compact && <span className="hidden @min-[62.5rem]:group-hover:inline">Edit</span>}
+          {!compact && <span className="hidden min-w-6 @min-[62.5rem]:group-hover:inline">Edit</span>}
           {!compact && <ArrowIcon16 className="relative -top-px hidden group-hover:block" />}
           {(!compact || words?.tone !== "stopped") && <Arrow className={`relative -top-px ${compact ? "" : "group-hover:hidden"}`} />}
         </span>
