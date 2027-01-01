@@ -38,11 +38,15 @@ pub(super) fn only_here_count(printed: &str) -> Result<usize, WorkspaceError> {
         })
 }
 
-fn turn_of(factory: Option<&FactoryTag>, provision: &Setup) -> (Place, Option<RunId>) {
+fn turn_of(
+    factory: Option<&FactoryTag>,
+    provision: &Setup,
+    scheduled: bool,
+) -> (Place, Option<RunId>) {
     let place = match (factory, provision) {
-        (None, _) => Place::Person,
+        (None, _) if !scheduled => Place::Person,
         (Some(_), Setup::Commands { .. }) => Place::Gate,
-        (Some(_), _) => Place::Other,
+        _ => Place::Other,
     };
     (place, factory.and_then(|tag| tag.run.parse().ok()))
 }
@@ -58,6 +62,7 @@ impl Inner {
         factory: Option<&FactoryTag>,
         login: Option<String>,
         local: LocalCommits,
+        scheduled: bool,
     ) -> Result<WorkspaceId, WorkspaceError> {
         match &checkout {
             Checkout::NewBranch {
@@ -79,7 +84,7 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let turn = turn_of(factory, &provision);
+        let turn = turn_of(factory, &provision, scheduled);
         let (repo, credential) = self.source_of(project, login).await?;
         let id = WorkspaceId::random();
         let folder = self.id_folder(project, id);

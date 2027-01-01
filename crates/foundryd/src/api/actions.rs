@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::SCHEDULED_CREATE_SINCE;
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
 use futures::FutureExt;
@@ -68,6 +69,8 @@ pub(super) struct Create {
     pr: Option<u64>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    scheduled: bool,
 }
 
 pub(super) fn conflict(message: String) -> ApiError {
@@ -133,6 +136,14 @@ pub(super) async fn create_workspace(
             "effort",
         ));
     }
+    if create.scheduled && (takes_session || create.pr.is_some()) {
+        return Err(unprocessable_field(
+            "only a create on a new branch of this machine or a named one is for a scheduled \
+             session"
+                .to_owned(),
+            "scheduled",
+        ));
+    }
     if create.machine == Some(Pick::Vims) {
         return vims_create(&api, create).await;
     }
@@ -156,7 +167,7 @@ pub(super) async fn create_workspace(
         Some(pr) => create_on_pull_request(&api, create.project, pr, &create.name).await?,
         None => {
             let base = create.base.as_deref().unwrap_or_default();
-            create_here(&api, create.project, base, &create.name).await?
+            create_here(&api, create.project, base, &create.name, create.scheduled).await?
         }
     };
     made.warning = warning;
@@ -189,8 +200,13 @@ async fn create_here(
     project: ProjectId,
     base: &str,
     name: &str,
+    scheduled: bool,
 ) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
-    made(api.workspaces.create(project, base, name).await)
+    made(if scheduled {
+        api.workspaces.create_scheduled(project, base, name).await
+    } else {
+        api.workspaces.create(project, base, name).await
+    })
 }
 
 async fn create_on_pull_request(
@@ -451,12 +467,12 @@ async fn create_on(
     name: &str,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
-        return Ok(match create_here(api, project, base, name).await {
+        return Ok(match create_here(api, project, base, name, false).await {
             Ok((status, _, made)) => (status, serde_json::json!(made)),
             Err(e) => read(e.into_response()).await,
         });
     }
-    send_create(api, machine, project, base, name).await
+    send_create(api, machine, project, base, name, false).await
 }
 
 pub(crate) async fn make_on(
@@ -465,14 +481,17 @@ pub(crate) async fn make_on(
     project: ProjectId,
     base: &str,
     name: &str,
+    scheduled: bool,
 ) -> Result<Created, CallError> {
     if machine == api.peers.me() {
-        return Ok(match create_here(api, project, base, name).await {
-            Ok((_, workspace, _)) => Created::Made(workspace),
-            Err(e) => Created::Refused(e.refusal()),
-        });
+        return Ok(
+            match create_here(api, project, base, name, scheduled).await {
+                Ok((_, workspace, _)) => Created::Made(workspace),
+                Err(e) => Created::Refused(e.refusal()),
+            },
+        );
     }
-    let (status, answer) = send_create(api, machine, project, base, name).await?;
+    let (status, answer) = send_create(api, machine, project, base, name, scheduled).await?;
     Ok(read_created(status, &answer))
 }
 
@@ -482,8 +501,13 @@ async fn send_create(
     project: ProjectId,
     base: &str,
     name: &str,
+    scheduled: bool,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
-    let body = create_body(project, base, name, machine);
+    let mut body = create_body(project, base, name, machine);
+    let speaks = api.peers.protocols().get(&machine).copied();
+    if scheduled && speaks.is_some_and(|speaks| speaks >= SCHEDULED_CREATE_SINCE) {
+        body["scheduled"] = true.into();
+    }
     call_on(api, machine, "/api/workspaces", &body).await
 }
 

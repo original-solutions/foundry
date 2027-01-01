@@ -1218,6 +1218,36 @@ impl Workspaces {
                     factory.as_ref(),
                     login,
                     LocalCommits::Logged,
+                    false,
+                )
+                .await
+        })
+        .await?
+    }
+
+    pub async fn create_scheduled(
+        &self,
+        project: ProjectId,
+        base: &str,
+        name: &str,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let inner = self.inner.clone();
+        let name = name.to_owned();
+        let checkout = Checkout::NewBranch {
+            base: base.to_owned(),
+            branch: None,
+        };
+        tokio::spawn(async move {
+            inner
+                .create(
+                    project,
+                    &name,
+                    checkout,
+                    Setup::Own,
+                    None,
+                    None,
+                    LocalCommits::Logged,
+                    true,
                 )
                 .await
         })
@@ -1248,6 +1278,7 @@ impl Workspaces {
                     None,
                     None,
                     LocalCommits::Held,
+                    false,
                 )
                 .await
         })
@@ -1272,6 +1303,7 @@ impl Workspaces {
                     None,
                     None,
                     LocalCommits::Refused,
+                    false,
                 )
                 .await
         })

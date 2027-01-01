@@ -85,6 +85,7 @@ pub(crate) trait Makes: Send + Sync {
         project: ProjectId,
         base: &'a str,
         name: &'a str,
+        scheduled: bool,
     ) -> BoxFuture<'a, Result<Created, CallError>>;
     fn start_on<'a>(
         &'a self,
@@ -1080,7 +1081,8 @@ impl Queue {
     async fn place_picked(&self, api: &dyn Makes, id: Uuid, want: Want, picked: Picked) {
         let sent = self
             .send(api, picked, |machine| {
-                api.create_on(machine, want.project, &want.base, &want.name)
+                let scheduled = want.origin.is_some();
+                api.create_on(machine, want.project, &want.base, &want.name, scheduled)
             })
             .await;
         let outcome = match sent {
