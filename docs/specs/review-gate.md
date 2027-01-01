@@ -2,7 +2,7 @@
 
 Product: Foundry. Foundry reviews a pull request itself, with personas a person can switch off and rewrite in Settings. This replaces the review-gate checkout that [P2b-review-stage.md](P2b-review-stage.md) runs.
 
-Status: draft, version 5, awaiting Tom's approval. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu; GLMu missed the first). On version 4, four approved it as written, and Codex asked for four more rules with nothing blocking. Version 5 adds those, and two small ones the others offered. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
+Status: draft, version 5, awaiting Tom's approval. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu; GLMu missed the first). On version 4, four approved it as written, and Codex asked for four more rules with nothing blocking. Version 5 adds those, and two small ones the others offered. Tom then decided that a person can type to a persona while it reviews. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -90,7 +90,7 @@ Only 5 passes, as today. There is no door or risk call any more: nothing in Foun
 - A review's sessions show in one place: a line on the pull request's card and peek, such as `Review · round 3 · 2 findings`, that opens to the personas and the checker, each with its state and its number of findings. Each opens its terminal. They are in no other list of sessions.
 - They take the place of the one review session that showed the report ([gate-session.md](gate-session.md)), which the built-in review does not start.
 - Every review starts new ones. A persona that carried on from the last round would defend what it said there.
-- While a review runs, its terminals are to watch: Foundry passes no keys to them, so nobody can change an answer by accident.
+- A person can type to a persona or the checker at any time, while the review runs too, as in any Foundry session. The review takes the answer the session ends with, and its time limit does not change.
 - They close when the review ends, and can be resumed for 7 days, as other sessions can ([settled-sessions.md](settled-sessions.md)), with the same read-only bounds. The workspace is made again at the reviewed head when it is gone. A resumed session is for asking about its review. What is said in it changes no finding and no score.
 - When a review finishes, the sessions of the one before it are deleted with their transcripts, each by the machine that ran them, once that machine is online. A start deletes nothing, and a review that is incomplete or stopped replaces nothing: its own sessions go when the next review starts. One that a person has open is deleted when it ends. What is left goes 7 days after it ended.
 
@@ -215,7 +215,7 @@ With the fake agent, and no model calls:
 - Each row of the score table. A nit alone scores 5.
 - A state block that the Python program wrote, with open, fixed and settled findings, is read, and the next review goes on from it with the same ids. A block written here passes `posted_pass`, and the Python program goes on from it, checked by hand in both directions.
 - The existing tests of `gating`, `resume`, `feedback` and `ruling` pass with the built-in review on, unedited except where they name the review session or its report.
-- Ten reviews of one pull request leave one review's sessions and transcripts. An incomplete one, and one still running, leave the last finished one's alone. An open session is not deleted under its reader. No transcript of any other session is ever deleted.
+- Ten reviews of one pull request leave one review's sessions and transcripts. An incomplete one, and one still running, leave the last finished one's alone. An open session is not deleted under its reader. A persona a person typed to during the review still gives its answer, and the review ends as any other. No transcript of any other session is ever deleted.
 - **Review now** for each row of its table, on a head that was reviewed already, with no workspace, and pressed twice. One that changes `.review.md` does not become ready by a pass. A restart at each step between the result, the post and the hand-over loses no finding and sends none twice. A queued pull request does not merge between the press and the result, nor after findings that could not be posted. A run being built does not stop with `review-state-changed` or `review-no-change` after one.
 - Each refusal of the page at the route. Settings from before this spec read as the defaults, and an unknown persona survives a save and a merge.
 - No token, secret or edited prompt in a log, an error or the comment.
