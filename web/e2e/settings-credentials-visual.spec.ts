@@ -1,0 +1,220 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { expect, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { ANTIGRAVITY_SINCE } from "../src/generated/limits";
+import { compareSettings, openSettings, settingsTest, themes } from "./settings-visual";
+import type { Api, Guard, Snapshot, Theme } from "./visual";
+
+interface Held {
+  logins: string[];
+  skill: boolean;
+  default: string;
+  gateway: null;
+  vims: null;
+}
+
+const TOKEN = "•".repeat(16);
+const DEFAULT = "tomkaczocha";
+const LOGIN = "rawphp";
+const NAMES = ["trilogy-mac", "personal-mac", "foundry-w1", "foundry-w2", "foundry-w3", "foundry-w4", "foundry-w5"] as const;
+type Name = (typeof NAMES)[number];
+
+const LOGINS: Record<Name, string[]> = {
+  "trilogy-mac": [DEFAULT, LOGIN],
+  "personal-mac": [],
+  "foundry-w1": [DEFAULT],
+  "foundry-w2": [DEFAULT],
+  "foundry-w3": [DEFAULT],
+  "foundry-w4": [DEFAULT, LOGIN],
+  "foundry-w5": [],
+};
+
+const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
+const snapshot = fleet.snapshot as Snapshot & {
+  settings: Record<string, unknown>;
+  protocol: number;
+};
+const overview = fleet.api["GET /api/factory"] as { settings: object };
+const me = (fleet.api["GET /api/machine"] as { id: string }).id;
+
+const idOf = (name: Name) => (name === "trilogy-mac" ? me : `${String(NAMES.indexOf(name) + 1).padStart(8, "0")}-0000-4000-8000-00000000000a`);
+const nameOf = (id: string) => NAMES.find((name) => idOf(name) === id)!;
+const held = (logins: string[]): Held => ({
+  logins,
+  skill: true,
+  default: DEFAULT,
+  gateway: null,
+  vims: null,
+});
+const perMachine = <T>(names: readonly Name[], value: (name: Name) => T) => Object.fromEntries(names.map((name) => [idOf(name), value(name)]));
+
+const reached = NAMES.filter((name) => name !== "personal-mac");
+const protocol = Math.max(ANTIGRAVITY_SINCE, snapshot.protocol);
+
+const drawn = {
+  now: fleet.now,
+  api: {
+    ...fleet.api,
+    "GET /api/factory": {
+      ...overview,
+      settings: {
+        ...overview.settings,
+        project_defaults: { login: DEFAULT, on: false, priority: "normal" },
+      },
+    },
+  },
+  snapshot: {
+    ...snapshot,
+    protocol,
+    settings: {
+      ...snapshot.settings,
+      machines: NAMES.map((name, at) => ({
+        id: idOf(name),
+        name,
+        address: `100.64.0.${at + 10}`,
+        key: idOf(name).replace(/-/g, "").repeat(2),
+      })),
+      priority: NAMES.map(idOf),
+    },
+    online: reached.map(idOf),
+    status: perMachine(NAMES, (name) => (name === "personal-mac" ? "offline" : "online")),
+    protocols: perMachine(reached, () => protocol),
+    capabilities: perMachine(reached, (name) => ({
+      machine_settings: name !== "foundry-w5",
+      hosts: true,
+    })),
+    held: perMachine(NAMES, (name) => held(LOGINS[name])),
+  },
+} as unknown as { now: number; api: Api; snapshot: Snapshot };
+
+const test = settingsTest({
+  frames: ["credentials", "credentials-token", "credentials-add", "credentials-saved", "credentials-failed"],
+  ...drawn,
+});
+
+async function takeTokens(page: Page, refusing?: Name) {
+  let events: WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/api\/events/, (socket) => {
+    events = socket;
+    socket.send(JSON.stringify(drawn.snapshot));
+  });
+  const sent: string[] = [];
+  await page.route("**/api/machines/*/secrets", async (route) => {
+    const id = new URL(route.request().url()).pathname.split("/").at(-2)!;
+    const name = nameOf(id);
+    sent.push(name);
+    if (name === refusing)
+      return route.fulfill({
+        status: 500,
+        contentType: "application/json",
+        body: JSON.stringify({ error: "the disk is full" }),
+      });
+    await route.fulfill({ status: 204 });
+    events!.send(
+      JSON.stringify({
+        type: "held",
+        machine: id,
+        held: held([...LOGINS[name], LOGIN]),
+      }),
+    );
+  });
+  return sent;
+}
+
+const account = (page: Page, login: string) => page.getByRole("list", { name: "GitHub accounts" }).getByRole("button", { name: new RegExp(`^${login}`) });
+const row = (pane: Locator, name: Name) => pane.getByRole("list", { name: "Machine access" }).getByRole("listitem", { name });
+const openMachine = (pane: Locator, ...names: Name[]) => names.map((name) => row(pane, name).locator("[data-open-machine]"));
+
+async function choose(page: Page, guard: Guard, theme: Theme) {
+  const pane = await openSettings(page, guard, theme, "/settings/credentials");
+  await account(page, LOGIN).click();
+  await expect(page.getByRole("heading", { name: LOGIN })).toBeVisible();
+  return pane;
+}
+
+async function enterToken(page: Page, guard: Guard, theme: Theme) {
+  const pane = await choose(page, guard, theme);
+  await pane.getByRole("button", { name: "Add token", exact: true }).click();
+  await page.getByLabel("Personal access token").fill(TOKEN);
+  await page.getByLabel("Personal access token").blur();
+  return pane;
+}
+
+async function save(page: Page, guard: Guard, theme: Theme, refusing?: Name) {
+  const sent = await takeTokens(page, refusing);
+  const pane = await enterToken(page, guard, theme);
+  await pane.getByRole("button", { name: "Add token on 3 machines" }).click();
+  await expect(pane.getByRole("list", { name: "Machine access" })).toBeVisible();
+  await expect(account(page, LOGIN)).toContainText(refusing ? "4 of 7" : "5 of 7");
+  expect(sent).toEqual(["foundry-w1", "foundry-w2", "foundry-w3"]);
+  return pane;
+}
+
+const selectorArrow = "Service selector/chevron-down";
+
+for (const theme of themes) {
+  test(`${theme}: an account that three machines still need matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials",
+      name: "credentials",
+      open: choose,
+      reference: { remove: [selectorArrow, "Fleet maintenance  →"] },
+      app: (pane) => ({ blank: openMachine(pane, "trilogy-mac") }),
+    });
+  });
+
+  test(`${theme}: the form that adds a token matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials-token",
+      name: "credentials-token",
+      open: enterToken,
+      reference: { remove: [selectorArrow] },
+    });
+  });
+
+  test(`${theme}: the form that adds an account matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials-add",
+      name: "credentials-add",
+      open: async (page, guard, theme) => {
+        const pane = await openSettings(page, guard, theme, "/settings/credentials");
+        await pane.getByRole("button", { name: "Add account" }).click();
+        await page.getByLabel("GitHub login").fill("release-bot");
+        await page.getByLabel("Personal access token").fill(TOKEN);
+        await page.getByLabel("Personal access token").blur();
+        return pane;
+      },
+      reference: { remove: [selectorArrow] },
+    });
+  });
+
+  test(`${theme}: a token saved on three machines matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials-saved",
+      name: "credentials-saved",
+      open: (page, guard, theme) => save(page, guard, theme),
+      reference: { remove: [selectorArrow, "Fleet maintenance  →"] },
+      app: (pane) => ({
+        blank: openMachine(pane, "trilogy-mac", "foundry-w1", "foundry-w2", "foundry-w3"),
+      }),
+    });
+  });
+
+  test(`${theme}: a save that one machine refused matches its frame`, async ({ page, guard }) => {
+    await compareSettings(page, guard, {
+      theme,
+      frame: "credentials-failed",
+      name: "credentials-failed",
+      open: (page, guard, theme) => save(page, guard, theme, "foundry-w3"),
+      reference: { remove: [selectorArrow, "Fleet maintenance  →"] },
+      app: (pane) => ({
+        remove: [row(pane, "foundry-w3").getByText("the disk is full")],
+        blank: openMachine(pane, "trilogy-mac", "foundry-w1", "foundry-w2"),
+      }),
+    });
+  });
+}

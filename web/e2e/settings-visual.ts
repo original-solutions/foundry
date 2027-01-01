@@ -72,7 +72,7 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
         const found = document.querySelectorAll<HTMLElement>(
           path
             .split("/")
-            .map((name) => `[data-pencil-name="${name}"]`)
+            .map((name) => `:is([data-pencil-name="${name}"],[data-icon-name="${name}"])`)
             .join(" "),
         );
         if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
