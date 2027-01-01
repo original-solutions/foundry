@@ -156,13 +156,24 @@ Refusals, at the route and on the page:
 - a text with nothing in it: "This needs a prompt."
 - a prompt over 16 KB: "A prompt can be 16 KB at most."
 
-The board has no frame for this. The frame `review-gate` in [council-decisions/](council-decisions/) shows a review in progress, which belongs to a pull request and not to Settings. Before the page is built, its frames are drawn in `foundry-board.pen`, desktop and phone, light and dark, with a row open and an edited one, and exported to `docs/specs/review-gate/`.
+The frames are in `foundry-board.pen`, Section 30, and exported to [review-gate/](review-gate/), named `<name>-light` and `<name>-dark`. Tom approved them on 2027-01-01. They are prepared and tested as [settings-design.md](settings-design.md) says.
+
+| Frame | What it shows |
+|---|---|
+| `settings-prompt`, `mobile-settings-prompt` | the page with one persona's prompt open and edited |
+| `settings-shared`, `mobile-settings-shared` | the page with the shared rules open, and their warning |
+| `flow-running` | the review line on a card, and open in the peek while the review runs, with **Open review** |
+| `flow-finished` | the same after the review, with **Resume** and **Review now** |
+| `flow-fix` | a pull request that is not a run's, with the line closed, its findings, **Fix findings** and **Review now** |
+
+The names and numbers in them are sample data. The Flow frames show only what this spec adds: where they differ from [flow-board/](flow-board/) in anything else, flow-board wins. The frame `review-gate` in [council-decisions/](council-decisions/) is not built.
 
 ## Wire
 
 - `SharedSettings.review_gate`, its own family with its own stamp: `built_in` (a boolean) `personas`, a map from a persona's id to `on` and `prompt`, each optional, and `shared` and `checker`, the two other texts, each optional. A text equal to the default is stored as none.
+- `GET /api/review-gate/settings` answers every persona in order with its id, name, default prompt, prompt in effect, whether it is on and whether it is edited, and the two other texts the same way. `POST` takes only what changes, and null resets a text ([ADR 207](../adr/0207-the-review-prompts-are-compiled-in-from-one-generated-file.md)).
 - An id this build does not know, saved by a later one, is kept and passed on. A machine that does not know one that is on refuses the review. The family is taken whole from one copy when two meet, so a merge cannot leave no persona on.
-- Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. `REVIEW_NOW_SINCE` gates a review by hand.
+- Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. Until then every save that turns it on is refused. `REVIEW_NOW_SINCE` gates a review by hand.
 - The review's start call gains the shared rules, the checker's prompt and every built-in persona, each with an id, a name, a prompt and whether it is on, so that a repo that turns test integrity on gets the coordinator's prompt for it. A call without them is a review by the Python program.
 - A session's record says which pull request, round and persona it is for.
 - Turning `built_in` on or off counts from the next review.

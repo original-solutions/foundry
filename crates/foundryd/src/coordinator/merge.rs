@@ -13,8 +13,8 @@ use foundry_proto::messages::{
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
-    ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
-    StampKey,
+    ProviderAccounts, Returned, ReviewGateSettings, Schedule, SettingKey, SettingValue,
+    SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
 
@@ -1108,6 +1108,7 @@ fn keep_factory_value(held: &SharedSettings, copy: &mut SharedSettings, key: &Se
         | SettingKey::Paused(_)
         | SettingKey::Dismissed(_)
         | SettingKey::FleetLimits
+        | SettingKey::ReviewGate
         | SettingKey::Council
         | SettingKey::Away
         | SettingKey::ProjectQueue(_) => {}
@@ -1197,6 +1198,7 @@ pub fn keep_family(held: &SharedSettings, copy: &mut SharedSettings, family: Fam
         }
         Family::Dismissed => copy.dismissed.clone_from(&held.dismissed),
         Family::FleetLimits => copy.fleet_limits.clone_from(&held.fleet_limits),
+        Family::ReviewGate => copy.review_gate.clone_from(&held.review_gate),
         Family::Queue => {
             for (project, theirs) in &mut copy.project_factory {
                 let ours = held.project_factory.get(project);
@@ -1565,6 +1567,8 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         dismissed_seen: _,
         fleet_limits,
         fleet_limits_seen: _,
+        review_gate,
+        review_gate_seen: _,
         council,
         council_seen: _,
         away,
@@ -1597,6 +1601,7 @@ fn same_payload(a: &SharedSettings, b: &SharedSettings) -> bool {
         && paused == &b.paused
         && dismissed == &b.dismissed
         && fleet_limits == &b.fleet_limits
+        && review_gate == &b.review_gate
         && council == &b.council
         && away == &b.away
 }
@@ -1763,6 +1768,8 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
         dismissed_seen: _,
         fleet_limits,
         fleet_limits_seen: _,
+        review_gate,
+        review_gate_seen: _,
         council,
         council_seen: _,
         away,
@@ -1822,6 +1829,9 @@ fn keys(settings: &SharedSettings) -> BTreeSet<StampKey> {
     }
     if fleet_limits.is_some() {
         plain.push(SettingKey::FleetLimits);
+    }
+    if !review_gate.is_default() {
+        plain.push(SettingKey::ReviewGate);
     }
     for (project, held) in learnings {
         plain.extend(held.keys().map(|n| SettingKey::Learning(*project, *n)));
@@ -1903,6 +1913,8 @@ fn get(settings: &SharedSettings, key: &StampKey) -> Option<Value> {
             .then(|| SettingValue::Council(settings.council.clone())),
         SettingKey::Away => settings.away.clone().map(SettingValue::Away),
         SettingKey::FleetLimits => settings.fleet_limits.clone().map(SettingValue::Limits),
+        SettingKey::ReviewGate => (!settings.review_gate.is_default())
+            .then(|| SettingValue::ReviewGate(settings.review_gate.clone())),
         SettingKey::Learning(project, n) => settings
             .learnings
             .get(project)
@@ -2101,6 +2113,12 @@ pub(super) fn put(
                 _ => None,
             };
         }
+        StampKey::Setting(SettingKey::ReviewGate) => {
+            settings.review_gate = match value {
+                Some(Value::Setting(SettingValue::ReviewGate(review_gate))) => review_gate,
+                _ => ReviewGateSettings::default(),
+            };
+        }
         StampKey::Setting(SettingKey::Council) => {
             settings.council = match value {
                 Some(Value::Setting(SettingValue::Council(council))) => council,
@@ -2196,7 +2214,7 @@ mod settings_comparison_tests {
 
     type Change = fn(&mut SharedSettings);
 
-    const PAYLOAD_CHANGES: [(&str, Change); 27] = [
+    const PAYLOAD_CHANGES: [(&str, Change); 28] = [
         ("machines", |s| {
             s.machines.push(Machine {
                 id: MachineId::random(),
@@ -2329,6 +2347,7 @@ mod settings_comparison_tests {
             s.dismissed.insert("workspace_idle:a".into());
         }),
         ("fleet_limits", |s| s.fleet_limits = Some(Limits::NONE)),
+        ("review_gate", |s| s.review_gate.built_in = true),
         ("council", |s| {
             s.council = CouncilSettings::of(vec![LensSeat {
                 lens: CouncilLens::Intent,
@@ -2387,6 +2406,7 @@ mod settings_comparison_tests {
             Family::Queue => SettingKey::ProjectQueue(ProjectId::random()),
             Family::Dismissed => SettingKey::Dismissed("workspace_idle:a".into()),
             Family::FleetLimits => SettingKey::FleetLimits,
+            Family::ReviewGate => SettingKey::ReviewGate,
         }
     }
 
