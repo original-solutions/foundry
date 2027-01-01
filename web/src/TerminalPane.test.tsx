@@ -872,6 +872,20 @@ describe("TerminalPane", () => {
       ]);
     });
 
+    it("shows a web address's hint above a dialog while the pointer rests on it", async () => {
+      open();
+      screenOps.rows = ["● Opened https://github.com/o/r/pull/12."];
+
+      const [link] = (await linksOn(0))!;
+      act(() => link.hover!(click(), link.text));
+
+      const peek = screen.getByRole("tooltip");
+      expect(peek.parentElement).toBe(document.body);
+      expect(peek.classList).toContain("z-[60]");
+      expect(peek.textContent).toContain("github.com/o/r/pull/12");
+      expect(peek.textContent).toContain("click to open in a new tab");
+    });
+
     it("finds a file its workspace changed, shows its diff while the pointer rests on it, and Cmd-click opens it in Changes", async () => {
       const { onFile } = open();
       screenOps.rows = ["● Update(src/version.ts)"];
