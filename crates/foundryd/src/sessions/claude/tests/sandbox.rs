@@ -933,6 +933,7 @@ fn foundrys_own_files_are_denied_to_the_file_tools_by_both_spellings() {
         "update.json*",
         "versions/**",
         "git-askpass",
+        "git-askpass-service",
         "bin/**",
     ];
     let mut wanted: Vec<String> = [&link, &m.data]

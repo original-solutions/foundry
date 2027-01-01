@@ -4,7 +4,7 @@ import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravit
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
-import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, type When } from "./api";
+import { cannotFetch, listMachines, MAX_CARRIED_FILE, type FactoryStatus, type MachineHeld, type ManualWorkspace, type Project, type SharedSettings, usedStoredToken, type When } from "./api";
 import { useComposerDraft, useComposerDrafts, type Draft } from "./composerDraft";
 import { composerPlan, filesNeedMachine, filesNeedTask, filesTooBig, machineOf } from "./composerPlan";
 import { EffortPicker } from "./EffortPicker";
@@ -626,7 +626,7 @@ export function Composer({
                   {names.join(", ")}: {why}
                 </p>
               ))}
-              {project && trouble.missed.some((m) => m.unfetched) && <Unfetched project={project} onProjects={() => setManaging(true)} />}
+              {project && trouble.missed.some((m) => m.unfetched) && <Unfetched project={project} storedToken={trouble.missed.some((m) => m.storedToken)} onProjects={() => setManaging(true)} />}
               {trouble.warned.map((w) => (
                 <p key={w} className="text-amber-300">
                   {w}
@@ -643,7 +643,7 @@ export function Composer({
             <span className="min-w-0 flex-1">{said}</span>
             {create.isError && !made && project && cannotFetch(create.error) && (
               <div className="basis-full">
-                <Unfetched project={project} onProjects={() => setManaging(true)} />
+                <Unfetched project={project} storedToken={usedStoredToken(create.error)} onProjects={() => setManaging(true)} />
               </div>
             )}
             {made && (
@@ -692,10 +692,20 @@ function byWhy(missed: { name: string; why: string }[]): { names: string[]; why:
   return groups;
 }
 
-function Unfetched({ project, onProjects }: { project: Project; onProjects: () => void }) {
+function Unfetched({ project, storedToken, onProjects }: { project: Project; storedToken: boolean; onProjects: () => void }) {
   return (
     <p className="text-neutral-300">
-      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it. If the repo is private, git on this machine also needs a login that can read it, such as the one <code className="font-mono text-neutral-200">gh auth login</code> makes. A wrong address is fixed in{" "}
+      Foundry could not fetch the repo of {project.name}, <code className="font-mono text-neutral-200">{project.repo}</code>. Check the address and that this machine can reach it.{" "}
+      {storedToken ? (
+        <>
+          If the host refused the stored token named above, store a new one on this machine with <code className="font-mono text-neutral-200">foundryd secret set &lt;name&gt;</code>, or remove it with <code className="font-mono text-neutral-200">foundryd secret clear &lt;name&gt;</code>.
+        </>
+      ) : (
+        <>
+          If the repo is private, git on this machine also needs a login that can read it, such as the one <code className="font-mono text-neutral-200">gh auth login</code> makes.
+        </>
+      )}{" "}
+      A wrong address is fixed in{" "}
       <button type="button" onClick={onProjects} className="underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100">
         Projects
       </button>

@@ -65,7 +65,7 @@ impl Inner {
                         Some(auth),
                         repo,
                         "ls-remote",
-                        ["--heads", "--tags", "--", repo],
+                        ["--heads", "--tags", "--", auth.url(repo)],
                     )
                     .await
                     .map_err(|e| match e {
@@ -73,6 +73,13 @@ impl Inner {
                             command: "ls-remote",
                             stderr,
                         } => WorkspaceError::Git {
+                            command: "fetch",
+                            stderr,
+                        },
+                        WorkspaceError::GitWithStoredToken {
+                            command: "ls-remote",
+                            stderr,
+                        } => WorkspaceError::GitWithStoredToken {
                             command: "fetch",
                             stderr,
                         },
@@ -321,7 +328,7 @@ impl Inner {
                 prune,
                 "--no-tags",
                 "--",
-                repo,
+                auth.map_or(repo, |auth| auth.url(repo)),
                 "+refs/heads/*:refs/remotes/origin/*",
                 "+refs/tags/*:refs/tags/*",
             ],
@@ -363,7 +370,12 @@ impl Inner {
             auth,
             repo,
             "ls-remote",
-            ["--symref", "--", repo, "HEAD"],
+            [
+                "--symref",
+                "--",
+                auth.map_or(repo, |auth| auth.url(repo)),
+                "HEAD",
+            ],
         )
         .await
     }
