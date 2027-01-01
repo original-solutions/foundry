@@ -2541,8 +2541,19 @@ mod login_case {
     use super::*;
 
     #[test]
-    fn a_login_found_in_any_case_is_the_newest_thing_this_build_speaks() {
+    fn a_login_found_in_any_case_follows_the_directors_comments() {
         assert_eq!(LOGIN_CASE_SINCE, DIRECTOR_COMMENTS_SINCE + 1);
-        assert_eq!(PROTOCOL, LOGIN_CASE_SINCE);
+        const { assert!(PROTOCOL >= LOGIN_CASE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod antigravity_accounts {
+    use super::*;
+
+    #[test]
+    fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, LOGIN_CASE_SINCE + 1);
+        assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }

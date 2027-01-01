@@ -1433,6 +1433,31 @@ mod tests {
             }
         }
 
+        #[tokio::test]
+        async fn a_link_below_the_constant_is_sent_every_account_but_an_antigravity_one() {
+            let of = |provider, version| {
+                let mut record = account(version);
+                if let FactoryBody::Account(account) = &mut record.body {
+                    account.provider = provider;
+                }
+                record
+            };
+            let (_data, peers) = mine(vec![
+                of(Provider::Claude, 1),
+                of(Provider::Antigravity, 2),
+                of(Provider::Codex, 3),
+                of(Provider::Grok, 4),
+            ]);
+            assert_eq!(
+                sent_to(&peers, ANTIGRAVITY_ACCOUNTS_SINCE - 1).await,
+                (vec![1, 3, 4], 4)
+            );
+            assert_eq!(
+                sent_to(&peers, ANTIGRAVITY_ACCOUNTS_SINCE).await,
+                (vec![1, 2, 3, 4], 4)
+            );
+        }
+
         fn mine(records: Vec<FactoryRecord>) -> (tempfile::TempDir, Peers) {
             let data = tempfile::tempdir().unwrap();
             let mut store = Store::open(data.path().join("foundry.db")).unwrap();
@@ -2376,17 +2401,21 @@ mod tests {
                 kinds(QUEUE_RECORD_SINCE - 1, RUN_ANSWER_SINCE - 1),
                 ["queue"]
             );
-            assert_eq!(kinds(RUN_ANSWER_SINCE, PROTOCOL), ["director_action"]);
-            assert_eq!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL), ["director_action"]);
-            assert!(kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL).is_empty());
+            assert_eq!(kinds(RUN_ANSWER_SINCE, DIRECTOR_COMMENTS_SINCE),
+                ["director_action"]);
+            assert_eq!(kinds(DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE),
+                ["director_action"]);
+            assert!(kinds(DIRECTOR_COMMENTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1).is_empty());
+            assert_eq!(kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL), ["account"]);
+            assert!(kinds(ANTIGRAVITY_ACCOUNTS_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
             for (done, newer) in [
-                (DIRECTOR_COMMENTS_SINCE - 1, true),
-                (DIRECTOR_COMMENTS_SINCE, false),
+                (ANTIGRAVITY_ACCOUNTS_SINCE - 1, true),
+                (ANTIGRAVITY_ACCOUNTS_SINCE, false),
             ] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)

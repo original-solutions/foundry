@@ -557,6 +557,21 @@ mod antigravity {
     }
 }
 
+mod antigravity_accounts {
+    use super::*;
+
+    #[test]
+    fn the_web_reads_that_added_accounts_are_shut_and_the_protocol_they_need() {
+        let written = build();
+        for line in [
+            "export const ANTIGRAVITY_ACCOUNTS_OPEN = false;\n".to_owned(),
+            format!("export const ANTIGRAVITY_ACCOUNTS_SINCE = {ANTIGRAVITY_ACCOUNTS_SINCE};\n"),
+        ] {
+            assert!(written.contains(&line), "{line} in {written}");
+        }
+    }
+}
+
 mod multi_provider_seats {
     use super::*;
 
