@@ -14,6 +14,7 @@ const memberBox = `rounded-[7px] text-[13px] font-medium outline-1 outline-offse
 
 const MEMBER = {
   row: `${memberBox} h-[34px] [&>select]:pt-px`,
+  project: `${memberBox} h-[34px] [&>select]:pt-px`,
   scope: `${memberBox} h-[35px]`,
   dialog: `${memberBox} h-[34px] max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
   phone: `${memberBox} h-[49px] rounded-[9px] text-[15px] [&>select]:pl-3.5 [&>svg]:right-[17px] [&>svg]:size-[18px]!`,
@@ -28,7 +29,7 @@ const MEMBER_TONE: Record<Tone, string> = {
 };
 
 const MEMBER_CHEVRON: Partial<Record<MemberLook, Record<Tone, string>>> = {
-  row: { plain: "[&>svg]:translate-x-px", override: "[&>svg]:-translate-x-px" },
+  project: { plain: "[&>svg]:translate-x-px", override: "[&>svg]:-translate-x-px" },
   scope: { plain: "[&>svg]:right-3", override: "" },
 };
 

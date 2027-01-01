@@ -3,7 +3,7 @@ import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Popover } from "radix-ui";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { factoryOverview, type FactoryStatus, type Project, type ProjectFactory } from "./api";
-import { PlusIcon } from "./accountIcons";
+import { CheckIcon, PlusIcon } from "./accountIcons";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { useComposerDrafts } from "./composerDraft";
 import { CreateConfig } from "./CreateConfig";
@@ -21,7 +21,7 @@ import { ActsAsLine, CoverageLine, DefaultControl, LoginHint, Machines, Override
 import { FactoryConfigBlock } from "./ProjectFactoryConfig";
 import { type AllowedChoice, allowedChoices, allowedLine, BUILDER_HELP, BUILDER_LABEL, builderChoices, COLUMNS, heldLogins, joinIds, keyBuilder, keyDirector, keyMachines, keyMergeQueue, keyReleaseManager, machinesWithoutBuilder, reviewLines, type Setting, SETTING_HELP, SETTING_LABEL, SETTINGS, splitIds } from "./projectFields";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
-import { ArrowIcon16, BackIcon17, BranchIcon14, BranchIcon15, BranchIcon20, CheckIcon14, GitHubIcon17, InfoIcon16, InheritIcon15, InheritIcon16, LayersIcon20, MoreIcon18, OutIcon16, ResetIcon14, RightIcon15, RightIcon16 } from "./projectIcons";
+import { ArrowIcon16, BackIcon17, BranchIcon14, BranchIcon15, BranchIcon20, GitHubIcon17, InfoIcon16, InheritIcon15, InheritIcon16, LayersIcon20, MoreIcon18, OutIcon16, ResetIcon14, RightIcon15, RightIcon16 } from "./projectIcons";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
 import { ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
@@ -45,8 +45,8 @@ const HELP = {
 const PRIORITY_LINE = "Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.";
 const PHONE_BELOW = 640;
 const card = `rounded-xl bg-(--set-card) ${outlined}`;
-const plainButton = `flex h-[34px] items-center justify-between rounded-[7px] bg-(--set-card) px-3 text-[13px] font-medium whitespace-nowrap text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`;
-const phoneButton = `flex h-[46px] w-full items-center justify-center rounded-[9px] bg-(--set-card) text-sm font-semibold text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`;
+const plainButton = `flex h-[34px] items-center justify-between rounded-[7px] bg-(--set-card) px-3 text-[13px] font-medium whitespace-nowrap text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`;
+const phoneButton = `flex h-[46px] w-full items-center justify-center rounded-[9px] bg-(--set-card) text-sm font-semibold text-(--set-text) enabled:hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`;
 const phoneTitle = "text-[17px] text-(--set-text)";
 const listGrid = "[--add-right:calc(var(--tail)+4*var(--col)+12px)] [--col:112px] [--pick:104px] [--tail:32px] @min-[62.5rem]:[--col:160px] @min-[62.5rem]:[--pick:134px] @min-[62.5rem]:[--tail:70px]";
 const listColumns = "grid grid-cols-[minmax(0,1fr)_repeat(4,var(--col))_var(--tail)]";
@@ -63,36 +63,41 @@ export const SettingsProjects: FC<PageProps> = ({ state, machines, here }) => {
   const removal = useRemoval();
   const renaming = useRenaming();
   const menu = small && open;
+  const [adding, setAdding] = useState(false);
+  const add = <AddButton small={small} adding={adding} onAdd={() => setAdding(true)} />;
   return (
     <div ref={body} className={small ? "[&_h2]:text-[26px] [&_h2]:font-normal" : "-mt-px"}>
       <Page
         title={menu ? open.name : "Projects"}
         intro={small ? undefined : "Set defaults for current and future projects. Select a project to override individual settings."}
-        action={menu ? <ProjectMenu project={open} removal={removal} renaming={renaming} /> : small && projects.length > 0 ? undefined : <AddProject small={small} />}
+        action={menu ? <ProjectMenu project={open} removal={removal} renaming={renaming} /> : small && projects.length > 0 ? undefined : add}
       >
         {projects.length === 0 && <p className="text-(--set-dim)">No projects yet.</p>}
-        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} selected={open} spot={spot} removal={removal} renaming={renaming} />
+        <Blocks projects={projects} context={context} state={state} machines={machines} here={here} small={small} selected={open} spot={spot} add={add} removal={removal} renaming={renaming} />
       </Page>
+      <AddProject adding={adding} setAdding={setAdding} />
     </div>
   );
 };
 
-function AddProject({ small }: { small: boolean }) {
+function AddButton({ small, adding, onAdd }: { small: boolean; adding: boolean; onAdd: () => void }) {
+  return (
+    <button type="button" aria-haspopup="dialog" aria-expanded={adding} onClick={onAdd} className={small ? `-my-2 flex items-center gap-1.5 py-2 text-[13px] font-semibold text-(--set-accent-text) ${focusRing}` : pageAction}>
+      {!small && <PlusIcon />}
+      {small ? "Add project" : <span className="pt-px">Add project</span>}
+      {small && <PlusIcon />}
+    </button>
+  );
+}
+
+function AddProject({ adding, setAdding }: { adding: boolean; setAdding: (adding: boolean) => void }) {
   const drafts = useComposerDrafts();
-  const [adding, setAdding] = useState(false);
   const navigate = useNavigate();
   return (
     <Modal
       open={adding}
       onOpenChange={setAdding}
       wide
-      trigger={
-        <button type="button" className={small ? `-my-2 flex items-center gap-1.5 py-2 text-[13px] font-semibold text-(--set-accent-text) ${focusRing}` : pageAction}>
-          {!small && <PlusIcon />}
-          {small ? "Add project" : <span className="pt-px">Add project</span>}
-          {small && <PlusIcon />}
-        </button>
-      }
       title="Add project"
       description="A project is a repo and a name, shared by every machine."
     >
@@ -116,11 +121,12 @@ interface BlocksProps extends ProjectsDraftProps {
   small: boolean;
   selected: Project | undefined;
   spot: string | undefined;
+  add: ReactNode;
   removal: Removal;
   renaming: Renaming;
 }
 
-function Blocks({ small, selected, spot, removal, renaming, ...props }: BlocksProps) {
+function Blocks({ small, selected, spot, add, removal, renaming, ...props }: BlocksProps) {
   const { projects, context, state, machines, here } = props;
   const draft = useProjectsDraft(props);
   const { fleetRefusal, nameOf, seeded, savedOf, now, changes, stale, discard, save, look, defaults, lockOf, followers, overridden } = draft;
@@ -164,6 +170,13 @@ function Blocks({ small, selected, spot, removal, renaming, ...props }: BlocksPr
   );
   const parts = selected && { project: selected, shown: shownBy(selected), draft, state, machines, logins, removal, renaming };
 
+  const allProjects = (
+    <button type="button" onClick={() => openProject(undefined)} className={`flex shrink-0 items-center gap-2 font-medium text-(--set-accent-text) hover:underline ${focusRing}`}>
+      <BackIcon17 />
+      All projects
+    </button>
+  );
+
   return (
     <>
       {projects.length > 0 && !selected && small && (
@@ -175,7 +188,7 @@ function Blocks({ small, selected, spot, removal, renaming, ...props }: BlocksPr
           wordsOf={wordsOf}
           configOf={configOf}
           onPick={openProject}
-          add={<AddProject small />}
+          add={add}
           notices={
             <>
               {loginHint}
@@ -233,35 +246,39 @@ function Blocks({ small, selected, spot, removal, renaming, ...props }: BlocksPr
           </nav>
         </>
       )}
-      {parts && small && <PhoneProject {...parts} heading={heading} />}
-      {parts && !small && (
+      {parts && (
         <>
-          <div className="flex min-h-[43px] pt-2 pr-[7px] items-center justify-between gap-4">
-            <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-sm">
-              <button type="button" onClick={() => openProject(undefined)} className={`flex shrink-0 items-center gap-2 font-medium text-(--set-accent-text) hover:underline ${focusRing}`}>
-                <BackIcon17 />
-                All projects
-              </button>
-              <span className="ml-[11px] min-w-0 truncate font-semibold text-(--set-text)" title={parts.project.name}>
-                {`/ ${parts.project.name}`}
-              </span>
+          {small ? (
+            <nav aria-label="Breadcrumb" className="-mt-3 mb-6 hidden text-sm min-[720px]:flex">
+              {allProjects}
             </nav>
-            {changes.length === 0 && (
-              <span className="flex shrink-0 items-center gap-[7px] text-[13px] text-(--set-muted)">
-                <CheckIcon14 />
-                No pending changes
-              </span>
-            )}
-          </div>
-          <div className="@container mt-[23px]">
-            <div className="grid grid-cols-[minmax(0,1fr)] @min-[60rem]:grid-cols-[300px_minmax(0,1fr)] @min-[68rem]:grid-cols-[380px_minmax(0,1fr)]">
-              <div className={`relative z-10 hidden overflow-hidden rounded-r-none pb-px [--add-right:18px] @min-[60rem]:col-start-1 @min-[60rem]:row-start-1 @min-[60rem]:block ${card}`}>
-                <button type="button" onClick={() => openProject(undefined)} className={`flex h-[103px] items-start w-full bg-(--set-raised) text-left ${focusRing} -outline-offset-2`}>
-                  <AllProjects sub="Return to shared defaults" />
-                </button>
-                {projects.map((p) => rowOf(p, p.id === parts.project.id))}
-              </div>
-              <ProjectPage {...parts} heading={heading} />
+          ) : (
+            <div className="flex min-h-[43px] pt-2 pr-[7px] items-center justify-between gap-4">
+              <nav aria-label="Breadcrumb" className="flex min-w-0 items-center text-sm">
+                {allProjects}
+                <span className="ml-[11px] min-w-0 truncate font-semibold text-(--set-text)" title={parts.project.name}>
+                  {`/ ${parts.project.name}`}
+                </span>
+              </nav>
+              {changes.length === 0 && (
+                <span className="flex shrink-0 items-center gap-[7px] text-[13px] text-(--set-muted)">
+                  <CheckIcon />
+                  No pending changes
+                </span>
+              )}
+            </div>
+          )}
+          <div className={small ? "" : "@container mt-[23px]"}>
+            <div className={small ? "" : "grid grid-cols-[minmax(0,1fr)] @min-[60rem]:grid-cols-[300px_minmax(0,1fr)] @min-[68rem]:grid-cols-[380px_minmax(0,1fr)]"}>
+              {!small && (
+                <div className={`relative z-10 hidden overflow-hidden rounded-r-none pb-px [--add-right:18px] @min-[60rem]:col-start-1 @min-[60rem]:row-start-1 @min-[60rem]:block ${card}`}>
+                  <button type="button" onClick={() => openProject(undefined)} className={`flex h-[103px] items-start w-full bg-(--set-raised) text-left ${focusRing} -outline-offset-2`}>
+                    <AllProjects sub="Return to shared defaults" />
+                  </button>
+                  {projects.map((p) => rowOf(p, p.id === parts.project.id))}
+                </div>
+              )}
+              <OpenProject {...parts} small={small} heading={heading} />
             </div>
           </div>
         </>
@@ -375,81 +392,96 @@ const overrideCount = ({ savedOf, hasDefault, overridesOf, values }: ProjectsDra
   return { own, words: `${counted(own, "override", "overrides")} · ${counted(SETTINGS.filter(hasDefault).length - own, "inherited setting", "inherited settings")}` };
 };
 
-function ProjectPage(parts: ProjectParts) {
+function OpenProject({ small, ...parts }: ProjectParts & { small: boolean }) {
+  const { project: p } = parts;
+  return (
+    <section aria-label={small ? undefined : p.name} id={`project-${p.id}`} className={small ? "-mt-3 min-w-0" : "col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid"}>
+      {small ? <PhoneProject {...parts} /> : <ProjectCard {...parts} />}
+      <div className={small ? "" : "col-span-full min-w-0"}>
+        {!small && <ProjectLinks project={p} />}
+        <ProjectSections {...parts} className={small ? "mt-6" : "mt-8"} />
+      </div>
+    </section>
+  );
+}
+
+function ProjectCard(parts: ProjectParts) {
   const { project: p, heading, draft, removal, renaming } = parts;
   const { savedOf, resetLock, resetAll } = draft;
   const saved = savedOf(p.id);
   const count = overrideCount(draft, p.id);
   return (
-    <section aria-label={p.name} id={`project-${p.id}`} className="col-span-full row-span-2 row-start-1 grid min-w-0 grid-cols-subgrid grid-rows-subgrid">
-      <div className={`min-w-0 overflow-hidden pb-0.5 @min-[60rem]:col-start-2 @min-[60rem]:rounded-l-none ${card}`}>
-        <header className="flex h-[103px] items-start gap-3 bg-(--set-raised) pl-6">
-          <div className="min-w-0 flex-1 pt-[23px]">
-            <h3 ref={heading as Ref<HTMLHeadingElement>} tabIndex={-1} className="flex min-w-0 items-center gap-3.5 text-xl leading-6 font-semibold text-(--set-text) outline-none">
-              <ProjectChip project={p.name} />
-              <span className="ml-[5px] truncate" title={p.name}>
-                {p.name}
-              </span>
-            </h3>
-            {saved && <p className="mt-[13px] truncate text-[13px] leading-4 font-medium text-(--set-muted)">{count.words}</p>}
-          </div>
-          <div className="mt-[34px] mr-3 flex shrink-0 items-center">
-            <button type="button" disabled={count.own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={`${plainButton} w-[182px]`}>
-              <span className="pt-0.5">Reset all to defaults</span>
-              <ResetIcon14 className="text-(--set-muted)" />
-            </button>
-            <ProjectMenu project={p} removal={removal} renaming={renaming} />
-          </div>
-        </header>
-        <Notices {...parts} className="border-t border-(--set-border) px-6 pb-4" />
-        {saved ? (
-          <table className="w-full table-fixed border-collapse text-left">
-            <colgroup>
-              <col />
-              <col className="w-[152px]" />
-              <col className="w-[158px]" />
-              <col className="w-[172px]" />
-            </colgroup>
-            <thead className="text-xs font-semibold text-(--set-muted)">
-              <tr className="h-[54px]">
-                <th scope="col" className="pt-0.5 pl-[23px] font-semibold">
-                  Setting
-                </th>
-                <th scope="col" className="pt-0.5 font-semibold">All projects</th>
-                <th scope="col" title={p.name} className="truncate pt-0.5 font-semibold text-(--set-text)">
-                  {p.name}
-                </th>
-                <td />
-              </tr>
-            </thead>
-            {SETTINGS.map((setting) => (
-              <SettingRow key={setting} {...parts} saved={saved} setting={setting} />
-            ))}
-            <tbody>
-              <BuilderRow {...parts} />
-            </tbody>
-          </table>
-        ) : (
-          <p className="border-t border-(--set-border) px-6 py-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
-        )}
-      </div>
-      <div className="col-span-full min-w-0">
-        <p className="mt-[21px] flex gap-[9px] text-[13px] leading-[18px] font-medium text-(--set-muted)">
-          <InfoIcon16 className="mt-px" />
-          <span className="min-w-0 break-words">{`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}</span>
-        </p>
-        <div className="mt-6 flex flex-wrap items-center gap-x-[35px] [&>a:not(:last-child)]:mt-1 gap-y-3">
-          <PageLink category="credentials">GitHub logins</PageLink>
-          <PageLink category="factory">Factory settings</PageLink>
-          <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`ml-auto flex h-[34px] w-48 items-center justify-center gap-2 rounded-md bg-(--set-card) text-[13px] font-semibold text-(--set-text) hover:bg-(--set-raised) ${outlined} ${focusRing}`}>
-            <span className="pt-0.5">
-              Workflow<span aria-hidden="true"> →</span>
+    <div className={`min-w-0 overflow-hidden pb-0.5 @min-[60rem]:col-start-2 @min-[60rem]:rounded-l-none ${card}`}>
+      <header className="flex h-[103px] items-start gap-3 bg-(--set-raised) pl-6">
+        <div className="min-w-0 flex-1 pt-[23px]">
+          <h3 ref={heading as Ref<HTMLHeadingElement>} tabIndex={-1} className="flex min-w-0 items-center gap-3.5 text-xl leading-6 font-semibold text-(--set-text) outline-none">
+            <ProjectChip project={p.name} />
+            <span className="ml-[5px] truncate" title={p.name}>
+              {p.name}
             </span>
-          </Link>
+          </h3>
+          {saved && <p className="mt-[13px] truncate text-[13px] leading-4 font-medium text-(--set-muted)">{count.words}</p>}
         </div>
-        <ProjectSections {...parts} className="mt-8" />
+        <div className="mt-[34px] mr-3 flex shrink-0 items-center">
+          <button type="button" disabled={count.own === 0 || !!resetLock(p)} onClick={() => resetAll(p)} className={`${plainButton} w-[182px]`}>
+            <span className="pt-0.5">Reset all to defaults</span>
+            <ResetIcon14 className="text-(--set-muted)" />
+          </button>
+          <ProjectMenu project={p} removal={removal} renaming={renaming} />
+        </div>
+      </header>
+      <Notices {...parts} className="border-t border-(--set-border) px-6 pb-4" />
+      {saved ? (
+        <table className="w-full table-fixed border-collapse text-left">
+          <colgroup>
+            <col />
+            <col className="w-[152px]" />
+            <col className="w-[158px]" />
+            <col className="w-[172px]" />
+          </colgroup>
+          <thead className="text-xs font-semibold text-(--set-muted)">
+            <tr className="h-[54px]">
+              <th scope="col" className="pt-0.5 pl-[23px] font-semibold">
+                Setting
+              </th>
+              <th scope="col" className="pt-0.5 font-semibold">All projects</th>
+              <th scope="col" title={p.name} className="truncate pt-0.5 font-semibold text-(--set-text)">
+                {p.name}
+              </th>
+              <td />
+            </tr>
+          </thead>
+          {SETTINGS.map((setting) => (
+            <SettingRow key={setting} {...parts} saved={saved} setting={setting} />
+          ))}
+          <tbody>
+            <BuilderRow {...parts} />
+          </tbody>
+        </table>
+      ) : (
+        <p className="border-t border-(--set-border) px-6 py-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
+      )}
+    </div>
+  );
+}
+
+function ProjectLinks({ project: p }: { project: Project }) {
+  return (
+    <>
+      <p className="mt-[21px] flex gap-[9px] text-[13px] leading-[18px] font-medium text-(--set-muted)">
+        <InfoIcon16 className="mt-px" />
+        <span className="min-w-0 break-words">{`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}</span>
+      </p>
+      <div className="mt-6 flex flex-wrap items-center gap-x-[35px] [&>a:not(:last-child)]:mt-1 gap-y-3">
+        <PageLink category="credentials">GitHub logins</PageLink>
+        <PageLink category="factory">Factory settings</PageLink>
+        <Link to="/settings/projects/$project/workflow" params={{ project: p.id }} className={`ml-auto flex h-[34px] w-48 items-center justify-center gap-2 rounded-md bg-(--set-card) text-[13px] font-semibold text-(--set-text) hover:bg-(--set-raised) ${outlined} ${focusRing}`}>
+          <span className="pt-0.5">
+            Workflow<span aria-hidden="true"> →</span>
+          </span>
+        </Link>
       </div>
-    </section>
+    </>
   );
 }
 
@@ -470,7 +502,7 @@ function PhoneProject(parts: ProjectParts) {
     </>
   );
   return (
-    <div id={`project-${p.id}`} className="-mt-3 min-w-0">
+    <>
       {saved && (
         <p ref={heading as Ref<HTMLParagraphElement>} tabIndex={-1} className="text-sm text-(--set-muted) outline-none">
           {count.words}
@@ -490,8 +522,7 @@ function PhoneProject(parts: ProjectParts) {
       )}
       <h3 className={`mt-6 ${phoneTitle}`}>Project settings</h3>
       <PhoneLinks workflow={p.id} links={[["credentials", "GitHub logins"], ["factory", "Factory defaults"]]} className="mt-3.5" />
-      <ProjectSections {...parts} className="mt-6" />
-    </div>
+    </>
   );
 }
 
@@ -614,10 +645,12 @@ function PhoneBuilder(parts: BuilderParts) {
   const key = keyBuilder(p.id);
   const mark = draft.markOf(key);
   return (
-    <div ref={row} {...mark.attributes} data-land={projectSpot(p.id, "build-workflow")} className={`relative pr-[15px] pl-[13px] py-3 before:left-[15px] ${phoneLined} ${mark.className}`}>
+    <div ref={row} {...mark.attributes} className={`relative pr-[15px] pl-[13px] py-3 before:left-[15px] ${phoneLined} ${mark.className}`}>
       <p className="text-[15px] text-(--set-text)">{BUILDER_LABEL}</p>
       <p className="mt-0.5 mb-2.5 text-[12.5px] text-(--set-muted)">{BUILDER_HELP}</p>
-      <BuilderControl {...parts} phone />
+      <div data-land={projectSpot(p.id, "build-workflow")}>
+        <BuilderControl {...parts} phone />
+      </div>
       <LockedReason reason={draft.builderLock} />
       <ProjectNote projectId={p.id} keys={[key]} draft={draft} />
     </div>
@@ -634,7 +667,7 @@ function BuilderControl({ project: p, draft, state, machines, phone = false }: B
   const choices = builderChoices(machines, allowed, state.held, [String(now[key]), builder]);
   return (
     <>
-      <SettingSelect member={phone ? "phone" : "row"} aria-label={`${BUILDER_LABEL} for ${p.name}`} tone={builder === "" ? "plain" : "override"} value={builder} disabled={!!builderLock} onChange={(e) => set(p.id, key, e.target.value)} options={choices} />
+      <SettingSelect member={phone ? "phone" : "project"} aria-label={`${BUILDER_LABEL} for ${p.name}`} tone={builder === "" ? "plain" : "override"} value={builder} disabled={!!builderLock} onChange={(e) => set(p.id, key, e.target.value)} options={choices} />
       {lacking.length > 0 && (
         <p data-testid="builder-lacking" className="mt-1.5 text-xs text-(--set-warn)">
           Not on <Machines ids={lacking} machines={machines} />. A build goes only to a machine that has it.

@@ -118,7 +118,7 @@ export function DefaultControl({ draft, logins, className = "", ...picker }: Pic
   );
 }
 
-function DefaultPicker({ setting, label, draft, logins, look = "row", icon }: PickerProps) {
+function DefaultPicker({ setting, label, draft, logins, look = "project", icon }: PickerProps) {
   const { seeded, defaults, lockOf, setDefault } = draft;
   const locked = !!lockOf(setting, true);
   if (setting === "model")
@@ -140,7 +140,7 @@ function DefaultPicker({ setting, label, draft, logins, look = "row", icon }: Pi
   return <SettingSelect member={look} aria-label={label} icon={icon} value={String(defaults[setting])} disabled={locked} onChange={(e) => setDefault(setting, e.target.value)} options={options} />;
 }
 
-export function OverrideControl({ project: p, setting, draft, logins, look = "row" }: { project: Project; setting: Setting; draft: ProjectsDraft; logins: string[]; look?: MemberLook }) {
+export function OverrideControl({ project: p, setting, draft, logins, look = "project" }: { project: Project; setting: Setting; draft: ProjectsDraft; logins: string[]; look?: MemberLook }) {
   const { seeded, values, set, defaults, valueOf, lockOf } = draft;
   const key = settingKey[setting](p.id);
   const v = valueOf(p.id, setting);

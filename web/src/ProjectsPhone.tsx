@@ -93,16 +93,17 @@ export function PhoneProjects({ projects, draft, counted: known, logins, wordsOf
 }
 
 function PhoneRow({ project: p, draft, words, config, onPick }: { project: Project; draft: ProjectsDraft; words: StatusWords | undefined; config: ReactNode; onPick: () => void }) {
-  const { savedOf, shownOf } = draft;
+  const { savedOf, shownOf, hasDefault } = draft;
   const saved = savedOf(p.id);
   const own = saved ? SETTINGS.map((setting) => shownOf(p.id, setting)).filter((value) => value !== "") : [];
+  const overriding = SETTINGS.some((setting) => hasDefault(setting) && saved && shownOf(p.id, setting) !== "");
   const described = `${p.id}-about`;
   const stopped = words?.tone === "stopped";
   const { letters } = faceOf(p.name, undefined);
   return (
     <div className={`relative before:left-[52px] ${phoneLined}`}>
       <button type="button" aria-label={`Edit ${p.name}`} aria-describedby={`${described}-status ${described}-settings`} data-opens={projectSpot(p.id)} onClick={onPick} className={`flex min-h-[69px] w-full items-center gap-2.5 pr-[13px] pl-3 text-left ${focusRing} -outline-offset-2`}>
-        <span aria-hidden className={`grid size-[30px] shrink-0 place-items-center rounded-lg text-[13px] font-semibold ${own.length > 0 ? "bg-(--set-accent-wash) text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-muted)"}`}>
+        <span aria-hidden className={`grid size-[30px] shrink-0 place-items-center rounded-lg text-[13px] font-semibold ${overriding ? "bg-(--set-accent-wash) text-(--set-accent-text)" : "bg-(--set-raised) text-(--set-muted)"}`}>
           {letters}
         </span>
         <span className="min-w-0 flex-1 pb-1.5">
@@ -110,7 +111,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
             {p.name}
           </span>
           {words && (
-            <span id={`${described}-status`} className="mt-1 block truncate text-[12.5px] leading-4 text-(--set-muted)" title={statusLine(words)}>
+            <span id={`${described}-status`} className={`mt-1 block truncate text-[12.5px] leading-4 ${words.tone === "problem" ? "text-(--set-err)" : "text-(--set-muted)"}`} title={statusLine(words)}>
               {phoneLine(words)}
             </span>
           )}
@@ -120,7 +121,7 @@ function PhoneRow({ project: p, draft, words, config, onPick }: { project: Proje
             </span>
           )}
         </span>
-        {own.length > 0 && <span className="max-w-[40%] shrink-0 self-start truncate pt-[13px] leading-4 text-sm text-(--set-accent-text)">{own.join(", ")}</span>}
+        {own.length > 0 && <span className={`max-w-[40%] shrink-0 self-start truncate pt-[13px] leading-4 text-sm ${overriding ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>{own.join(", ")}</span>}
         {stopped && <span className="shrink-0 self-start pt-[13px] text-sm leading-4 text-(--set-err)">Stopped</span>}
         <RightIcon16 className="text-(--set-muted)" />
       </button>

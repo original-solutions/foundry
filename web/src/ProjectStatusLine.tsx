@@ -4,6 +4,7 @@ const TONE: Record<StatusTone, { dot: string; text: string }> = {
   busy: { dot: "bg-(--set-accent)", text: "text-(--set-text)" },
   quiet: { dot: "bg-(--set-dim)", text: "text-(--set-muted)" },
   stopped: { dot: "bg-(--set-err)", text: "text-(--set-err)" },
+  problem: { dot: "bg-(--set-err)", text: "text-(--set-err)" },
 };
 
 export function ProjectStatusLine({ id, words, className = "" }: { id: string; words: StatusWords | undefined; className?: string }) {

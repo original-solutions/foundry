@@ -281,7 +281,7 @@ export function useProjectsDraft({ projects, context, state, machines, here }: P
   const followsIn = (pid: string, setting: Setting, from: Values) => (followed(setting) ? from[keyFollows(pid, setting)] === true : valueOf(pid, setting, from) === "");
   const followers = (setting: Setting) => projects.filter((p) => savedOf(p.id) && followsIn(p.id, setting, values)).length;
   const overridesOf = (pid: string, from: Values) => SETTINGS.filter((s) => hasDefault(s) && !followsIn(pid, s, from));
-  const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id, now).length > 0).length;
+  const overridden = projects.filter((p) => savedOf(p.id) && overridesOf(p.id, values).length > 0).length;
   const markOf = (key: string) => changeMark({ changed: isChanged(key), stale: isStale(key) });
 
   const setDefault = (setting: Setting, next: string) => {

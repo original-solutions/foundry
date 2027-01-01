@@ -1,14 +1,15 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MachineHeld, ProjectFactory } from "./api";
+import type { FactoryStatus, MachineHeld, ProjectFactory } from "./api";
 import { FactoryContext } from "./factory";
 import { emptyState, type MachineView } from "./fleet";
-import { FACTORY_DEFAULTS } from "./generated/limits";
+import { BUILDER_SINCE, FACTORY_DEFAULTS, PROJECT_DEFAULTS_SINCE } from "./generated/limits";
 import type { FactorySettings } from "./generated/wire";
 import { settingsToFind } from "./settingSpots";
 import { SettingsProjects } from "./SettingsProjects";
-import { settings } from "./test-fixtures";
-import { fakeDaemon, json, pageProps, renderApp } from "./test-utils";
+import { TerminalActions } from "./TerminalMenu";
+import { ME, settings } from "./test-fixtures";
+import { fakeDaemon, json, pageProps, renderApp, withFleet } from "./test-utils";
 
 beforeEach(() => void fakeDaemon({}));
 afterEach(() => {
@@ -339,5 +340,187 @@ describe("the drawn page", () => {
     phone();
     await renderApp(<SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects }) }, machines: [machine] })} />, "/settings/projects");
     expect(headings()).toEqual(["All projects", "Projects"]);
+  });
+});
+
+describe("the phone pages", () => {
+  const overriding = { p1: { ...working, priority: "high" as const, follows: { ...following, priority: false } }, p2: { ...working, follows: following } };
+  const at = { factory: overriding, fleet: seeded, path: "/settings/projects#project:p1" };
+
+  beforeEach(() => void vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })));
+
+  const more = () => {
+    const trigger = screen.getByRole("button", { name: "More for demo" });
+    fireEvent.pointerDown(trigger);
+    fireEvent.click(trigger);
+    return within(screen.getByRole("dialog", { name: "More for demo" }));
+  };
+
+  it("lands a Build workflow link on its select", async () => {
+    await show({ ...at, path: "/settings/projects#project:p1/build-workflow" });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("Build workflow for demo")));
+  });
+
+  it("puts a chosen Build workflow in the bar", async () => {
+    await show({ ...at, factory: { ...overriding, p1: { ...overriding.p1, builder: "my-build" } } });
+    fireEvent.change(screen.getByLabelText("Build workflow for demo"), { target: { value: "" } });
+    expect(lines()).toEqual([" · demo build workflow my-build → factory-build"]);
+  });
+
+  it("clears every override with one press", async () => {
+    await show(at);
+    fireEvent.click(screen.getByRole("button", { name: "Reset all to defaults" }));
+    expect(lines()).toEqual([" · demo priority High → Normal (All projects)"]);
+    expect((screen.getByRole("button", { name: "Reset all to defaults" }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("shows a refused save", async () => {
+    fakeDaemon({ "POST /api/projects/p1/factory": () => json(400, { error: "the factory is busy" }) });
+    await show(at);
+    fireEvent.click(screen.getByRole("button", { name: "Use default for Priority" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save 1 change" }));
+    expect((await screen.findAllByText("the factory is busy")).some((said) => said.closest("[role=alert]"))).toBe(true);
+    expect(lines()).toHaveLength(1);
+  });
+
+  it("offers Rename and Remove in its menu, and shows a refused Remove", async () => {
+    fakeDaemon({ "POST /api/projects/p1/remove": () => json(409, { error: "a run is using it" }) });
+    await show(at);
+    const menu = more();
+    expect(menu.getByRole("button", { name: "Rename demo" })).toBeDefined();
+    fireEvent.click(menu.getByRole("button", { name: "Remove demo" }));
+    fireEvent.click(menu.getByRole("button", { name: "Remove from every machine" }));
+    expect((await screen.findByText(/a run is using it/)).closest("[role=alert]")).not.toBeNull();
+  });
+
+  it("disables what an older coordinator cannot save, and says why", async () => {
+    const since = Math.min(PROJECT_DEFAULTS_SINCE, BUILDER_SINCE) - 1;
+    const acting: MachineView = { ...machine, id: "m2", name: "peer", acting: true };
+    const state = { ...emptyState, synced: true, settings: settings({ projects, factory: seeded }), held: held(["bot"]), protocol: BUILDER_SINCE, protocols: { m2: since } };
+    await renderApp(
+      <FactoryContext.Provider value={overriding}>
+        <SettingsProjects {...pageProps({ state, machines: [machine, acting], here: "m1" })} />
+      </FactoryContext.Provider>,
+      at.path,
+    );
+    const disabled = (control: HTMLElement) => (control as HTMLButtonElement).disabled;
+    const overrides = screen.getAllByRole("button", { name: /^Override / });
+    expect(overrides.length).toBeGreaterThan(0);
+    expect(disabled(screen.getByRole("button", { name: "Override GitHub login" }))).toBe(true);
+    expect(disabled(screen.getByRole("button", { name: "Reset all to defaults" }))).toBe(true);
+    expect(disabled(screen.getByLabelText("Build workflow for demo"))).toBe(true);
+    expect(screen.getByText(`A default for every project can be edited once the acting coordinator speaks protocol ${PROJECT_DEFAULTS_SINCE}`)).toBeDefined();
+  });
+
+  it("shows a value that overrides nothing without the override colour", async () => {
+    await show({ factory: { p1: working, p2: working } });
+    const value = within(screen.getByRole("button", { name: "Edit demo" })).getByText(/^bot, .*Normal/);
+    expect(value.className).toContain("text-(--set-muted)");
+    cleanup();
+    await show({ factory: overriding, fleet: seeded });
+    expect(within(screen.getByRole("button", { name: "Edit demo" })).getByText("High").className).toContain("text-(--set-accent-text)");
+  });
+
+  it("counts an unsaved override with the groups it moves between", async () => {
+    await show(at);
+    fireEvent.click(screen.getByRole("button", { name: "Use default for Priority" }));
+    fireEvent.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("button", { name: "All projects" }));
+    expect(await screen.findByText("2 follow every default")).toBeDefined();
+    expect(screen.queryByRole("heading", { name: "Project overrides" })).toBeNull();
+  });
+});
+
+describe("a project with no factory config", () => {
+  const TASK = "Add .dw/config.yml to o/foundry.";
+  const status = (project: string, extra: object): FactoryStatus => ({ project, pass: 1, holds: true, generation: 1, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "app", slug: "bot" }, ...extra });
+
+  const list = async (extra: object) => {
+    const factory = { p1: working, p2: working };
+    const daemon = fakeDaemon({
+      "GET /api/factory": () =>
+        json(200, {
+          settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 2, max_gates: 3, model: "opus", effort: "high", pool: "ignore" },
+          projects: projects.map(({ id, name }) => ({ id, name, factory: working, writer: ME, status: status(id, id === "p2" ? extra : {}) })),
+        }),
+      [`POST /api/machines/${ME}/github/repo-config`]: () => json(200, { state: "absent", default_branch: "main", setup_task: TASK }),
+    });
+    const onNewTask = vi.fn();
+    const state = { ...emptyState, synced: true, settings: settings({ projects, factory: seeded }), held: { [ME]: held(["bot"]).m1! } };
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()} onNewTask={onNewTask}>
+          <FactoryContext.Provider value={factory}>
+            <SettingsProjects {...pageProps({ state, machines: [{ ...machine, id: ME, rank: 1 }], here: ME })} />
+          </FactoryContext.Provider>
+        </TerminalActions>,
+      ),
+      "/settings/projects",
+    );
+    return { daemon, onNewTask };
+  };
+  const rowOf = (button: HTMLElement) => within(button.closest("div:has([data-opens])") as HTMLElement).getAllByRole("button", { name: /^Edit / }).map((b) => b.getAttribute("aria-label"));
+  const missing = { idle: "the .dw/config.yml on main is missing", config_missing: true };
+
+  it.each([
+    ["Add config", true],
+    ["Create the config", false],
+  ])("offers %s on its own row, and opens New task with the setup task", async (name, wide) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: wide, addEventListener: () => {}, removeEventListener: () => {} }));
+    const { daemon, onNewTask } = await list(missing);
+    const button = await screen.findByRole("button", { name });
+    expect(rowOf(button)).toEqual(["Edit foundry"]);
+    fireEvent.click(button);
+    await waitFor(() => expect(onNewTask).toHaveBeenCalledWith({ project: "p2", task: TASK, name: "" }));
+    expect(daemon.reads.filter((call) => call.method === "POST")).toEqual([{ url: `/api/machines/${ME}/github/repo-config`, method: "POST", body: { login: "bot", owner: "o", name: "foundry" } }]);
+  });
+
+  it("says Stopped on a phone only for what stops the factory", async () => {
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
+    await list({ owner_ignored: true });
+    const edit = screen.getByRole("button", { name: "Edit foundry" });
+    await waitFor(() => expect(edit.querySelector("[id$=about-status]")?.className).toContain("text-(--set-err)"));
+    expect(within(edit).queryByText("Stopped")).toBeNull();
+    cleanup();
+    await list(missing);
+    expect(await within(screen.getByRole("button", { name: "Edit foundry" })).findByText("Stopped")).toBeDefined();
+  });
+});
+
+describe("a window that crosses between the two layouts", () => {
+  const resizable = () => {
+    const heard = new Set<() => void>();
+    const media = { matches: true, addEventListener: (_: string, listener: () => void) => void heard.add(listener), removeEventListener: (_: string, listener: () => void) => void heard.delete(listener) };
+    vi.stubGlobal("matchMedia", () => media);
+    return (wide: boolean) =>
+      act(() => {
+        media.matches = wide;
+        heard.forEach((listener) => listener());
+      });
+  };
+
+  it("keeps the Factory config text being written", async () => {
+    const resize = resizable();
+    fakeDaemon({ "GET /api/projects/p1/factory-config": () => json(200, { text: "factory:\n", head: "abc", branch: "main", errors: [], gate: { commands: 1, in_ci: false }, review: "review-gate" }) });
+    await show({ path: "/settings/projects#project:p1" });
+    fireEvent.change(await screen.findByLabelText("Factory config for demo"), { target: { value: "factory: mine" } });
+    for (const wide of [false, true]) {
+      resize(wide);
+      expect(screen.queryByRole("heading", { name: "Project settings" }) === null).toBe(wide);
+      expect((screen.getByLabelText("Factory config for demo") as HTMLTextAreaElement).value).toBe("factory: mine");
+    }
+  });
+
+  it("keeps the Add project dialog open with what was typed", async () => {
+    const resize = resizable();
+    await show();
+    fireEvent.click(screen.getByRole("button", { name: "Add project" }));
+    fireEvent.change(screen.getByPlaceholderText("https://github.com/org/repo"), { target: { value: "https://github.com/o/new" } });
+    fireEvent.change(screen.getByPlaceholderText("foundry"), { target: { value: "fresh" } });
+    for (const wide of [false, true]) {
+      resize(wide);
+      const dialog = within(screen.getByRole("dialog", { name: "Add project" }));
+      expect((dialog.getByPlaceholderText("https://github.com/org/repo") as HTMLInputElement).value).toBe("https://github.com/o/new");
+      expect((dialog.getByPlaceholderText("foundry") as HTMLInputElement).value).toBe("fresh");
+    }
   });
 });

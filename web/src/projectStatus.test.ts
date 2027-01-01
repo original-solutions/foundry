@@ -20,6 +20,11 @@ describe("a project's status words", () => {
     ["counts the builds and what is in the gate", { runs: [run(1), run(1), run(1, { holds_gate: true })] }, "2 building · 1 in the gate", "busy"],
     ["counts the issues that are ready beside a build", { runs: [run(1)], ready: [queued(51), queued(52)] }, "1 building · 2 ready", "busy"],
     ["names what its one blocked issue waits on", { ready: [queued(97, 73)] }, "idle · #97 waits on #73", "quiet"],
+    ["names every issue its one blocked issue waits on", { ready: [queued(97, 73, 74)] }, "idle · #97 waits on #73, #74", "quiet"],
+    ["names the repo of a blocker in another one", { ready: [{ ...queued(97), blocked_by: [{ repo: "o/other", number: 73 }] }] }, "idle · #97 waits on o/other#73", "quiet"],
+    ["counts what is in review, not done for now", { runs: [run(1, { step: "pr-open", holds_slot: false })] }, "1 in review", "quiet"],
+    ["counts what needs attention, not done for now", { held_up: [{}] }, "1 needs attention", "quiet"],
+    ["counts both", { runs: [run(1, { step: "pr-open", holds_slot: false })], held_up: [{}, {}] }, "1 in review · 2 need attention", "quiet"],
     ["counts several blocked issues", { ready: [queued(97, 73), queued(98, 73)] }, "idle · 2 blocked", "quiet"],
   ])("%s", (_, over, line, tone) => {
     expect([statusLine(words(over)), words(over).tone]).toEqual([line, tone]);
@@ -37,6 +42,18 @@ describe("a project's status words", () => {
     const shown = { entry: { id: "p1" }, facts: { problems: [{ key: "k", cards: ["status"], todo: { act: true, parts: [] }, ...problem }] } } as unknown as Shown;
     const stopped = projectStatus({ project, saved, now: { [keyOn("p1")]: true }, shown, status: status({ runs: [run(1)] }), unread: undefined })!;
     expect([statusLine(stopped), stopped.tone]).toEqual([line, "stopped"]);
+  });
+
+  it("leads with what stops the factory, and reads any other problem without stopping", () => {
+    const owner = { key: "owner", cards: ["owner_ignored:p1"], todo: { act: true, parts: [] }, line: "factory.owner is ignored" };
+    const stop = { key: "k", cards: ["status"], todo: { act: true, parts: [] }, line: "the token is refused" };
+    const read = (...problems: object[]) => {
+      const shown = { entry: { id: "p1" }, facts: { problems } } as unknown as Shown;
+      const { line, lead, tone } = projectStatus({ project, saved, now: { [keyOn("p1")]: true }, shown, status: status(), unread: undefined })!;
+      return [lead, line, tone];
+    };
+    expect(read(owner)).toEqual([undefined, "factory.owner is ignored", "problem"]);
+    expect(read(owner, stop)).toEqual([undefined, "the token is refused", "stopped"]);
   });
 
   it("says the status is unread while it is", () => {
