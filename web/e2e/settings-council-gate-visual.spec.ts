@@ -204,6 +204,24 @@ for (const theme of themes) {
         app: (dialog) => ({ unlabel: [dialog.getByRole("combobox", { name: "Effort", includeHidden: true })] }),
       }));
 
+    test("the model menu rings the option the keyboard is on", async ({ page, guard }) => {
+      await openAddSeat(page, guard, theme);
+      await chooseCodexWork(page);
+      await seatDialog(page).getByRole("button", { name: /Model on Codex/ }).focus();
+      await page.keyboard.press("Enter");
+      const options = page.getByTestId("models-menu").getByRole("menuitemradio");
+      const ringed = async (at: number) => {
+        await expect(options.nth(at)).toBeFocused();
+        await expect(options.nth(at)).toHaveCSS("outline-style", "solid");
+        await expect(options.nth(at)).toHaveCSS("outline-width", "2px");
+      };
+      await ringed(0);
+      await page.keyboard.press("ArrowDown");
+      await ringed(1);
+      await page.keyboard.press("ArrowUp");
+      await ringed(0);
+    });
+
     test("a seat ready to add matches seat-chosen", ({ page, guard }) =>
       compareSettings(page, guard, {
         theme,

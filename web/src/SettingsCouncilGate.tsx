@@ -7,7 +7,7 @@ import { useReadiness } from "./councilReadiness";
 import { BranchIcon, GateOffIcon, GateOnIcon, LockIcon, OneProviderIcon, ProvidersIcon } from "./councilIcons";
 import { saveCouncil, type CouncilBody, type LensSent } from "./councilSave";
 import { fillButton, FlowSide, GateNotice, GateSaved, GateSwitch, HowReviewsWork, LensLibrary, narrowButton, outlineButton, seatColumns, SeatNarrowRow, SeatTableRow, type SeatView } from "./gateParts";
-import { allSeats, diversityOf, draftsOf, inWords, isBuiltIn, seatChanges, seatMissing, seatsSent, type SeatDraft } from "./gateSeats";
+import { allSeats, backToClaude, diversityOf, draftsOf, inWords, isBuiltIn, seatChanges, seatMissing, seatsNow, seatsSent, type SeatDraft } from "./gateSeats";
 import type { CouncilGate, CouncilLens, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { useLanding } from "./landing";
@@ -91,6 +91,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
 
   const base = draft?.base ?? rows;
   const seats = draft?.seats ?? draftsOf(rows);
+  const storedSeat = ({ from }: SeatDraft) => (from === undefined ? undefined : base[from]?.seat);
   const changes = seatChanges(seats, base, saved.lenses, state.accounts);
   const dirty = changes.length > 0;
   const list = JSON.stringify([stored(base), seats]);
@@ -323,9 +324,16 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const warnings = (
     <>
       {moved && (
-        <p role="status" className="mt-3 text-[13px] leading-[18px] text-(--set-warn)">
-          The list of seats changed elsewhere since you edited it. It is now {inWords(seatLabels(rows.map((row) => row.lens), saved.lenses))}. {unread ? "Look again before you save over it; Discard shows it." : "Save replaces it with this one; Discard shows it."}
-        </p>
+        <div role="status" className="mt-3 text-[13px] leading-[18px] text-(--set-warn)">
+          <p>
+            The list of seats changed elsewhere since you edited it. It is now {inWords(seatLabels(rows.map((row) => row.lens), saved.lenses))}. {unread ? "Look again before you save over it; Discard shows it." : "Save replaces it with this one; Discard shows it."}
+          </p>
+          {seatsNow(base, rows, saved.lenses, state.accounts).map((line) => (
+            <p key={line} className="mt-1">
+              {line}
+            </p>
+          ))}
+        </div>
       )}
       {general?.on === "seats" && <Alert className="mt-3">{general.message}</Alert>}
     </>
@@ -382,7 +390,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
                 fleet={fleet}
                 lenses={saved.lenses}
                 disabled={locked}
-                onChange={(next) => put(seats.map((s, i) => (i === view.at ? next : s)))}
+                onChange={(next) => put(seats.map((s, i) => (i === view.at ? { ...next, texts: backToClaude(s.texts, next.texts, storedSeat(s)) } : s)))}
                 onRemove={seats.length > 1 ? () => remove(view.at) : undefined}
               />
             ))}
@@ -474,6 +482,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           lenses={saved.lenses}
           at={open.at}
           seat={open.seat}
+          stored={storedSeat(open.seat)}
           disabled={locked}
           problem={problem?.on === "seat" ? problem.message : undefined}
           onClose={() => show(undefined)}

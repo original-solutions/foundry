@@ -18,6 +18,11 @@ const sameTexts = (a: MemberTexts, b: MemberTexts) => a.provider === b.provider 
 
 const unchanged = (draft: SeatDraft, row: SeatRow | undefined) => row !== undefined && sameTexts(draft.texts, seatTexts(row));
 
+export function backToClaude(before: MemberTexts, next: MemberTexts, stored: CouncilSeat | undefined): MemberTexts {
+  if (next.provider !== "claude" || before.provider === "claude") return next;
+  return { ...next, model: next.model || (stored?.model ?? ""), effort: next.effort || (stored?.effort ?? "") };
+}
+
 export function seatsSent(seats: SeatDraft[], rows: SeatRow[]): ({ lens: CouncilLens } & SeatSent)[] {
   return seats.map((draft) => {
     const row = draft.from === undefined ? undefined : rows[draft.from];
@@ -41,6 +46,21 @@ export function seatChanges(seats: SeatDraft[], rows: SeatRow[], lenses: AddedLe
     return row.lens === draft.lens && unchanged(draft, row) ? [] : [`Changed seat ${ordinal(at)} (${label(draft.lens)}).`];
   });
   return [...removed, ...edited];
+}
+
+export function seatsNow(base: SeatRow[], rows: SeatRow[], lenses: AddedLens[] | undefined, records: AccountRecord[] | undefined): string[] {
+  const same = (a: SeatRow, b: SeatRow | undefined) => b !== undefined && a.lens === b.lens && sameTexts(seatTexts(a), seatTexts(b));
+  const aligned = base.length === rows.length && rows.every((row, at) => row.lens === base[at]!.lens);
+  const held = [...base];
+  return rows.flatMap((row, at) => {
+    const match = aligned ? -1 : held.findIndex((seat) => same(row, seat));
+    if (match >= 0) held.splice(match, 1);
+    if (match >= 0 || (aligned && same(row, base[at]))) return [];
+    const texts = seatTexts(row);
+    const effort = texts.effort || (texts.provider === "claude" ? "the factory’s effort" : "");
+    const runs = [memberName(texts, records), texts.model || "the factory’s model", effort].filter(Boolean).join(", ");
+    return [`Seat ${ordinal(at)} is now ${lensNamed(row.lens, lenses).label} on ${runs}.`];
+  });
 }
 
 const listed = new Intl.ListFormat("en-GB", { type: "conjunction" });

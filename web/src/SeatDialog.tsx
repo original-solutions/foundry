@@ -5,8 +5,8 @@ import { ChevronIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
 import { groupAccounts, providerLabel } from "./accounts";
 import { AccountCheckIcon, SeatInfoIcon, SeatWarnIcon } from "./councilIcons";
-import { inWords, nextSeat, seatMissing, signedInOn, type SeatDraft } from "./gateSeats";
-import type { AddedLens } from "./generated/wire";
+import { backToClaude, inWords, nextSeat, seatMissing, signedInOn, type SeatDraft } from "./gateSeats";
+import type { AddedLens, CouncilSeat } from "./generated/wire";
 import { MD, useMediaQuery } from "./media";
 import { agentValue, memberName, NEW_MEMBER, offeredModels, withAgent, withModel, ordinal, type MemberTexts } from "./memberFields";
 import { Alert, card, EffortField, ModelField, type Fleet } from "./memberParts";
@@ -146,7 +146,7 @@ function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) 
                 <DropdownMenu.RadioItem
                   key={model}
                   value={model}
-                  className={`not-last:mb-[3px] flex h-[38px] w-full cursor-pointer items-center truncate rounded-[5px] px-[9px] pb-[3px] text-left text-[13px] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent) ${lit ? "bg-(--set-accent-wash) font-semibold text-(--set-accent-text)" : "font-medium text-(--set-text) data-highlighted:bg-(--set-raised)"}`}
+                  className={`not-last:mb-[3px] flex h-[38px] w-full cursor-pointer items-center truncate rounded-[5px] px-[9px] pb-[3px] text-left text-[13px] ${focusRing} focus-visible:-outline-offset-2 ${lit ? "bg-(--set-accent-wash) font-semibold text-(--set-accent-text)" : "font-medium text-(--set-text) data-highlighted:bg-(--set-raised)"}`}
                 >
                   {model}
                 </DropdownMenu.RadioItem>
@@ -182,6 +182,7 @@ interface SeatDialogProps {
   lenses: AddedLens[] | undefined;
   at?: number;
   seat: SeatDraft;
+  stored?: CouncilSeat;
   disabled: boolean;
   problem?: string;
   onClose: () => void;
@@ -190,13 +191,13 @@ interface SeatDialogProps {
   onAddLens: (seat: SeatDraft) => void;
 }
 
-export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, problem, onClose, onApply, onRemove, onAddLens }: SeatDialogProps) {
+export function SeatDialog({ fleet, seats, lenses, at, seat, stored, disabled, problem, onClose, onApply, onRemove, onAddLens }: SeatDialogProps) {
   const id = useId();
   const roomy = useMediaQuery(MD, true);
   const returnFocus = useReturnFocus();
   const [draft, setDraft] = useState(seat);
   const { texts, lens } = draft;
-  const change = (next: MemberTexts) => setDraft({ ...draft, texts: next });
+  const change = (next: MemberTexts) => setDraft({ ...draft, texts: backToClaude(texts, next, stored) });
   const others = seats.flatMap((s, i) => (i === at ? [] : [{ at: i, seat: s }]));
   const advice = adviceOn(draft, others, fleet);
   const incomplete = seatMissing(texts) !== undefined;

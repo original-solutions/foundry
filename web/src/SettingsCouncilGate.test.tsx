@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
 import { COUNCIL_GATE_SINCE } from "./generated/limits";
-import type { AccountRecord, CouncilSeat, CouncilSettings, ProjectFactory } from "./generated/wire";
+import type { AccountRecord, CouncilSeat, CouncilSettings, LensSeat, ProjectFactory } from "./generated/wire";
 import { SettingsCouncilGate } from "./SettingsCouncilGate";
 import { settingsToFind } from "./settingSpots";
 import { ME, settings } from "./test-fixtures";
@@ -290,6 +290,15 @@ describe("the Council Review Gate page", () => {
       expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus", effort: "max", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
     });
 
+    it("brings the stored Claude model and effort back when a seat returns to Claude", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max", codex }] } });
+      await choose(control("Intent agent and account"), "claude|");
+      expect([control("Intent model").textContent, control("Intent effort").value]).toEqual(["opus", "max"]);
+      await save();
+      expect((posts()[0] as CouncilSettings).seats).toEqual([expect.objectContaining({ lens: "intent", model: "opus", effort: "max" })]);
+      expect((posts()[0] as CouncilSettings).seats?.[0]).not.toHaveProperty("codex");
+    });
+
     it("sends nothing while a seat is half chosen", async () => {
       const { posts } = await show();
       await choose(control("Intent agent and account"), "codex|x-work");
@@ -389,6 +398,33 @@ describe("the Council Review Gate page", () => {
       await press("Look again", within(bar()!));
       await save();
       expect((posts() as CouncilSettings[])[0]?.seats).toHaveLength(4);
+    });
+
+    it("says what a seat changed elsewhere now runs on, when the lenses stayed the same", async () => {
+      const seats: LensSeat[] = [{ lens: "correctness", account: "c-work" }, { lens: "shipping_risk" }, { lens: "intent" }];
+      const { savedElsewhere } = await show({ council: { ...ON, seats } });
+      await choose(control("Intent effort"), "low");
+      await savedElsewhere({ ...ON, seats: [{ lens: "correctness", account: "x-work", codex }, ...seats.slice(1)] });
+      expect(screen.getByText("Seat 01 is now Correctness on Codex · Work, gpt-5.4, high.")).toBeDefined();
+      await savedElsewhere({ ...ON, seats: [seats[0]!, { lens: "shipping_risk", effort: "max" }, seats[2]!] });
+      expect(screen.getByText("Seat 02 is now Shipping risk on Claude, the factory’s model, max.")).toBeDefined();
+      expect(screen.queryByText(/^Seat 01 is now/)).toBeNull();
+    });
+
+    it("describes only the seats that are new to a list whose lenses changed elsewhere", async () => {
+      const seats: LensSeat[] = [{ lens: "correctness" }, { lens: "shipping_risk" }, { lens: "intent" }];
+      const { savedElsewhere } = await show({ council: { ...ON, seats } });
+      await choose(control("Intent effort"), "low");
+      await savedElsewhere({ ...ON, seats: [seats[1]!, { lens: "intent", account: "x-work", codex }] });
+      expect(screen.getByText("Seat 02 is now Intent on Codex · Work, gpt-5.4, high.")).toBeDefined();
+      expect(screen.queryByText(/^Seat 01 is now/)).toBeNull();
+    });
+
+    it("describes a second seat added elsewhere that is the same as one already there", async () => {
+      const { savedElsewhere } = await show({ council: { ...ON, seats: [{ lens: "correctness" }, { lens: "intent" }] } });
+      await choose(control("Intent effort"), "low");
+      await savedElsewhere({ ...ON, seats: [{ lens: "correctness" }, { lens: "intent" }, { lens: "correctness" }] });
+      expect(screen.getAllByText(/^Seat \d+ is now/).map((p) => p.textContent)).toEqual(["Seat 03 is now Correctness on Claude, the factory’s model, the factory’s effort."]);
     });
 
     it("asks before the page is left with seats unsaved, and not with nothing pending", async () => {
@@ -547,6 +583,32 @@ describe("the Council Review Gate page", () => {
       expect(posts()).toEqual([]);
     });
 
+    it("opens each seat a lens holds from that lens, and edits that seat alone", async () => {
+      const held: LensSeat[] = [{ lens: "correctness" }, { lens: "intent" }, { lens: "correctness", account: "x-work", codex }];
+      const { posts } = await show({ council: { ...ON, seats: held } });
+      await press("Correctness");
+      await press(/^Seat 03/, dialog());
+      const seat = within(screen.getByRole("dialog", { name: "Edit seat 03" }));
+      await choose(seat.getByLabelText("Effort"), "medium");
+      await press("Done", seat);
+      await save();
+      expect((posts()[0] as CouncilSettings).seats).toEqual([
+        { lens: "correctness", account: "" },
+        { lens: "intent", account: "" },
+        { lens: "correctness", account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } },
+      ]);
+    });
+
+    it("adds a seat from a lens with that lens chosen", async () => {
+      await show({ council: { ...ON, lenses: [keyboard] } });
+      await press(/^Accessibility.*0 seats/);
+      await press(/Add seat/, dialog());
+      const seat = within(screen.getByTestId("seat-dialog"));
+      expect((seat.getByRole("radio", { name: /^Accessibility/ }) as HTMLInputElement).checked).toBe(true);
+      await press("Add seat", seat);
+      expect(lensesShown()[3]).toBe("Accessibility");
+    });
+
     it("refuses to write over a lens whose question changed elsewhere", async () => {
       const { posts, savedElsewhere } = await show({ council: { ...ON, lenses: [keyboard] } });
       await press(/^Accessibility.*0 seats/);
@@ -619,6 +681,31 @@ describe("the Council Review Gate page", () => {
       await press("Done", dialog);
       await save();
       expect((posts()[0] as CouncilSettings).seats?.[2]).toEqual({ lens: "intent", effort: "low", account: "" });
+    });
+
+    it("brings the stored Claude model and effort back in a dialog too", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max", codex }] }, narrow: true });
+      await press("Edit Intent");
+      const dialog = within(screen.getByRole("dialog"));
+      await click(dialog.getByRole("button", { name: /^Agent & connected account/ }));
+      await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Claude/ }));
+      expect((dialog.getByLabelText("Effort") as HTMLSelectElement).value).toBe("max");
+      await press("Done", dialog);
+      await save();
+      expect((posts()[0] as CouncilSettings).seats).toEqual([expect.objectContaining({ lens: "intent", model: "opus", effort: "max" })]);
+      expect((posts()[0] as CouncilSettings).seats?.[0]).not.toHaveProperty("codex");
+    });
+
+    it("still refuses a seat's edit after a visit to Add lens when the list changed elsewhere on the way", async () => {
+      const { savedElsewhere } = await show({ narrow: true });
+      await press("Edit Correctness");
+      await press(/Add lens/, within(screen.getByTestId("seat-dialog")));
+      await savedElsewhere({ ...ON, seats: [{ lens: "shipping_risk" }, { lens: "intent" }] });
+      await press("Cancel", within(screen.getByTestId("lens-dialog")));
+      const back = within(screen.getByTestId("seat-dialog"));
+      await press("Done", back);
+      expect(back.getByRole("alert").textContent).toBe("The seats changed since you opened this. Close it and check the list.");
+      expect(bar()).toBeNull();
     });
 
     it("removes a seat from its dialog, and offers no removal of the last one", async () => {
