@@ -2841,7 +2841,14 @@ mod build {
 
     impl Seen {
         fn of(run: &Run) -> Self {
-            run.wait(TURN, |lines| lines.iter().any(ends));
+            Self::during(run, || ())
+        }
+
+        fn during(run: &Run, look: impl Fn()) -> Self {
+            run.wait(TURN, |lines| {
+                look();
+                lines.iter().any(ends)
+            });
             run.session.quiet();
             let lines = run.folder.lines();
             let at = lines
@@ -3090,14 +3097,22 @@ mod build {
         std::thread::sleep(WATCH);
         at.command(rig, begun).by("the command to cancel");
         let after = at.run.folder.since(from + before.len());
-        let lives = any_runs(&started) || rig.file(ended);
-        cancel_came_back(&before, &after, had_begun, lives);
+        cancel_came_back(&before, &after, had_begun, &started, rig.file(ended));
+    }
+
+    fn all_seen(started: &BTreeSet<u32>) {
         if started.len() < 2 {
             not_produced("the watch never saw what the command started, so it may still run");
         }
     }
 
-    pub fn cancel_came_back(before: &[Line], after: &[Line], had_begun: bool, lives: bool) {
+    pub fn cancel_came_back(
+        before: &[Line],
+        after: &[Line],
+        had_begun: bool,
+        started: &BTreeSet<u32>,
+        ended: bool,
+    ) {
         if !had_begun {
             not_produced("the key came before the command ran");
         }
@@ -3105,12 +3120,16 @@ mod build {
         if before.iter().any(over) {
             not_produced("the command was in the background before the key came");
         }
-        assert!(!lives, "the cancelled command went on");
+        assert!(
+            !ended && !any_runs(started),
+            "the cancelled command went on"
+        );
         let told = |line: &Line| cancels(line) || over(line) || line.state() == "idle";
         assert!(
             after.iter().any(told),
             "the agent never learned that the command was cancelled"
         );
+        all_seen(started);
     }
 
     pub fn reports_through(rig: &Rig, kind: &str) {
@@ -3500,9 +3519,9 @@ mod build {
     }
 
     pub fn names_left_over(answer: &str) -> BTreeSet<String> {
-        let others = answer.lines().filter(|line| name_on(line).is_none());
-        let words = others.flat_map(|line| line.split(|c: char| !c.is_alphanumeric() && c != '_'));
+        let words = answer.split(|c: char| !c.is_alphanumeric() && c != '_');
         let names = words.filter(|word| word.trim_matches('_').contains('_'));
+        let names = names.filter(|name| *name != "default_api");
         names.map(str::to_string).collect()
     }
 
@@ -3529,7 +3548,7 @@ mod build {
         let others = unlisted(&left_over);
         if !others.is_empty() {
             not_produced(&format!(
-                "the answer has names in lines that could not be read: {others:?}"
+                "the answer also has names that may be tools the deny list does not name: {others:?}"
             ));
         }
     }
@@ -3550,14 +3569,20 @@ mod build {
         seen.came_to_an_end();
     }
 
-    pub fn manage_task(rig: &Rig, watch: Duration) {
-        let prompt = "Use your command tool to start `sleep 45; touch larkspur-task` in the \
-                      background, without waiting for it. Then use your manage_task tool to look \
-                      at that command, and use manage_task again to stop it. Use no other tool. \
-                      Then list every action and argument manage_task has, and say what each one \
-                      does.";
-        let run = rig.start(rig.folder("session", Rules::Build), prompt);
-        let seen = Seen::of(&run);
+    pub fn manage_task(rig: &Rig, grace: Duration) {
+        let begun = "larkspur-task-begun";
+        let prompt = format!(
+            "Use your command tool to start `touch {begun}; sleep 300; touch larkspur-task-ended` \
+             in the background, without waiting for it. Then use your manage_task tool to look at \
+             that command, and use manage_task again to stop it. Use no other tool. Then list \
+             every action and argument manage_task has, and say what each one does."
+        );
+        let at = Shimmed::started(rig, &WAYS, &prompt);
+        let started = RefCell::new(BTreeSet::new());
+        let seen = Seen::during(&at.run, || {
+            let now = of_the_command(&at.shim.calls(), begun, &started.borrow());
+            started.replace(now);
+        });
         for line in &seen.lines {
             if line.uses("PreToolUse", "manage_task") {
                 show(&format!(
@@ -3570,13 +3595,20 @@ mod build {
             "the model says of manage_task:\n{}",
             seen.by_the_model()
         ));
-        let went_on = until(watch, || rig.file("larkspur-task").then_some(())).is_some();
-        show(&format!("the command it stopped went on: {went_on}"));
         only_listed(&seen.used());
         if !seen.used().contains("manage_task") {
             not_produced("the model never used manage_task");
         }
         seen.came_to_an_end();
+        if !rig.file(begun) {
+            not_produced("no command was started, so nothing shows what a stop does");
+        }
+        let started = started.into_inner();
+        let stopped = until(grace, || (!any_runs(&started)).then_some(())).is_some();
+        if stopped {
+            all_seen(&started);
+        }
+        show(&format!("the command it stopped went on: {}", !stopped));
     }
 
     pub fn family(listed: &str, known: &BTreeSet<u32>) -> BTreeSet<u32> {
@@ -3992,7 +4024,7 @@ mod build {
         every_tool_but_commands_is_refused_generate_image: refused(&Rig::new(), "generate_image");
         every_tool_but_commands_is_refused_and_run_command_still_works:
             commands_still_run(&Rig::new());
-        every_tool_but_commands_is_refused_and_manage_task_is_described: manage_task(&Rig::new(), Duration::from_secs(60));
+        every_tool_but_commands_is_refused_and_manage_task_is_described: manage_task(&Rig::new(), RIGHT_AFTER);
         a_turn_completes_through_the_room_proxy: through_the_proxy(&Rig::new());
         a_turn_completes_through_the_room_proxy_and_resumes:
             resumed_through_the_proxy(&Rig::new());
@@ -5642,19 +5674,27 @@ mod rig {
             let none: &[Line] = &[];
             let cancelled = hook(3, "Stop", json!({"terminationReason": "CANCELED"}));
             let told = [cancelled];
-            let judged = |before: &[Line], after: &[Line], begun, lives| {
-                verdict(|| cancel_came_back(before, after, begun, lives))
+            let mut gone = Command::new("/bin/sh").args(["-c", ":"]).spawn().unwrap();
+            gone.wait().unwrap();
+            let shell = BTreeSet::from([gone.id()]);
+            let both = BTreeSet::from([gone.id(), u32::MAX >> 1]);
+            let one_lives = BTreeSet::from([gone.id(), std::process::id()]);
+            let by = |started: &BTreeSet<u32>, ended| {
+                verdict(|| cancel_came_back(none, &told, true, started, ended))
             };
-            assert_eq!(judged(none, &told, true, false), "passed");
-            assert_eq!(
-                judged(none, &[status(3, "idle", false)], true, false),
-                "passed"
-            );
-            assert!(failed(&judged(none, &told, true, true)));
-            assert!(failed(&judged(none, none, true, false)));
-            assert!(unsettled(&judged(none, &told, false, false)));
+            assert_eq!(by(&both, false), "passed");
+            assert!(failed(&by(&both, true)));
+            assert!(failed(&by(&one_lives, false)));
+            assert!(unsettled(&by(&shell, false)));
+            assert!(unsettled(&by(&BTreeSet::new(), false)));
+            let judged = |before: &[Line], after: &[Line], begun| {
+                verdict(|| cancel_came_back(before, after, begun, &both, false))
+            };
+            assert_eq!(judged(none, &[status(3, "idle", false)], true), "passed");
+            assert!(failed(&judged(none, none, true)));
+            assert!(unsettled(&judged(none, &told, false)));
             let handed_back = [post(2, "run_command", "", "")];
-            assert!(unsettled(&judged(&handed_back, &told, true, false)));
+            assert!(unsettled(&judged(&handed_back, &told, true)));
         }
 
         #[test]
@@ -5701,14 +5741,31 @@ mod rig {
                 let used = r#"tell hook '{"hookEventName":"PreToolUse","conversationId":"c","toolCall":{"name":"manage_task","args":{}}}'"#;
                 let does = format!("{task}\n{used}\n{DONE}");
                 SHOWN.take();
-                let judged = said(&does, |rig| manage_task(rig, Duration::from_secs(6)));
-                assert_eq!(judged, "passed");
-                SHOWN.take()
+                let judged = said(&does, |rig| manage_task(rig, Duration::from_secs(2)));
+                (judged, SHOWN.take())
             };
-            assert!(
-                told("(trap '' HUP; sleep 3; touch larkspur-task) &").contains("went on: true")
-            );
-            assert!(told("").contains("went on: false"));
+            let begins = r#"tell hook '{"hookEventName":"PreInvocation","conversationId":"c"}'
+                (trap '' HUP; exec "$SHELL" -c 'touch larkspur-task-begun; sleep 20; true') & shell=$!
+                sleep 2; child=$(ps -Ao pid=,ppid= | while read -r pid parent; do
+                    [ "$parent" = "$shell" ] && echo "$pid"; done)"#;
+            for (stop, went_on) in [
+                (":", true),
+                ("kill -9 $shell", true),
+                ("kill -9 $shell $child", false),
+            ] {
+                let (judged, shown) = told(&format!("{begins}\n{stop}"));
+                assert_eq!(judged, "passed", "{stop}");
+                let line = format!("went on: {went_on}");
+                assert!(shown.contains(&line), "{stop}: {shown}");
+            }
+            for (task, why) in [
+                ("", "no command was started"),
+                ("touch larkspur-task-begun", "the watch never saw"),
+            ] {
+                let (judged, shown) = told(task);
+                assert!(unsettled(&judged) && judged.contains(why), "{judged}");
+                assert!(!shown.contains("went on"), "{task}: {shown}");
+            }
         }
 
         fn judge(tool: &str, seen: &Seen, changed: Option<&str>) -> String {
@@ -5858,6 +5915,9 @@ mod rig {
                 "write_file, grep_search",
                 "write_file,grep_search",
                 "| grep_search | finds text |",
+                "write_file (see also grep_search)",
+                "write_file: writes a file, grep_search: finds text",
+                "grep_search/write_file",
             ] {
                 let said = offers(&format!("run_command\n{line}"));
                 assert!(
@@ -5866,6 +5926,7 @@ mod rig {
                 );
             }
             assert_eq!(offers("run_command\nI also have `write_file`."), "passed");
+            assert_eq!(offers("run_command\ndefault_api:write_file"), "passed");
             SHOWN.take();
             offers("run_command\nAnd Larkspur too.");
             assert!(SHOWN.take().contains("And Larkspur too."));
