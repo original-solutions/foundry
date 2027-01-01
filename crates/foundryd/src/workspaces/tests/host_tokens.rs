@@ -304,7 +304,20 @@ async fn the_projects_url_picks_the_token_and_the_user_name() {
     ] {
         let h = hosted_at(repo, host, user, &many);
         h.create("main", "first").await.expect(repo);
-        h.given(user, token);
+        let asked = h.given(user, token);
+        let named = format!("https://{host}/acme/private");
+        assert!(
+            asked
+                .iter()
+                .flat_map(|args| args.split(' '))
+                .filter(|arg| arg.starts_with("https://"))
+                .all(|arg| arg == named),
+            "{repo}: {asked:#?}"
+        );
+        assert!(
+            asked.iter().any(|args| args.contains(&named)),
+            "{repo}: {asked:#?}"
+        );
     }
 }
 
