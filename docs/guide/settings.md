@@ -286,7 +286,7 @@ Each row is one machine, in coordinator order. Click it to open the machine's pa
 
 - **Name and status**: `Coordinator`, `Online`, `Paused`, `Coordinator, paused`, `Offline`, or `Unknown` until the page has heard from it.
 - **Its limits.** A line running through the column means the machine follows the fleet's limit. A branch mark with a number means the machine has its own.
-- **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk.
+- **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk. When compiles on the machine [wait for memory](machines.md#limits), the row also shows how many.
 - **AI providers**: how many of the agent providers have a working sign-in there, such as `3 / 4`. Point at the bars for each one's state. **AI accounts** opens [their page](#ai-accounts).
 
 ### Change the coordinator order

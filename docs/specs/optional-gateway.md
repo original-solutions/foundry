@@ -96,7 +96,7 @@ While the kept answer is "not logged in" or "could not be checked", the machine 
 
 ## Changes to other documents
 
-This list is what this spec changed when it landed, quoted as it was then. [ai-accounts.md](ai-accounts.md) has since reworded the `AGENTS.md` invariant, D9, the `P3-settings.md` line and the install line: where they said the machine's own login, they now say the account the start chose (A6).
+This list is what this spec changed when it landed, quoted as it was then. [ai-accounts.md](ai-accounts.md) has since reworded the `AGENTS.md` invariant, D9, the `P3-settings.md` line and the install line: where they said the machine's own login, they now say the account the start chose (A6). The line this spec added to the ADR folder's list is left out below, because that list no longer exists.
 
 - `AGENTS.md`, Invariants: "every model call it makes goes through the gateway: `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on every session" becomes "every model call it makes goes through the gateway when the machine has one (`ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` are set on the session), and through that machine's own Claude Code login when it has none".
 - `P1-core.md`:
@@ -107,7 +107,7 @@ This list is what this spec changed when it landed, quoted as it was then. [ai-a
 - `P3-settings.md`, under "Gateway key at each start": "A missing URL refuses the start" becomes "A missing URL means the machine runs Claude Code on its own login (see [optional-gateway.md](optional-gateway.md))".
 - `docs/install.md`: the gateway steps become optional, with one line for the other path: "No gateway: run `claude auth login` as the user foundryd runs as, and leave `FOUNDRY_GATEWAY_URL` unset". `install` keeps the variable from an existing service file when the shell does not set it, so the section also says that taking a machine off its gateway means removing `FOUNDRY_GATEWAY_URL` from that file and restarting the service.
 - `docs/specs/README.md`: a row for this spec.
-- A new ADR, with the next free number on `main` (0097 today), named `a-machine-without-a-gateway-uses-its-own-login`, records G1, G2 and G5. Its `## Code` list names `crates/foundryd/src/sessions/mod.rs` and `crates/foundryd/src/gateway.rs`. `docs/adr/README.md` gains its row.
+- A new ADR, with the next free number on `main` (0097 today), named `a-machine-without-a-gateway-uses-its-own-login`, records G1, G2 and G5. Its `## Code` list names `crates/foundryd/src/sessions/mod.rs` and `crates/foundryd/src/gateway.rs`.
 - `crates/foundryd/tests/claude_contract.rs`: the file's opening says every test needs `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` set. It gains that the tests for this spec run with both removed from their child.
 
 The README section from #940 says Foundry drives each vendor's CLI. It needs no change here.

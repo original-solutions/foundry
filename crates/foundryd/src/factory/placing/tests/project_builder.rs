@@ -105,7 +105,15 @@ fn claim_with(builder: &str, waits_with: &str, speaks: u16, held: MachineHeld) -
     }];
     let mut reserved = Reserved::default();
     let who = For::project(LOGIN, &settings, ProjectId::random()).built_by(builder);
-    match place_claim(&view, &settings, who, &mut reserved, &keep, &[]) {
+    match place_claim(
+        &view,
+        &settings,
+        who,
+        &mut reserved,
+        &keep,
+        &[],
+        Work::Fresh,
+    ) {
         Ok(target) => {
             assert_eq!(target, Target::Machine(mac));
             true

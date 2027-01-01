@@ -37,7 +37,9 @@ fn a_pass_of_a_project_forgotten_since_it_began_changes_nothing() {
     let fleet = fleet();
     let shared = SharedSettings::default();
     let mut reserved = Reserved::sharing(&booking);
-    assert!(placing::place_claim(&fleet, &shared, LOGIN, &mut reserved, &[], &[]).is_ok());
+    assert!(
+        placing::place_claim(&fleet, &shared, LOGIN, &mut reserved, &[], &[], Work::Fresh).is_ok()
+    );
     book.claimed(ticket, &RunId::new(REPO, 5, 1).unwrap());
     assert!(
         book.lock().counted(&fleet).is_empty(),

@@ -62,4 +62,6 @@ export const addsSteps: Glyph[] = ["starting", "working"];
 
 export const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
+export const compilesWait = (n: number) => `${plural(n, "compile")} ${n === 1 ? "waits" : "wait"} for memory`;
+
 export const listed = (names: string[]) => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
