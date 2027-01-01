@@ -2726,6 +2726,49 @@ mod tests {
         }
 
         #[test]
+        fn a_paused_machine_and_one_where_compiles_wait_are_paused_and_busy() {
+            let [mac, vps] = [MachineId::random(), MachineId::random()];
+            let mut waiting = sample(vps, 0, 0.1);
+            waiting.body.compiles_waiting = 2;
+            waiting.body.longest_wait_secs = 60;
+            let held = || MachineHeld {
+                review: true,
+                ..holds(&[LOGIN], true)
+            };
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(waiting)
+                .held(mac, held())
+                .held(vps, held())
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .online(mac)
+                .online(vps)
+                .build();
+            let mut settings = settings(&[(mac, "mac"), (vps, "vps")]);
+            settings.paused.insert(mac);
+            let refused = place_claim(
+                &view,
+                &settings,
+                LOGIN,
+                &mut Reserved::default(),
+                &[],
+                &[],
+                Work::Fresh,
+            )
+            .unwrap_err();
+            assert!(refused.paused);
+            assert!(refused.busy);
+            assert_eq!(
+                refused.reasons.iter().collect::<BTreeSet<_>>(),
+                BTreeSet::from([
+                    &"mac: paused".to_owned(),
+                    &"vps: 2 compiles wait for memory".to_owned(),
+                ])
+            );
+        }
+
+        #[test]
         fn a_gate_a_review_a_council_an_arbiter_and_a_director_are_still_placed() {
             let vps = MachineId::random();
             let view = view(vps, 600);

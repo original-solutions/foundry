@@ -3295,7 +3295,7 @@ mod scheduled {
         }
 
         #[test]
-        fn a_machine_picked_by_name_is_used_whatever_waits() {
+        fn a_runs_own_machine_is_free_to_resume_on_whatever_waits() {
             let data = tempfile::tempdir().unwrap();
             let vps = MachineId::random();
             let api = fleet(
@@ -3311,6 +3311,27 @@ mod scheduled {
                 vps,
             );
             assert_eq!(why.unwrap(), None);
+        }
+
+        #[test]
+        fn a_preview_picks_and_gives_room_to_a_machine_whatever_waits() {
+            let [pick, busier] = [MachineId::random(), MachineId::random()];
+            let mut second = waiting(busier, 2, 600);
+            second.body.load_per_core = 0.5;
+            let view = View {
+                samples: vec![waiting(pick, 2, 600), second],
+                settings: settings(&[(pick, "pick"), (busier, "busier")]),
+                online: BTreeSet::from([pick, busier]),
+                helds: BTreeMap::new(),
+                protocols: BTreeMap::new(),
+            };
+            let shown = preview(pick, &view);
+            assert_eq!(shown.pick, Some(pick));
+            assert_eq!(
+                shown.room,
+                BTreeMap::from([(pick, Room::Pick), (busier, Room::Room)])
+            );
+            assert!(shown.reasons.is_empty(), "{:?}", shown.reasons);
         }
     }
 
