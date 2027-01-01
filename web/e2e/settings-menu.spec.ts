@@ -189,3 +189,55 @@ test.describe("on a phone", () => {
     await expect(page).toHaveURL(/\/settings\/council$/);
   });
 });
+
+const categories = order.filter((name) => !titles.includes(name));
+
+test("each category opens from the menu at 1440 with its entry marked", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1024 });
+  await page.goto(url("/settings/appearance"));
+  for (const name of categories) {
+    const link = entry(menu(page), name);
+    const path = await link.getAttribute("href");
+    await link.click();
+    await expect(page).toHaveURL(url(path!));
+    await expect(link).toHaveAttribute("aria-current", "page");
+    await expect(menu(page).locator('[aria-current="page"]')).toHaveCount(1);
+    await expect(page.getByTestId("settings-content").getByRole("heading", { level: 2, name })).toBeVisible();
+  }
+});
+
+test.describe("from the back link on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("each category opens in two presses with its entry marked", async ({ page }) => {
+    await page.goto(url("/settings/appearance"));
+    const dialog = page.getByRole("dialog", { name: "All settings" });
+    const back = page.getByTestId("settings-back").getByRole("button", { name: "All settings" });
+    for (const name of categories) {
+      await back.tap();
+      const link = entry(dialog, name);
+      const path = await link.getAttribute("href");
+      await link.tap();
+      await expect(page).toHaveURL(url(path!));
+      await expect(dialog).toBeHidden();
+      await expect(page.getByTestId("settings-content").getByRole("heading", { level: 2, name })).toBeVisible();
+      await back.tap();
+      await expect(entry(dialog, name)).toHaveAttribute("aria-current", "page");
+      await expect(dialog.locator('[aria-current="page"]')).toHaveCount(1);
+      await page.keyboard.press("Escape");
+      await expect(dialog).toBeHidden();
+    }
+  });
+
+  test("the keyboard alone opens a category from the back link", async ({ page }) => {
+    await page.goto(url("/settings/factory"));
+    await page.getByTestId("settings-back").getByRole("button", { name: "All settings" }).focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "All settings" });
+    await expect(entry(dialog, "Factory")).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(entry(dialog, "Projects")).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/settings\/projects$/);
+  });
+});
