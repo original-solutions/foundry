@@ -802,9 +802,9 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let attention_routes = api::attention::router(attention.clone(), peers.clone());
     let repo_reader: api::projects::RepoReader = {
         let workspaces = workspaces.clone();
-        Arc::new(move |repo| {
+        Arc::new(move |project, added| {
             let workspaces = workspaces.clone();
-            Box::pin(async move { workspaces.can_read(&repo).await })
+            Box::pin(async move { workspaces.can_read(project, &added).await })
         })
     };
     let project_routes = api::projects::router(coordinator.clone(), store.clone(), repo_reader)

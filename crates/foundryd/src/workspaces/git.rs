@@ -6,7 +6,7 @@ use std::process::Stdio;
 
 use foundry_proto::ids::ProjectId;
 
-use super::{Inner, Listed, WorkspaceError, is_commit_id, remove_any, worktrees_in};
+use super::{CHECKS, Inner, Listed, WorkspaceError, is_commit_id, remove_any, worktrees_in};
 use crate::git_auth::{GitAuth, NoToken};
 use crate::process;
 
@@ -329,30 +329,21 @@ impl Inner {
         .map(|_| ())
     }
 
-    pub(super) async fn can_read(&self, repo: &str, until: tokio::time::Instant) -> bool {
-        let plain = self.git(&self.data, "ls-remote", ["--", repo, "HEAD"]);
-        if matches!(tokio::time::timeout_at(until, plain).await, Ok(Ok(_))) {
-            return true;
-        }
-        let Ok(Some(login)) = self
-            .with_store(|store| {
-                let settings = store.settings_shared()?;
-                let defaults = settings
-                    .factory
-                    .as_ref()
-                    .and_then(|factory| factory.project_defaults.as_ref());
-                Ok(defaults
-                    .filter(|d| d.on && !d.login.is_empty())
-                    .map(|d| d.login.clone()))
-            })
-            .await
-        else {
+    pub(super) async fn can_read(
+        &self,
+        repo: &str,
+        logins: Option<Vec<String>>,
+        until: tokio::time::Instant,
+    ) -> bool {
+        let Some(logins) = logins else {
+            let read = self.git(&self.data, "ls-remote", ["--", repo, "HEAD"]);
+            return matches!(tokio::time::timeout_at(until, read).await, Ok(Ok(_)));
+        };
+        let Ok(auth) = self.auth(logins).await else {
             return false;
         };
-        let Ok(auth) = self.auth(vec![login]).await else {
-            return false;
-        };
-        self.in_fetch_repo(&ProjectId::random().to_string(), async |fetches: &Path| {
+        let stem = format!("{CHECKS}{}", ProjectId::random());
+        self.in_fetch_repo(&stem, async |fetches: &Path| {
             let read = self.remote_head(fetches, repo, Some(&auth));
             Ok(matches!(
                 tokio::time::timeout_at(until, read).await,

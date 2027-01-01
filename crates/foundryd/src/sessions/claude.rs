@@ -1601,9 +1601,9 @@ const MERGE_TRIES: usize = 3;
 
 /// Marks `worktree` as trusted in Claude Code's state file: `projects.<worktree>.
 /// hasTrustDialogAccepted` is `true`. Without it Claude Code asks, with "No, exit" the default.
-///
-/// The mark stays after the session ends: a worktree is used by session after session.
-///
+/// The same write sets the top-level `hasCompletedOnboarding` to `true`, for the whole file and
+/// over a `false`. Without it Claude Code stops at its first-run setup, before `SessionStart`.
+/// Both marks stay after the session ends: a worktree is used by session after session.
 /// The key is the canonical path of `worktree`, which Claude Code looks up. A file that already
 /// has both marks is not written at all, as Claude Code rewrites it all the time. Otherwise
 /// every other key stays, and the file is replaced by a rename so Claude Code never reads half

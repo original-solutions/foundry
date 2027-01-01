@@ -233,6 +233,9 @@ const READ_WITHIN: Duration = Duration::from_secs(15);
 /// The folder in the data folder an archive moves a worktree into, to delete it after it
 /// answers.
 const REMOVING: &str = "removing";
+
+const CHECKS: &str = "check-";
+
 /// The folder of the data folder that keeps the files sent to workspaces, one folder each.
 const FILES: &str = "files";
 
@@ -868,6 +871,13 @@ struct Inner {
     terminal_closer: OnceLock<TerminalCloser>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RepoRead {
+    Read,
+    NotByGit,
+    NotByLogin(String),
+}
+
 pub type TerminalCloser =
     Box<dyn Fn(TerminalId) -> BoxFuture<'static, Result<(), TerminalError>> + Send + Sync>;
 
@@ -932,11 +942,26 @@ impl Workspaces {
         }
     }
 
-    pub async fn can_read(&self, repo: &str) -> bool {
+    pub async fn can_read(
+        &self,
+        project: ProjectId,
+        added: &foundry_proto::settings::SharedSettings,
+    ) -> RepoRead {
+        let logins = factory_logins(added, project);
+        let unread = match &logins {
+            Some(logins) => RepoRead::NotByLogin(logins.join(", ")),
+            None => RepoRead::NotByGit,
+        };
+        let Some(repo) = added.project(project).map(|p| p.repo.clone()) else {
+            return unread;
+        };
         let until = tokio::time::Instant::now() + self.inner.read_within;
-        let (inner, repo) = (self.inner.clone(), repo.to_owned());
-        let check = tokio::spawn(async move { inner.can_read(&repo, until).await });
-        matches!(tokio::time::timeout_at(until, check).await, Ok(Ok(true)))
+        let inner = self.inner.clone();
+        let check = tokio::spawn(async move { inner.can_read(&repo, logins, until).await });
+        match tokio::time::timeout_at(until, check).await {
+            Ok(Ok(true)) => RepoRead::Read,
+            _ => unread,
+        }
     }
 
     pub fn close_terminals_with(&self, closer: TerminalCloser) {
