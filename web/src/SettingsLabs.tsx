@@ -10,7 +10,7 @@ import { Page, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
 const PERSONAL = "text-(--set-personal)";
-const HEAD = "[&_header]:-mt-px [&_header]:items-start [&_header>div:first-child]:gap-2.5 [&_header+div]:mt-0 [&_h2]:text-[26px] [&_h2]:font-bold [&_h2+p]:text-[15px] [&_h2+p]:leading-[normal] max-[719px]:[&_h2+p]:text-[14px]";
+const HEAD = "[&>section>header]:-mt-px [&>section>header]:items-start [&>section>header>div:first-child]:gap-2.5 [&>section>header+div]:mt-0 [&>section>header_h2]:text-[26px] [&>section>header_h2]:font-bold [&>section>header_h2+p]:text-[15px] [&>section>header_h2+p]:leading-[normal] max-[719px]:[&>section>header_h2+p]:text-[14px]";
 const LINE = "absolute rounded-[1px] bg-current";
 const JUNCTION = "absolute size-2 rounded-full bg-current";
 const DOTS = "absolute inset-0 bg-size-[17px_17px] bg-position-[0_0] @min-[700px]:bg-position-[0_6px]";
@@ -117,7 +117,7 @@ const faces: Record<ExperimentKey, Face> = {
     place: "UP NEXT",
     Drawing: UnlocksDrawing,
     off: "Turn on to see the issue names below each blocker in Up next.",
-    on: "Open Up next to see the issues under #2411.",
+    on: "Open Up next to see the issue names below each blocker.",
     Open: OpenUpNext,
   },
 };

@@ -42,6 +42,8 @@ for (const theme of themes) {
         await turnOn(pane);
         return pane;
       },
+      reference: { blank: ["Open Up next to see the issues under #24"] },
+      app: (pane) => ({ blank: [pane.getByText("Open Up next to see the issue names below each blocker.", { exact: true })] }),
     });
   });
 

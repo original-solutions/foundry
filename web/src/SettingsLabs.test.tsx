@@ -64,7 +64,7 @@ describe("the Labs page", () => {
     expect(screen.getByText("1 of 1 enabled")).toBeDefined();
     expect(within(card()).getByText("On")).toBeDefined();
     expect(within(card()).getByText("Preview enabled")).toBeDefined();
-    expect(within(card()).getByText("Open Up next to see the issues under #2411.")).toBeDefined();
+    expect(within(card()).getByText("Open Up next to see the issue names below each blocker.")).toBeDefined();
     expect(within(card()).queryByText("Off by default")).toBeNull();
     fireEvent.click(toggle());
     expect(screen.getByText("0 of 1 enabled")).toBeDefined();
