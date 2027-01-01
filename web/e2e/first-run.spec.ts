@@ -50,8 +50,8 @@ async function signOut(request: APIRequestContext) {
 async function signIn(page: Page) {
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/accounts`);
   await page.getByRole("button", { name: "Add account", exact: true }).click();
-  const dialog = page.getByRole("dialog", { name: "Add account" });
-  await dialog.getByRole("button", { name: "Open sign-in terminal", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Sign in to Claude" });
+  await dialog.getByRole("button", { name: "Open terminal", exact: true }).click();
   await expect(page.getByTestId("signed-in-modal")).toContainText("Signed in as first-run@example.com (Pro)", { timeout: 60_000 });
   await page.getByTestId("signed-in-modal").getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);

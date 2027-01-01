@@ -6,7 +6,7 @@ import { GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE } from "./generated/l
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
-import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isOff, isPicked, json, pageProps, renderApp, type Routes, withFleet } from "./test-utils";
 
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
@@ -63,7 +63,7 @@ const modal = async () => within(await screen.findByTestId("add-account-modal"))
 async function adding() {
   fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
   const add = await modal();
-  fireEvent.click(add.getByRole("radio", { name: "Grok" }));
+  fireEvent.click(accountOption("Grok"));
   return add;
 }
 
@@ -170,8 +170,8 @@ describe("Settings, AI accounts, Grok", () => {
     fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
     const again = await modal();
     expect(again.getByText("Sign in as work")).toBeDefined();
-    expect(again.getByRole("radio", { name: "name-w5" }).getAttribute("aria-checked")).toBe("true");
-    fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
+    expect(isPicked(accountOption("name-w5"))).toBe(true);
+    fireEvent.click(again.getByRole("button", { name: "Sign in" }));
     expect(within(await screen.findByTestId("sign-in-terminal-modal")).getByText("terminal t1 on w5")).toBeDefined();
     expect(posts(reads).filter((c) => c.url.endsWith("/sign-in"))).toEqual([{ url: "/api/machines/w5/accounts/sign-in", body: { provider: "grok", label: "work" } }]);
   });
@@ -179,7 +179,7 @@ describe("Settings, AI accounts, Grok", () => {
   it("offers no machine but the row's to sign in again", async () => {
     await page();
     fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
-    expect((await modal()).getAllByRole("radio").map((radio) => radio.getAttribute("aria-label") ?? radio.textContent)).toEqual([expect.stringContaining("name-w5")]);
+    expect((await modal()) && accountOptions("Machine").map((option) => option.textContent)).toEqual([expect.stringContaining("name-w5")]);
   });
 
   it("does not sign in on another machine while the row's is offline", async () => {
@@ -187,9 +187,9 @@ describe("Settings, AI accounts, Grok", () => {
     await page({ offline: ["w5", "bare"] });
     fireEvent.click((await rowOf("workname-w5")).getByRole("button", { name: "Sign in again" }));
     const again = await modal();
-    expect(again.queryByRole("radio", { name: "name-w4" })).toBeNull();
-    expect(again.getByRole("radio", { name: "name-w5" }).hasAttribute("disabled")).toBe(true);
-    for (const name of ["Open sign-in terminal", "Sign in with a device code"]) {
+    expect(accountOptions("Machine")).toHaveLength(1);
+    expect(isOff(accountOption("name-w5"))).toBe(true);
+    for (const name of ["Sign in", "Sign in with a device code"]) {
       const button = again.getByRole<HTMLButtonElement>("button", { name });
       expect(button.disabled).toBe(true);
       expect(button.title).toBe("Pick a machine to sign in on");
@@ -206,7 +206,7 @@ describe("Add account for Grok", () => {
     expect(add.getByText(HELP)).toBeDefined();
     expect(add.getAllByRole("textbox")).toHaveLength(1);
     expect(add.getByRole("textbox", { name: "Label" })).toBeDefined();
-    expect(add.queryByRole("radiogroup", { name: "Account type" })).toBeNull();
+    expect(add.queryByRole("button", { name: /^Account type/ })).toBeNull();
     expect(add.queryByText(/API key|OpenAI|codex login/i)).toBeNull();
   });
 
@@ -214,19 +214,19 @@ describe("Add account for Grok", () => {
     await page();
     fireEvent.click(await screen.findByRole("button", { name: "Add account" }));
     const add = await modal();
-    fireEvent.click(add.getByRole("radio", { name: "API key" }));
-    fireEvent.click(add.getByRole("radio", { name: "Grok" }));
-    expect(add.getByRole("button", { name: "Open sign-in terminal" })).toBeDefined();
+    fireEvent.click(accountOption("API key"));
+    fireEvent.click(accountOption("Grok"));
+    expect(add.getByRole("button", { name: "Sign in" })).toBeDefined();
   });
 
   it.each([
-    ["Open sign-in terminal", { provider: "grok", label: "lab" }],
+    ["Sign in", { provider: "grok", label: "lab" }],
     ["Sign in with a device code", { provider: "grok", label: "lab", device_auth: true }],
   ])("%s sends the label to the machine picked", async (button, body) => {
     const { reads } = signingIn();
     await page();
     const add = await adding();
-    fireEvent.click(add.getByRole("radio", { name: "name-w5" }));
+    fireEvent.click(accountOption("name-w5"));
     fireEvent.click(add.getByRole("button", { name: button }));
     expect(posts(reads)).toEqual([]);
     fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: " lab " } });
@@ -238,18 +238,19 @@ describe("Add account for Grok", () => {
   it("does not offer a machine without Grok or with an older Foundry", async () => {
     await page({ w5: GROK_SINCE - 1 });
     const add = await adding();
-    const bare = add.getByRole("radio", { name: "name-bare" });
-    expect(bare.hasAttribute("disabled")).toBe(true);
+    const bare = accountOption("name-bare");
+    expect(isOff(bare)).toBe(true);
     expect(bare.textContent).toContain("Grok not installed");
-    const older = add.getByRole("radio", { name: "name-w5" });
-    expect(older.hasAttribute("disabled")).toBe(true);
+    const older = accountOption("name-w5");
+    expect(isOff(older)).toBe(true);
     expect(add.getByText("name-w5 runs an older Foundry, which cannot run Grok. Update it first.")).toBeDefined();
   });
 
   it("does not offer to install Grok on a machine that installs other CLIs", async () => {
     await page({ bare: INSTALL_CLI_SINCE });
-    const bare = (await adding()).getByRole("radio", { name: "name-bare" });
-    expect(bare.hasAttribute("disabled")).toBe(true);
+    await adding();
+    const bare = accountOption("name-bare");
+    expect(isOff(bare)).toBe(true);
     expect(bare.textContent).toContain("Grok not installed");
   });
 });
@@ -259,15 +260,15 @@ describe("Grok on a machine that installs it", () => {
   const signingInThere = () => signingIn({ [BARE]: () => json(200, { sign_in: "s1", terminal: "t1" }), [`${BARE}/s1`]: () => json(200, { state: "pending" }), [`${BARE}/s1/cancel`]: () => json(200, {}) });
 
   it.each([
-    ["Open sign-in terminal", { provider: "grok", label: "lab" }],
+    ["Sign in", { provider: "grok", label: "lab" }],
     ["Sign in with a device code", { provider: "grok", label: "lab", device_auth: true }],
   ])("says so in Add account, and %s starts there", async (button, body) => {
     const { reads } = signingInThere();
     await page({ bare: INSTALL_GROK_SINCE });
     const add = await adding();
-    const bare = add.getByRole<HTMLButtonElement>("radio", { name: "name-bare" });
-    expect([bare.textContent, bare.disabled]).toEqual(["name-bareonline, installs Grok", false]);
-    expect(add.getByRole("radio", { name: "name-w5" }).textContent).toBe("name-w5online");
+    const bare = accountOption("name-bare");
+    expect([bare.textContent, isOff(bare)]).toEqual(["name-bareonline, installs Grok", false]);
+    expect(accountOption("name-w5").textContent).toBe("name-w5online");
     fireEvent.click(bare);
     fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "lab" } });
     fireEvent.click(add.getByRole("button", { name: button }));
@@ -277,8 +278,9 @@ describe("Grok on a machine that installs it", () => {
 
   it("cannot be picked one protocol below, and reads Grok not installed", async () => {
     await page({ bare: INSTALL_GROK_SINCE - 1 });
-    const bare = (await adding()).getByRole<HTMLButtonElement>("radio", { name: "name-bare" });
-    expect([bare.textContent, bare.disabled]).toEqual(["name-bareGrok not installed", true]);
+    await adding();
+    const bare = accountOption("name-bare");
+    expect([bare.textContent, isOff(bare)]).toEqual(["name-bareGrok not installed", true]);
   });
 
   it("is where Sign in again starts for an account there", async () => {
@@ -286,9 +288,9 @@ describe("Grok on a machine that installs it", () => {
     await page({ accounts: [grokAccount("bare", "work", { status: "signed_out" })], bare: INSTALL_GROK_SINCE });
     fireEvent.click((await rowOf("workname-bare")).getByRole("button", { name: "Sign in again" }));
     const again = await modal();
-    const bare = again.getByRole("radio", { name: "name-bare" });
+    const bare = accountOption("name-bare");
     expect([bare.textContent, bare.getAttribute("aria-checked")]).toEqual(["name-bareonline, installs Grok", "true"]);
-    fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(again.getByRole("button", { name: "Sign in" }));
     await screen.findByTestId("sign-in-terminal-modal");
     expect(posts(reads).filter((c) => c.url.endsWith("/sign-in"))).toEqual([{ url: "/api/machines/bare/accounts/sign-in", body: { provider: "grok", label: "work" } }]);
   });
@@ -301,9 +303,9 @@ describe("Closing a Grok sign-in", () => {
   const terminal = async () => within(await screen.findByTestId("sign-in-terminal-modal"));
   async function start() {
     const add = await adding();
-    fireEvent.click(add.getByRole("radio", { name: "name-w5" }));
+    fireEvent.click(accountOption("name-w5"));
     fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "lab" } });
-    fireEvent.click(add.getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(add.getByRole("button", { name: "Sign in" }));
     return add;
   }
 
@@ -378,7 +380,7 @@ describe("Closing a Grok sign-in", () => {
     expect(cancels(reads)).toEqual([]);
     await act(async () => answer(json(200, { sign_in: "s1", terminal: "t1" })));
     await waitFor(() => expect(cancels(reads)).toEqual(one));
-    expect((await adding()).getByRole("button", { name: "Open sign-in terminal" })).toBeDefined();
+    expect((await adding()).getByRole("button", { name: "Sign in" })).toBeDefined();
     expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
   });
 });

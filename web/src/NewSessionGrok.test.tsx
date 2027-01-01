@@ -154,7 +154,7 @@ describe("New Session where Grok cannot start", () => {
     fireEvent.click(within(dialog).getByRole("button", { name: "Add account" }));
     const add = within(await screen.findByTestId("add-account-modal"));
     fireEvent.change(add.getByRole("textbox", { name: "Label" }), { target: { value: "work" } });
-    fireEvent.click(add.getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(add.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(reads.find((r) => r.method === "POST")?.body).toEqual({ provider: "grok", label: "work" }));
   });
 
@@ -210,7 +210,7 @@ describe("New Session when the daemon refuses the Grok account", () => {
     fireEvent.click(notice.getByRole("button", { name: "Sign in again" }));
     const again = within(await screen.findByTestId("add-account-modal"));
     expect(again.getByText("Sign in as home")).toBeDefined();
-    fireEvent.click(again.getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(again.getByRole("button", { name: "Sign in" }));
     await waitFor(() => expect(reads.filter((c) => c.url.endsWith("/sign-in")).map(({ url, body }) => ({ url, body }))).toEqual([{ url: "/api/machines/m1/accounts/sign-in", body: { provider: "grok", label: "home" } }]));
   });
 });

@@ -1,6 +1,6 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterProvider } from "@tanstack/react-router";
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { expect, vi } from "vitest";
 import type { Briefs, IssueSearch } from "./api";
@@ -225,3 +225,31 @@ function BoardFrom({ children }: { children: ReactNode }) {
 export function withBoard(ui: ReactNode) {
   return <BoardFrom>{ui}</BoardFrom>;
 }
+
+export const accountField = (label: string) => screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(`^${label}( |$)`) });
+
+export function accountOptions(label: string) {
+  if (!screen.queryByRole("menu", { name: label })) {
+    const open = screen.queryByRole("menu");
+    if (open) fireEvent.keyDown(open, { key: "Escape" });
+    fireEvent.keyDown(accountField(label), { key: "ArrowDown" });
+  }
+  return [...screen.getByRole("menu", { name: label }).querySelectorAll<HTMLElement>("[role=menuitemradio], [role=menuitemcheckbox]")];
+}
+
+const fieldOf: Record<string, string> = { Claude: "Provider", Codex: "Provider", Grok: "Provider", "Sign-in": "Account type", "API key": "Account type", Endpoint: "Account type" };
+
+export const optionName = (option: HTMLElement) => document.getElementById(option.getAttribute("aria-labelledby") ?? "")?.textContent;
+
+export const accountOption = (name: string) => {
+  const label = fieldOf[name] ?? "Machine";
+  const found = accountOptions(label).find((option) => optionName(option) === name);
+  if (!found) throw new Error(`no ${name} under ${label}`);
+  return found;
+};
+
+export const isOff = (option: HTMLElement) => option.getAttribute("aria-disabled") === "true";
+
+export const isPicked = (option: HTMLElement) => option.getAttribute("aria-checked") === "true";
+
+export const pickedIn = (label: string) => accountOptions(label).filter(isPicked);

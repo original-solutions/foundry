@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import type { AccountRecord } from "./generated/wire";
-import { FakeSocket, json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { accountOption, FakeSocket, isPicked, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 vi.mock("@xterm/xterm", async () => (await import("./test-xterm")).xtermMock(1));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
@@ -812,8 +812,7 @@ describe("a refused start", () => {
     const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
     const modal = within(await screen.findByTestId("add-claude-account-modal"));
-    expect(modal.getByRole("radio", { name: "foundry-w4" }).getAttribute("aria-checked")).toBe("true");
-    expect(modal.getByRole("radio", { name: "foundry-w5" }).getAttribute("aria-checked")).toBe("false");
+    expect(["foundry-w4", "foundry-w5"].map((name) => isPicked(accountOption(name)))).toEqual([true, false]);
     expect(modal.getByRole("heading").textContent).toBe("Sign in as alex.personal@gmail.com");
   });
 
@@ -840,7 +839,7 @@ describe("a refused start", () => {
     start(dialog);
     await within(dialog).findByRole("alert");
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
-    expect(within(await screen.findByTestId("add-claude-account-modal")).getByRole("heading").textContent).toBe("Add Claude account");
+    expect(within(await screen.findByTestId("add-claude-account-modal")).getByRole("heading").textContent).toBe("Sign in to Claude");
   });
 
   it("drops the signed-out notice once Sign in again signs an account in", async () => {
@@ -848,7 +847,7 @@ describe("a refused start", () => {
     vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
     const { dialog } = await refused(refusal(SIGNED_OUT, "account_signed_out"), json(200, { sign_in: "s1", terminal: "t1" }), json(200, { state: "signed_in", email: "alex.personal@gmail.com", plan: { subscription: "max" } }));
     fireEvent.click(within(dialog).getByRole("button", { name: "Sign in again" }));
-    fireEvent.click(within(await screen.findByTestId("add-claude-account-modal")).getByRole("button", { name: "Open sign-in terminal" }));
+    fireEvent.click(within(await screen.findByTestId("add-claude-account-modal")).getByRole("button", { name: "Open terminal" }));
     const result = await screen.findByTestId("signed-in-modal", {}, { timeout: 4000 });
     fireEvent.click(within(result).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByTestId("signed-in-modal")).toBeNull());
