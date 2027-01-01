@@ -92,6 +92,7 @@ export const drawnProjects = {
 
 const LONG = "a-very-long-project-name-that-no-cell-of-the-table-could-ever-hold-on-one-line";
 const LONG_LOGIN = "a-login-of-thirty-nine-characters-in-all";
+const LONG_MODEL = "a-model-whose-full-name-no-chip-could-hold-20270101[1m]";
 const WORDS = "the login cannot read the repo's issues, its pull requests or its checks, and nothing starts until it can";
 
 export const longProjects = {
@@ -101,7 +102,7 @@ export const longProjects = {
     settings: {
       ...(drawnProjects.snapshot as unknown as { settings: object }).settings,
       projects: entries.map(({ id, name }) => ({ id, name: `${name} ${LONG}`, repo: `https://github.com/tomkaczocha/${name.toLowerCase().replaceAll(" ", "-")}` })),
-      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, login: LONG_LOGIN, logins: [LONG_LOGIN], follows: { ...factory.follows, login: false } }])),
+      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, model: LONG_MODEL, login: LONG_LOGIN, logins: [LONG_LOGIN], follows: { ...factory.follows, login: false } }])),
     },
   },
   events: entries.map(({ status }) => ({ type: "factory_status", protocol: 95, status: { ...status, idle: WORDS, config_missing: status.config_missing } })),

@@ -340,7 +340,7 @@ function Mark({ shown, plain }: { shown: string | undefined; plain: boolean }) {
   if (shown === undefined) return <span />;
   return (
     <span data-rail="" className="relative before:pointer-events-none before:absolute before:-top-px before:bottom-0 before:left-[calc(var(--pick)/2-1px)] before:w-0.5 before:bg-(--set-rail)">
-      <span className="absolute inset-y-0 left-0 grid w-(--pick) place-items-center">
+      <span className="absolute inset-y-0 left-0 grid w-(--pick) grid-cols-[minmax(0,1fr)] place-items-center">
         {shown === "" ? (
           <span aria-hidden className="relative -top-px size-3 rounded-full border-2 border-(--set-rail) bg-(--set-card)" />
         ) : (
