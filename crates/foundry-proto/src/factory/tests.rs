@@ -2670,6 +2670,7 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         follows: Follows::default(),
         tracker: None,
         council_gate: None,
+        director_responses: DirectorResponses::default(),
     };
     assert_eq!(setting.with_legacy_login(), setting);
     assert_eq!(setting, setting.with_legacy_login());
@@ -2695,6 +2696,7 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         follows: Follows::default(),
         tracker: None,
         council_gate: None,
+        director_responses: DirectorResponses::default(),
     };
     let changed = [
         ProjectFactory {

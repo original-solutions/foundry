@@ -84,7 +84,10 @@ fn a_word_this_build_does_not_know_reads_as_off_and_never_as_absent() {
             "{unknown}"
         );
     }
-    assert_eq!(read(json!({ "needs_info": null })), DirectorResponses::default());
+    assert_eq!(
+        read(json!({ "needs_info": null })),
+        DirectorResponses::default()
+    );
 }
 
 #[test]
@@ -120,7 +123,10 @@ fn a_projects_value_in_effect_is_its_own_word_or_the_fleets() {
     let words = |project| {
         let director = settings.director_of(project);
         assert!(director.paused);
-        assert_eq!(director.answers_per_issue, settings.director.answers_per_issue);
+        assert_eq!(
+            director.answers_per_issue,
+            settings.director.answers_per_issue
+        );
         (
             director.needs_info,
             director.stuck_retry,
