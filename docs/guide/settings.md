@@ -23,12 +23,13 @@ The list on the left is grouped by what you come to do:
 
 - **Operations**: **Factory**, **Projects**, **Schedules** and **Machines**.
 - **Intelligence**: **AI accounts**, **Skills**, **Director** and **Council**.
+- **Review Gates**: **Review Gate**.
 - **Integrations**: **Credentials** and **Vims**.
 - **Personal**: **This browser** and **Labs**.
 
 Each group has its own icon and colour, and the category you have open is marked in its group's colour.
 
-A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
+A change under the first four applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
 Under each category, a line shows its current values, so you can check a setting without opening its page:
 
@@ -40,6 +41,7 @@ Under each category, a line shows its current values, so you can check a setting
 - **Skills**: `12 skills`, or `None`.
 - **Director**: `running`, or `off` while it is paused.
 - **Council**: how many voting members it has, such as `2 voting members`. With none, it reads each review seat's own model in list order, such as `opus · Factory's · sonnet`, or `Factory's model` when no seat has one.
+- **Review Gate**: how many personas are on, such as `10 of 11 personas`.
 - **Credentials**: always `Services and tokens`.
 - **Vims**: its limit, such as `8 vCPU`, adding `· relay` while the relay is on.
 - **This browser**: `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off.
@@ -159,6 +161,28 @@ Update every machine in the fleet before you set a seat to Codex or Grok. Until 
 The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
 
 The page reads `One vendor: these seats can share blind spots.` when two or more seats are all on one agent.
+
+## Review Gate
+
+The page holds the personas of Foundry's built-in review, for every project. Each persona reads a pull request with its own question, and all of them run at the same time.
+
+**Built-in review** chooses who reviews: Foundry itself, or the review-gate checkout on each machine. It cannot be turned on yet, and the line under it says why. Until it is on, what you set here changes no review.
+
+When the council decides for a project, this gate does not review it. **Replaced by Council** names those projects and links to each. With none, the panel is not there.
+
+Under **Personas**, each row has the persona's name, its question and a switch. Ten of the eleven start on, and **Test integrity** starts off. Click a row to open its prompt and change it. The question in the row is the first bold line of the prompt, or its first line when none is bold.
+
+**Shared rules** and **Checker** are at the foot of the page. Every persona gets the shared rules after its own prompt. The checker joins duplicate findings and drops the ones it can show are wrong. Every review depends on these two texts, and an edit can let bad changes merge or stop reviews from finishing.
+
+A text that differs from its default is marked **Edited**. **Reset to default** puts the default back in the box. Switches, edits and resets save through the bar.
+
+A refused save keeps what you typed and says why:
+
+- `Keep at least one persona on.`
+- `This needs a prompt.`
+- `A prompt can be 16 KB at most.`
+
+Update every machine in the fleet before you change anything here. Foundry refuses a save while a machine is too old for it, and names the machine.
 
 ## Projects
 
