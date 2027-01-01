@@ -1354,7 +1354,7 @@ fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path, session: 
     for folder in ["gh", "tmp", "messages"].map(|name| session.join(name)) {
         std::fs::create_dir_all(folder).unwrap();
     }
-    for folder in ["cache", "hub-stage", "clones", "worktrees"] {
+    for folder in ["bin", "cache", "hub-stage", "clones", "worktrees"] {
         std::fs::create_dir_all(foundry.join(folder)).unwrap();
     }
 

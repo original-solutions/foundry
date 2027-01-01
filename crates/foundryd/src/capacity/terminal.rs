@@ -227,16 +227,9 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn a_terminal_where_nothing_else_is_named_has_the_wrapper_set_to_the_copy() {
-        assert!(Held::new().ours().await);
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    #[tokio::test]
-    async fn a_terminal_that_is_not_on_linux_has_no_wrapper() {
-        assert!(!Held::new().ours().await);
+    async fn on_linux_alone_a_terminal_where_nothing_else_is_named_has_the_wrapper() {
+        assert_eq!(Held::new().ours().await, cfg!(target_os = "linux"));
     }
 
     #[tokio::test]
