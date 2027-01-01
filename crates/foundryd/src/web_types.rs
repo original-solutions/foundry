@@ -21,6 +21,7 @@ use crate::api::lessons::LessonList;
 use crate::api::machine_link::Link;
 use crate::api::machine_storage::{Cleanups, Storage};
 use crate::api::projects::{ConfigGate, ConfigLimit, ConfigProblem, ConfigProposed, FactoryConfig};
+use crate::api::review_gate_settings::ReviewGateView;
 use crate::api::schedules::Create;
 use crate::api::search::{FoundIssue, IssueSearch, SkippedProject};
 use crate::api::shares::Share;
@@ -113,6 +114,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<DirectorProposalSaved>();
     collect.visit::<DirectorSaved>();
     collect.visit::<CouncilSaved>();
+    collect.visit::<ReviewGateView>();
     collect.visit::<AwaySaved>();
     collect.visit::<DirectorLearnings>();
     collect.visit::<DirectorLearningAdded>();

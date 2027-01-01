@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = LOGIN_CASE_SINCE;
+pub const PROTOCOL: u16 = REVIEW_PERSONAS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -138,6 +138,7 @@ pub const ISSUE_KEYS_SINCE: u16 = 89;
 pub const QUEUE_NOTE_SINCE: u16 = 90;
 pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
+pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2541,8 +2542,19 @@ mod login_case {
     use super::*;
 
     #[test]
-    fn a_login_found_in_any_case_is_the_newest_thing_this_build_speaks() {
+    fn a_login_found_in_any_case_follows_the_directors_comments() {
         assert_eq!(LOGIN_CASE_SINCE, DIRECTOR_COMMENTS_SINCE + 1);
-        assert_eq!(PROTOCOL, LOGIN_CASE_SINCE);
+        const { assert!(PROTOCOL >= LOGIN_CASE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod review_personas {
+    use super::*;
+
+    #[test]
+    fn the_review_personas_are_the_newest_thing_this_build_speaks() {
+        assert_eq!(REVIEW_PERSONAS_SINCE, LOGIN_CASE_SINCE + 1);
+        assert_eq!(PROTOCOL, REVIEW_PERSONAS_SINCE);
     }
 }

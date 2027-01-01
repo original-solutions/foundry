@@ -87,7 +87,7 @@ use foundry_proto::messages::EDITED_SEND_SINCE;
 use foundry_proto::record::{AnyRecord, Origin, Session, Terminal};
 use foundry_proto::settings::{
     AwaySettings, CouncilSettings, Day, DirectorSettings, Edit, LensSeat, OnLimit, Project,
-    SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
+    ReviewGateSettings, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
 use foundry_proto::tracker::{Tickets, TrackerConnection};
@@ -107,6 +107,7 @@ use crate::factory::status::{Freshness, SPENT_UNTIL, believed, factory_on};
 use crate::lock::lock;
 use crate::machine::{Over, over_limits};
 use crate::raise::{Fleet, Item, Kind, Source, occurrence, title};
+use crate::review_personas::PERSONAS;
 use crate::secrets::redact;
 use crate::sessions::STUCK_AFTER;
 use crate::store::factory::StoredScheduleEvent;
@@ -603,6 +604,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::FleetLimits => "the fleet's default limits".to_owned(),
+            SettingKey::ReviewGate => "the review personas".to_owned(),
             SettingKey::ProjectQueue(id) => {
                 let named = fleet.settings.project(*id);
                 match named {
@@ -1264,8 +1266,25 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Director(director)) => director_line(director),
         Some(SettingValue::Council(council)) => council_line(council),
         Some(SettingValue::Away(away)) => away_line(away),
+        Some(SettingValue::ReviewGate(review_gate)) => review_gate_line(review_gate),
         Some(SettingValue::Learning(learning)) => learning.text.clone(),
     }
+}
+
+fn review_gate_line(settings: &ReviewGateSettings) -> String {
+    let on = PERSONAS
+        .iter()
+        .filter(|persona| persona.is_on(settings))
+        .count();
+    let edited = settings
+        .personas
+        .values()
+        .map(|edit| &edit.prompt)
+        .chain([&settings.shared, &settings.checker])
+        .filter(|prompt| prompt.is_some())
+        .count();
+    let prompts = if edited == 1 { "prompt" } else { "prompts" };
+    format!("{on} personas on \u{b7} {edited} edited {prompts}")
 }
 
 fn away_line(away: &AwaySettings) -> String {

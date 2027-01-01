@@ -11,8 +11,8 @@ use foundry_proto::messages::{
     CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, COUNCIL_MEMBERS_SINCE,
     DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE,
     MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, SCHEDULE_CHANGES_SINCE,
-    SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
+    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE,
+    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory,
@@ -27,6 +27,7 @@ use crate::factory::ledger::events::names::FINISHED;
 use crate::factory::queue::entry;
 use crate::factory::vims::rules::{self, Refusal, VimsAsk, field};
 use crate::factory::{UnmetToBeOn, github_repo};
+use crate::review_personas;
 use crate::secrets::same_logins;
 use crate::store::{Store, StoreError};
 
@@ -65,6 +66,9 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(verdict) = learning_verdict(held, edit) {
+        return Ok(verdict);
+    }
+    if let Some(verdict) = review_gate_verdict(held, edit, facts) {
         return Ok(verdict);
     }
     if let Edit::SetCouncil { settings, .. } = edit
@@ -614,6 +618,7 @@ pub(super) enum Runs {
     SeatAccount,
     Gate,
     ProjectGate,
+    Personas,
 }
 
 impl Runs {
@@ -625,6 +630,7 @@ impl Runs {
             Self::SeatAccount => "a council with an account on a seat",
             Self::Gate => "the council's review gate",
             Self::ProjectGate => "a project's review gate",
+            Self::Personas => "the review personas you chose",
         }
     }
 }
@@ -646,6 +652,23 @@ fn behind(
             runs.name()
         ),
     })
+}
+
+fn review_gate_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetReviewGate { change, .. } = edit else {
+        return None;
+    };
+    let why = behind(
+        Runs::Personas,
+        held,
+        facts.me,
+        &facts.protocols,
+        REVIEW_PERSONAS_SINCE,
+    )
+    .or_else(|| {
+        review_personas::refused(&held.review_gate, change).map(|refused| refused.why.to_owned())
+    })?;
+    Some(Verdict::Breaks(Refusal::in_full(why)))
 }
 
 fn cannot_run(runs: Runs, name: &str) -> String {
@@ -1071,6 +1094,10 @@ pub(super) fn keep_unnamed(
             settings.keep_accounts(&held.council);
         }
         keeps.fill(settings, &held.council);
+        return Ok(());
+    }
+    if let Edit::SetReviewGate { change, settings } = edit {
+        *settings = review_personas::folded(&held.review_gate, change);
         return Ok(());
     }
     let Edit::SetProjectFactory {

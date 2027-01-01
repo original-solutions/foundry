@@ -142,6 +142,8 @@ export type OpenDecision = { issue: IssueKey, issue_url?: string, pr: number, pr
 
 export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
 
+export type PersonaView = { id: string, name: string, on: boolean, default_prompt: string, prompt: string, edited: boolean, };
+
 export type Phase = "waiting" | "placing" | "failed";
 
 export type Placement = { id: string, project: ProjectId, name: string, state: Phase, waiting_since: number, reasons: Array<string>, error: string | null, };
@@ -160,6 +162,8 @@ export type ProjectHostAsk = { kind: string, on: boolean, paused: boolean, templ
 
 export type ProjectHostSaved = { host: ProjectHost, };
 
+export type PromptView = { default_prompt: string, prompt: string, edited: boolean, };
+
 export type PullFile = { path: string, added: number, removed: number, };
 
 export type PullRequest = { number: number, title: string, url: string, state: PrState, draft: boolean, checks: Checks, review: Review, };
@@ -169,6 +173,8 @@ export type ReadyPull = { gated: boolean, pr: PullRequest, mergeable: Mergeable,
 export type Resumed = { terminal: TerminalId, };
 
 export type Review = "none" | "required" | "approved" | "changes_requested";
+
+export type ReviewGateView = { built_in: boolean, personas: Array<PersonaView>, shared: PromptView, checker: PromptView, };
 
 export type ReviewMode = "off" | "review-gate" | "council" | "shadow";
 

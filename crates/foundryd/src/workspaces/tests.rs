@@ -6819,6 +6819,7 @@ mod widened_archive;
 mod fetch_ahead;
 
 mod placement_login;
+mod repo_reading;
 
 mod perf_workspace_create;
 
