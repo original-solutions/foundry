@@ -403,7 +403,7 @@ fn repo_of(act: &DirectorAct) -> Option<&str> {
         | DirectorAct::Comment { repo, .. }
         | DirectorAct::Close { repo, .. }
         | DirectorAct::QueueNote { repo, .. } => Some(repo),
-        _ => None,
+        DirectorAct::NotTaken { .. } | DirectorAct::Unknown => None,
     }
 }
 
