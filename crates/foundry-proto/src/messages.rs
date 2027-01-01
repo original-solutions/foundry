@@ -137,7 +137,8 @@ pub const DIRECTOR_ACTS_SINCE: u16 = 88;
 pub const ISSUE_KEYS_SINCE: u16 = 89;
 pub const QUEUE_NOTE_SINCE: u16 = 90;
 pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
-pub const DIRECTOR_MESSAGE_SINCE: u16 = 92;
+pub const LOGIN_CASE_SINCE: u16 = 92;
+pub const DIRECTOR_MESSAGE_SINCE: u16 = 93;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2537,12 +2538,23 @@ mod queue_note {
 }
 
 #[cfg(test)]
+mod login_case {
+    use super::*;
+
+    #[test]
+    fn a_login_found_in_any_case_follows_the_directors_comments() {
+        assert_eq!(LOGIN_CASE_SINCE, DIRECTOR_COMMENTS_SINCE + 1);
+        const { assert!(PROTOCOL >= LOGIN_CASE_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod director_message {
     use super::*;
 
     #[test]
     fn the_directors_message_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_MESSAGE_SINCE, DIRECTOR_COMMENTS_SINCE + 1);
+        assert_eq!(DIRECTOR_MESSAGE_SINCE, LOGIN_CASE_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_MESSAGE_SINCE);
     }
 }

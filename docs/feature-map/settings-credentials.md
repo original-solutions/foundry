@@ -40,7 +40,7 @@ The steps were driven in headless Chromium on the build of the branch for #2824,
 
 ## Gotchas
 
-- A machine whose own default is `FM_BOT` and that holds only `FM_BOT` reads `Token stored` for a project default `fm_bot`, but cannot get the `fm_bot` spelling from this page: both `POST`s answer `204`, and the daemon stores each under the held `FM_BOT` (`held_name` in `crates/foundryd/src/secrets.rs`). `fd github default fm_bot` makes the row read `No token`; `Add token` then stores `fm_bot`, and after `fd github default FM_BOT` the row reads `Token stored`. Driven with the project default's letter case set through `POST /api/factory/settings`.
+- A machine whose own default is `FM_BOT` and that holds only `FM_BOT` reads `Token stored` for a project default `fm_bot`, but cannot get the `fm_bot` spelling from this page: both `POST`s answer `204`, and the daemon stores each under the held `FM_BOT` (`held_name` in `crates/foundryd/src/secrets.rs`). Runs do not need it: a lookup of `fm_bot` finds the `FM_BOT` token (`github_token` in the same file). To list both spellings all the same, `fd github default fm_bot` makes the row read `No token`; `Add token` then stores `fm_bot`, and after `fd github default FM_BOT` the row reads `Token stored`. Driven with the project default's letter case set through `POST /api/factory/settings`.
 - The API cannot clear a GitHub login, so a stored one stays until `stop.sh` deletes the data folder. Use a new login for a second try.
 - Combobox `Default GitHub login` in Settings → Projects is disabled until the daemon has set the project defaults, about a minute after a fresh launch.
 - One machine shows no failed, offline or outdated row. `web/src/SettingsCredentials.test.tsx` covers those, the retry and the lost answer.
