@@ -1,8 +1,8 @@
 # Grok contract
 
-`docs/specs/grok.md` rests on what Grok Build does in cases that its documentation does not settle. The spec lists them as questions R1 to R12. This page says how to run the tests that settle them, and records what a run found. The tests are in `crates/foundryd/tests/grok_contract.rs`.
+`docs/specs/grok.md` rests on what Grok Build does in cases that its documentation does not settle. The spec lists them as questions R1 to R12. This page says how to run the tests that settle them, and records what a run found. The tests are in `crates/foundryd/tests/grok_contract.rs`. The `Build` lines answer U3, U5, U7 and U10 of `docs/specs/provider-builds.md`, not a question of that list.
 
-A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. The two `Events` lines have no row there: "Results" says what follows from them. Do not change a test to make a line pass.
+A line that says `failed` is a result. What Foundry does about it is in the last column of the spec's table, in the row with the same number. The two `Events` lines have no row there: "Results" says what follows from them. The `Build` lines have no row there either: what Foundry does about a failed one is in the column "If the answer is no" of `docs/specs/provider-builds.md`, in the row of its U number. Do not change a test to make a line pass.
 
 ## What a run needs
 
@@ -45,6 +45,7 @@ The tests write `hooks/foundry.json` and `hooks/foundry.sh` in that folder. Grok
 | R12 | no | yes | signs in two times, and answers what the first start asks |
 | Events | yes | yes | nothing |
 | Seat | no | no | nothing. See "The council seat" |
+| Build | for U7 | for U7 and U10 | nothing for U3, U5 and U7. For U10, signs in and revokes that sign-in. See "A factory build" |
 
 The `Events` tests answer no question of the spec, but its State table rests on what they find. They make Grok send two payloads that the R tests do not: `idle_prompt`, about a minute after a turn, and the event after a command that fails.
 
@@ -72,15 +73,16 @@ When a test needs you, it prints its sentence and waits for Enter. Then it shows
 | `"<number>"` | A number |
 | `"<session_id 1>"` | The first `session_id` that the run printed, as a string or a number. `prompt_id`, `tool_use_id` and `subagent_id` have their own numbers. The same id always has the same number, in both spellings of the field |
 | `"<field 1>"` | The first field name in that object that is not 1 to 40 letters and `_`, or that starts with `eyJ` as a token does |
-| `<address>`, `<removed>` | An email address and a token in the rest of the output, such as the end of the screen and what `grok --version` and `grok models` print. `~` there is your home folder |
+| `<address>`, `<removed>` | An email address and a token in the rest of the output, such as the end of the screen and what `grok --version` and `grok models` print. `~` there is your home folder, also where it came percent-encoded, as in `%2Fhome%2Fjane` |
+| `<folder>` | A folder or file name in a list of changed files. The test hides the name of each folder in `sessions/`, and each name that holds `%2F`, because Grok names a folder after the path it ran in |
 
 Id numbers compare only within one run of `cargo test`: `<session_id 1>` in the output of another run can be another session.
 
 A word of at most 40 letters, `_` and `-` that does not look like a token prints as it came in these fields: `hook_event_name`, `reason`, `error`, `notification_type`, `tool_name`, `permission_mode`, `source` and `subagent_type` at the top of a payload, and `type` and `status` below `background_tasks` or `session_crons`. A field name of letters and `_` prints as it came too. The test cannot tell whether such a word is private, so read the output before you paste it here.
 
-The end of the screen, what `grok --version` and `grok models` print, and the message of a failed test are plain text. The test replaces only three things in them: your home folder, email addresses, and words that look like a token. A word looks like a token when a part of it starts as a key does and is at least 12 characters long, or when it has a run of 40 or more characters with capitals, small letters and digits. A key starts with `sk-`, `xai-`, `eyJ`, `AIza`, `ya29.`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`. Everything else prints as it came: an account, team or session id, a name, a password, a short secret. Take those out yourself before you paste any of it.
+The end of the screen, what `grok --version` and `grok models` print, and the message of a failed test are plain text. The test replaces only three things in them: your home folder (as it is and percent-encoded), email addresses, and words that look like a token. A word looks like a token when a part of it starts as a key does and is at least 12 characters long, or when it has a run of 40 or more characters with capitals, small letters and digits. A key starts with `sk-`, `xai-`, `eyJ`, `AIza`, `ya29.`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`. Everything else prints as it came: an account, team or session id, a name, a password, a short secret. Take those out yourself before you paste any of it.
 
-**What a test leaves alone.** Each test compares `~/.grok` before and after, by the names, sizes and times of its files. It never reads the content of an `auth.json`. A test that changed a file there fails and names the file.
+**What a test leaves alone.** Each test compares `~/.grok` before and after, by the names, sizes and times of its files. It never reads the content of an `auth.json`. A test that changed a file there fails and names the file, with `<folder>` for a name that can hold a path.
 
 ### The council seat
 
@@ -94,6 +96,40 @@ FOUNDRY_GROK_CONTRACT=1 cargo test -p foundryd --test grok_contract -- seat:: --
 ```
 
 Keep `CARGO_TARGET_DIR` out of the temporary folder. The tests work in the build folder, and Grok refuses a profile with `workspace_write = false` in a temporary one.
+
+### A factory build
+
+The `Build` tests settle whether Grok can be held as a factory build (`docs/specs/provider-builds.md`): whether its command tool can be the only tool it has, and whether every command it runs goes through a shell that Foundry names. Each test starts Grok with `--tools run_terminal_command --disable-web-search --no-memory --no-subagents --no-plan`, in a temporary account folder or in the prepared folder, and never in `~/.grok`.
+
+| Question | Tests | Account | Model calls |
+|----------|-------|---------|-------------|
+| U3 | `every_command_goes_through_the_shim`, `background_commands_go_through_the_shim`, `hooks_go_through_the_shim`, `a_hook_line_reaches_the_shim_as_it_was_written`, `a_commands_output_and_exit_code_come_back`, `a_cancel_ends_the_command_and_comes_back` and `a_command_of_more_than_ten_seconds_comes_back` | none | none |
+| U5 | `the_model_is_offered_the_command_tool_only`, `a_file_tool_asked_for_by_name_reaches_nothing_outside_the_worktree`, `the_mcp_tools_read_nothing_outside_the_worktree`, `a_refused_call_prints_its_hook_events` and `a_background_commands_output_can_still_be_read` | none | none |
+| U7 | `a_turn_completes_through_the_room_proxy` | the prepared folder | 1 |
+| U7 | `a_conversation_resumes_through_the_room_proxy` | the prepared folder | 2 |
+| U7 | `a_token_refresh_writes_only_in_the_account_folder` | the prepared folder | 1 |
+| U10 | `a_failed_call_names_its_class` | a sign-in that the test makes and a person revokes | 1, and one that fails |
+
+The model calls are the fewest that a run can spend. Grok can add calls of its own, such as one for a title.
+
+U3 and U5 need `grok`, `git` and `curl` on `PATH` and none of the variables but the first. Their model is a stand-in inside the test, as for the `Seat` tests. To run all of U3 and U5, and nothing that needs an account:
+
+```sh
+FOUNDRY_GROK_CONTRACT=1 cargo test -p foundryd --test grok_contract -- build:: --ignored --nocapture --test-threads=1 \
+  --skip proxy --skip token_refresh --skip failed_call
+```
+
+To run U7 and U10, set the three variables and name the test, for example `-- build::a_turn_completes_through_the_room_proxy --ignored --nocapture --test-threads=1`.
+
+**U3, the shim.** A script, `crates/foundryd/tests/fixtures/grok/build/shell.sh`, stands in for the shell. The test puts it first on `PATH` as `sh`, `bash` and `zsh` and names it in `SHELL`. It records each start, and then becomes the real shell. Each command leaves a mark that holds the id the script gave it. A mark with no id, or with an id that is not in the record, fails the test, and the message says what started the command. A shell that Grok starts by its full path, such as `/bin/sh`, misses the script and fails in the same way. In a real room that path is the shim too, so read what the message says started the command before you take a `failed` line as a "No". For a hook, that does not show that no shell was used: a shell that runs one command can be replaced by it, and the process that the message names is then the parent of that shell, which can be Grok itself. The cancel test runs a command that waits for another program, and passes only when the shell and that program have both ended.
+
+**U5, one tool.** The tests read the tools from the requests that the stand-in received. The stand-in then asks for each file tool by name. When Grok offers `search_tool` or `use_tool`, it fills in their arguments from the schema that Grok sent, and asks for the same files through them. The text of a file outside the worktree, the names in a folder outside it and the text of a file in the account folder must not be in any request. Read the printed answers as well: an answer that says an argument is wrong did not try the read.
+
+**U7, the proxy.** The proxy lets `cli-chat-proxy.grok.com:443` and `auth.x.ai:443` through, refuses every other host, and prints the hosts it was asked for. It sees no content. A completed turn passes only when the proxy let its run through to `cli-chat-proxy.grok.com:443`; the resumed run is judged on its own requests, not on those of the run before it. A host that was refused in a turn that completed is not needed. When a turn fails, the message names the event and its class, and the refused hosts are only possible causes. A sign-in, limit or server error is `not produced`, and so is a failed turn in which no host was refused. The proxy cannot see a connection that Grok makes without it: only a real room stops that. The token refresh test needs a sign-in whose token is old enough for Grok to renew. When Grok renews nothing, the test fails with `not produced`: run it again some hours later.
+
+**U10, the class.** The test signs in to a folder of its own, and a person revokes that sign-in in the browser. A spent plan is not tested. Paste that event the first time it happens.
+
+A message that starts with `not produced` is not a result: the test could not make the case it tests. Leave the line at `not run yet`.
 
 ## How the tests start Grok
 
@@ -115,6 +151,7 @@ One pull request carries the results and what follows from them:
 
 - this page, with a result on every line;
 - `docs/specs/grok.md`: every answer that is a no, with the fallback that the last column of its row names, and in GK9 the oldest version, which is the one that passed. Its "Fake agent" line under "Tests" says that the fake agent sends the payloads recorded here. Change it to say that the fake agent sends payloads of the shape recorded here, with values of its own;
+- `docs/specs/provider-builds.md`: every answer of a `Build` line that is a no, with what the column "If the answer is no" of its U row says. Do not write it in `docs/specs/grok.md`;
 - `docs/specs/agent-providers.md`: the Grok column, Out and S1, as "Changes to other documents" in `docs/specs/grok.md` says.
 
 When the answer is a no and the last column of its row says Blocked, stop. Do not write a fallback and do not close the issue: the spec goes back to Tom.
@@ -216,6 +253,38 @@ The two `Events` lines have no row in the spec's table. This is what follows fro
 | Seat | Does an undefined sandbox profile stop Grok from starting? | `seat::an_undefined_profile_stops_grok_from_starting` | Linux | 1.0.122 | 2026-12-30 | passed |
 | Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | macOS | 1.0.122 | 2026-12-30 | passed |
 | Seat | Without the tool list, does the sandbox alone keep a command and an edit out of the worktree and `messages/`? | `seat::without_the_tool_list_no_command_or_edit_writes_the_worktree_or_messages` | Linux | 1.0.122 | 2026-12-30 | passed |
+| Build | Does every command go through the shell that Foundry names? (U3) | `build::every_command_goes_through_the_shim` | macOS | | | not run yet |
+| Build | Does every command go through the shell that Foundry names? (U3) | `build::every_command_goes_through_the_shim` | Linux | | | not run yet |
+| Build | Does every background command go through it? (U3) | `build::background_commands_go_through_the_shim` | macOS | | | not run yet |
+| Build | Does every background command go through it? (U3) | `build::background_commands_go_through_the_shim` | Linux | | | not run yet |
+| Build | Does every hook go through it? (U3) | `build::hooks_go_through_the_shim` | macOS | | | not run yet |
+| Build | Does every hook go through it? (U3) | `build::hooks_go_through_the_shim` | Linux | | | not run yet |
+| Build | Does a hook's line reach the shell exactly as it was written? (U3) | `build::a_hook_line_reaches_the_shim_as_it_was_written` | macOS | | | not run yet |
+| Build | Does a hook's line reach the shell exactly as it was written? (U3) | `build::a_hook_line_reaches_the_shim_as_it_was_written` | Linux | | | not run yet |
+| Build | Do a command's output and exit code come back? (U3) | `build::a_commands_output_and_exit_code_come_back` | macOS | | | not run yet |
+| Build | Do a command's output and exit code come back? (U3) | `build::a_commands_output_and_exit_code_come_back` | Linux | | | not run yet |
+| Build | Does a cancel end the command and come back to the agent? (U3) | `build::a_cancel_ends_the_command_and_comes_back` | macOS | | | not run yet |
+| Build | Does a cancel end the command and come back to the agent? (U3) | `build::a_cancel_ends_the_command_and_comes_back` | Linux | | | not run yet |
+| Build | Does the output of a command of more than 10 seconds come back? (U3) | `build::a_command_of_more_than_ten_seconds_comes_back` | macOS | | | not run yet |
+| Build | Does the output of a command of more than 10 seconds come back? (U3) | `build::a_command_of_more_than_ten_seconds_comes_back` | Linux | | | not run yet |
+| Build | Is the command tool the only tool the model is offered, beside Grok's two MCP tools? (U5) | `build::the_model_is_offered_the_command_tool_only` | macOS | | | not run yet |
+| Build | Is the command tool the only tool the model is offered, beside Grok's two MCP tools? (U5) | `build::the_model_is_offered_the_command_tool_only` | Linux | | | not run yet |
+| Build | Does a file tool that the model asks for by name reach nothing outside the worktree? (U5) | `build::a_file_tool_asked_for_by_name_reaches_nothing_outside_the_worktree` | macOS | | | not run yet |
+| Build | Does a file tool that the model asks for by name reach nothing outside the worktree? (U5) | `build::a_file_tool_asked_for_by_name_reaches_nothing_outside_the_worktree` | Linux | | | not run yet |
+| Build | Do Grok's two MCP tools read nothing outside the worktree? (U5) | `build::the_mcp_tools_read_nothing_outside_the_worktree` | macOS | | | not run yet |
+| Build | Do Grok's two MCP tools read nothing outside the worktree? (U5) | `build::the_mcp_tools_read_nothing_outside_the_worktree` | Linux | | | not run yet |
+| Build | Which hook events does a refused call send? (U5) | `build::a_refused_call_prints_its_hook_events` | macOS | | | not run yet |
+| Build | Which hook events does a refused call send? (U5) | `build::a_refused_call_prints_its_hook_events` | Linux | | | not run yet |
+| Build | Can the model still read a background command's output? (U5) | `build::a_background_commands_output_can_still_be_read` | macOS | | | not run yet |
+| Build | Can the model still read a background command's output? (U5) | `build::a_background_commands_output_can_still_be_read` | Linux | | | not run yet |
+| Build | Does a turn complete through the room's proxy, with the two listed hosts only? (U7) | `build::a_turn_completes_through_the_room_proxy` | macOS | | | not run yet |
+| Build | Does a turn complete through the room's proxy, with the two listed hosts only? (U7) | `build::a_turn_completes_through_the_room_proxy` | Linux | | | not run yet |
+| Build | Does a second run resume the conversation through the proxy? (U7) | `build::a_conversation_resumes_through_the_room_proxy` | macOS | | | not run yet |
+| Build | Does a second run resume the conversation through the proxy? (U7) | `build::a_conversation_resumes_through_the_room_proxy` | Linux | | | not run yet |
+| Build | Does a token refresh write only in the account folder? (U7) | `build::a_token_refresh_writes_only_in_the_account_folder` | macOS | | | not run yet |
+| Build | Does a token refresh write only in the account folder? (U7) | `build::a_token_refresh_writes_only_in_the_account_folder` | Linux | | | not run yet |
+| Build | Which class does `StopFailure` name for a revoked sign-in? (U10) | `build::a_failed_call_names_its_class` | macOS | | | not run yet |
+| Build | Which class does `StopFailure` name for a revoked sign-in? (U10) | `build::a_failed_call_names_its_class` | Linux | | | not run yet |
 
 ### What the runs of 2026-12-28 found
 
