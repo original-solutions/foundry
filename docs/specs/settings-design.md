@@ -82,7 +82,8 @@ The frames replace the page and the Add account dialog that [ai-accounts.md](ai-
 - **The legend** shows the drawn states that exist here, and adds Signed out, At limit and Failed while one is on the page.
 - **A row's `…` menu** holds Disable, Remove and `Sign in on another machine`, as they work today.
 - **A machine in gateway mode** uses no account of the list for Claude. Its Claude cells are dimmed and say so in their titles.
-- **Antigravity is one row**, `Google account`, with a cell for each machine. Foundry does not know which Google account a machine uses, and keeps no name for it ([antigravity.md](antigravity.md), AG1, AG3). The two drawn rows, `2 accounts`, its `Add account` and the `Switch login` state are not built.
+- **Every provider can have any number of accounts on a machine**, and the page sets no limit. Claude, Codex and Grok work that way today.
+- **Antigravity** is drawn with a row for each account, and that is where it is going. Today Foundry runs `agy` only on the one sign-in of the machine's own user ([antigravity.md](antigravity.md), AG1). That is a choice Foundry made, not a limit of Antigravity. Until Foundry keeps Antigravity accounts of its own, the section has one row, `Google account`, with a cell for each machine, and no `Add account`. The change that adds them gives each account its row, as drawn. `Switch login` is not built: with a folder for each account, nothing has to be switched.
 - **Grok** is on Account access, as drawn.
 - The rows for the session defaults keep every model and effort they offer today. An unknown stored effort keeps its words.
 
