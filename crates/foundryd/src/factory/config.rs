@@ -702,11 +702,7 @@ pub fn read_for_pass<G: CodeHost + ?Sized>(
 }
 
 fn has_no_factory_key(text: &str) -> bool {
-    match serde_yaml_ng::from_str::<Value>(text) {
-        Ok(Value::Null) => true,
-        Ok(Value::Mapping(root)) => !root.contains_key("factory"),
-        _ => false,
-    }
+    serde_yaml_ng::from_str::<Value>(text).is_ok_and(|config| config.get("factory").is_none())
 }
 
 /// The instructors in `repo`'s config at the tip of its default branch, the config the

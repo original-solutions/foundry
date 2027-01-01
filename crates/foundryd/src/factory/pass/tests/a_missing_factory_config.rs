@@ -48,7 +48,7 @@ fn a_repo_with_no_config_file_is_idle_and_says_its_config_is_missing() {
 
 #[test]
 fn a_file_with_no_factory_key_says_its_config_is_missing() {
-    for config in [NO_BLOCK, "", "# nothing yet\n"] {
+    for config in [NO_BLOCK, "", "# nothing yet\n", "todo\n", "- todo\n"] {
         let mut rig = rig_with(config);
         rig.pass();
         let status = rig.status();
