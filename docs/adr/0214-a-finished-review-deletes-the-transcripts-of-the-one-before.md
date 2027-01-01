@@ -15,7 +15,9 @@ Foundry deletes no transcript, because they belong to Claude Code, which removes
 - **What is deleted is checked first, on open folders.** The path is resolved one step at a time, from the `projects` folder of the account the session ran on, without following a link. The file must be plain, have one link, be named for the conversation and carry its id inside. It is unlinked from the folder that was opened, after a last look that it is still the file that was read. A transcript that another session's record names is left. What is left is logged with the session's id and the reason, and never with its path.
 - **The record goes even when the transcript is left.** A file that Foundry may not delete would otherwise hold its record for ever. Claude Code's 30 days still apply to it.
 - **The folder of saved tool output** that Claude Code may keep beside a transcript, `<id>/`, is left. Deleting a folder of files that carry no id would need a wider exception than the spec gives.
-- **How a review ended is on its records,** as `outcome`, so that each machine can judge its own sessions alone. A daemon that starts again marks the reviews it was running `incomplete` and ends their sessions.
+- **How a review ended is on its records,** as `outcome`, so that each machine can judge its own sessions alone. A daemon that starts again marks the reviews it was running `incomplete` and ends their sessions. The outcome is written last, after the review's workspace is put away, and is tried again until it is stored, so that a finished review is not taken for a broken-off one.
+- **A workspace record that cannot be read** holds back only its own review's sessions, until their 7 days are over. The sessions of other reviews still go.
+- **A workspace made again for a Resume** has no branch to push, so nothing in it is ever upstream. The tidy archives it after a quiet day while its head is still the reviewed one.
 
 ## Consequences
 
