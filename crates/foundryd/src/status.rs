@@ -781,6 +781,7 @@ mod tests {
             council: None,
             config_unread: false,
             runs_unlisted: false,
+            config_missing: false,
             queue: None,
         });
         serde_json::json!({

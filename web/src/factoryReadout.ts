@@ -78,6 +78,7 @@ export interface Problem {
   line?: string;
   list?: "to_remove" | "foreign";
   claims?: FactoryStatus["foreign"];
+  createConfig?: true;
   todo: Todo;
 }
 
@@ -155,6 +156,8 @@ function readout({ entry, status, factory }: Pick<Shown, "entry" | "status" | "f
   const cardOf = (kind: CardKind) => cardKey(kind, entry.id);
   const note = (kind: CardKind, line: string, todo: Todo | undefined) => (todo ? found.push({ key: line, cards: [cardOf(kind)], line, todo }) : routine.push(line));
   projectLine({ ...entry, factory }, status, name).forEach((line, i) => note(leaseKind(status), line, factory.on ? leaseTodo(entry, status, i === 0) : undefined));
+  const idle = found.at(-1);
+  if (idle && factory.on && status?.holds && status.idle && status.config_missing) idle.createConfig = true;
   if (status?.owner_ignored) note("owner_ignored", OWNER_IGNORED, act("Delete factory.owner from the repo's .dw/config.yml."));
   if (factory.on) note(status?.credential?.kind === "login" ? "credential_login" : "credential_missing", `GitHub credential: ${credentialWords(status?.credential)}`, credentialTodo(status));
   if (!poolShared && status?.pool) note(`pool_${poolState(status.pool)}`, poolLine(status.pool, mode), factory.on ? poolTodo(poolState(status.pool), mode) : undefined);

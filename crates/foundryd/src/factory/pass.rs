@@ -448,7 +448,7 @@ pub struct Memo {
     refreshed: bool,
     labels_exist: bool,
     /// The config read, and the commit of the default branch it was read at.
-    config: Option<(String, Result<ProjectConfig, String>)>,
+    config: Option<(String, Result<ProjectConfig, config::Unread>)>,
     /// Passes that failed in a row, and why the last one did.
     failures: u32,
     failed: Option<String>,
@@ -885,8 +885,9 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             let mut results = PassResults::new(project);
             results.pass = pass;
             results.generation = generation;
-            results.idle = Some(world.tracker.hide(&idle));
+            results.idle = Some(world.tracker.hide(&idle.why));
             results.config_unread = true;
+            results.config_missing = idle.missing;
             results.runs_unlisted = true;
             results.to_remove = world
                 .worker
@@ -1118,6 +1119,7 @@ fn failed(
             results.idle = None;
         }
         results.config_unread = false;
+        results.config_missing = false;
         results.owner_ignored = config.owner_set;
         let gate = world.shared.council_gate(world.project.id);
         results.council = config.clone().with_gate(gate).review.council_role();
@@ -1138,11 +1140,13 @@ fn failed(
     results.runs_unlisted |= lists_too_few(world, &results.runs);
     if failure.paused {
         results.idle = Some(error.clone());
+        results.config_missing = false;
     } else if memo.failures >= IDLE_AFTER_FAILURES {
         results.idle = Some(format!(
             "{} passes in a row failed; the last: {error}",
             memo.failures
         ));
+        results.config_missing = false;
     }
     write(world, &mut report, status::build(results));
     report
@@ -1289,7 +1293,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
 fn read_config(
     world: &World<'_>,
     memo: &mut Memo,
-) -> Result<Result<ProjectConfig, String>, Failure> {
+) -> Result<Result<ProjectConfig, config::Unread>, Failure> {
     let repo = &world.project.repo;
     let tracker = world.tracker;
     let branch = tracker.default_branch(repo)?;
@@ -1300,7 +1304,7 @@ fn read_config(
     let config = match &memo.config {
         Some((at, config)) if *at == head => config.clone(),
         _ => {
-            let config = config::read_at(tracker, repo, &branch, &head)?;
+            let config = config::read_for_pass(tracker, repo, &branch, &head)?;
             memo.config = Some((head, config.clone()));
             config
         }

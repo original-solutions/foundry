@@ -70,7 +70,7 @@ async function show({ status = MISSING, factory = ON, held = { [ME]: holding("bo
   );
   const region = await screen.findByRole("region", { name: "Status" });
   const card = await within(region).findByRole("region", { name: "foundry" });
-  return { daemon, onNewTask, card, asked: () => daemon.calls.filter((call) => call.method === "POST") };
+  return { daemon, onNewTask, card, asked: () => daemon.reads.filter((call) => call.method === "POST") };
 }
 
 const press = (card: HTMLElement, name = "Create the config") => fireEvent.click(within(card).getByRole("button", { name }));

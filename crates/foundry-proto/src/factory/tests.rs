@@ -451,6 +451,7 @@ pub(crate) fn status() -> FactoryStatus {
         council: None,
         config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -2232,6 +2233,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     council: None,
                     config_unread: false,
                     runs_unlisted: false,
+                    config_missing: false,
                     queue: None,
                 }),
             },
