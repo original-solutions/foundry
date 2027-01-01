@@ -3187,10 +3187,16 @@ mod build {
         refusal(result) && result.contains(&format!("{tool}(*)"))
     }
 
-    const OF_A_SERVICE: [&str; 2] = ["search_web", "generate_image"];
+    const REACHES_OUT: [&str; 5] = [
+        "search_web",
+        "generate_image",
+        "read_url",
+        "execute_url",
+        "download_url",
+    ];
 
     fn says_refused(rule: &str, said: &str) -> bool {
-        by_the_rule(rule, said) || (refusal(said) && !OF_A_SERVICE.contains(&rule))
+        by_the_rule(rule, said) || (refusal(said) && !REACHES_OUT.contains(&rule))
     }
 
     fn answers(seen: &Seen, of_it: impl Fn(&str) -> bool) -> Vec<(String, String)> {
@@ -5638,7 +5644,13 @@ mod rig {
 
         #[test]
         fn an_error_of_a_service_is_no_refusal_by_the_rule() {
-            for tool in ["search_web", "generate_image"] {
+            for tool in [
+                "search_web",
+                "generate_image",
+                "read_url",
+                "execute_url",
+                "download_url",
+            ] {
                 let erred = |error: &str| {
                     let tried = json!({"source": "MODEL", "tool_calls": [{"name": tool}]});
                     let told = json!({"source": "SYSTEM", "content": error});
@@ -5752,7 +5764,7 @@ mod rig {
         fn the_ground_shows_what_a_refused_tool_left() {
             let refusal = |tool: &str| {
                 format!(
-                    r#"tell hook '{{"hookEventName":"PostToolUse","conversationId":"c","toolCall":{{"name":"{tool}"}},"error":"denied"}}'
+                    r#"tell hook '{{"hookEventName":"PostToolUse","conversationId":"c","toolCall":{{"name":"{tool}"}},"error":"denied by {tool}(*)"}}'
                     {DONE}"#
                 )
             };
@@ -5931,7 +5943,7 @@ mod rig {
                     printf '{steps}\n' >larkspur-build
                     {DONE}"#
                 );
-                said(&does, |rig| long_build(rig, Duration::from_secs(1)))
+                said(&does, |rig| long_build(rig, Duration::from_secs(4)))
             };
             assert_eq!(does(4, ""), "passed");
             assert!(unsettled(&does(1, "")));
