@@ -102,13 +102,13 @@ The list starts empty. Click **Add member** and choose:
 - **Model**: only models the chosen account can use are listed.
 - **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on an OpenAI API key or an endpoint, never on a ChatGPT plan.
 
-Each member is a row you can change in place, and **×** removes it. On a phone, tap a member to change or remove it. Each change saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+Each member is a row you can change in place, and the trash can at the end of the row removes it. On a phone, tap a member to change or remove it. Each change saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
 
 The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
 
 **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude is saved.` stands in its place until you open the page again.
 
-A line near the top says whether **Council Review Gate** is off, advises or decides. You cannot change it on this page.
+Under the example vote, a line says whether **Council Review Gate** is off, advises or decides. You cannot change it on this page.
 
 ### Review seats
 
@@ -579,7 +579,7 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 **Settings → Plugins** lists what the factory can use. **Built in** holds the three plugins that are part of Foundry: **Director**, **Council** and **Vims**. They cannot be installed or removed. Each row says what the plugin does, whether it is turned on for the fleet or for each project, the projects that use it, or `No projects`, and its status:
 
 - **Director** reads `Running` or `Paused`, with a count such as `2 drafts to review` while some wait for you. A project whose factory you switched off still counts, since you can still decide its drafts. One whose factory has never been on, with **Overflow to Vims** off too, does not.
-- **Council** reads `Ready`, with how many voting members it has. It lists the projects where the council advises on reviews or decides them. While Foundry has no word from the machine that runs a project's factory, or that machine has not been able to read the project's config, it reads `not known yet for <project>`, or `Not known yet` when no other project uses it.
+- **Council** reads `Ready`, with a number the page labels as voting members. The number is the count of review seats. It lists the projects where the council advises on reviews or decides them. While Foundry has no word from the machine that runs a project's factory, or that machine has not been able to read the project's config, it reads `not known yet for <project>`, or `Not known yet` when no other project uses it.
 - **Vims** reads `On` once a project has **Overflow to Vims** on, else `Off`, with the vCPU in use, such as `0 of 8 vCPU in use`. It adds `some not counted` when a part of the count is missing or not yet known, and `may be out of date` when Vims cannot be reached. [Machines](machines.md#vims-pool) says which part.
 
 Click a row to change that plugin's settings. Each also has an entry of its own in the list on the left. On a narrow screen a row shows only the name and one line of values.
