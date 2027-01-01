@@ -708,6 +708,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::HandOff;
+    use crate::factory::director_thread::message::{MessageAsk, Told};
     use crate::factory::director_thread::sessions::{
         LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
         ThreadStart, ThreadState, ThreadTranscript,
@@ -1007,6 +1008,10 @@ mod tests {
         ) -> Result<LastMessages, WorkerError> {
             panic!("a hand-off asks for no session's last message")
         }
+
+        fn message(&self, _: MachineId, _: &MessageAsk) -> Told {
+            panic!("a hand-off sends no session a message")
+        }
     }
 
     struct Rig {
@@ -1034,6 +1039,7 @@ mod tests {
                     id: project(id),
                     name: name.into(),
                     repo: format!("github.com/tom/{name}"),
+                    login: None,
                 });
                 settings.learnings.insert(
                     project(id),

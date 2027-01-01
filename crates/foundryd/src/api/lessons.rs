@@ -306,6 +306,7 @@ mod tests {
                     id: foundry,
                     name: "foundry".into(),
                     repo: "https://github.com/o/foundry.git".into(),
+                    login: None,
                 }];
                 let at = |seq| Stamp { seq, by: me };
                 hold(s, lesson(1, "alpha-skill", "- late", false), at(5));

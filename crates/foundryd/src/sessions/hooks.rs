@@ -1,5 +1,6 @@
 //! `POST /hooks/{session}`: where Claude Code's hooks, and the fake agent's, post their events.
 
+use std::collections::VecDeque;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use super::brief::{Brief, acts_on};
 use super::claude;
 use super::grok;
 use super::state::{Event, Hook, at_rest_after};
+use super::told::Heeded;
 use super::whole_suite;
 use super::{Backoff, Inner, Live, SessionError, lock};
 use crate::link_walk::{Step, walk};
@@ -139,6 +141,8 @@ async fn announced(inner: Arc<Inner>, live: Arc<Live>) -> StatusCode {
 
 const JOURNAL_EVERY: Duration = Duration::from_secs(60);
 
+const TURNS_KEPT: usize = 20;
+
 pub(super) struct Following(std::sync::Mutex<Journal>);
 
 struct Journal {
@@ -153,8 +157,10 @@ struct Unrecorded {
     state: SessionState,
     new_lines: bool,
     prompts: usize,
+    taken: bool,
     conversation: Option<String>,
     turn_ended: bool,
+    turns: VecDeque<(u64, String)>,
 }
 
 impl Following {
@@ -175,8 +181,10 @@ impl Following {
                 state: SessionState::Starting,
                 new_lines: false,
                 prompts: 0,
+                taken: false,
                 conversation: None,
                 turn_ended: false,
+                turns: VecDeque::new(),
             },
         }))
     }
@@ -198,6 +206,11 @@ impl Following {
         journal.unrecorded.clone()
     }
 
+    pub(super) fn prompts(&self) -> Option<u64> {
+        let journal = lock(&self.0);
+        (!journal.replayed && !journal.unreadable).then_some(journal.unrecorded.prompts as u64)
+    }
+
     pub(super) fn is_unreadable(&self) -> bool {
         lock(&self.0).unreadable
     }
@@ -205,6 +218,7 @@ impl Following {
     fn recorded(&self) {
         let unrecorded = &mut lock(&self.0).unrecorded;
         unrecorded.new_lines = false;
+        unrecorded.taken = false;
         unrecorded.conversation = None;
         unrecorded.turn_ended = false;
     }
@@ -212,7 +226,9 @@ impl Following {
 
 impl Journal {
     fn take(&mut self, session: SessionId, followed: &Followed) {
+        let before = self.unrecorded.prompts;
         self.unrecorded.take(followed);
+        self.unrecorded.taken |= !self.replayed && self.unrecorded.prompts > before;
         if self.replayed && followed.state == SessionState::Working {
             self.unrecorded.new_lines = false;
         }
@@ -242,6 +258,13 @@ impl Unrecorded {
             if let Some(prompted) = prompted_of(hook, event) {
                 self.prompts += 1;
                 self.conversation = Some(prompted.conversation);
+            }
+            if hook == Hook::Stop {
+                self.turns
+                    .push_back((self.prompts as u64, text_of(hook, event)));
+                if self.turns.len() > TURNS_KEPT {
+                    self.turns.pop_front();
+                }
             }
         }
     }
@@ -279,6 +302,12 @@ impl Inner {
         read: &Unrecorded,
     ) -> Result<(), SessionError> {
         let at = super::now();
+        self.heed_journal(
+            live,
+            read.prompts as u64,
+            read.turns.iter().cloned().collect(),
+        )
+        .await?;
         let kept = body.clone();
         if let Some(conversation) = &read.conversation {
             self.take_prompt(body, conversation, None).await;
@@ -292,6 +321,10 @@ impl Inner {
             *body = kept;
             return Err(error);
         }
+        if read.taken {
+            self.terminals.prompted(body.terminal).await;
+            self.settle_if_idle(body).await;
+        }
         if read.conversation.is_some() {
             self.trail_prompts(body, read.prompts, at).await?;
         }
@@ -301,6 +334,12 @@ impl Inner {
             live.harvesting.turn_ended(job);
         }
         Ok(())
+    }
+
+    async fn settle_if_idle(&self, body: &Session) {
+        if body.state == SessionState::Idle {
+            self.terminals.settled(body.terminal).await;
+        }
     }
 
     async fn trail_prompts(
@@ -478,6 +517,7 @@ pub(super) async fn answered(
             transcript: transcript_of(&payload).map(str::to_owned),
             ran_model: ran_model_of(&payload).map(str::to_owned),
             turn_id: turn_id_of(&payload).to_owned(),
+            ran_command: ran_command_of(hook, &payload),
         };
         let (before_it, after_it) = if turn_failed {
             (ended, None)
@@ -1883,6 +1923,11 @@ struct Said {
     transcript: Option<String>,
     ran_model: Option<String>,
     turn_id: String,
+    ran_command: bool,
+}
+
+fn ran_command_of(hook: Hook, payload: &serde_json::Value) -> bool {
+    hook == Hook::SessionStart && matches!(payload["source"].as_str(), Some("clear" | "resume"))
 }
 
 fn transcript_of(payload: &serde_json::Value) -> Option<&str> {
@@ -2062,9 +2107,16 @@ async fn apply(
     }
     let mut backoff = Backoff::new();
     let mut prepared = false;
+    let notice = said
+        .prompted
+        .as_ref()
+        .is_some_and(|prompted| prompted.notice);
+    let heeded = Heeded::of(hook, &said.text, said.api_error.as_deref(), notice);
+    let mut unheeded = heeded.as_ref();
     let at = super::now();
     let ran_model = said.ran_model.as_deref();
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
+    let ran_command = said.ran_command && live.body.lock().await.state != SessionState::Starting;
     let seat = matches!(live.provider, Provider::Codex | Provider::Grok);
     let captured = match &said.prompted {
         Some(prompted) if factory && (seat || live.body.lock().await.run.is_some()) => Some((
@@ -2078,6 +2130,13 @@ async fn apply(
             Some(at_rest) => inner.mark_at_rest(live, at_rest).await,
             None => Ok(()),
         };
+        let kept = match (kept, unheeded) {
+            (Ok(()), Some(heeded)) => inner.heed(live, heeded).await,
+            (kept, _) => kept,
+        };
+        if kept.is_ok() {
+            unheeded = None;
+        }
         let tried = if let Err(error) = kept {
             Err(error)
         } else if factory {
@@ -2109,7 +2168,17 @@ async fn apply(
             inner.hooked(live, hook, ran_model, at).await
         };
         let error = match tried {
-            Ok(_) => return StatusCode::NO_CONTENT,
+            Ok(_) => {
+                if matches!(heeded, Some(Heeded::Prompt)) {
+                    let terminal = live.body.lock().await.terminal;
+                    inner.terminals.prompted(terminal).await;
+                } else if ran_command {
+                    let body = live.body.lock().await;
+                    inner.terminals.handled(body.terminal).await;
+                    inner.settle_if_idle(&body).await;
+                }
+                return StatusCode::NO_CONTENT;
+            }
             Err(error) => error,
         };
         if !again(&mut backoff, give_up_at, live.id, &error).await {
@@ -2502,6 +2571,35 @@ mod antigravity_journal_cut_short {
             journal.take(id, &working(stopped));
             assert_eq!(journal.unrecorded.new_lines, new_lines);
         }
+    }
+
+    #[test]
+    fn a_prompt_is_taken_only_when_it_is_read_after_the_replay() {
+        let following = Following::adopted(FsPath::new("unused"));
+        let id = SessionId::random();
+        let prompted = |stopped| Followed {
+            events: vec![serde_json::json!({
+                "hook_event_name": "UserPromptSubmit",
+                "session_id": "a-conversation",
+                "prompt": "go",
+            })],
+            ..working(stopped)
+        };
+        for (read, taken) in [
+            (prompted(Some(ErrorKind::Other)), false),
+            (prompted(None), false),
+            (working(None), false),
+            (prompted(None), true),
+            (working(None), true),
+        ] {
+            let mut journal = lock(&following.0);
+            journal.take(id, &read);
+            assert!(journal.unrecorded.conversation.is_some());
+            assert_eq!(journal.unrecorded.taken, taken);
+        }
+
+        following.recorded();
+        assert!(!lock(&following.0).unrecorded.taken);
     }
 }
 

@@ -72,10 +72,12 @@ mod limit;
 pub(crate) mod links;
 pub mod message;
 mod opened;
+mod project_login;
 pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;
+pub mod told;
 pub mod turns;
 mod unsettle;
 mod walk;
@@ -1035,8 +1037,26 @@ impl Inner {
             },
             text => (text.map(str::to_owned), None),
         };
-        let shared = match self.on_store(|store| store.settings_shared()).await {
-            Ok(shared) => shared,
+        let read = self
+            .on_store(move |store| Ok((store.settings_shared()?, store.workspace(workspace)?)))
+            .await;
+        let (shared, kept) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                self.discard(id).await;
+                return Err(error);
+            }
+        };
+        let login = kept
+            .filter(|_| factory.is_none() && !scheduled)
+            .and_then(|kept| crate::workspaces::manual_login(&shared, kept.body.project))
+            .map(str::to_owned);
+        let git = match login {
+            Some(login) => self.login_env(login, worktree).await,
+            None => Ok(Vec::new()),
+        };
+        let git = match git {
+            Ok(git) => git,
             Err(error) => {
                 self.discard(id).await;
                 return Err(error);
@@ -1065,6 +1085,7 @@ impl Inner {
         let gh_token = factory
             .into_iter()
             .flat_map(|f| f.env.iter())
+            .chain(&git)
             .find(|(name, _)| name == crate::git_auth::GH_TOKEN_VAR)
             .map(|(_, value)| value.clone());
         let key = gateway.as_ref().and_then(Credential::static_key);
@@ -1265,6 +1286,7 @@ impl Inner {
                 stage,
                 conversation: resume.map(|resume| resume.conversation.clone()),
                 effort: choice.effort.clone(),
+                git,
             }),
         })
     }
@@ -2368,7 +2390,11 @@ impl Inner {
             .await?;
         let (folder, argv, env) = match agent {
             Agent::Claude(launch) => {
-                let (argv, env) = launch.command(&self.config.claude, model, factory);
+                let (argv, mut env) = launch.command(&self.config.claude, model, factory);
+                if factory.is_none() {
+                    let foundryd = self.config.foundryd.to_string_lossy().into_owned();
+                    env.push((FOUNDRY_BIN.to_owned(), foundryd));
+                }
                 (worktree, argv, env)
             }
             Agent::Codex(launch) => {
@@ -2701,9 +2727,26 @@ impl Inner {
                 cut_off: body.cut_off || (next.is_ended() && live.cut_off.load(Ordering::SeqCst)),
                 ..body.clone()
             };
-            self.write(changed.clone()).await?;
             let moved = next != body.state;
+            let asks = moved && next == SessionState::WaitingForYou;
+            if moved && body.state == SessionState::Idle {
+                self.terminals.roused(body.terminal).await;
+            }
+            if asks {
+                self.terminals.asking(body.terminal).await;
+            } else if moved && body.state == SessionState::WaitingForYou {
+                self.terminals.answered(body.terminal).await;
+            }
+            if let Err(error) = self.write(changed.clone()).await {
+                if asks {
+                    self.terminals.answered(body.terminal).await;
+                }
+                return Err(error);
+            }
             *body = changed;
+            if moved && next == SessionState::Idle {
+                self.terminals.settled(body.terminal).await;
+            }
             if moved && let Some(to) = trail_state(next) {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))
@@ -2729,12 +2772,7 @@ impl Inner {
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
                 self.limit_ended(body).await;
-                let hider = live
-                    .given
-                    .iter()
-                    .chain(&live.also_hide)
-                    .cloned()
-                    .fold(self.hider().also(live.token.clone()), turns::Hider::also);
+                let hider = self.hider_of(live);
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);
@@ -3443,7 +3481,7 @@ impl Drop for FirstPrompt {
 /// Types the first prompt's keys. They are sent once: a prompt the holder does not take is
 /// lost, and the session goes on without it.
 async fn type_first(inner: &Inner, terminal: TerminalId, keys: Bytes) -> bool {
-    match inner.terminals.input(terminal, keys).await {
+    match inner.terminals.prompt(terminal, keys).await {
         Ok(()) => true,
         Err(
             error @ (TerminalError::Gone(_)
@@ -3597,6 +3635,8 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
         dir.join(format!("{id}{GIVEN}")),
     )
 }
+
+const FOUNDRY_BIN: &str = "FOUNDRY_BIN";
 
 const GIVEN: &str = ".given";
 
@@ -3880,6 +3920,7 @@ mod names_an_update_drops {
             stage: None,
             conversation: None,
             effort: None,
+            git: Vec::new(),
         };
         let build = FactoryLaunch {
             builder: String::new(),

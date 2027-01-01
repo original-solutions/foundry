@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { about, BackTo, body, cancelButton, codeButton, Field, focusRing, Foot, note, outlined, primaryButton, Select, shadow, Shell, usePhone, whole, type Option } from "./AccountDialog";
+import { about, BackTo, body, cancelButton, codeButton, Field, focusRing, Foot, note, otherButton, outlined, primaryButton, Select, shadow, Shell, usePhone, whole, type Option } from "./AccountDialog";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
@@ -66,7 +66,7 @@ const labelRule = `Type a label of 1 to ${most} characters`;
 
 const signInWords: Record<SignInProvider, string> = {
   claude: "Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.",
-  codex: "Pick the machine to sign in on. A terminal opens there running codex login. Finish the sign-in in your browser, in OpenAI's own flow. Foundry never sees your token.",
+  codex: "Pick the machine to sign in on. A terminal opens there running codex login --device-auth. It shows a link and a code. Open the link in any browser and enter the code, in OpenAI's own flow. Foundry never sees your token.",
   grok: GROK_HELP,
 };
 
@@ -93,14 +93,14 @@ function cliOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: st
   return installs(fleet, here, machine) ? { words: `online, installs ${name}`, usable: true } : { words: `${name} not installed`, usable: false };
 }
 
-type OnStarted = (machine: string, started: SignInStarted, title: string) => void;
+type OnStarted = (machine: string, started: SignInStarted, title: string, returnsToMachine: boolean) => void;
 
 interface Starts {
   onStarted: OnStarted;
   onLate: OnStarted;
 }
 
-const cliCommand: Record<SignInProvider, string> = { claude: "claude auth login", codex: "codex login", grok: "grok login" };
+const cliCommand: Record<SignInProvider, string> = { claude: "claude auth login", codex: "codex login --device-auth", grok: "grok login" };
 
 const noteGap: Record<SignInProvider, string> = { claude: "md:mt-[34px]", codex: "md:mt-[45px]", grok: "md:mt-[55px]" };
 
@@ -125,7 +125,7 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
   }, []);
   const start = useMutation({
     mutationFn: ({ machine, request }: { machine: string; request: SignInRequest }) => startSignIn(machine, request),
-    onSuccess: (started, { machine }) => (shows.current ? onStarted : onLate)(machine, started, title),
+    onSuccess: (started, { machine, request }) => (shows.current ? onStarted : onLate)(machine, started, title, request.provider === "codex" && request.device_auth !== true),
   });
   const missing = provider !== "claude" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
   const go = (device: boolean) => {
@@ -149,13 +149,23 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
     />
   );
   const machineFirst = provider === "grok" && !phone;
-  return (
+  const blocked = missing !== undefined || start.isPending;
+  const place = where ?? "the machine you pick";
+  const fields = (
     <>
       {machineFirst && machine}
       {named}
       {!machineFirst && machine}
-      {provider !== "claude" && (
-        <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(true)} className={`${codeButton} ${provider === "codex" ? "md:mt-[45px]" : "md:mt-6"}`}>
+      {provider === "codex" && (
+        <div className={`${whole} flex gap-x-4 gap-y-2 max-md:mt-4 max-md:flex-col md:mt-[45px] md:items-center`}>
+          <button type="button" disabled={blocked} title={missing} onClick={() => go(false)} className={otherButton}>
+            Use this computer's browser
+          </button>
+          <p className={`${note} md:leading-[17px]`}>{`Only works when this browser runs on ${place}. OpenAI sends the sign-in back to that computer.`}</p>
+        </div>
+      )}
+      {provider === "grok" && (
+        <button type="button" disabled={blocked} title={missing} onClick={() => go(true)} className={`${codeButton} md:mt-6`}>
           Sign in with a device code
         </button>
       )}
@@ -169,6 +179,7 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
           <>
             <p>Use the same name on each machine for the same ChatGPT account.</p>
             <p>A ChatGPT plan runs your sessions, builds and council seats. OpenAI recommends an API key for automated work, and its plan exception is for private repositories and one job at a time.</p>
+            <p>ChatGPT may ask you to turn on device code sign-in in its security settings first.</p>
           </>
         )}
         <p>{signInWords[provider]}</p>
@@ -177,24 +188,50 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
         ))}
       </div>
       {!(phone && provider === "grok") && (
-        <p className={`${whole} ${note} mt-2.5 ${noteGap[provider]}`}>{provider === "grok" ? "Return here after signing in to check the connection." : `The terminal runs ${cliCommand[provider]} on ${where ?? "the machine you pick"}.`}</p>
+        <p className={`${whole} ${note} mt-2.5 ${noteGap[provider]}`}>{provider === "grok" ? "Return here after signing in to check the connection." : `The terminal runs ${cliCommand[provider]} on ${place}.${provider === "codex" ? " It shows a link and a code." : ""}`}</p>
       )}
       <Foot>
         <Dialog.Close className={cancelButton}>Cancel</Dialog.Close>
-        <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(false)} className={primaryButton}>
-          {provider === "grok" ? "Sign in" : "Open terminal"}
-        </button>
+        {provider === "codex" ? (
+          <button type="submit" disabled={blocked} title={missing} className={`${primaryButton} max-md:min-w-max md:min-w-[196px]`}>
+            Sign in with a device code
+          </button>
+        ) : (
+          <button type="button" disabled={blocked} title={missing} onClick={() => go(false)} className={primaryButton}>
+            {provider === "grok" ? "Sign in" : "Open terminal"}
+          </button>
+        )}
       </Foot>
     </>
   );
+  if (provider !== "codex") return fields;
+  return (
+    <form
+      className="contents"
+      onSubmit={(event) => {
+        event.preventDefault();
+        go(true);
+      }}
+    >
+      {fields}
+    </form>
+  );
 }
 
-function chooseFirst(event: Event) {
-  const first = event.currentTarget instanceof HTMLElement ? event.currentTarget.querySelector<HTMLElement>('[aria-haspopup=menu]:not(:disabled), input:not(:disabled)') : null;
-  if (!first) return;
+const firstField = "[aria-haspopup=menu]:not(:disabled), input:not(:disabled)";
+const readySubmit = "button[type=submit]:not(:disabled)";
+
+function choose(event: Event, ...selectors: string[]) {
+  const dialog = event.currentTarget;
+  if (!(dialog instanceof HTMLElement)) return;
+  const target = selectors.map((selector) => dialog.querySelector<HTMLElement>(selector)).find((found) => found !== null);
+  if (!target) return;
   event.preventDefault();
-  first.focus();
+  target.focus();
 }
+
+const chooseFirst = (event: Event) => choose(event, firstField);
+const chooseSubmit = (event: Event) => choose(event, readySubmit, firstField);
 
 function subtitle(provider: SignInProvider, method: AddMethod, phone: boolean, again = false) {
   if (provider !== "grok" && method !== "sign_in") return phone || again ? undefined : "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.";
@@ -422,7 +459,7 @@ function Choose({ open, machines, fleet, here, ...starts }: { open: AddAccountOp
   const kinds = provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint");
   const kind = { label: "Account type", options: kinds, disabled: sending };
   return (
-    <Shell data-testid="add-account-modal" title={title} words={subtitle(provider, method, phone, open.email !== undefined)} closable={!sending} {...focus} onOpenAutoFocus={chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
+    <Shell data-testid="add-account-modal" title={title} words={subtitle(provider, method, phone, open.email !== undefined)} closable={!sending} {...focus} onOpenAutoFocus={provider === "codex" && !keyed && open.email !== undefined ? chooseSubmit : chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
       <div className={body}>
         {open.email === undefined && (
           <>
@@ -506,11 +543,12 @@ function failedAfter(state: { status: string; error: Error | null; errorUpdatedA
   return !linkDown(state.error) || state.errorUpdatedAt - endedAt >= linkDownFor ? state.error : undefined;
 }
 
-export function Signing<O extends { state: string }>({ running, name, title, words, here, queryKey, ask, show, onSignedIn, onEnded }: {
+export function Signing<O extends { state: string }>({ running, name, title, words, advice, here, queryKey, ask, show, onSignedIn, onEnded }: {
   running: Running;
   name: string;
   title: string;
   words?: string;
+  advice?: string;
   here?: string;
   queryKey: readonly string[];
   ask: () => Promise<O>;
@@ -560,6 +598,7 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
       onInteractOutside={(event) => event.preventDefault()}
       {...focus}
     >
+      {advice !== undefined && !ended && <p className="shrink-0 px-4 pt-5 text-[13px] leading-[19px] text-(--set-text) md:px-[30px]">{advice}</p>}
       <div className="flex min-h-0 flex-1 px-4 py-6 md:px-[30px]">
         <div className={`w-full overflow-hidden rounded-md bg-(--set-bg) md:h-[360px] ${outlined}`}>
           <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} statusLine={false} onEnded={ending} />
@@ -568,6 +607,8 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
     </Shell>
   );
 }
+
+const pageLost = (name: string) => `Page did not load? This browser is not on ${name}. Pasting its address here does nothing. Close this and sign in with a device code.`;
 
 const signInKey = (running: Running) => ["sign-in", running.machine, running.sign_in] as const;
 
@@ -599,7 +640,7 @@ interface AddProps {
 }
 
 function SignInDialog({ open, onClose, onSignedIn, machines, here, back, children }: AddProps & { children: (open: AddAccountOpen, starts: Starts) => ReactNode }) {
-  const [running, setRunning] = useState<Running & { title: string }>();
+  const [running, setRunning] = useState<Running & { title: string; returnsToMachine: boolean }>();
   const { end, ended } = useSignInEnd(running);
   const close = () => {
     setRunning(undefined);
@@ -618,6 +659,7 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, back, childre
                 running={running}
                 name={nameOf(running.machine)}
                 title={running.title}
+                advice={running.returnsToMachine ? pageLost(nameOf(running.machine)) : undefined}
                 here={here}
                 queryKey={signInKey(running)}
                 ask={() => signInOutcome(running.machine, running.sign_in)}
@@ -627,7 +669,7 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, back, childre
               />
             ) : (
               children(open, {
-                onStarted: (machine, started, title) => setRunning({ machine, title, ...started }),
+                onStarted: (machine, started, title, returnsToMachine) => setRunning({ machine, title, returnsToMachine, ...started }),
                 onLate: (machine, started) => end({ machine, ...started }),
               })
             ))}

@@ -1516,6 +1516,7 @@ pub(crate) mod review_base_fetch {
                     id: project,
                     name: "demo".into(),
                     repo: root.join("remote.git").to_string_lossy().into_owned(),
+                    login: None,
                 });
                 assert!(store.apply_settings(settings).unwrap());
             }

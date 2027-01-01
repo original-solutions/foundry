@@ -4485,6 +4485,37 @@ mod skill_delivery {
         std::fs::remove_dir_all(skills_of(&f, id)).unwrap();
         until("the folder to go", || !folder.exists()).await;
     }
+
+    #[tokio::test]
+    async fn the_sweeper_leaves_a_session_that_was_sent_a_message_in_the_last_day() {
+        let f = Fx::new(BYE).await;
+        let (workspace, project) = (WorkspaceId::random(), ProjectId::random());
+        let id = f.start_factory(workspace, project).await;
+        f.until_turn(id, 1, 0).await;
+        f.sessions.end_factory(workspace).await.unwrap();
+        ended(&f, id).await;
+        until("the skills folder to go", || !skills_of(&f, id).exists()).await;
+        let folder = f.sessions_dir().join(id.to_string());
+        let sent_at = |at: u64| {
+            let told = folder.join("told");
+            std::fs::create_dir_all(&told).unwrap();
+            let record =
+                serde_json::json!({"at": at, "wants": true, "prompts": 1, "answer": "7000"});
+            std::fs::write(told.join("next"), record.to_string()).unwrap();
+            std::fs::rename(told.join("next"), told.join("a.json")).unwrap();
+        };
+        sent_at(crate::wall::system_ms());
+
+        f.archive(workspace, project, true);
+
+        tokio::time::sleep(SWEEP_EVERY * 3).await;
+        assert!(
+            folder.is_dir(),
+            "the sweeper removed an answer that is not read yet"
+        );
+        sent_at(1);
+        until("the folder to go", || !folder.exists()).await;
+    }
 }
 
 mod field_lessons {
@@ -5562,6 +5593,8 @@ mod director {
 
 mod director_thread;
 
+mod told;
+
 mod thread_start;
 
 mod agent_credit {
@@ -6385,6 +6418,8 @@ mod seat_saved_output {
 mod issued_keys;
 
 mod commit_identity;
+
+mod project_login;
 
 mod whole_suite_elsewhere {
     use super::*;

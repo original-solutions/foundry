@@ -40,11 +40,11 @@ use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
-    DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_SAVE_SINCE,
-    DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
-    FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL,
-    PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE,
-    RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE,
+    DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
+    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE, QUEUE_RECORD_SINCE,
+    RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -172,6 +172,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         }
         ["", "api", "factory", "runs", _, "decision" | "answer"] => RUN_ANSWER_SINCE,
         ["", "api", "machines", _, "director-thread", "last-messages"] => DIRECTOR_SIGHT_SINCE,
+        ["", "api", "machines", _, "director-thread", "message"] => DIRECTOR_MESSAGE_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",
@@ -310,6 +311,8 @@ pub enum CallError {
     /// there, and what it changed shows once the link is back.
     #[error("the link to {0} went down before it answered; the call may have run there")]
     Lost(String),
+    #[error("{0} sent an answer that cannot be read; the call may have run there")]
+    Unread(String),
     /// The owner refused the link, or this machine cannot make the call; the reason says why.
     #[error("{0}")]
     Refused(String),
@@ -410,10 +413,7 @@ impl Peers {
         };
         drop(send);
         let Some(body) = hex::decode(&body) else {
-            return Err(CallError::Refused(format!(
-                "{} sent an answer that cannot be read",
-                peer.name
-            )));
+            return Err(CallError::Unread(peer.name));
         };
         self.synced(owner, version).await;
         Ok(Answer {
@@ -992,6 +992,55 @@ mod tests {
                 needs(&path, b"{}"),
                 foundry_proto::messages::DIRECTOR_SIGHT_SINCE
             );
+        }
+
+        #[test]
+        fn a_message_to_a_session_needs_its_own_constant() {
+            let machine = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{machine}/director-thread/message");
+            assert_eq!(
+                needs(&path, b"{}"),
+                foundry_proto::messages::DIRECTOR_MESSAGE_SINCE
+            );
+        }
+
+        #[tokio::test]
+        async fn a_message_s_answer_that_cannot_be_read_is_not_a_lost_one() {
+            let (me, owner) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, owner);
+            peers.inner.heard_from(owner);
+            let (link, _unread) = mpsc::channel(4);
+            let since = foundry_proto::messages::DIRECTOR_MESSAGE_SINCE;
+            let _open = peers.inner.opened(owner, since, link);
+            let path = format!(
+                "/api/machines/{}/director-thread/message",
+                uuid::Uuid::new_v4()
+            );
+            let calling = tokio::spawn({
+                let peers = peers.clone();
+                async move { peers.call(owner, &path, None, b"{}").await }
+            });
+            let mut far = loop {
+                if let Some(far) = lock(&dialed).pop() {
+                    break far;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            far.recv.recv().await.unwrap();
+            let answer = Frame::Answer {
+                status: 200,
+                body: "not hex".into(),
+                version: 0,
+            };
+            far.send
+                .send(serde_json::to_string(&answer).unwrap())
+                .await
+                .unwrap();
+
+            match calling.await.unwrap() {
+                Err(CallError::Unread(name)) => assert_eq!(name, "peer"),
+                other => panic!("not an answer that cannot be read: {other:?}"),
+            }
         }
 
         #[test]

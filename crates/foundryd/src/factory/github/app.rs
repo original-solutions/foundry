@@ -416,10 +416,7 @@ impl AppTokens {
         if !(200..300).contains(&reply.status) {
             let owner = owner.to_owned();
             let status = reply.status;
-            // Only a rate limit is one: a 429, or a 403 whose body says so.
-            let limited = status == 429
-                || (status == 403 && reply.body.to_ascii_lowercase().contains("rate limit"));
-            return Err(if limited {
+            return Err(if reply.rate_limited() {
                 MintError::RateLimited {
                     owner,
                     call,
@@ -625,6 +622,7 @@ mod tests {
         Ok(Reply {
             status,
             body: body.to_owned(),
+            more: false,
         })
     }
 
@@ -1800,11 +1798,11 @@ mod tests {
                 if call != "GET /app" {
                     return (fine.script)(call, bearer);
                 }
-                reading
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .map(|(status, body)| Reply { status, body })
+                reading.lock().unwrap().clone().map(|(status, body)| Reply {
+                    status,
+                    body,
+                    more: false,
+                })
             });
             (Arc::new(github), read)
         }

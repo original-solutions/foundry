@@ -42,7 +42,7 @@ crates/foundryd/src/factory/config.rs 33
 crates/foundryd/src/factory/cutoff.rs 55
 crates/foundryd/src/factory/fleet.rs 40
 crates/foundryd/src/factory/gate.rs 119
-crates/foundryd/src/factory/github/app.rs 111
+crates/foundryd/src/factory/github/app.rs 110
 crates/foundryd/src/factory/github/fake.rs 28
 crates/foundryd/src/factory/github/gh.rs 280
 crates/foundryd/src/factory/github/mod.rs 118
@@ -99,13 +99,13 @@ crates/foundryd/src/lib.rs 3
 crates/foundryd/src/lister.rs 14
 crates/foundryd/src/machine.rs 69
 crates/foundryd/src/main.rs 17
-crates/foundryd/src/placement.rs 152
+crates/foundryd/src/placement.rs 151
 crates/foundryd/src/schedule.rs 173
 crates/foundryd/src/secrets.rs 422
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 113
-crates/foundryd/src/sessions/factory.rs 233
+crates/foundryd/src/sessions/factory.rs 232
 crates/foundryd/src/sessions/hooks.rs 29
 crates/foundryd/src/sessions/mod.rs 232
 crates/foundryd/src/sessions/state.rs 62
@@ -128,7 +128,7 @@ crates/foundryd/src/test_log.rs 10
 crates/foundryd/src/update.rs 266
 crates/foundryd/src/usage.rs 54
 crates/foundryd/src/workspaces/changes.rs 75
-crates/foundryd/src/workspaces/mod.rs 345
+crates/foundryd/src/workspaces/mod.rs 344
 crates/foundryd/src/workspaces/pr.rs 47
 crates/foundryd/src/workspaces/tests.rs 281
 crates/foundryd/tests/claude_contract.rs 164

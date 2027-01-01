@@ -197,12 +197,35 @@ impl Daemon {
             keyless,
             gh,
             Some("http://127.0.0.1:9/gateway"),
+            Arc::new(github_sign_in_routes::Offline),
+        )
+        .await
+    }
+
+    async fn with_github(github: Arc<dyn crate::github_http::Http>) -> Self {
+        Self::start_with_url(
+            TURN,
+            built("foundry-holder"),
+            &[],
+            false,
+            None,
+            None,
+            github,
         )
         .await
     }
 
     async fn without_install_url() -> Self {
-        Self::start_with_url(TURN, built("foundry-holder"), &[], false, None, None).await
+        Self::start_with_url(
+            TURN,
+            built("foundry-holder"),
+            &[],
+            false,
+            None,
+            None,
+            Arc::new(github_sign_in_routes::Offline),
+        )
+        .await
     }
 
     async fn start_with_url(
@@ -212,6 +235,7 @@ impl Daemon {
         keyless: bool,
         gh: Option<&Path>,
         gateway_url: Option<&str>,
+        github: Arc<dyn crate::github_http::Http>,
     ) -> Self {
         // A Unix socket path is at most about 100 bytes, which the system's own temporary
         // folder on macOS would take most of.
@@ -270,7 +294,7 @@ impl Daemon {
                 tailscale: None,
                 stop: Some(crate::sync::call::Stop::new(|| {})),
                 gh: gh.map(Path::to_path_buf),
-                github: Some(Arc::new(github_sign_in_routes::Offline)),
+                github: Some(github),
             },
         })
         .await
@@ -336,6 +360,7 @@ impl Daemon {
             id: project,
             name: "demo".into(),
             repo: root.join("remote.git").to_string_lossy().into_owned(),
+            login: None,
         });
         project
     }
@@ -3315,6 +3340,8 @@ mod built_rig {
             ("GET", "/api/factory".to_owned()),
             ("POST", format!("/api/machines/{me}/accounts/sign-in")),
             ("POST", format!("/api/machines/{me}/github/sign-in")),
+            ("POST", format!("/api/machines/{me}/github/repos")),
+            ("POST", format!("/api/machines/{me}/github/repo-config")),
             ("POST", "/share".to_owned()),
         ];
         for (method, path) in &routes {
@@ -3960,6 +3987,7 @@ fn a_projects_repo_inside_an_overwritten_item_is_shown_redacted() {
         id: ProjectId(uuid::Uuid::from_u128(7)),
         name: name.into(),
         repo: format!("https://x-access-token:{secret}@example.invalid/o/{name}.git"),
+        login: None,
     };
     let settings = SharedSettings {
         projects: vec![project("kept", "kept-secret")],
@@ -4196,6 +4224,7 @@ async fn no_response_contains_a_secret() {
         id: ProjectId::random(),
         name: "private".into(),
         repo: format!("https://x-access-token:{repo_secret}@example.invalid/o/r.git"),
+        login: None,
     });
     // Its first frame, the state, is read here; it holds the first secret project only.
     let (mut socket, _) = daemon.events().await;
@@ -4206,6 +4235,7 @@ async fn no_response_contains_a_secret() {
         id: ProjectId::random(),
         name: "late".into(),
         repo: format!("https://deploy:{late_secret}@example.invalid/o/late.git"),
+        login: None,
     });
 
     let reply = daemon
@@ -6400,6 +6430,8 @@ mod account_sign_in_cancel {
 mod account_sign_in_routes;
 
 mod github_sign_in_routes;
+
+mod github_repos_routes;
 
 mod review_session;
 
