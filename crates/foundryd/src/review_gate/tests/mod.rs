@@ -6,7 +6,9 @@ mod marks;
 mod material;
 mod patch;
 mod prompts;
+mod report;
 mod rules;
+mod run;
 mod scores;
 
 pub(super) fn site(text: &str) -> Site {

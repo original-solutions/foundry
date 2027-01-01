@@ -1,0 +1,94 @@
+use super::*;
+
+fn commit_in(dir: &Path, text: &str) -> String {
+    std::fs::write(dir.join("NEW.md"), text).unwrap();
+    git(dir, &["add", "NEW.md"]);
+    git(dir, &["commit", "-q", "-m", "new"]);
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn checkout_of(setup: &Setup, remote: &Remote) -> (tempfile::TempDir, PathBuf, String) {
+    let dir = tempfile::tempdir().unwrap();
+    git(
+        dir.path(),
+        &["clone", "-q", remote.bare.to_str().unwrap(), "repo"],
+    );
+    let repo = dir.path().join("repo");
+    git(&repo, &["config", "user.name", "T"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    let base = setup.remote_at(remote, "refs/heads/main");
+    (dir, repo, base)
+}
+
+#[tokio::test]
+async fn a_commit_only_a_local_checkout_has_is_checked_out_with_no_token_and_no_call_to_origin() {
+    let setup = Setup::with_git_log(Some(secrets_with_token()));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    setup.factory_on(remote.project, "rawphp");
+    let (_dir, repo, base) = checkout_of(&setup, &remote);
+    let head = commit_in(&repo, "only here\n");
+    std::fs::rename(&remote.bare, remote.root.join("gone.git")).unwrap();
+
+    let id = setup
+        .workspaces
+        .create_held(remote.project, "try", &head, vec![base], &repo)
+        .await
+        .unwrap();
+
+    let at = setup
+        .workspaces
+        .start_in(id, |worktree| async move {
+            Ok::<_, WorkspaceError>(std::fs::read_to_string(worktree.join("NEW.md")).unwrap())
+        })
+        .await
+        .unwrap();
+    assert_eq!(at, "only here\n");
+    let calls = setup.git_calls();
+    assert!(calls.iter().all(|(token, ..)| !token), "{calls:#?}");
+}
+
+#[tokio::test]
+async fn a_commit_neither_the_clone_nor_the_checkout_has_is_an_unknown_commit() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let (_dir, repo, base) = checkout_of(&setup, &remote);
+    let missing = "1234567890abcdef1234567890abcdef12345678";
+
+    for (head, other) in [(missing, base.as_str()), (base.as_str(), missing)] {
+        let error = setup
+            .workspaces
+            .create_held(remote.project, "try", head, vec![other.to_owned()], &repo)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, WorkspaceError::UnknownCommitId(sha) if sha == missing),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_word_that_is_no_commit_id_reaches_no_git_command() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let (_dir, repo, base) = checkout_of(&setup, &remote);
+
+    let error = setup
+        .workspaces
+        .create_held(
+            remote.project,
+            "try",
+            &base,
+            vec!["--upload-pack=touch x".to_owned()],
+            &repo,
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, WorkspaceError::NotACommitId(_)), "{error}");
+}

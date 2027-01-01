@@ -6913,6 +6913,8 @@ mod cleanups;
 
 mod review_base_fetch;
 
+mod held_commit;
+
 mod stderr_tail {
     use super::*;
 
