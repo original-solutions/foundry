@@ -10,8 +10,6 @@ export interface ScheduleGroup {
   key: string;
   task: string;
   prompt: string;
-  every: string;
-  projects: number;
   repeat: string;
   schedules: ListedSchedule[];
 }
@@ -37,11 +35,11 @@ export function groupsOf(schedules: ListedSchedule[], projects: Named[]): Schedu
     const [{ prompt, when }] = members;
     const count = projects.filter((p) => members.some((s) => s.project === p.id)).length;
     const every = repeatText(when);
-    return { key, task: firstLine(prompt), prompt, every, projects: count, repeat: count === 0 ? every : `${every} · ${projectCount(count)}`, schedules: members };
+    return { key, task: firstLine(prompt), prompt, repeat: count === 0 ? every : `${every} · ${projectCount(count)}`, schedules: members };
   });
 }
 
-export const projectCount = (n: number) => (n === 1 ? "1 project" : `${n} projects`);
+const projectCount = (n: number) => (n === 1 ? "1 project" : `${n} projects`);
 
 export function namesOf(schedules: ListedSchedule[], projects: Named[]): Map<string, string> {
   const tasks = schedules.map((s) => firstLine(s.prompt));

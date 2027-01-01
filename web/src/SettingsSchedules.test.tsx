@@ -369,6 +369,14 @@ describe("SettingsSchedules groups", () => {
     expect(switches[0].getAttribute("aria-label")).toBe(`Schedule ${names[0]}`);
   });
 
+  it("pauses once on Enter at the switch", async () => {
+    const calls = mockFetch(listed(active), noContent(), listed({ ...active, paused: true, next: null }));
+    await renderApp(<Harness />);
+    fireEvent.keyDown(await screen.findByRole("switch"), { key: "Enter" });
+    await waitFor(() => expect(screen.getByRole("switch", { checked: false })).toBeDefined());
+    expect(calls.filter((c) => c.method === "POST")).toEqual([{ url: "/api/schedules/s1/pause", method: "POST", body: { paused: true } }]);
+  });
+
   it("links the two pages new sessions read their defaults from, and has no Run history", async () => {
     mockFetch(listed(active));
     await renderApp(<Harness />);
@@ -427,6 +435,50 @@ describe("SettingsSchedules on a phone", () => {
     fireEvent.click(opener);
     expect(within(on).queryByRole("switch")).toBeNull();
   });
+
+  const places = [
+    { place: "a lone row", others: [], open: () => {} },
+    { place: "an opened row of a group", others: [{ ...active, id: "s9", when: { ...active.when, hour: 10 } }], open: (on: HTMLElement) => void fireEvent.click(within(on).getByRole("button", { expanded: false })) },
+  ];
+  const opened = async (open: (on: HTMLElement) => void) => {
+    const on = within(await screen.findByRole("region", { name: "Bump the deps" })).getAllByRole("listitem")[0];
+    open(on);
+    return on;
+  };
+
+  it.each(places)("asks before it removes $place, and Cancel brings its controls back", async ({ others, open }) => {
+    const calls = mockFetch(listed(active, ...others), noContent(), listed(...others));
+    await renderApp(<Harness />);
+    const on = await opened(open);
+    await choose(on, "Remove");
+    expect(within(on).queryByRole("switch")).toBeNull();
+    fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
+    expect(within(on).getByRole("switch")).toBeDefined();
+    expect(within(on).getByRole("button", { name: /^Run now / })).toBeDefined();
+    expect(calls).toHaveLength(1);
+
+    await choose(on, "Remove");
+    fireEvent.click(within(on).getByRole("button", { name: "Remove schedule" }));
+    await waitFor(() => expect(calls[1]).toMatchObject({ url: "/api/schedules/s1/remove", method: "POST" }));
+  });
+
+  it.each(places)("opens the form of $place in place of its switch", async ({ others, open }) => {
+    mockFetch(listed(active, ...others));
+    await renderApp(<Harness />);
+    const on = await opened(open);
+    await choose(on, "Edit");
+    expect(within(on).getByRole("textbox", { name: "Task" })).toBeDefined();
+    expect(within(on).queryByRole("switch")).toBeNull();
+  });
+
+  it.each(places)("asks where to run $place", async ({ others, open }) => {
+    mockFetch(listed(active, ...others));
+    await renderApp(<Harness />);
+    const on = await opened(open);
+    fireEvent.click(within(on).getByRole("button", { name: /^Run now / }));
+    expect(within(on).getByText("Do you want to choose the machine to run on or let Foundry choose?")).toBeDefined();
+    expect(within(on).getByRole("button", { name: "Let Foundry choose" })).toBeDefined();
+  });
 });
 
 describe("SettingsSchedules run now", () => {
@@ -477,6 +529,17 @@ describe("SettingsSchedules run now", () => {
     expect(within(on).getAllByRole("button", { name: "Cancel" })).toHaveLength(1);
     fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
     expect(runNow(on)).not.toBeNull();
+    expect(within(on).queryByText(question)).toBeNull();
+  });
+
+  it("closes only the row's menu on Escape inside it, and keeps its open question", async () => {
+    mockFetch(listed(active));
+    await renderApp(<Harness />);
+    const on = await screen.findByRole("listitem", { name: "Bump the deps" });
+    fireEvent.click(runNow(on)!);
+    await menuOf(on);
+    expect(within(on).getByText(question)).toBeDefined();
+    fireEvent.keyDown(within(on).getByRole("button", { name: "Cancel" }), { key: "Escape" });
     expect(within(on).queryByText(question)).toBeNull();
   });
 

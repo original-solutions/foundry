@@ -449,7 +449,7 @@ function Row({
       onFocus={() => onLight([s.id])}
       onBlur={() => onLight([])}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || busy || choice === "closed") return;
+        if (event.key !== "Escape" || busy || choice === "closed" || !event.currentTarget.contains(event.target as Node)) return;
         event.stopPropagation();
         setChoice("closed");
       }}
