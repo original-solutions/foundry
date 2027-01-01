@@ -142,7 +142,7 @@ export type Problem = { text: string; tone: "warn" | "err"; action?: { kind: "si
 export function problemOf(records: AnyRecord[], row: TableRow, { record, machine }: AccountCell): Problem | undefined {
   const identity = row.identity;
   if (!identity || !record) return undefined;
-  if (record.status === "signed_out") return { text: `Signed out on ${machine.name}.`, tone: "err", action: { kind: "sign_in" } };
+  if (record.status === "signed_out") return { text: `Signed out on ${machine.name}.`, tone: "err", ...(!isKey(identity.kind) && { action: { kind: "sign_in" } }) };
   if (record.status === "at_limit") {
     const terminal = record.at_limit && terminalOfSession(records, machine.id, record.at_limit.session);
     const during = record.at_limit?.name ? ` during session ${record.at_limit.name}` : "";
