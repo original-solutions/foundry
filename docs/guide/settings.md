@@ -72,6 +72,8 @@ The banner follows the **Claim new issues** switch as you press it, and the chan
 
 Update every machine in the fleet before you set builds to Codex. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set builds back to Claude.
 
+A ChatGPT plan needs one thing more. It pays for a build only on a machine whose Foundry supports that, and Foundry does not refuse the save for it. While a plan is the account that would pay, an older machine is passed over, and the build waits when no other machine can take it. An older machine still takes work that an API key or an endpoint pays for.
+
 ## Director
 
 The Director drafts the answer to a run that stopped for you, and rules on review findings a build session disputes. You send, edit or leave each draft, unless **Stuck on a fault that is not the run's** is set to **Send**, when the Director sends its retries itself, or you ask the Director to act and it answers the run itself. [The Director](../specs/director.md) says what it does.
@@ -110,6 +112,8 @@ Each seat has a **Model**, picked as on **Factory**, and an **Effort**. A seat w
 - A seat on **Grok** has a **Grok model** and a **Grok effort** in the same way: a save without one is refused with `Choose a Grok model and an effort for this seat.` It runs on a Grok plan. One machine runs every seat of a review, and for a Grok seat that machine needs `grok` 1.0.116 or later, a **Ready** [Grok account](#grok) and, on Linux, `bwrap`. When no machine in the fleet has them, the review could not run: it is tried again after longer and longer waits, and then the run is [stuck with `gate-could-not-run`](factory.md#how-the-council-reviews). When only a machine outside a project's **Allowed machines** has them, the run [waits until an allowed one can take it](#projects). When the machine already chosen for a review loses one of them before its seats start, the review could not run and is tried again in the same way.
 
 Update every machine in the fleet before you set a seat to Codex or Grok. Until then Foundry refuses the save and names the machine that is in the way, such as `studio runs an older Foundry, which cannot run Codex. Update it, or remove it from the fleet, then try again.` You can always set a seat back to Claude.
+
+A ChatGPT plan needs one thing more. It pays for a seat only on a machine whose Foundry supports that, and Foundry does not refuse the save for it. While a plan is the account that would pay, an older machine is passed over for the review, and the review could not run and is tried again when no other machine can take it. An older machine still takes work that an API key or an endpoint pays for.
 
 The same goes for a list that is not one seat per lens: Foundry refuses the save while a machine is too old for it, such as `studio runs an older Foundry, which cannot run a council that is not one seat per lens. Update it, or remove it from the fleet, then try again.` You can always go back to one seat per lens.
 
