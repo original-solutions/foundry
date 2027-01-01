@@ -9,6 +9,7 @@ mod antigravity;
 mod call;
 mod coordinator;
 mod factory;
+mod github_repos;
 mod github_sign_in;
 mod grok;
 mod inert_api;

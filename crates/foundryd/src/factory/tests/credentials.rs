@@ -36,7 +36,13 @@ impl Http for Github {
             Method::Get => "GET",
             Method::Post => "POST",
         };
-        let reply = |status: u16, body: String| Ok(Reply { status, body });
+        let reply = |status: u16, body: String| {
+            Ok(Reply {
+                status,
+                body,
+                more: false,
+            })
+        };
         let call = format!("{method} {}", request.path);
         self.calls.lock().unwrap().push(call.clone());
         match call.as_str() {

@@ -50,7 +50,11 @@ impl Http for Scripted {
             .unwrap()
             .pop_front()
             .expect("a call no answer was scripted for")
-            .map(|(status, body)| Reply { status, body })
+            .map(|(status, body)| Reply {
+                status,
+                body,
+                more: false,
+            })
     }
 
     fn api(&self) -> &str {

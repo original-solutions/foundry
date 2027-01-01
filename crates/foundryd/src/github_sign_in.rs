@@ -696,11 +696,13 @@ mod tests {
                 Some(Ok((status, body))) => Ok(Reply {
                     status: *status,
                     body: body.clone(),
+                    more: false,
                 }),
                 Some(Err(why)) => Err(why.clone()),
                 None => Ok(Reply {
                     status: 404,
                     body: r#"{"message":"Not Found"}"#.into(),
+                    more: false,
                 }),
             }
         }

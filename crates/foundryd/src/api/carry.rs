@@ -1662,6 +1662,31 @@ mod tests {
         }
     }
 
+    mod github_repos {
+        use super::*;
+
+        #[test]
+        fn the_repo_list_and_the_config_check_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/github/repos"),
+                format!("/api/machines/{id}/github/repo-config"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+            }
+            for other in [
+                "/api/machines/not-an-id/github/repos".to_owned(),
+                format!("/api/machines/{id}/github/repos/more"),
+                format!("/api/machines/{id}/github/repo-configs"),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
     mod github_sign_in {
         use super::*;
 

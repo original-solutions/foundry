@@ -625,6 +625,7 @@ mod tests {
         Ok(Reply {
             status,
             body: body.to_owned(),
+            more: false,
         })
     }
 
@@ -1800,11 +1801,11 @@ mod tests {
                 if call != "GET /app" {
                     return (fine.script)(call, bearer);
                 }
-                reading
-                    .lock()
-                    .unwrap()
-                    .clone()
-                    .map(|(status, body)| Reply { status, body })
+                reading.lock().unwrap().clone().map(|(status, body)| Reply {
+                    status,
+                    body,
+                    more: false,
+                })
             });
             (Arc::new(github), read)
         }
