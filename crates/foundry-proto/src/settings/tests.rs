@@ -2798,6 +2798,8 @@ pub(crate) fn settings_with_director() -> SharedSettings {
 
 mod director;
 
+mod a_copy_with_a_tracker;
+
 pub(crate) mod director_learnings {
     use super::*;
     use crate::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};

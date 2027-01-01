@@ -22,37 +22,37 @@ async function at(path: string, host?: { vims?: { kind: "vims"; login: string; v
 const nav = () => screen.getByRole("navigation", { name: "Settings" });
 
 describe("SettingsPage integrations", () => {
-  it("lists Vims beside Plugins with its summary, and marks Plugins open at the old Integrations address", async () => {
+  it("lists Vims after Credentials with its summary, and marks Vims open at the old Integrations address", async () => {
     await at("/settings/integrations", { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } });
     const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
     expect(links).not.toContain("/settings/integrations");
-    expect(links.indexOf("/settings/integrations/vims")).toBe(links.indexOf("/settings/plugins") + 1);
-    expect(within(nav()).getByRole("link", { name: /^Plugins/ }).getAttribute("aria-current")).toBe("page");
+    expect(links.indexOf("/settings/integrations/vims")).toBe(links.indexOf("/settings/credentials") + 1);
     const vims = within(nav()).getByRole("link", { name: /Vims/ });
+    expect(vims.getAttribute("aria-current")).toBe("page");
     expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
     expect(vims.textContent).toMatch(/^Vims\s*tomkaczocha · 8 vCPU$/);
   });
 
-  it.each(["/settings/plugins", "/settings/integrations"])("shows the Plugins page at %s", async (path) => {
-    await at(path);
-    expect(screen.getByRole("heading", { name: "Plugins" })).toBeDefined();
-    expect(screen.getAllByRole("link", { name: /Vims/ }).length).toBe(2);
+  it("treats /settings/plugins like any other address there is no page for", async () => {
+    await at("/settings/plugins");
+    expect(screen.getByRole("heading", { level: 2, name: "Factory" })).toBeDefined();
+    expect(within(nav()).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
+    expect(screen.queryByText("Plugins")).toBeNull();
   });
 
-  it("shows the Vims page at /settings/integrations/vims, with its nav entry marked", async () => {
-    await at("/settings/integrations/vims");
+  it.each(["/settings/integrations", "/settings/integrations/vims"])("shows the Vims page at %s, with its nav entry marked", async (path) => {
+    await at(path);
     expect(screen.getByRole("heading", { name: "Vims" })).toBeDefined();
     expect(screen.getByLabelText("Login")).toBeDefined();
     expect(within(nav()).getByRole("link", { name: /Vims/ }).getAttribute("aria-current")).toBe("page");
-    expect(within(nav()).getByRole("link", { name: /^Plugins/ }).getAttribute("aria-current")).toBeNull();
   });
 
-  it("says so at the address of an integration there is none of, under Plugins", async () => {
+  it("says so at the address of an integration there is none of, under Vims", async () => {
     await at("/settings/integrations/nope");
     expect(screen.getByText("No integration nope")).toBeDefined();
-    const plugins = within(nav()).getByRole("link", { name: /^Plugins/ });
-    expect(plugins.getAttribute("aria-current")).toBeNull();
-    expect(plugins.hasAttribute("data-open")).toBe(true);
+    const vims = within(nav()).getByRole("link", { name: /^Vims/ });
+    expect(vims.getAttribute("aria-current")).toBeNull();
+    expect(vims.hasAttribute("data-open")).toBe(true);
   });
 
   it.each([
@@ -62,7 +62,7 @@ describe("SettingsPage integrations", () => {
     ["/settings/integrations/vims", "Vims"],
     ["/settings/integrations/vims#vcpu_limit", "Vims"],
     ["/settings/credentials", "Credentials"],
-    ["/settings/plugins", "Plugins"],
+    ["/settings/integrations", "Vims"],
   ])("opens %s with only its own entry marked open in the menu", async (path, title) => {
     await at(path);
     expect(screen.getByRole("heading", { level: 2, name: title })).toBeDefined();
@@ -74,7 +74,7 @@ describe("SettingsPage integrations", () => {
   it("keeps each entry's own address in the menu", async () => {
     await at("/settings/factory");
     expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
-      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "credentials", "plugins", "integrations/vims", "browser", "labs"].map((at) => `/settings/${at}`),
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "credentials", "integrations/vims", "browser", "labs"].map((at) => `/settings/${at}`),
     );
   });
 });
@@ -360,7 +360,6 @@ describe("SettingsPage's one frame", () => {
     ["/settings/machines", "Machines"],
     ["/settings/machines/machine-1", "Machines"],
     ["/settings/credentials", "Credentials"],
-    ["/settings/plugins", "Plugins"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/browser", "This browser"],
     ["/settings/watching", "When nobody is watching"],

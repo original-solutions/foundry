@@ -5739,3 +5739,76 @@ mod queue_note {
         assert!(!note.is(Stamp { seq: 8, ..stamp() }, 2));
     }
 }
+
+mod held_record_of_a_build_with_plugins {
+    use super::*;
+
+    const STORED: &str = r#"{
+  "logins": [
+    "octo"
+  ],
+  "skill": true,
+  "default": null,
+  "gateway": null,
+  "vims": null,
+  "trackers": [
+    "00000000-0000-0000-0000-000000000007"
+  ],
+  "checks": [
+    {
+      "name": "licence",
+      "version": "1.2.0",
+      "digest": "abab",
+      "minutes": 10,
+      "network": true,
+      "secrets": [
+        {
+          "name": "API_KEY",
+          "set": true
+        },
+        {
+          "name": "OTHER"
+        }
+      ]
+    }
+  ],
+  "checks_unable": "bwrap cannot start",
+  "scripts": [
+    {
+      "digest": "cdcd",
+      "manifest": {
+        "kind": "script",
+        "contract": 1,
+        "name": "preview",
+        "version": "1.2.0",
+        "run": [
+          "python3",
+          "main.py"
+        ],
+        "minutes": 2,
+        "events": [
+          "build.pull_request"
+        ],
+        "settings": [
+          {
+            "id": "days",
+            "label": "Days",
+            "type": "number",
+            "min": 1,
+            "max": 9,
+            "default": 7
+          }
+        ],
+        "secrets": [
+          "KEY"
+        ]
+      },
+      "secrets": [
+        {
+          "name": "KEY",
+          "set": true
+        }
+      ]
+    }
+  ]
+}"#;

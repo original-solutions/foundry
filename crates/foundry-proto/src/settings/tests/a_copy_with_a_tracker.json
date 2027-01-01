@@ -1,0 +1,86 @@
+{
+  "seq": 2,
+  "machines": [
+    {
+      "id": "00000000-0000-0000-0000-000000000001",
+      "name": "m0",
+      "address": "100.64.0.0",
+      "key": ""
+    },
+    {
+      "id": "00000000-0000-0000-0000-000000000002",
+      "name": "m1",
+      "address": "100.64.0.1",
+      "key": ""
+    }
+  ],
+  "priority": [
+    "00000000-0000-0000-0000-000000000001",
+    "00000000-0000-0000-0000-000000000002"
+  ],
+  "projects": [],
+  "limits": {},
+  "stamps": {
+    "factory:00000000-0000-0000-0000-000000000007": {
+      "seq": 2,
+      "by": "00000000-0000-0000-0000-000000000001"
+    }
+  },
+  "seen": {
+    "00000000-0000-0000-0000-000000000001": 2
+  },
+  "overwritten": {},
+  "numbered": {},
+  "project_factory": {
+    "00000000-0000-0000-0000-000000000007": {
+      "on": false,
+      "logins": [
+        "builder"
+      ],
+      "paused": false,
+      "priority": "normal",
+      "director": "boss",
+      "model": "opus",
+      "effort": "high",
+      "builder": "moonlight",
+      "needs": {
+        "settings": [
+          "builder"
+        ],
+        "on": true,
+        "follows_on": false
+      },
+      "tracker": {
+        "address": "https://acme.atlassian.net",
+        "scope": {
+          "id": "10001",
+          "name": "Portal"
+        },
+        "prefix": "PORT",
+        "id": "00000000-0000-0000-0000-00000000004d",
+        "person": {
+          "id": "connected",
+          "name": "Name of connected"
+        },
+        "tickets": {
+          "whose": "people",
+          "people": [
+            {
+              "id": "ada",
+              "name": "Name of ada"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "tracker_stamps": {
+    "00000000-0000-0000-0000-000000000007": {
+      "seq": 2,
+      "by": "00000000-0000-0000-0000-000000000001"
+    }
+  },
+  "factory_seen": {
+    "00000000-0000-0000-0000-000000000001": 2
+  }
+}
