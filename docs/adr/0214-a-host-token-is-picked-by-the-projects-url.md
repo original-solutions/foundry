@@ -24,6 +24,7 @@ A GitHub project names its login ([ADR 0210](0210-a-project-names-the-github-log
 - A machine that holds two GitLab accounts can pick the wrong one for a URL with no user name. The error names the token used, and a user name in the project's repo URL picks the other.
 - A person whose stored token expired sees that on the next fetch, where a fallback would have hidden it on machines that also have their own credentials and failed only on the others. Clearing the token gives the machine's own credentials back.
 - A host on a port, an SSH URL and a URL that carries a password keep using the machine's own credentials.
+- A fetch with a stored token reads neither the user's git config nor the system's, so a private certificate authority or a proxy set there has no effect on it. `GIT_SSL_CAINFO` and `HTTPS_PROXY` in the daemon's environment do.
 - The token reaches no session, setup command or other terminal. A `git push` there still uses the machine's own credentials.
 
 ## Code
