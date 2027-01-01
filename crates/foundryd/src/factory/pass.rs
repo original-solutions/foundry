@@ -3902,6 +3902,7 @@ pub(crate) mod testing {
         pub(crate) next_comment: u64,
         pub(crate) head: String,
         pub(crate) config: String,
+        pub(crate) no_config: bool,
         /// A needle and how many calls holding it fail.
         pub(crate) failures: Vec<(String, usize)>,
         pub(crate) calls: Vec<Vec<String>>,
@@ -4400,6 +4401,13 @@ pub(crate) mod testing {
                     if let Some(query) = rest.strip_prefix("/contents/.dw/config.yml?ref=") {
                         if query != state.head {
                             return Err(Self::other(args, "no such commit"));
+                        }
+                        if state.no_config {
+                            return Err(TrackerError::NotFound {
+                                command: format!("gh {}", args.join(" ")),
+                                status: 1,
+                                stderr: "HTTP 404: Not Found".into(),
+                            });
                         }
                         let bytes = state.config.as_bytes();
                         return Ok(json!({"type": "file", "size": bytes.len(), "encoding": "base64", "content": b64(bytes)}).to_string());
