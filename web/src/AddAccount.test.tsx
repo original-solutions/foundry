@@ -99,6 +99,24 @@ describe("the drawn Add account dialog", () => {
     expect(shown()).toContain("name-w5");
   });
 
+  it("puts the keyboard back on Add account after a long pass through the menus", async () => {
+    fakeDaemon({ "POST /api/machines/:id/accounts/key": () => json(200, {}) });
+    await renderApp(withFleet(<Accounts />), "/settings/accounts");
+    const opener = screen.getByRole("button", { name: "Add account" });
+    opener.focus();
+    fireEvent.click(opener);
+    pick("API key");
+    for (let pass = 0; pass < 10; pass++) for (const option of accountOptions("Machine")) option.focus();
+    pick("name-w4");
+    type("Label", "Work");
+    type("API key", KEY);
+    press("Add account");
+    await waitFor(() => expect(results()[0]).toContain("name-w4Key stored."));
+    press("Done");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(opener));
+  });
+
   it("empties the key as it is sent, and shows a failure beside a success with no key in either", async () => {
     await opened({ "POST /api/machines/:id/accounts/key": (_init, path) => (path.includes("/w5/") ? json(409, { error: "This machine is too old for that." }) : json(200, {})) });
     pick("Codex");

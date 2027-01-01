@@ -1,7 +1,7 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { DropdownMenu } from "radix-ui";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Modal, useReturnFocus } from "./Modal";
 
 describe("Modal", () => {
@@ -48,6 +48,77 @@ describe("Modal", () => {
     expect(dialog.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await screen.findByRole("button", { name: "Open it" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("puts the keyboard back on what opened the page's first dialog", async () => {
+    vi.resetModules();
+    const first = await import("./Modal");
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open it
+          </button>
+          {open && (
+            <first.Modal open onOpenChange={setOpen} title="T" description="D">
+              <input aria-label="Inside" />
+            </first.Modal>
+          )}
+        </>
+      );
+    }
+    render(<Opener />);
+    const opener = screen.getByRole("button", { name: "Open it" });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: "T" });
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(opener);
+  });
+
+  it("puts the keyboard back on what opened it after a long pass through its fields and menus", async () => {
+    function Opener() {
+      const [open, setOpen] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOpen(true)}>
+            Open it
+          </button>
+          <Modal open={open} onOpenChange={setOpen} title="T" description="D">
+            <input aria-label="First" />
+            <input aria-label="Second" />
+            <DropdownMenu.Root modal={false}>
+              <DropdownMenu.Trigger>Pick</DropdownMenu.Trigger>
+              <DropdownMenu.Portal>
+                <DropdownMenu.Content>
+                  <DropdownMenu.Item>One</DropdownMenu.Item>
+                  <DropdownMenu.Item>Two</DropdownMenu.Item>
+                </DropdownMenu.Content>
+              </DropdownMenu.Portal>
+            </DropdownMenu.Root>
+          </Modal>
+        </>
+      );
+    }
+    render(<Opener />);
+    const opener = screen.getByRole("button", { name: "Open it" });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: "T" });
+    for (let pass = 0; pass < 15; pass++) for (const label of ["First", "Second"]) screen.getByLabelText(label).focus();
+    fireEvent.pointerDown(screen.getByRole("button", { name: "Pick" }), { button: 0, ctrlKey: false, pointerType: "mouse" });
+    await screen.findByRole("menu");
+    for (let pass = 0; pass < 15; pass++) for (const name of ["One", "Two"]) screen.getByRole("menuitem", { name }).focus();
+    fireEvent.click(screen.getByRole("menuitem", { name: "Two" }));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Pick" }));
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(document.activeElement).toBe(opener);

@@ -24,19 +24,25 @@ export const field = `mt-1 w-full ${box} px-2 py-1 text-sm`;
 export const inlineField = `${box} px-1.5 py-0.5 font-mono`;
 
 const focused: Element[] = [];
+let onPage: Element | null = null;
 const openers = new WeakMap<Element, HTMLButtonElement>();
 let watching = false;
+function remember(el: EventTarget | null) {
+  if (!(el instanceof Element) || el === document.body) return;
+  const menu = el.closest("[role=menu]");
+  const opener = menu && document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+  if (opener instanceof HTMLButtonElement) openers.set(el, opener);
+  focused.push(el);
+  const from = menu ? opener : el;
+  if (from && !from.closest("[role=dialog], [role=alertdialog], [data-radix-focus-guard]")) onPage = el;
+  if (focused.length > 20) focused.splice(focused[0] === onPage ? 1 : 0, 1);
+}
+
 function watchFocus() {
   if (watching || typeof document === "undefined") return;
   watching = true;
-  document.addEventListener("focusin", (event) => {
-    if (!(event.target instanceof Element)) return;
-    const menu = event.target.closest("[role=menu]");
-    const opener = menu && document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
-    if (opener instanceof HTMLButtonElement) openers.set(event.target, opener);
-    focused.push(event.target);
-    if (focused.length > 20) focused.shift();
-  });
+  remember(document.activeElement);
+  document.addEventListener("focusin", (event) => remember(event.target));
 }
 
 function backFrom(leaving: Node | null) {
