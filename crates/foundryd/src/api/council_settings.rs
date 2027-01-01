@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, Provider};
 use foundry_proto::ids::MachineId;
@@ -19,7 +19,7 @@ use super::factory::{
 };
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
-use crate::factory::council::ready::cannot_advise;
+use crate::factory::council::ready::{cannot_advise, members_lack};
 use crate::factory::worker::StoreView;
 use crate::store::Store;
 
@@ -35,6 +35,7 @@ struct Held {
 pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router {
     Router::new()
         .route("/api/council/settings", post(save))
+        .route("/api/council/members", get(members))
         .with_state(Arc::new(Held { coordinator, store }))
 }
 
@@ -42,6 +43,14 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub(crate) struct CouncilSaved {
     settings: CouncilSettings,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct CouncilMembers {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    missing: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -568,6 +577,17 @@ pub(super) async fn refuse_until_ready(
         Some(missing) => Err(unprocessable_field(missing, field)),
         None => Ok(()),
     }
+}
+
+async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, ApiError> {
+    let me = held.coordinator.me();
+    let missing = on_store(&held.store, move |store| {
+        let settings = store.settings()?;
+        let view = StoreView::read_ready(store, me, &settings)?;
+        Ok(members_lack(&settings.council.members, &settings, &view))
+    })
+    .await?;
+    Ok(Json(CouncilMembers { missing }))
 }
 
 async fn save(

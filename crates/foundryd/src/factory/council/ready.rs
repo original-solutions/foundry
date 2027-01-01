@@ -152,13 +152,22 @@ pub fn cannot_answer(
         .then(|| not_ready(&list, settings, view).unwrap_or_default())
 }
 
+pub fn members_lack(
+    members: &[CouncilSeat],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    cannot_answer(members, settings, view)
+        .map(|missing| format!("The council cannot answer questions: {missing}."))
+}
+
 pub fn cannot_advise(
     council: &CouncilSettings,
     settings: &SharedSettings,
     view: &dyn FleetView,
 ) -> Option<String> {
-    if let Some(missing) = cannot_answer(&council.members, settings, view) {
-        return Some(format!("The council cannot answer questions: {missing}."));
+    if let Some(missing) = members_lack(&council.members, settings, view) {
+        return Some(missing);
     }
     let seats = wanted(council.seats().iter().map(|held| &held.seat));
     not_ready(&seats, settings, view)
