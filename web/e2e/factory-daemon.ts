@@ -10,7 +10,7 @@ export const BUILDER = "e2e-builder";
 export const DIRECTOR = "e2e-director";
 export const OWNER = "e2e-owner";
 
-const TOKENS = { [BUILDER]: "made-up-builder-token", [DIRECTOR]: "made-up-director-token" };
+export const TOKENS = { [BUILDER]: "made-up-builder-token", [DIRECTOR]: "made-up-director-token" };
 
 const CONFIG = `factory:
   instructors: [${OWNER}, ${BUILDER}]

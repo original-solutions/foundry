@@ -13,6 +13,11 @@ export interface Comment {
   updated: string;
 }
 
+export interface Thread extends Comment {
+  path: string;
+  line: number;
+}
+
 interface LabelEvent {
   added: boolean;
   label: string;
@@ -73,6 +78,7 @@ function unfilled(args: string[], out: string): boolean {
 export class FakeGithub {
   readonly unknown: string[] = [];
   readonly comments: Comment[] = [];
+  readonly threads: Thread[] = [];
   checksPass = false;
   private readonly issues = new Map<string, Issue>();
   private readonly pulls: Pull[] = [];
@@ -281,6 +287,20 @@ export class FakeGithub {
       Object.assign(comment, { body: field(args, "body") ?? "", updated: now() });
       return { out: "" };
     }
+    const threads = /^pulls\/(\d+)\/comments$/.exec(where);
+    if (method === "POST" && threads) {
+      const at = { path: field(args, "path") ?? "", line: Number(field(args, "line")) };
+      const thread = { id: ++this.nextComment, repo, number: Number(threads[1]), login, body: field(args, "body") ?? "", created: now(), updated: now(), ...at };
+      this.threads.push(thread);
+      return { out: String(thread.id) };
+    }
+    const retold = /^pulls\/comments\/(\d+)$/.exec(where);
+    if (method === "PATCH" && retold) {
+      const thread = this.threads.find(({ id }) => id === Number(retold[1]));
+      if (!thread) return notFound;
+      Object.assign(thread, { body: field(args, "body") ?? "", updated: now() });
+      return { out: String(thread.id) };
+    }
     if (method !== "GET") return undefined;
     if (where === "") return said({ default_branch: "main" });
     if (where === "labels") return said(FACTORY_LABELS.map((name) => ({ name })));
@@ -296,6 +316,10 @@ export class FakeGithub {
         })),
       );
     }
+    if (threads) {
+      const rows = this.threads.filter((thread) => thread.repo === repo && thread.number === Number(threads[1]));
+      return said(rows.map(({ id, login: by, body, path, line }) => ({ id, in_reply_to_id: null, user: { login: by, type: "User" }, body, path, line })));
+    }
     const checked = /^commits\/([^/]+)\/check-runs$/.exec(where);
     if (checked && this.checksPass && query.includes("app_id=")) {
       const pull = await this.pullAt(repo, checked[1]);
@@ -308,6 +332,7 @@ export class FakeGithub {
     const read = /^pulls\/(\d+)(\/files)?$/.exec(where);
     const pull = this.pull(repo, Number((ran ?? read)?.[1]));
     if (pull && ran) return said(await this.runJson(pull));
+    if (pull && read && !read[2] && values(args, "--jq")[0] === ".head.sha") return { out: (await this.tip(repo, pull.head)) ?? "" };
     if (pull && read) return said(read[2] ? await this.filesJson(pull) : await this.restPullJson(pull));
     const issue = /^issues\/(\d+)$/.exec(where);
     if (issue) return this.issues.has(`${repo}#${issue[1]}`) ? said({ number: Number(issue[1]), state: "open" }) : notFound;
