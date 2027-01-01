@@ -109,21 +109,25 @@ enum SecretCommand {
     #[command(about = "Store the gateway key (`gateway`), its management key \
             (`gateway-management`), the gateway URL (`gateway-url`, an http or https URL), the \
             notification webhook (`notify-webhook`, an http or https URL), the Vims access token \
-            (`vims`) or a GitHub token (`github:<login>`), read as one line from stdin, or a \
+            (`vims`), a GitHub token (`github:<login>`) or the token this machine clones and \
+            fetches with from GitLab (`gitlab:<login>`), Bitbucket (`bitbucket:<account>`) or \
+            another git host (`service:<hostname>`), read as one line from stdin, or a \
             GitHub App (`github-app:<owner>`), read to the end of stdin: the App ID on the first \
             line and its PEM private key (`-----BEGIN RSA PRIVATE KEY-----`) after it, as in \
             `{ echo 5972789; cat key.pem; } | foundryd secret set github-app:original-solutions`.")]
     Set {
         #[arg(
-            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `github:<login>` or `github-app:<owner>`, where a login, and an owner, is letters, digits, - and _, at most 39 characters"
+            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `notify-webhook`, `vims`, `github:<login>`, `github-app:<owner>`, `gitlab:<login>`, `bitbucket:<account>` or `service:<hostname>`, where a GitHub login, and an owner, is letters, digits, - and _, at most 39 characters; a GitLab login or a Bitbucket account is 1 to 255 lowercase letters, digits, -, _ and .; and a hostname is lowercase, with no scheme, port or path"
         )]
         name: String,
     },
     #[command(
-        about = "Clear the stored gateway key (`gateway`), gateway management key (`gateway-management`) or gateway URL (`gateway-url`); with no gateway URL stored, sessions on this machine use FOUNDRY_GATEWAY_URL when it is set and Claude Code's own login when it is not"
+        about = "Clear the stored gateway key (`gateway`), gateway management key (`gateway-management`) or gateway URL (`gateway-url`), or remove the stored token of a git host (`gitlab:<login>`, `bitbucket:<account>` or `service:<hostname>`); with no gateway URL stored, sessions on this machine use FOUNDRY_GATEWAY_URL when it is set and Claude Code's own login when it is not"
     )]
     Clear {
-        #[arg(help = "The secret's name: `gateway`, `gateway-management` or `gateway-url`")]
+        #[arg(
+            help = "The secret's name: `gateway`, `gateway-management`, `gateway-url`, `gitlab:<login>`, `bitbucket:<account>` or `service:<hostname>`"
+        )]
         name: String,
     },
 }

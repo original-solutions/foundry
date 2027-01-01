@@ -1031,6 +1031,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
                 .iter()
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
+        service_tokens: Some(secrets::service_tokens(secrets)?),
         review,
         sandbox: Some(sandbox.is_ok()),
         sandbox_reason: sandbox.err().flatten(),
@@ -1655,6 +1656,7 @@ pub(crate) mod tests {
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
                 notify_webhook: Some(false),
+                service_tokens: Some(Vec::new()),
             })
         );
     }

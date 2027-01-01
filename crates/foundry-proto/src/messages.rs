@@ -1580,6 +1580,7 @@ mod tests {
                 }),
                 review: false,
                 notify_webhook: None,
+                service_tokens: None,
                 session_keys: None,
                 claude: None,
                 hub: None,

@@ -27,6 +27,10 @@ use nix::fcntl::{Flock, FlockArg};
 use crate::file_stamp::FileStamp;
 use crate::lock::lock;
 
+pub(crate) mod service_tokens;
+
+pub(crate) use service_tokens::{has_service_prefix, is_service_token, service_tokens};
+
 /// How long a set or an update waits on the secrets lock with no other change getting through
 /// before it gives up with [`SecretsError::Locked`]. A waiter behind holders that keep finishing
 /// waits on; one behind a holder that is stuck gives up.
@@ -211,7 +215,7 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 }
 
 fn clearable(name: &str) -> bool {
-    [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
+    [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name) || is_service_token(name)
 }
 
 fn storable(name: &str) -> bool {
@@ -221,6 +225,7 @@ fn storable(name: &str) -> bool {
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
+        || is_service_token(name)
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
@@ -907,6 +912,7 @@ fn is_hidden_name(name: &str) -> bool {
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
         || name.starts_with(PROVIDER_KEY_PREFIX)
+        || has_service_prefix(name)
         || RETIRED_PREFIXES.iter().any(|old| name.starts_with(old))
 }
 
@@ -1414,6 +1420,9 @@ fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
 pub fn clear_value(secrets: &dyn Secrets, name: &str) -> Result<(), StoreError> {
     if !clearable(name) {
         return Err(StoreError::NotClearable);
+    }
+    if is_service_token(name) {
+        return secrets.remove(name).map(|_| ()).map_err(StoreError::Store);
     }
     secrets.set(name, "").map_err(StoreError::Store)
 }

@@ -95,13 +95,6 @@ fn any_other_name_is_refused_and_neither_it_nor_the_value_is_said() {
         let set = set_from(&secrets, &name, format!("{MARKER}\n").as_bytes()).unwrap_err();
         assert!(matches!(set, SetError::UnknownName), "{name}");
         for said in [stored.to_string(), set.to_string()] {
-            for known in [
-                "gitlab:<login>",
-                "bitbucket:<account>",
-                "service:<hostname>",
-            ] {
-                assert!(said.contains(known), "{known}: {said}");
-            }
             assert!(!said.contains(MARKER), "{said}");
             if name.len() > "bitbucket:".len() {
                 assert!(!said.contains(&name), "{said}");

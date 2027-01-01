@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
 use tokio::time::{Instant, timeout};
 
-use crate::secrets::host_token;
+use crate::secrets::{has_service_prefix, host_token};
 
 use super::link::listed;
 use super::relay::{beat, last_word};
@@ -96,6 +96,22 @@ fn tokens_in(path: &str, body: &[u8]) -> Vec<HostKind> {
     match serde_json::from_slice::<Named>(body) {
         Ok(named) => host_token(&named.name).into_iter().collect(),
         Err(_) => HostKind::ALL.to_vec(),
+    }
+}
+
+fn names_a_service_token(path: &str, body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let store = match path.split('/').collect::<Vec<_>>().as_slice() {
+        ["", "api", "machines", _, "secrets"] => true,
+        ["", "api", "machines", _, "secrets", "clear"] => false,
+        _ => return false,
+    };
+    match serde_json::from_slice::<Named>(body) {
+        Ok(named) => has_service_prefix(&named.name),
+        Err(_) => store,
     }
 }
 
@@ -372,14 +388,18 @@ impl Peers {
         // A machine at a host's protocol may be a build that still refuses the token's name: its
         // own record must say it holds the token's flag (set or not) before the token is sent.
         let tokens = tokens_in(path, body);
-        if !tokens.is_empty() {
+        let service = names_a_service_token(path, body);
+        if service || !tokens.is_empty() {
             let held = on_store(&self.inner.store, move |store| store.held(owner))
                 .await
                 .map_err(|e| {
                     CallError::Refused(format!("cannot read the machine's record: {e}"))
                 })?;
             let takes = |kind| held.as_ref().and_then(|held| held.token(kind)).is_some();
-            if !tokens.into_iter().all(takes) {
+            let lists = held
+                .as_ref()
+                .is_some_and(|held| held.service_tokens.is_some());
+            if !tokens.into_iter().all(takes) || (service && !lists) {
                 return Err(CallError::Older(peer.name));
             }
         }
