@@ -5,10 +5,10 @@ import { emptyState, type FleetState, type MachineView } from "./fleet";
 import { AGENT_PROVIDERS_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld, MachineHeld } from "./generated/wire";
 import type { MachineSample, SharedSettings } from "./api";
-import { fieldLook } from "./Modal";
+import { outlined } from "./AccountDialog";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
-import { endTest, fakeDaemon, FakeSocket, json, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { accountField, accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isOff, isPicked, optionName, json, pageProps, pickedIn, renderApp, type Routes, withFleet } from "./test-utils";
 
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ id, machine, onEnded }: { id: string; machine: string; onEnded: () => void }) => (
@@ -58,13 +58,13 @@ async function page(accounts: AccountRecord[] = [], accountSettings?: SharedSett
 }
 
 const dialog = () => screen.getByRole("dialog");
-const pick = (name: string) => fireEvent.click(within(dialog()).getByRole("radio", { name }));
-const type = (label: string, value: string) => fireEvent.change(within(dialog()).getByLabelText(label), { target: { value } });
+const pick = (name: string) => fireEvent.click(accountOption(name));
+const type = (label: string, value: string) => fireEvent.change(within(dialog()).getByLabelText(label, { selector: "input" }), { target: { value } });
 const press = (name: string) => fireEvent.click(within(dialog()).getByRole("button", { name }));
-const box = (name: string) => within(dialog()).getByRole("checkbox", { name }) as HTMLInputElement;
+const box = accountOption;
 const tick = (name: string) => fireEvent.click(box(name));
-const input = (label: string) => within(dialog()).getByLabelText(label) as HTMLInputElement;
-const results = () => within(within(dialog()).getByRole("list", { name: "Machines" })).getAllByRole("listitem").map((li) => li.textContent);
+const input = (label: string) => within(dialog()).getByLabelText<HTMLInputElement>(label, { selector: "input" });
+const results = () => within(within(dialog()).getByRole("list", { name: "Results" })).getAllByRole("listitem").map((li) => li.textContent);
 const row = (text: string) => {
   const found = screen.getAllByRole("listitem").find((li) => li.textContent?.includes(text));
   if (!found) throw new Error(`no row for ${text}`);
@@ -116,8 +116,8 @@ describe("SettingsAccounts Codex sign-in", () => {
     daemon();
     await page();
     openAdd();
-    expect(within(dialog()).getByRole("heading", { name: "Add account" })).toBeDefined();
-    const names = (group: string) => within(within(dialog()).getByRole("radiogroup", { name: group })).getAllByRole("radio").map((r) => r.textContent);
+    expect(within(dialog()).getByRole("heading", { name: "Sign in to Claude" })).toBeDefined();
+    const names = (group: string) => accountOptions(group).map((r) => r.textContent);
     expect(names("Provider")).toEqual(["Claude", "Codex", "Grok"]);
     expect(names("Account type")).toEqual(["Sign-in", "API key"]);
     pick("Codex");
@@ -125,7 +125,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     pick("Endpoint");
     pick("Claude");
     expect(names("Account type")).toEqual(["Sign-in", "API key"]);
-    expect(within(dialog()).getByRole("radio", { name: "Sign-in" }).getAttribute("aria-checked")).toBe("true");
+    expect(isPicked(accountOption("Sign-in"))).toBe(true);
   });
 
   it("starts a Claude sign-in exactly as today", async () => {
@@ -135,7 +135,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
     expect(dialog().textContent).toContain("Pick the machine to sign in on. A terminal opens there running claude auth login.");
     pick("name-w5");
-    press("Open sign-in terminal");
+    press("Open terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "claude" }]]);
   });
@@ -148,7 +148,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     expect(within(dialog()).getByText("A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.")).toBeDefined();
     expect(dialog().textContent).not.toContain("claude auth login");
     pick("name-w5");
-    const go = () => within(dialog()).getByRole("button", { name: "Open sign-in terminal" }) as HTMLButtonElement;
+    const go = () => within(dialog()).getByRole("button", { name: "Open terminal" }) as HTMLButtonElement;
     const device = () => within(dialog()).getByRole("button", { name: "Sign in with a device code" }) as HTMLButtonElement;
     expect([go().disabled, device().disabled]).toEqual([true, true]);
     type("Label", "   ");
@@ -179,7 +179,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     openForm("Codex", "Sign-in");
     type("Label", "Work");
     pick("name-w5");
-    press("Open sign-in terminal");
+    press("Open terminal");
     expect((await within(dialog()).findByRole("alert")).textContent).toBe("Foundry could not reach the rest of the fleet. Try again.");
     expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
   });
@@ -194,9 +194,9 @@ describe("SettingsAccounts Codex sign-in", () => {
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
-    expect(within(dialog()).queryByRole("radiogroup", { name: "Provider" })).toBeNull();
-    expect(within(dialog()).getByRole("radio", { name: "name-w5" }).getAttribute("aria-checked")).toBe("true");
-    press("Open sign-in terminal");
+    expect(within(dialog()).queryByRole("button", { name: /^Provider/ })).toBeNull();
+    expect(isPicked(accountOption("name-w5"))).toBe(true);
+    press("Open terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work" }]]);
   });
@@ -212,9 +212,9 @@ describe("SettingsAccounts Codex sign-in", () => {
     const fake = daemon();
     await page([codex("w4", "Work")]);
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
-    expect((within(dialog()).getByRole("radio", { name: "name-w4" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(isOff(accountOption("name-w4"))).toBe(true);
     pick("name-mac");
-    press("Open sign-in terminal");
+    press("Open terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/mac/accounts/sign-in", { provider: "codex", label: "Work" }]]);
   });
@@ -230,10 +230,10 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     protocol: OLDER,
     protocols: { w5: OLDER, mac: OLDER, vps: OLDER },
   };
-  const radio = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("radio", { name });
-  const chosen = () => within(dialog()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true" && r.closest("[aria-label=Machine]")).map((r) => r.getAttribute("aria-label"));
-  const reads = (name: string) => [radio(name).textContent, radio(name).disabled];
-  const start = () => within(dialog()).getByRole<HTMLButtonElement>("button", { name: "Open sign-in terminal" });
+  const radio = accountOption;
+  const chosen = () => pickedIn("Machine").map(optionName);
+  const reads = (name: string) => [radio(name).textContent, isOff(radio(name))];
+  const start = () => within(dialog()).getByRole<HTMLButtonElement>("button", { name: "Open terminal" });
 
   it("shows it as Codex not installed in Add account, and a click does not choose it", async () => {
     const fake = daemon();
@@ -250,7 +250,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     expect(chosen()).toEqual([]);
     expect(start().disabled).toBe(true);
     pick("name-mac");
-    press("Open sign-in terminal");
+    press("Open terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in").map(([url]) => url)).toEqual(["/api/machines/mac/accounts/sign-in"]);
   });
@@ -274,11 +274,13 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     daemon();
     await page([], undefined, report);
     openForm("Codex", "Sign-in");
-    pick("name-w4");
-    fireEvent.keyDown(radio("name-w4"), { key: "ArrowDown" });
-    expect(chosen()).toEqual(["name-mac"]);
-    fireEvent.keyDown(radio("name-mac"), { key: "ArrowUp" });
-    expect(chosen()).toEqual(["name-w4"]);
+    await tasks();
+    const option = accountOption("name-w4");
+    await waitFor(() => expect(document.activeElement).toBe(option));
+    fireEvent.keyDown(option, { key: "ArrowDown" });
+    await waitFor(() => expect(document.activeElement).toBe(accountOption("name-mac")));
+    fireEvent.keyDown(accountOption("name-mac"), { key: "ArrowUp" });
+    await waitFor(() => expect(document.activeElement).toBe(option));
   });
 
   it("is not the opening selection of Sign in again", async () => {
@@ -322,12 +324,12 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     openForm("Claude", "Sign-in");
     expect(reads("name-w5")).toEqual(["name-w5online", false]);
     pick("name-w5");
-    press("Open sign-in terminal");
+    press("Open terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "claude" }]]);
   });
 
-  it.each(["Open sign-in terminal", "Sign in with a device code"])("shows the machine's own refusal after %s", async (button) => {
+  it.each(["Open terminal", "Sign in with a device code"])("shows the machine's own refusal after %s", async (button) => {
     const words = "the sign-in could not start; see the daemon log";
     daemon({ "POST /api/machines/:id/accounts/sign-in": () => json(500, { error: words }) });
     await page([], undefined, report);
@@ -348,9 +350,9 @@ describe("SettingsAccounts Codex sign-in on a machine that installs Codex", () =
     protocol: INSTALL_CLI_SINCE,
     protocols: { w5: INSTALL_CLI_SINCE, mac: INSTALL_CLI_SINCE, vps: INSTALL_CLI_SINCE },
   };
-  const radio = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("radio", { name });
-  const chosen = () => within(dialog()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true" && r.closest("[aria-label=Machine]")).map((r) => r.getAttribute("aria-label"));
-  const reads = (name: string) => [radio(name).textContent, radio(name).disabled];
+  const radio = accountOption;
+  const chosen = () => pickedIn("Machine").map(optionName);
+  const reads = (name: string) => [radio(name).textContent, isOff(radio(name))];
 
   it("says so in Add account, and the sign-in starts there", async () => {
     const fake = daemon();
@@ -365,7 +367,7 @@ describe("SettingsAccounts Codex sign-in on a machine that installs Codex", () =
     ]);
     pick("name-w5");
     expect(chosen()).toEqual(["name-w5"]);
-    press("Open sign-in terminal");
+    press("Open terminal");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work" }]]);
   });
@@ -417,13 +419,13 @@ describe("SettingsAccounts key and endpoint", () => {
     expect(within(dialog()).getByText("Set a spending limit with the vendor. Factory builds in this fleet can reach this key.")).toBeDefined();
     expect(dialog().textContent).not.toContain("Responses API");
     expect(within(dialog()).queryByLabelText("Endpoint URL")).toBeNull();
-    const add = () => within(dialog()).getByRole("button", { name: "Add key" }) as HTMLButtonElement;
+    const add = () => within(dialog()).getByRole("button", { name: "Add account" }) as HTMLButtonElement;
     expect(add().disabled).toBe(true);
     fill();
     expect(add().disabled).toBe(true);
     tick("name-w4");
     tick("name-w5");
-    expect((within(dialog()).getByRole("checkbox", { name: "name-vps" }) as HTMLInputElement).disabled).toBe(true);
+    expect(isOff(box("name-vps"))).toBe(true);
     fireEvent.click(add());
     await waitFor(() => expect(within(dialog()).getAllByText("Key stored.")).toHaveLength(2));
     const sent = bodies(fake, "/key") as [string, Record<string, string>][];
@@ -443,7 +445,7 @@ describe("SettingsAccounts key and endpoint", () => {
       openForm("Codex", "API key");
       fill();
       tick("name-w4");
-      press("Add key");
+      press("Add account");
       await within(dialog()).findByText("Key stored.");
       press("Done");
       await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
@@ -465,7 +467,7 @@ describe("SettingsAccounts key and endpoint", () => {
       expect(within(dialog()).getByText(words)).toBeDefined();
     fill();
     tick("name-w5");
-    const add = within(dialog()).getByRole("button", { name: "Add endpoint" }) as HTMLButtonElement;
+    const add = within(dialog()).getByRole("button", { name: "Add account" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     type("Endpoint URL", ` ${URL_} `);
     fireEvent.click(add);
@@ -474,8 +476,8 @@ describe("SettingsAccounts key and endpoint", () => {
   });
 
   it.each([
-    ["API key", "Add key", "Key stored.", undefined],
-    ["Endpoint", "Add endpoint", "Endpoint stored.", URL_],
+    ["API key", "Add account", "Key stored.", undefined],
+    ["Endpoint", "Add account", "Endpoint stored.", URL_],
   ] as const)("shows each machine's own result for %s, and sends the same id again to the one that refused", async (kind, button, stored, url) => {
     let refusing = true;
     const fake = daemon({
@@ -488,14 +490,18 @@ describe("SettingsAccounts key and endpoint", () => {
     tick("name-w4");
     tick("name-w5");
     press(button);
-    await waitFor(() => expect(results()).toEqual([`name-w4${stored}`, "name-w5This machine is too old for that.", "name-mac", "name-vpsOffline"]));
+    await waitFor(() => expect(results()).toEqual([`name-w4${stored}`, "name-w5This machine is too old for that."]));
+    expect(input("API key").value).toBe("");
     expect(within(dialog()).getByRole("alert").textContent).toBe("This machine is too old for that.");
-    expect([box("name-w4").disabled, box("name-w5").checked]).toEqual([true, true]);
+    expect([isOff(box("name-w4")), isPicked(box("name-w5"))]).toEqual([true, true]);
     expect(input("Label").readOnly).toBe(true);
     if (url) expect(input("Endpoint URL").readOnly).toBe(true);
     refusing = false;
     press(button);
-    await waitFor(() => expect(results().slice(0, 2)).toEqual([`name-w4${stored}`, `name-w5${stored}`]));
+    expect(bodies(fake, "/key")).toHaveLength(2);
+    type("API key", KEY);
+    press(button);
+    await waitFor(() => expect(results()).toEqual([`name-w4${stored}`, `name-w5${stored}`]));
     const sent = bodies(fake, "/key") as [string, { id: string }][];
     expect(sent.map(([path]) => path)).toEqual(["/api/machines/w4/accounts/key", "/api/machines/w5/accounts/key", "/api/machines/w5/accounts/key"]);
     const body = { provider: "codex", id: sent[0][1].id, label: "Work key", key: KEY, ...(url ? { url } : {}) };
@@ -509,14 +515,14 @@ describe("SettingsAccounts key and endpoint", () => {
     openForm("Codex", "API key");
     fill();
     tick("name-w4");
-    press("Add key");
-    expect(results()).toEqual(["name-w4Storing…", "name-w5", "name-mac", "name-vpsOffline"]);
+    press("Add account");
+    expect(results()).toEqual(["name-w4Storing…"]);
     const button = (name: string) => within(dialog()).getByRole("button", { name }) as HTMLButtonElement;
-    const radios = () => within(dialog()).getAllByRole("radio") as HTMLButtonElement[];
-    expect(radios().map((r) => [r.textContent, r.disabled])).toEqual([["Claude", true], ["Codex", true], ["Grok", true], ["Sign-in", true], ["API key", true], ["Endpoint", true]]);
-    expect(["name-w4", "name-w5", "name-mac"].map((name) => box(name).disabled)).toEqual([true, true, true]);
+    const fields = () => ["Provider", "Account type", "Machine"].map((label) => accountField(label).disabled);
+    expect(fields()).toEqual([true, true, true]);
+    expect(input("API key").value).toBe("");
     expect([input("Label").readOnly, input("API key").readOnly]).toEqual([true, true]);
-    expect([button("Add key").disabled, button("Cancel").disabled]).toEqual([true, true]);
+    expect([button("Add account").disabled, button("Cancel").disabled]).toEqual([true, true]);
     expect(within(dialog()).queryByRole("button", { name: "Close" })).toBeNull();
     fireEvent.submit(input("Label").form as HTMLFormElement);
     await escape();
@@ -526,7 +532,7 @@ describe("SettingsAccounts key and endpoint", () => {
     expect(bodies(fake, "/key")).toHaveLength(1);
     await act(async () => answer(json(200, {})));
     expect(await within(dialog()).findByText("Key stored.")).toBeDefined();
-    expect([button("Done").disabled, box("name-w5").disabled, radios().some((r) => r.disabled)]).toEqual([false, false, false]);
+    expect([button("Done").disabled, ...fields(), isOff(box("name-w5"))]).toEqual([false, false, false, false, false]);
     expect(button("Close")).toBeDefined();
     await clickOutside();
     expect(screen.queryByRole("dialog")).toBeNull();
@@ -540,7 +546,7 @@ describe("SettingsAccounts key and endpoint", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("says a ticked machine that went offline has no key, and keeps the key for it", async () => {
+  it("says a ticked machine that went offline has no key, and asks for the key again", async () => {
     const fake = daemon();
     const view = await page();
     openForm("Codex", "API key");
@@ -548,13 +554,14 @@ describe("SettingsAccounts key and endpoint", () => {
     tick("name-w4");
     tick("name-w5");
     view.goes("w5", "offline");
-    press("Add key");
-    await waitFor(() => expect(results().slice(0, 2)).toEqual(["name-w4Key stored.", "name-w5Offlinename-w5 went offline before the key was sent, so it is not stored there."]));
+    press("Add account");
+    await waitFor(() => expect(results()).toEqual(["name-w4Key stored.", "name-w5name-w5 went offline before the key was sent, so it is not stored there."]));
     expect(within(dialog()).getByRole("alert").textContent).toBe("name-w5 went offline before the key was sent, so it is not stored there.");
-    expect(input("API key").value).toBe(KEY);
+    expect(input("API key").value).toBe("");
     view.goes("w5", "online");
-    press("Add key");
-    await waitFor(() => expect(results().slice(0, 2)).toEqual(["name-w4Key stored.", "name-w5Key stored."]));
+    type("API key", KEY);
+    press("Add account");
+    await waitFor(() => expect(results()).toEqual(["name-w4Key stored.", "name-w5Key stored."]));
     expect(bodies(fake, "/key").map(([path]) => path)).toEqual(["/api/machines/w4/accounts/key", "/api/machines/w5/accounts/key"]);
     expect(input("API key").value).toBe("");
   });
@@ -571,14 +578,15 @@ describe("SettingsAccounts key and endpoint", () => {
     openForm("Codex", "API key");
     fill();
     tick("name-w5");
-    press("Add key");
+    press("Add account");
     expect((await within(dialog()).findByRole("alert")).textContent).toBe(unsure);
-    expect([box("name-w5").checked, box("name-w5").disabled]).toEqual([false, false]);
-    expect([input("Label").readOnly, input("API key").value]).toEqual([true, KEY]);
+    expect([isPicked(box("name-w5")), isOff(box("name-w5"))]).toEqual([false, false]);
+    expect([input("Label").readOnly, input("API key").value]).toEqual([true, ""]);
     expect(within(dialog()).getByRole("button", { name: "Done" })).toBeDefined();
     losing = false;
     tick("name-w5");
-    press("Add key");
+    type("API key", KEY);
+    press("Add account");
     await within(dialog()).findByText("Key stored.");
     const sent = bodies(fake, "/key") as [string, { id: string }][];
     expect(sent).toHaveLength(2);
@@ -594,25 +602,26 @@ describe("SettingsAccounts key and endpoint", () => {
     type("API key", KEY);
     type("Endpoint URL", URL_);
     tick("name-w5");
-    press("Add endpoint");
-    await waitFor(() => expect(results()[1]).toBe(`name-w5${unsure}`));
+    press("Add account");
+    await waitFor(() => expect(results()).toEqual([`name-w5${unsure}`]));
     return { ...view, fake };
   };
   const stillLocked = () => {
     expect([input("Label").readOnly, input("Endpoint URL").readOnly]).toEqual([true, true]);
     expect(within(dialog()).getByRole("button", { name: "Done" })).toBeDefined();
     expect(within(dialog()).queryByRole("button", { name: "Cancel" })).toBeNull();
-    expect(input("API key").value).toBe(KEY);
+    expect(input("API key").value).toBe("");
   };
 
   it("still cannot say whether a machine has the key when it goes offline before the retry", async () => {
     const { goes, fake } = await lostOnce(() => json(200, {}));
     tick("name-w5");
     tick("name-w4");
+    type("API key", KEY);
     goes("w5", "offline");
-    press("Add endpoint");
-    await waitFor(() => expect(results().slice(0, 2)).toEqual(["name-w4Endpoint stored.", `name-w5Offline${unsure}`]));
-    expect(box("name-w5").checked).toBe(false);
+    press("Add account");
+    await waitFor(() => expect(results()).toEqual(["name-w4Endpoint stored.", `name-w5${unsure}`]));
+    expect(isPicked(box("name-w5"))).toBe(false);
     expect(bodies(fake, "/key").map(([path]) => path)).toEqual(["/api/machines/w5/accounts/key", "/api/machines/w4/accounts/key"]);
     stillLocked();
   });
@@ -623,18 +632,20 @@ describe("SettingsAccounts key and endpoint", () => {
     const doubted = "name-w5Work is already on name-w5. Remove it to use another key.An earlier try may have stored it. Check whether the account's row shows name-w5 before you remove it or add it there again.";
     const refusedAgain = async () => {
       tick("name-w5");
-      press("Add endpoint");
-      await waitFor(() => expect(results()[1]).toBe(doubted));
-      expect(box("name-w5").checked).toBe(false);
+      type("API key", KEY);
+      press("Add account");
+      await waitFor(() => expect(results()).toEqual([doubted]));
+      expect(isPicked(box("name-w5"))).toBe(false);
       stillLocked();
     };
     await refusedAgain();
     await refusedAgain();
     refusing = false;
     tick("name-w5");
-    press("Add endpoint");
-    await waitFor(() => expect(results()[1]).toBe("name-w5Endpoint stored."));
-    expect(box("name-w5").checked).toBe(true);
+    type("API key", KEY);
+    press("Add account");
+    await waitFor(() => expect(results()).toEqual(["name-w5Endpoint stored."]));
+    expect(isPicked(box("name-w5"))).toBe(true);
   });
 
   it("stops waiting for a machine that never answers, and cannot say whether it stored the key", async () => {
@@ -645,7 +656,7 @@ describe("SettingsAccounts key and endpoint", () => {
     openForm("Codex", "API key");
     fill();
     tick("name-w5");
-    press("Add key");
+    press("Add account");
     expect(timeout).toHaveBeenCalledWith(60_000);
     expect(within(dialog()).getByText("Storing…")).toBeDefined();
     await act(async () => limit.abort());
@@ -653,11 +664,11 @@ describe("SettingsAccounts key and endpoint", () => {
     expect((within(dialog()).getByRole("button", { name: "Done" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
-  it("draws its fields with the look the app's other fields have", async () => {
+  it("draws its fields as the drawn dialog has them", async () => {
     daemon();
     await page();
     openForm("Codex", "Endpoint");
-    for (const label of ["Label", "Endpoint URL", "API key"]) expect(input(label).className.split(" ")).toEqual(expect.arrayContaining(fieldLook.split(" ")));
+    for (const label of ["Label", "Endpoint URL", "API key"]) expect(input(label).className.split(" ")).toEqual(expect.arrayContaining(["h-[41px]", "rounded-md", "bg-(--set-bg)", ...outlined.split(" ")]));
   });
 
   it("says how a Claude key gets its first use, on the machine that stored it only", async () => {
@@ -670,7 +681,7 @@ describe("SettingsAccounts key and endpoint", () => {
     tick("name-w4");
     tick("name-w5");
     expect(dialog().textContent).not.toContain("Before the factory");
-    press("Add key");
+    press("Add account");
     expect(await within(dialog()).findByText(first("name-w4"))).toBeDefined();
     await within(dialog()).findByText("name-w5 is offline.");
     expect(within(dialog()).queryByText(first("name-w5"))).toBeNull();
@@ -682,23 +693,25 @@ describe("SettingsAccounts key and endpoint", () => {
     openForm("Codex", "API key");
     fill();
     tick("name-w4");
-    press("Add key");
+    press("Add account");
     await within(dialog()).findByText("Key stored.");
     expect(dialog().textContent).not.toContain("Before the factory");
   });
 
   it.each([
-    ["a key", "claude", { kind: "api_key", status: "failed" }, "Add key", undefined],
-    ["an endpoint", "codex", { kind: "endpoint" }, "Add endpoint", URL_],
+    ["a key", "claude", { kind: "api_key", status: "failed" }, "Add account", undefined],
+    ["an endpoint", "codex", { kind: "endpoint" }, "Add account", URL_],
   ] as const)("adds %s to another machine from its row, with the row's id and the key asked for again", async (_name, provider, extra, button, url) => {
     const fake = daemon();
     await page([key("w4", provider, "11111111-2222-4333-8444-555555555555", "Work key", extra)]);
     fireEvent.click(within(row("Work key")).getByRole("button", { name: "Add to another machine" }));
     expect(within(dialog()).getByRole("heading", { name: "Add Work key to another machine" })).toBeDefined();
-    expect(within(dialog()).queryByRole("radiogroup", { name: "Provider" })).toBeNull();
+    expect(dialog().getAttribute("aria-describedby")).toBeNull();
+    expect(dialog().textContent).not.toContain("Connect Claude, Codex or Grok");
+    expect(within(dialog()).queryByRole("button", { name: /^Provider/ })).toBeNull();
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
-    expect((within(dialog()).getByRole("checkbox", { name: "name-w4" }) as HTMLInputElement).disabled).toBe(true);
-    const field = within(dialog()).getByLabelText("API key") as HTMLInputElement;
+    expect(isOff(box("name-w4"))).toBe(true);
+    const field = within(dialog()).getByLabelText("API key", { selector: "input" }) as HTMLInputElement;
     expect(field.value).toBe("");
     tick("name-mac");
     if (url) type("Endpoint URL", url);
@@ -713,11 +726,11 @@ describe("SettingsAccounts key and endpoint", () => {
     const view = await page();
     openForm("Codex", "API key");
     fill();
-    const field = within(dialog()).getByLabelText("API key") as HTMLInputElement;
+    const field = within(dialog()).getByLabelText("API key", { selector: "input" }) as HTMLInputElement;
     expect(field.type).toBe("password");
     expect(field.name).toBe("");
     tick("name-w4");
-    press("Add key");
+    press("Add account");
     await within(dialog()).findByRole("alert");
     expect(fake.reads.filter((c) => c.url.includes(KEY))).toEqual([]);
     expect(location.href).not.toContain(KEY);
@@ -727,7 +740,7 @@ describe("SettingsAccounts key and endpoint", () => {
     press("Cancel");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     openForm("Codex", "API key");
-    expect((within(dialog()).getByLabelText("API key") as HTMLInputElement).value).toBe("");
+    expect((within(dialog()).getByLabelText("API key", { selector: "input" }) as HTMLInputElement).value).toBe("");
     view.unmount();
   });
 
@@ -735,7 +748,7 @@ describe("SettingsAccounts key and endpoint", () => {
     daemon();
     await page();
     openForm("Claude", "API key");
-    const field = () => within(dialog()).getByLabelText("API key") as HTMLInputElement;
+    const field = () => within(dialog()).getByLabelText("API key", { selector: "input" }) as HTMLInputElement;
     fill();
     pick("Codex");
     expect(field().value).toBe("");
@@ -745,7 +758,7 @@ describe("SettingsAccounts key and endpoint", () => {
     pick("API key");
     fill();
     tick("name-w4");
-    press("Add key");
+    press("Add account");
     await within(dialog()).findByText("Key stored.");
     expect(field().value).toBe("");
   });

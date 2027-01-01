@@ -4,7 +4,7 @@ import { Composer, useCreateWorkspace } from "./Composer";
 import { emptyState } from "./fleet";
 import { ANTIGRAVITY_SINCE } from "./generated/limits";
 import { settings } from "./test-fixtures";
-import { fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
+import { accountOption, fakeDaemon, FakeSocket, isPicked, json, renderApp, withFleet } from "./test-utils";
 
 beforeEach(() => {
   localStorage.clear();
@@ -52,8 +52,8 @@ describe("the composer on a machine with no Claude sign-in", () => {
     expect(notice.getAttribute("role")).toBe("status");
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     const dialog = within(await screen.findByRole("dialog"));
-    expect(dialog.getByRole("radio", { name: "studio" }).getAttribute("aria-checked")).toBe("true");
-    expect(dialog.getByRole("button", { name: "Open sign-in terminal" })).toBeDefined();
+    expect(isPicked(accountOption("studio"))).toBe(true);
+    expect(dialog.getByRole("button", { name: "Open terminal" })).toBeDefined();
   });
 
   it("still starts, since the daemon asks Claude Code again at each start", async () => {

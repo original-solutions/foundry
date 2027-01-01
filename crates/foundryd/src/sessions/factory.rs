@@ -1026,9 +1026,9 @@ impl SendRefused {
 }
 
 #[derive(Clone)]
-struct Identity {
-    name: String,
-    email: String,
+pub(super) struct Identity {
+    pub(super) name: String,
+    pub(super) email: String,
 }
 
 #[derive(serde::Deserialize)]
@@ -1063,13 +1063,13 @@ impl Identities {
         let _ = self.http.set(http);
     }
 
-    fn of(&self, login: &str, token: &str) -> Identity {
+    pub(super) fn of(&self, login: &str, token: &str) -> Identity {
         if let Some(known) = lock(&self.known).get(login) {
             return known.clone();
         }
         match self.http.get().map(|http| read_account(&**http, token)) {
             Some(Ok(account)) if !account.login.eq_ignore_ascii_case(login) => tracing::warn!(
-                "the token of {login} is the GitHub account {}'s, so this build commits as {login}",
+                "the token of {login} is the GitHub account {}'s, so this session commits as {login}",
                 account.login
             ),
             Some(Ok(account)) => {
@@ -1078,7 +1078,7 @@ impl Identities {
                 return identity;
             }
             Some(Err(why)) => tracing::warn!(
-                "the GitHub account of {login} was not read, so this build commits as {login}: {why}"
+                "the GitHub account of {login} was not read, so this session commits as {login}: {why}"
             ),
             None => {}
         }
@@ -1130,25 +1130,12 @@ fn factory_env(
     let auth = GitAuth::for_login(secrets, login, data)?;
     let mut git = Command::new("git");
     auth.apply(&mut git);
-    // `git` holds the token: it is read from, and never formatted.
-    let get = |name: &str| {
-        git.get_envs()
-            .find(|(key, _)| *key == name)
-            .and_then(|(_, value)| value)
-            .map(|value| value.to_string_lossy().into_owned())
-    };
-    let (Some(askpass), Some(token), Some(protocols)) = (
-        get("GIT_ASKPASS"),
-        get(git_auth::TOKEN_VAR),
-        git_auth::allowed_protocols(&git),
-    ) else {
+    let Some(protocols) = git_auth::allowed_protocols(&git) else {
         return Err(SessionError::NoAskpass);
     };
-    let Identity { name, email } = identities.of(login, &token);
-    let mut env = vec![
-        (git_auth::GH_TOKEN_VAR.to_owned(), token.clone()),
-        ("GIT_ASKPASS".into(), askpass),
-        (git_auth::TOKEN_VAR.into(), token),
+    let Identity { name, email } = identities.of(login, auth.token());
+    let mut env = Vec::from(auth.session_env());
+    env.extend([
         ("GIT_CONFIG_COUNT".into(), "3".into()),
         ("GIT_CONFIG_KEY_0".into(), "credential.helper".into()),
         ("GIT_CONFIG_VALUE_0".into(), String::new()),
@@ -1158,7 +1145,7 @@ fn factory_env(
         ("GIT_CONFIG_VALUE_2".into(), email),
         ("GIT_CONFIG_PARAMETERS".into(), OWNER_CONFIG_OFF.into()),
         protocols,
-    ];
+    ]);
     env.extend(
         git_auth::helpers_off_env()
             .into_iter()
@@ -1219,6 +1206,10 @@ fn check_git(mut git: Command, home: Option<&Path>) -> Command {
     git.env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT")
         .env_remove("GIT_CONFIG");
+    at_home(git, home)
+}
+
+pub(super) fn at_home(mut git: Command, home: Option<&Path>) -> Command {
     if let Some(home) = home {
         git.env("HOME", home)
             .env("XDG_CONFIG_HOME", home)
@@ -1285,7 +1276,7 @@ static URL_REWRITE: std::sync::LazyLock<String> =
     std::sync::LazyLock::new(|| format!("a URL rewrite of {GITHUB_WEB}"));
 
 /// Runs `git` with `args`, giving its stdout when it succeeds.
-fn git_out(mut git: Command, args: &[&OsStr]) -> Option<Vec<u8>> {
+pub(super) fn git_out(mut git: Command, args: &[&OsStr]) -> Option<Vec<u8>> {
     let out = git
         .args(args)
         .stdin(Stdio::null())

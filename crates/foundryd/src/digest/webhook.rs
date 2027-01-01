@@ -2452,6 +2452,7 @@ mod webhook {
                 id: serde_json::from_value(json!(HELD_PROJECT)).unwrap(),
                 name: "Site".to_owned(),
                 repo: "https://github.com/acme/site".to_owned(),
+                login: None,
             });
         });
         let terminal = TerminalId::random();
@@ -2564,6 +2565,7 @@ mod webhook {
                 id: held_project(),
                 name: "Site".to_owned(),
                 repo: "https://github.com/acme/site".to_owned(),
+                login: None,
             });
         });
         world.poster.tick().await;

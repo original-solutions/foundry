@@ -171,6 +171,7 @@ mod route {
                 id: project,
                 name: "alpha".into(),
                 repo: "https://github.com/o/alpha.git".into(),
+                login: None,
             });
             store.apply_settings(held).unwrap();
             let status = |ready: Value| {
@@ -255,6 +256,7 @@ mod route {
                 id: project,
                 name: "alpha".into(),
                 repo: "https://github.com/o/alpha.git".into(),
+                login: None,
             });
             held.machines.push(Machine {
                 id: me,
@@ -312,6 +314,7 @@ mod route {
                 id: ProjectId::random(),
                 name: "alpha".into(),
                 repo: "https://github.com/o/alpha.git".into(),
+                login: None,
             });
             store.apply_settings(held).unwrap();
         }

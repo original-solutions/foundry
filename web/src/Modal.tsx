@@ -23,27 +23,41 @@ const box = `rounded ${fieldLook}`;
 export const field = `mt-1 w-full ${box} px-2 py-1 text-sm`;
 export const inlineField = `${box} px-1.5 py-0.5 font-mono`;
 
-const focused: Element[] = [];
+const focused: { el: Element; layer: Element | null }[] = [];
 const openers = new WeakMap<Element, HTMLButtonElement>();
 let watching = false;
+function layerOf(el: Element | null) {
+  if (!el || el.closest("[data-radix-focus-guard]")) return null;
+  return el.closest("[role=dialog], [role=alertdialog]") ?? document.body;
+}
+
+function remember(el: EventTarget | null) {
+  if (!(el instanceof Element) || el === document.body) return;
+  const menu = el.closest("[role=menu]");
+  const opener = menu && document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
+  if (opener instanceof HTMLButtonElement) openers.set(el, opener);
+  focused.push({ el, layer: layerOf(menu ? opener : el) });
+  if (focused.length > 20) {
+    const spare = focused.findIndex(({ layer }, at) => !layer?.isConnected || focused.some((later, after) => after > at && later.layer === layer));
+    focused.splice(Math.max(spare, 0), 1);
+  }
+}
+
 function watchFocus() {
   if (watching || typeof document === "undefined") return;
   watching = true;
-  document.addEventListener("focusin", (event) => {
-    if (!(event.target instanceof Element)) return;
-    const menu = event.target.closest("[role=menu]");
-    const opener = menu && document.getElementById(menu.getAttribute("aria-labelledby") ?? "");
-    if (opener instanceof HTMLButtonElement) openers.set(event.target, opener);
-    focused.push(event.target);
-    if (focused.length > 20) focused.shift();
-  });
+  remember(document.activeElement);
+  document.addEventListener("focusin", (event) => remember(event.target));
 }
 
 function backFrom(leaving: Node | null) {
-  return [...focused]
-    .reverse()
-    .map((el) => (el.isConnected || leaving?.contains(el) ? el : (openers.get(el) ?? el)))
-    .find((el) => el.isConnected && el !== document.body && !leaving?.contains(el));
+  const newest = [...focused].reverse();
+  const around = newest.find(({ layer }) => layer?.isConnected && !leaving?.contains(layer))?.layer;
+  const dialog = around === document.body ? undefined : around;
+  const back = newest
+    .map(({ el }) => (el.isConnected || leaving?.contains(el) ? el : (openers.get(el) ?? el)))
+    .find((el) => el.isConnected && el !== document.body && !leaving?.contains(el) && (!dialog || dialog.contains(el)));
+  return back ?? dialog;
 }
 
 export function lostFocus(): boolean {

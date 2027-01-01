@@ -141,7 +141,8 @@ pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
 pub const COUNCIL_GATE_SINCE: u16 = 95;
-pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 96;
+pub const PROJECT_LOGIN_SINCE: u16 = 96;
+pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 97;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2575,12 +2576,23 @@ mod council_gate {
 }
 
 #[cfg(test)]
+mod project_login {
+    use super::*;
+
+    #[test]
+    fn a_projects_github_login_follows_the_councils_gate() {
+        assert_eq!(PROJECT_LOGIN_SINCE, COUNCIL_GATE_SINCE + 1);
+        const { assert!(PROTOCOL >= PROJECT_LOGIN_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod antigravity_accounts {
     use super::*;
 
     #[test]
     fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, COUNCIL_GATE_SINCE + 1);
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, PROJECT_LOGIN_SINCE + 1);
         assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }

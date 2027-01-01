@@ -11,7 +11,7 @@ import type { AccountRecord } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settingsToFind } from "./settingSpots";
 import { session, settings } from "./test-fixtures";
-import { endTest, fakeDaemon, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet, type Routes } from "./test-utils";
+import { accountField, accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isOff, isPicked, json, mockFetch, pageProps, pickedIn, renderApp, type Routes, withFleet } from "./test-utils";
 
 vi.mock("@xterm/xterm", async () => (await import("./test-xterm")).xtermMock(1));
 vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit() {} } }));
@@ -197,8 +197,8 @@ describe("SettingsAccounts status lines", () => {
     expect(atLimit.compareDocumentPosition(signedOut) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     fireEvent.click(within(row).getByRole("button", { name: "Sign in again" }));
     const modal = screen.getByTestId("add-account-modal");
-    expect(within(modal).getByRole("radio", { name: "name-w5" }).getAttribute("aria-checked")).toBe("true");
-    expect(within(modal).getByRole("button", { name: "Open sign-in terminal" }).hasAttribute("disabled")).toBe(false);
+    expect(isPicked(accountOption("name-w5"))).toBe(true);
+    expect(within(modal).getByRole("button", { name: "Open terminal" }).hasAttribute("disabled")).toBe(false);
   });
 
   it("adds no status line while every sign-in is ready", async () => {
@@ -868,9 +868,9 @@ describe("SettingsAccounts add account", () => {
   }
 
   const modal = () => screen.getByTestId(/^add-(claude-)?account-modal$/);
-  const radio = (name: string) => within(modal()).getByRole("radio", { name });
-  const machineRadios = () => within(within(modal()).getByRole("radiogroup", { name: "Machine" })).getAllByRole("radio");
-  const openTerminal = () => within(modal()).getByRole("button", { name: "Open sign-in terminal" });
+  const radio = accountOption;
+  const machineRadios = () => accountOptions("Machine");
+  const openTerminal = () => within(modal()).getByRole("button", { name: "Open terminal" });
 
   async function signIn(on = "name-w5") {
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
@@ -883,35 +883,37 @@ describe("SettingsAccounts add account", () => {
     return socket;
   }
 
-  it("asks for a machine, listing the fleet with offline machines disabled, and offers Cancel and Open sign-in terminal", async () => {
+  it("asks for a machine, listing the fleet with offline machines disabled, and offers Cancel and Open terminal", async () => {
     daemon();
     await shown();
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    expect(within(modal()).getByRole("heading", { name: "Add account" })).toBeDefined();
+    expect(within(modal()).getByRole("heading", { name: "Sign in to Claude" })).toBeDefined();
     expect(modal().textContent).toContain("Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.");
     expect(machineRadios().map((r) => r.textContent)).toEqual(["name-w4online", "name-w5online", "name-maconline", "name-vpsOffline"]);
-    expect(radio("name-vps").hasAttribute("disabled")).toBe(true);
-    expect(radio("name-w5").hasAttribute("disabled")).toBe(false);
+    expect(isOff(radio("name-vps"))).toBe(true);
+    expect(isOff(radio("name-w5"))).toBe(false);
     expect(within(modal()).getByRole("button", { name: "Cancel" })).toBeDefined();
     expect(openTerminal()).toBeDefined();
   });
 
-  it("is one Tab stop, and the arrow keys pick the next machine that can be chosen, round at the ends", async () => {
+  it("is one Tab stop, and the arrow keys move to the next machine that can be chosen, round at the ends", async () => {
     daemon();
     await shown();
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    expect(machineRadios().map((r) => r.tabIndex)).toEqual([0, -1, -1, -1]);
-    radio("name-w4").focus();
-    fireEvent.keyDown(radio("name-w4"), { key: "ArrowDown" });
-    expect(document.activeElement).toBe(radio("name-w5"));
-    expect(radio("name-w5").getAttribute("aria-checked")).toBe("true");
-    expect(machineRadios().map((r) => r.tabIndex)).toEqual([-1, 0, -1, -1]);
-    fireEvent.keyDown(radio("name-w5"), { key: "ArrowDown" });
-    fireEvent.keyDown(radio("name-mac"), { key: "ArrowDown" });
-    expect(document.activeElement).toBe(radio("name-w4"));
-    expect(radio("name-w4").getAttribute("aria-checked")).toBe("true");
-    fireEvent.keyDown(radio("name-w4"), { key: "ArrowUp" });
-    expect(radio("name-mac").getAttribute("aria-checked")).toBe("true");
+    expect(accountField("Machine").tabIndex).toBe(0);
+    const to = async (key: string, name: string) => {
+      fireEvent.keyDown(document.activeElement as Element, { key });
+      await waitFor(() => expect(document.activeElement).toBe(radio(name)));
+    };
+    radio("name-w4");
+    await waitFor(() => expect(document.activeElement).toBe(radio("name-w4")));
+    await to("ArrowDown", "name-w5");
+    await to("ArrowDown", "name-mac");
+    await to("ArrowDown", "name-w4");
+    await to("ArrowUp", "name-mac");
+    fireEvent.keyDown(radio("name-mac"), { key: "Enter" });
+    await waitFor(() => expect(accountField("Machine").textContent).toContain("name-mac"));
+    expect(screen.queryByRole("menu")).toBeNull();
   });
 
   it("marks the chosen machine, and Cancel closes without starting anything", async () => {
@@ -1008,7 +1010,7 @@ describe("SettingsAccounts add account", () => {
     daemon();
     await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
     fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
-    expect(within(modal()).getAllByRole("radio").map((r) => r.textContent)).toEqual(["name-w4signed in", "name-w5online", "name-macsigned in", "name-vpsOffline"]);
+    expect(machineRadios().map((r) => r.textContent)).toEqual(["name-w4signed in", "name-w5online", "name-macsigned in", "name-vpsOffline"]);
     expect(within(modal()).getByRole("heading").textContent).toBe("Sign in as a@x.dev");
   });
 
@@ -1016,14 +1018,14 @@ describe("SettingsAccounts add account", () => {
     daemon();
     await shown([account("w4", "a@x.dev"), account("mac", "a@x.dev")]);
     fireEvent.click(screen.getByRole("button", { name: "Sign in on another machine" }));
-    expect(radio("name-w4").hasAttribute("disabled")).toBe(true);
-    expect(radio("name-mac").hasAttribute("disabled")).toBe(true);
-    expect(radio("name-w5").hasAttribute("disabled")).toBe(false);
-    expect(radio("name-vps").hasAttribute("disabled")).toBe(true);
-    expect(within(modal()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+    expect(isOff(radio("name-w4"))).toBe(true);
+    expect(isOff(radio("name-mac"))).toBe(true);
+    expect(isOff(radio("name-w5"))).toBe(false);
+    expect(isOff(radio("name-vps"))).toBe(true);
+    expect(pickedIn("Machine")).toEqual([]);
   });
 
-  it("chooses the fleet's only online machine, and says why Open sign-in terminal waits while none is chosen", async () => {
+  it("chooses the fleet's only online machine, and says why Open terminal waits while none is chosen", async () => {
     daemon();
     const client = new QueryClient();
     const { unmount } = render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{}} onClose={() => {}} machines={[machine("w4"), machine("vps", "offline")]} here="w4" /></QueryClientProvider>));
@@ -1031,7 +1033,7 @@ describe("SettingsAccounts add account", () => {
     expect(openTerminal().hasAttribute("disabled")).toBe(false);
     unmount();
     render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{}} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
-    expect(machineRadios().filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+    expect(pickedIn("Machine")).toEqual([]);
     expect(openTerminal().getAttribute("title")).toBe("Pick a machine to sign in on");
   });
 
@@ -1051,7 +1053,7 @@ describe("SettingsAccounts add account", () => {
     daemon();
     await shown();
     fireEvent.click(screen.getByRole("button", { name: "Add account" }));
-    await waitFor(() => expect(document.activeElement).toBe(radio("Claude")));
+    await waitFor(() => expect(document.activeElement).toBe(accountField("Provider")));
     expect(radio("Claude").getAttribute("aria-checked")).toBe("true");
     expect(radio("Sign-in").getAttribute("aria-checked")).toBe("true");
   });
@@ -1060,14 +1062,16 @@ describe("SettingsAccounts add account", () => {
     daemon();
     const client = new QueryClient();
     render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ selected: "w5" }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
-    await waitFor(() => expect(document.activeElement).toBe(radio("name-w5")));
+    await waitFor(() => expect(document.activeElement).toBe(accountField("Machine")));
+    expect(accountField("Machine").textContent).toContain("name-w5");
   });
 
-  it("opens with focus on Close when no machine can be chosen", async () => {
+  it("opens with focus on Machine, which says each has it, when no machine can be chosen", async () => {
     daemon();
     const client = new QueryClient();
     render(withFleet(<QueryClientProvider client={client}><AddClaudeAccount open={{ held: ["w4", "w5", "mac"] }} onClose={() => {}} machines={fleetOf} here="w4" /></QueryClientProvider>));
-    await waitFor(() => expect(document.activeElement).toBe(within(modal()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(document.activeElement).toBe(accountField("Machine")));
+    expect(machineRadios().map((r) => [r.textContent, isOff(r)])).toEqual([["name-w4signed in", true], ["name-w5signed in", true], ["name-macsigned in", true], ["name-vpsOffline", true]]);
   });
 
   it("can be opened by itself with a machine chosen", async () => {
@@ -1219,7 +1223,7 @@ describe("SettingsAccounts add account", () => {
       const fake = daemon();
       await shown([account("w4", "a@x.dev"), account("vps", "ci@x.dev", "signed_out")]);
       fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
-      expect(within(modal()).getAllByRole("radio").filter((r) => r.getAttribute("aria-checked") === "true")).toEqual([]);
+      expect(pickedIn("Machine")).toEqual([]);
       expect(openTerminal().hasAttribute("disabled")).toBe(true);
       fireEvent.click(openTerminal());
       await act(() => new Promise((resolve) => setTimeout(resolve, 50)));

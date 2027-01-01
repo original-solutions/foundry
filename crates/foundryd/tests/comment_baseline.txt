@@ -105,7 +105,7 @@ crates/foundryd/src/secrets.rs 422
 crates/foundryd/src/service.rs 38
 crates/foundryd/src/sessions/brief.rs 53
 crates/foundryd/src/sessions/claude.rs 113
-crates/foundryd/src/sessions/factory.rs 233
+crates/foundryd/src/sessions/factory.rs 232
 crates/foundryd/src/sessions/hooks.rs 29
 crates/foundryd/src/sessions/mod.rs 232
 crates/foundryd/src/sessions/state.rs 62
@@ -128,7 +128,7 @@ crates/foundryd/src/test_log.rs 10
 crates/foundryd/src/update.rs 266
 crates/foundryd/src/usage.rs 54
 crates/foundryd/src/workspaces/changes.rs 75
-crates/foundryd/src/workspaces/mod.rs 345
+crates/foundryd/src/workspaces/mod.rs 344
 crates/foundryd/src/workspaces/pr.rs 47
 crates/foundryd/src/workspaces/tests.rs 281
 crates/foundryd/tests/claude_contract.rs 164

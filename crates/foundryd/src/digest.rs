@@ -604,6 +604,7 @@ mod digest {
                     id,
                     name: name.into(),
                     repo: format!("https://github.com/o/{name}.git"),
+                    login: None,
                 });
             });
             id
@@ -1180,6 +1181,7 @@ mod digest {
                 id: ProjectId::random(),
                 name: "elsewhere".into(),
                 repo: "https://git.example/o/elsewhere".into(),
+                login: None,
             });
         });
         for repo in ["elsewhere", "unknown"] {
