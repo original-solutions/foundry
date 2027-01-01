@@ -39,6 +39,12 @@ pub struct Posted {
     pub moved: bool,
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Seen {
+    pub past: Past,
+    pub url: Option<String>,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Failure {
     Moved,
@@ -120,23 +126,44 @@ struct Author {
 
 impl<G: Gh + ?Sized> PullRequest<'_, G> {
     pub fn read(&self, settles: &[ReviewSettle]) -> Result<Past, Failure> {
+        let mut past = self.seen()?.past;
+        direct(&mut past, settles);
+        Ok(past)
+    }
+
+    pub fn seen(&self) -> Result<Seen, Failure> {
         let comments = self.comments()?;
-        let mut past = match self.own(&comments) {
-            Some(own) => read(&own.body).map_err(|why| self.unread(why))?,
-            None => Past::default(),
+        let (mut past, url) = match self.own(&comments) {
+            Some(own) => (
+                read(&own.body).map_err(|why| self.unread(why))?,
+                Some(self.url(own.id)),
+            ),
+            None => (Past::default(), None),
         };
         self.settle(&mut past, &comments)?;
-        for one in settles {
-            let reason = reason_line(&one.reason, REASON_CHARS);
-            settle(&mut past, &one.id, &format!("{SETTLED_BY}: {reason}"));
-        }
         past.last_comment = comments
             .iter()
             .map(|one| one.id)
             .max()
             .unwrap_or(0)
             .max(past.last_comment);
-        Ok(past)
+        Ok(Seen { past, url })
+    }
+
+    fn url(&self, id: u64) -> String {
+        format!("{}#issuecomment-{id}", pull_url(self.repo, self.number))
+    }
+
+    pub fn after(
+        &self,
+        head: &str,
+        reviewed: &Reviewed,
+        prompts: &Prompts,
+        past: &Past,
+    ) -> Result<Past, Failure> {
+        let mut now = past.after(head, reviewed, prompts);
+        now.findings = self.hidden(&now.findings)?;
+        Ok(now)
     }
 
     pub fn threads(&self) -> Result<Vec<Thread>, Failure> {
@@ -178,8 +205,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
         prompts: &Prompts,
         past: &Past,
     ) -> Result<Posted, Failure> {
-        let mut now = past.after(head, reviewed, prompts);
-        now.findings = self.hidden(&now.findings)?;
+        let now = self.after(head, reviewed, prompts, past)?;
         let sheet = self.hidden(&Sheet::of(&now, reviewed, prompts))?;
         let state = blocks(&now);
         let comments = self.comments()?;
@@ -436,7 +462,7 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
             self.edit_comment(id, &body)?;
         }
         Ok(Posted {
-            url: format!("{}#issuecomment-{id}", pull_url(self.repo, self.number)),
+            url: self.url(id),
             moved,
         })
     }
@@ -511,6 +537,13 @@ impl<G: Gh + ?Sized> PullRequest<'_, G> {
 
 fn args<const N: usize>(parts: [&str; N]) -> Vec<String> {
     parts.iter().map(|part| (*part).to_owned()).collect()
+}
+
+pub fn direct(past: &mut Past, settles: &[ReviewSettle]) {
+    for one in settles {
+        let reason = reason_line(&one.reason, REASON_CHARS);
+        settle(past, &one.id, &format!("{SETTLED_BY}: {reason}"));
+    }
 }
 
 fn settle(past: &mut Past, id: &str, reason: &str) {

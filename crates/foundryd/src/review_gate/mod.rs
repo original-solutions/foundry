@@ -9,6 +9,7 @@ pub mod posted;
 pub mod prompts;
 pub mod quote;
 pub mod report;
+pub mod round;
 pub mod rules;
 pub mod run;
 pub mod score;

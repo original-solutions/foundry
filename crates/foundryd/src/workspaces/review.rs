@@ -6,20 +6,29 @@ use std::os::fd::{AsFd as _, IntoRawFd as _, RawFd};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
 use foundryd::clock::{self, Clock};
+use foundryd::factory::github::gh::Budgets;
+use foundryd::factory::github::{GhCli, Hider, Poster};
+use foundryd::home;
 use foundryd::plain_file::{WHOLE, plain_file};
 use foundryd::process::{drain, kill_group};
+use foundryd::review_gate::posted::{Failure, PullRequest, Seen, direct};
+use foundryd::review_gate::prompts::Prompts;
+use foundryd::review_gate::round::as_program_prints;
+use foundryd::review_gate::run::Reviewed;
+use foundryd::review_gate::state::Past;
+use foundryd::secrets::{self, HIDDEN_UNREADABLE, Secrets};
 use foundryd::workspaces::review_result::{
     COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
 };
 use foundryd::workspaces::{
-    REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_STATE_READ,
-    REVIEW_TOKEN_VAR, ReviewSettle, SETTLED_BY, stderr_tail,
+    REVIEW_FOUND, REVIEW_LIMIT, REVIEW_PAST, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH,
+    REVIEW_STATE, REVIEW_STATE_READ, REVIEW_TOKEN_VAR, ReviewSettle, SETTLED_BY, stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -37,10 +46,13 @@ const POLL: Duration = Duration::from_millis(10);
 const SCRATCH: &str = REVIEW_SCRATCH;
 const PYTHON: &str = "python3";
 const GIT: &str = "git";
+const GH: &str = "gh";
 const RESULT: &str = REVIEW_RESULT;
 const REVIEWED: &str = REVIEW_REVIEWED;
 const STATE: &str = REVIEW_STATE;
 const STATE_READ: &str = REVIEW_STATE_READ;
+const PAST: &str = REVIEW_PAST;
+const FOUND: &str = REVIEW_FOUND;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
@@ -54,6 +66,8 @@ fn clean_repo(folder: &Path) -> PathBuf {
 
 struct Tools {
     python: PathBuf,
+    gh: PathBuf,
+    hider: Hider,
     git: PathBuf,
     limit: Duration,
     clock: Arc<dyn Clock>,
@@ -64,6 +78,8 @@ impl Tools {
     fn system() -> Self {
         Tools {
             python: PathBuf::from(PYTHON),
+            gh: PathBuf::from(GH),
+            hider: machine_hider(),
             git: PathBuf::from(GIT),
             limit: LIMIT,
             clock: clock::system(),
@@ -88,6 +104,20 @@ impl Tools {
     }
 }
 
+fn machine_hider() -> Hider {
+    let held: OnceLock<Option<Arc<dyn Secrets>>> = OnceLock::new();
+    Arc::new(move |text: &str| {
+        let secrets = held.get_or_init(|| {
+            let home = home::for_command("review-round")?;
+            secrets::for_this_machine(&home).ok()
+        });
+        match secrets {
+            Some(secrets) => secrets::hide_known(text, &**secrets),
+            None => HIDDEN_UNREADABLE.to_string(),
+        }
+    })
+}
+
 #[derive(Deserialize)]
 struct Request {
     repo: String,
@@ -102,10 +132,13 @@ struct Request {
     title: String,
     body: String,
     login: String,
+    #[serde(default)]
     checkout: PathBuf,
     out: PathBuf,
     #[serde(default)]
     settles: Vec<ReviewSettle>,
+    #[serde(default)]
+    built_in: Option<Prompts>,
 }
 
 #[derive(Deserialize)]
@@ -417,9 +450,10 @@ fn run_mode(
     }
     let result = dir.join(RESULT);
     let reviewed = dir.join(REVIEWED);
+    let (past, found) = (dir.join(PAST), dir.join(FOUND));
     let stale: &[&Path] = match mode {
         Mode::Whole => &[&result],
-        Mode::Prepare => &[&result, &reviewed],
+        Mode::Prepare => &[&result, &reviewed, &past, &found],
         Mode::Review => &[&reviewed],
         Mode::Post => &[],
     };
@@ -448,6 +482,10 @@ fn run_mode(
         eprintln!(
             "foundryd review-round: a clean worktree needs the prepare, review and post steps"
         );
+        return u8::from(ReviewExit::NotStarted);
+    }
+    if request.built_in.is_some() && matches!(mode, Mode::Whole | Mode::Review) {
+        eprintln!("foundryd review-round: a built-in review runs in the daemon's sessions");
         return u8::from(ReviewExit::NotStarted);
     }
     let round = Round {
@@ -526,7 +564,9 @@ fn read_request(dir: &Path, path: &Path) -> Result<Request, String> {
             return Err(format!("the request's {name} is not a name"));
         }
     }
-    if !request.checkout.is_absolute() || request.checkout.to_string_lossy().contains(':') {
+    if request.built_in.is_none()
+        && (!request.checkout.is_absolute() || request.checkout.to_string_lossy().contains(':'))
+    {
         return Err("the request's checkout is not one absolute path".to_string());
     }
     let mut parts = request.out.components();
@@ -979,7 +1019,15 @@ impl Round<'_> {
     }
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
-        let read = self.read_pr_state(Step::Before)?;
+        let read = if self.request.built_in.is_some() {
+            let mut seen = self.seen(Step::Before)?;
+            let read = as_program_prints(&seen.past, seen.url.as_deref());
+            direct(&mut seen.past, &self.request.settles);
+            self.keep_past(&seen.past)?;
+            read
+        } else {
+            self.read_pr_state(Step::Before)?
+        };
         let applied = settled_state(&read, &self.request.settles);
         let state = applied.as_ref().unwrap_or(&read);
         for (path, bytes) in [(STATE, state), (STATE_READ, &read)] {
@@ -991,7 +1039,112 @@ impl Round<'_> {
         parse_applied(state, &read)
     }
 
+    fn keep_past(&self, past: &Past) -> Result<(), u8> {
+        serde_json::to_vec(past)
+            .map_err(io::Error::other)
+            .and_then(|bytes| write_new(&self.dir.join(PAST), &bytes))
+            .map_err(|error| {
+                eprintln!("foundryd review-round: the past file cannot be written: {error}");
+                u8::from(ReviewExit::StateFailed)
+            })
+    }
+
+    fn seen(&self, step: Step) -> Result<Seen, u8> {
+        self.on_github(
+            "the review's state",
+            ReviewExit::StateFailed,
+            step,
+            |pull| pull.seen(),
+        )
+    }
+
+    fn on_github<T>(
+        &self,
+        name: &str,
+        failed: ReviewExit,
+        step: Step,
+        call: impl FnOnce(&PullRequest<'_, GhCli>) -> Result<T, Failure>,
+    ) -> Result<T, u8> {
+        self.left(name, step)?;
+        let Some(token) = &self.tools.token else {
+            eprintln!("foundryd review-round: no token for {name}");
+            return Err(u8::from(failed));
+        };
+        let poster = Poster {
+            login: self.request.login.clone(),
+            token: token.clone(),
+        };
+        let budget = Budgets::default().of(&poster.login);
+        let gh = GhCli::new(
+            &poster.login,
+            &poster.token,
+            Arc::clone(&self.tools.clock),
+            budget,
+        )
+        .with_program(&self.tools.gh);
+        let pull = PullRequest {
+            gh: &gh,
+            repo: &self.request.repo,
+            number: self.request.pr,
+            poster: &poster,
+            hider: Arc::clone(&self.tools.hider),
+        };
+        call(&pull).map_err(|failure| {
+            eprintln!(
+                "{}",
+                self.tools
+                    .hide(format!("foundryd review-round: {name}: {failure}"))
+            );
+            u8::from(match failure {
+                Failure::HandedOff => ReviewExit::HandedOff,
+                Failure::Moved | Failure::Superseded => ReviewExit::Stale,
+                Failure::Corrupt(_) | Failure::Secrets | Failure::GitHub { .. } => failed,
+            })
+        })
+    }
+
+    fn found(&self) -> Result<(Past, Reviewed), u8> {
+        let read = |path: &str| read_whole(self.dir, Path::new(path));
+        let parsed = read(PAST).and_then(|past| {
+            Ok((
+                serde_json::from_slice(&past)?,
+                serde_json::from_slice(&read(FOUND)?)?,
+            ))
+        });
+        parsed.map_err(|error| {
+            eprintln!("foundryd review-round: what the review found cannot be read: {error}");
+            u8::from(ReviewExit::ReviewFailed)
+        })
+    }
+
+    fn built_in_verdict(&self, prompts: &Prompts) -> Result<Verdict, u8> {
+        let (past, reviewed) = self.found()?;
+        let now = self.on_github(
+            "the review's verdict",
+            ReviewExit::ReviewFailed,
+            Step::Post,
+            |pull| pull.after(&self.request.head, &reviewed, prompts, &past),
+        )?;
+        serde_json::from_slice(&as_program_prints(&now, None)).map_err(|error| {
+            eprintln!("foundryd review-round: the verdict does not parse: {error}");
+            u8::from(ReviewExit::ReviewFailed)
+        })
+    }
+
+    fn built_in_post(&self, prompts: &Prompts) -> Result<(String, bool), u8> {
+        let (past, reviewed) = self.found()?;
+        self.on_github("the post", ReviewExit::PostFailed, Step::Post, |pull| {
+            pull.post(&self.request.head, &reviewed, prompts, &past)
+        })
+        .map(|posted| (posted.url, posted.moved))
+    }
+
     fn read_pr_state(&self, step: Step) -> Result<Vec<u8>, u8> {
+        if self.request.built_in.is_some() {
+            return self
+                .seen(step)
+                .map(|seen| as_program_prints(&seen.past, seen.url.as_deref()));
+        }
         let pr = self.request.pr.to_string();
         let command = self.python([
             "pr-state",
@@ -1114,6 +1267,9 @@ impl Round<'_> {
     }
 
     fn read_verdict(&self) -> Result<Verdict, u8> {
+        if let Some(prompts) = &self.request.built_in {
+            return self.built_in_verdict(prompts);
+        }
         let path = plain_dir(self.dir, &self.request.out)
             .map(|out| out.join("verdict.json"))
             .map_err(|error| {
@@ -1124,6 +1280,9 @@ impl Round<'_> {
     }
 
     fn post(&self) -> Result<(String, bool), u8> {
+        if let Some(prompts) = &self.request.built_in {
+            return self.built_in_post(prompts);
+        }
         let pr = self.request.pr.to_string();
         let command = self.python([
             OsStr::new("post"),
@@ -1181,14 +1340,7 @@ impl Round<'_> {
         command
     }
 
-    fn execute(
-        &self,
-        mut command: Command,
-        at: &Path,
-        name: &str,
-        failed: u8,
-        step: Step,
-    ) -> Result<Exited, u8> {
+    fn left(&self, name: &str, step: Step) -> Result<Duration, u8> {
         let budget = match step {
             Step::Before => self.tools.limit.saturating_sub(self.mode.reserve()),
             Step::Reread => self.tools.limit.saturating_sub(POST_TIME),
@@ -1200,6 +1352,18 @@ impl Round<'_> {
             eprintln!("foundryd review-round: the round ran out of time before {name}");
             return Err(u8::from(ReviewExit::TimedOut));
         }
+        Ok(left)
+    }
+
+    fn execute(
+        &self,
+        mut command: Command,
+        at: &Path,
+        name: &str,
+        failed: u8,
+        step: Step,
+    ) -> Result<Exited, u8> {
+        let left = self.left(name, step)?;
         command
             .current_dir(at)
             .stdin(Stdio::null())
