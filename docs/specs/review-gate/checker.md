@@ -1,6 +1,6 @@
 # The checker
 
-Foundry runs this once, after every persona has answered. It cannot be edited. It gets the diff, the pull request and issue text, every finding of this round, the findings still open from earlier rounds and the ones a person settled. It has Read, Grep and Glob, the same rule about data, and the same `MARK`.
+Foundry runs this once, after every persona has answered. A person can edit it in Settings. It gets the diff, the pull request and issue text, every finding of this round, the findings still open from earlier rounds and the ones a person settled. It has Read, Grep and Glob, the same rule about data, and the same `MARK`.
 
 ---
 

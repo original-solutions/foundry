@@ -1,6 +1,6 @@
 # Rules every persona gets
 
-Foundry puts these after the persona's own prompt. They cannot be edited. `MARK` is a random value, new for every review.
+Foundry puts these after the persona's own prompt. A person can edit them in Settings. `MARK` is a random value, new for every review.
 
 ---
 

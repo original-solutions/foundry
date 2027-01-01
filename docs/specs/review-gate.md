@@ -2,7 +2,7 @@
 
 Product: Foundry. Foundry reviews a pull request itself, with personas a person can switch off and rewrite in Settings. This replaces the review-gate checkout that [P2b-review-stage.md](P2b-review-stage.md) runs.
 
-Status: draft, version 5, awaiting Tom's approval. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu; GLMu missed the first). On version 4, four approved it as written, and Codex asked for four more rules with nothing blocking. Version 5 adds those, and two small ones the others offered. Tom then decided that a person can type to a persona while it reviews. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
+Status: draft, version 5, awaiting Tom's approval. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu; GLMu missed the first). On version 4, four approved it as written, and Codex asked for four more rules with nothing blocking. Version 5 adds those, and two small ones the others offered. Tom then decided that a person can type to a persona while it reviews, and that users get more power, with a warning that what they break is theirs, so RG5 opens the shared rules and the checker's prompt. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -17,7 +17,7 @@ Of the blockers and actions it raised on foundry between #392 and #942, 41% were
 ## Goal
 
 - Foundry's binary does the whole review. No machine needs Python or a checkout for it.
-- Settings → Review Gate lists every persona with a switch and its prompt, which a person can edit and put back.
+- Settings → Review Gate lists every persona with a switch and its prompt. A person can edit every prompt the review uses, and put it back.
 - Each persona is a session a person can open, and resume after it has closed.
 - A person can review any pull request, in any state, from wherever Foundry shows it.
 - In a run, what follows a review stays as it is: send-backs, settles, rulings, stops, the posted comment and the merge queue.
@@ -40,7 +40,7 @@ Of the blockers and actions it raised on foundry between #392 and #942, 41% were
 | RG2 | Where the prompts and code come from | Both are new. No text or code is copied from `tc-review-gate`, which is a private repo of another organisation, while this one is public. The one thing shared is the form of the posted comment (RG9) |
 | RG3 | The personas | Eleven: bug analyst, blind reader, test coverage, test integrity, design system, spec traceability, technical quality, security, reliability, API contract, adversarial. All start on except test integrity. Their prompts are in [review-gate/personas/](review-gate/personas/) |
 | RG4 | How they run | Each persona that is on is a read-only session in the review's workspace, and all start together. Each of them, and the checker, has Read, Grep and Glob, no project settings, no skills, no GitHub token, and reads only the workspace and its own message files. They run on `opus`, as now. The sessions count against no machine's session limit: the review holds one gate slot, as a council review does |
-| RG5 | What can be edited | The persona's own prompt. The rules every persona gets, which say what is data, when a finding counts and how to answer, are fixed ([review-gate/shared.md](review-gate/shared.md)), and the page shows them to read. An edit to them could let a pull request give orders, or make every answer unreadable |
+| RG5 | What can be edited | Everything the sessions are told: each persona's prompt, the rules every persona gets ([review-gate/shared.md](review-gate/shared.md)) and the checker's prompt ([review-gate/checker.md](review-gate/checker.md)). This is a tool for engineers. The page warns what an edit to the last two can break, and every one can be put back. What Foundry does in code is not a prompt and does not change with one: tagging the data, reading the answers, looking up quotes and the score |
 | RG6 | After the personas | One more session, the checker, gets every finding. It joins duplicates, drops what it can show to be wrong, and says which earlier findings are fixed ([review-gate/checker.md](review-gate/checker.md)). It cannot hide a finding quietly: Foundry looks up every quote it gives, and the comment lists every drop, every lowered severity and every fix |
 | RG7 | The spec | Spec traceability checks the change against its issue, with the instructors' comments that a council review gets (council.md, CN2). It gives findings as the others do |
 | RG8 | Where the settings are kept | In the fleet's shared settings, for all projects. Only what differs from the default is stored, so a persona nobody edited follows a better default when Foundry updates |
@@ -131,7 +131,7 @@ The marker, the state block, the verdict line that `factory/review.rs` reads, an
 - each open finding: id, severity, title, scenario, fix, sites, and the personas that raised it;
 - **Fixed** and **Left out**, both folded: what the checker marked fixed, dropped or lowered, each with its reason and quote;
 - **Rounds**: one line for each, such as `Round 2 · 3/5 · 4 found · 2 fixed`, since every review rewrites this one comment;
-- the personas that ran, the ones switched off, and the ones whose prompt is edited.
+- the personas that ran, the ones switched off, and which prompts are edited, the shared rules and the checker's included.
 
 An edited prompt's text is never posted. Known secrets are hidden first, as everywhere.
 
@@ -146,24 +146,24 @@ The page is first in the menu's **Review Gates** group, above Council Review Gat
 - **Header.** "Review Gate" and "Each persona reads every pull request with its own question. All of them run at the same time."
 - **Built-in review**, until the switch-over ends (RG10): a switch with "Foundry reviews pull requests itself. Off uses the review-gate checkout on each machine."
 - **Personas.** One row each: the name, its question, **Edited** when its prompt differs from the default, and a switch. A row opens to its prompt in a text box, with **Reset to default**. An edit of a prompt or a switch goes through the review bar, like every shared setting.
-- **Shared rules**, folded at the foot: "Every persona gets these rules after its own prompt. They cannot be edited." and the text.
+- **Shared rules** and **Checker**, folded at the foot, each with its text in a box, **Edited** and **Reset to default**, as a persona has. Over each box: "Every review depends on this text. An edit can let bad changes merge or stop reviews from finishing. If it breaks, reset it."
 
 The question in the row is the prompt's first bold line, so an edit to it shows. Without one, the row shows the prompt's first line.
 
 Refusals, at the route and on the page:
 
 - the last persona that is on: "Keep at least one persona on."
-- a prompt with no text: "This persona needs a prompt."
+- a text with nothing in it: "This needs a prompt."
 - a prompt over 16 KB: "A prompt can be 16 KB at most."
 
 The board has no frame for this. The frame `review-gate` in [council-decisions/](council-decisions/) shows a review in progress, which belongs to a pull request and not to Settings. Before the page is built, its frames are drawn in `foundry-board.pen`, desktop and phone, light and dark, with a row open and an edited one, and exported to `docs/specs/review-gate/`.
 
 ## Wire
 
-- `SharedSettings.review_gate`, its own family with its own stamp: `built_in` (a boolean) and `personas`, a map from a persona's id to `on` and `prompt`, each optional. A prompt equal to the default is stored as none.
+- `SharedSettings.review_gate`, its own family with its own stamp: `built_in` (a boolean) `personas`, a map from a persona's id to `on` and `prompt`, each optional, and `shared` and `checker`, the two other texts, each optional. A text equal to the default is stored as none.
 - An id this build does not know, saved by a later one, is kept and passed on. A machine that does not know one that is on refuses the review. The family is taken whole from one copy when two meet, so a merge cannot leave no persona on.
 - Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. `REVIEW_NOW_SINCE` gates a review by hand.
-- The review's start call gains every built-in persona, each with an id, a name, a prompt and whether it is on, so that a repo that turns test integrity on gets the coordinator's prompt for it. A call without them is a review by the Python program.
+- The review's start call gains the shared rules, the checker's prompt and every built-in persona, each with an id, a name, a prompt and whether it is on, so that a repo that turns test integrity on gets the coordinator's prompt for it. A call without them is a review by the Python program.
 - A session's record says which pull request, round and persona it is for.
 - Turning `built_in` on or off counts from the next review.
 
@@ -190,7 +190,7 @@ and when it finds at least 10 of the 11 planted defects, and the checker is righ
 ## Risks
 
 - **The checker drops a real finding.** A quote that exists does not prove that it answers the finding. The comment lists every drop, and the fourth bar under "Proof" allows none. A second reading of each drop was considered and left out: it doubles the step to guard against what that bar measures. If the bar fails, it comes back.
-- **An edited prompt makes the gate weak.** A persona told to find nothing passes everything, and the merge queue may then merge with no person. The page marks edited prompts, and the comment names them.
+- **An edited prompt makes the gate weak.** A persona or a checker told to find nothing passes everything, and the merge queue may then merge with no person. That is the choice of whoever edits it. The page warns and marks edited prompts, and the comment names them. An edit that breaks the form of an answer makes reviews `incomplete`, never a pass.
 - **The gate lives in the repo it guards.** A pull request cannot change the review it gets, because the installed build and the fleet's settings give that. One that merges does change later reviews of every project, and foundry's queue merges with no person. Tom decided on 2026-12-30 that a pull request that passed its review is not held for one, so this spec adds no hold. The ADR records it as a choice that can be turned round: a hold on `crates/foundryd/src/review_gate/` would be one rule.
 - **Stale docs go unseen.** They were among the kinds of finding that review-gate fixed most (P2b, Why), and no persona looks for them now. Technical quality catches a broken rule of the repo, and spec traceability a document that the issue names. A repo that wants more adds a persona in `.review.md`.
 - **Memory.** Ten sessions run at once for each review, as ten processes do today. Gate slots bound it until the spec on machine capacity does.
@@ -206,7 +206,7 @@ and when it finds at least 10 of the 11 planted defects, and the checker is righ
 
 With the fake agent, and no model calls:
 
-- Each persona that is on starts once, all before any ends. One that is off does not start. An edited prompt reaches its persona, and a change during a review does not.
+- Each persona that is on starts once, all before any ends. One that is off does not start. An edited prompt reaches its persona, edited shared rules reach every persona and an edited checker prompt the checker, and a change during a review reaches none. Shared rules that no longer ask for the answer's form end in `incomplete`.
 - The blind reader's files hold no word of the title, the body, the issue or `.review.md`, and a read of another session's files is refused.
 - A pull request whose `.gitattributes`, diff driver, symlink or replace ref would hide a change still shows it in the patch. One with the base merged in, and a rebased one, show only its own change.
 - A tag, an answer or an order planted in the diff, the issue or a file is not read as Foundry's own.
