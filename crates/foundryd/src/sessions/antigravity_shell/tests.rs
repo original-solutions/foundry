@@ -177,18 +177,22 @@ fn a_startup_file_that_fails_leaves_the_command_to_run() {
 }
 
 #[test]
-fn agy_itself_has_the_accounts_home_and_no_keyring() {
+fn agy_itself_has_the_accounts_home_and_its_platforms_sign_in_environment() {
     let person = Person::new()
         .daemon_has("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/7/bus")
-        .daemon_has("XDG_RUNTIME_DIR", "/run/user/7");
+        .daemon_has("XDG_RUNTIME_DIR", "/run/user/7")
+        .daemon_has("SSH_CONNECTION", "10.0.0.1 50000 10.0.0.2 22");
     for hook in [["sh", "-c", "env"], ["/usr/bin/env", "-u", "X"]] {
         let seen = person.on_the_account(&hook);
         let has = |line: &str| seen.lines().any(|seen| seen == line);
         assert!(has(&format!("HOME={}", person.at("account"))), "{seen}");
         assert!(has(&format!("FOUNDRY_USER_HOME={}", person.at("home"))));
-        assert!(!seen.contains("\nXDG_RUNTIME_DIR="), "{seen}");
-        assert!(!seen.contains("\nDBUS_SESSION_BUS_ADDRESS="), "{seen}");
-        assert_eq!(has("SSH_CONNECTION=1"), cfg!(target_os = "linux"));
+        let names = |name: &str| seen.lines().any(|seen| seen.starts_with(name));
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(names("XDG_RUNTIME_DIR="), !linux, "{seen}");
+        assert_eq!(names("DBUS_SESSION_BUS_ADDRESS="), !linux, "{seen}");
+        assert_eq!(has("SSH_CONNECTION=1"), linux, "{seen}");
+        assert_eq!(names("SSH_CONNECTION="), linux, "{seen}");
     }
 }
 
@@ -217,4 +221,14 @@ fn the_files_are_written_once_and_hold_nothing_of_the_session() {
             .unwrap()
             .contains("ZDOTDIR")
     );
+}
+
+#[test]
+fn a_carrier_the_daemon_inherited_gives_a_command_nothing() {
+    let person = Person::new()
+        .daemon_has("FOUNDRY_USER_BASH_ENV", "/stale")
+        .daemon_has("FOUNDRY_USER_XDG_RUNTIME_DIR", "/stale");
+    let seen = person.on_the_account(&["bash", "-c", ENVIRONMENT]);
+    assert!(seen.contains(&person.at("home")), "{seen}");
+    assert!(!seen.contains("/stale"), "{seen}");
 }
