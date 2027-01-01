@@ -69,12 +69,15 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const found = document.querySelectorAll<HTMLElement>(
-          path
-            .split("/")
-            .map((name) => `[data-pencil-name="${name}"]`)
-            .join(" "),
-        );
+        const named = [
+          ...document.querySelectorAll<HTMLElement>(
+            path
+              .split("/")
+              .map((name) => `[data-pencil-name="${name}"]`)
+              .join(" "),
+          ),
+        ];
+        const found = named.filter((layer) => !named.some((other) => other === layer.parentElement));
         if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
         return found.length === 1 ? found[0]! : undefined;
       };
