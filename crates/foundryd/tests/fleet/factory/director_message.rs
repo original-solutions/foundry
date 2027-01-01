@@ -249,7 +249,7 @@ async fn a_question_is_answered_in_the_thread() {
         .find(|line| line["act"]["do"] == "message")
         .unwrap_or_else(|| panic!("the thread shows the action: {thread:#}"));
     assert_eq!(shown["state"], "done");
-    assert_eq!(shown["answer"], json!(brought));
+    assert_eq!(shown["result"], json!(brought));
 
     until(WAIT, "another machine holds the same result", || {
         message_action(&h, 2).is_some_and(|action| action.result == done.result)
