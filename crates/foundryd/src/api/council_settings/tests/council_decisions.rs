@@ -874,3 +874,151 @@ mod what_the_members_lack {
         assert_eq!(lacks(&served).await, json!({}));
     }
 }
+
+mod newest_question {
+    use foundry_proto::director_thread::{
+        CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorIssue,
+        DirectorMessageId,
+    };
+    use foundry_proto::factory::RunId;
+    use foundry_proto::ids::ProjectId;
+    use foundry_proto::settings::Project;
+
+    use super::*;
+
+    fn vote(member: &str, choice: u32) -> CouncilVote {
+        CouncilVote {
+            member: member.into(),
+            provider: Provider::Claude,
+            model: "opus".into(),
+            choice: Some(choice),
+            why: "It is smaller.".into(),
+        }
+    }
+
+    fn asks(served: &Served, seq: u64, question: &str, decided: Option<u32>, run: Option<RunId>) {
+        let mut store = served.store.lock().unwrap();
+        let me = store.settings().unwrap().machines[0].id;
+        let action = DirectorAction {
+            message: DirectorMessageId(uuid::Uuid::from_u128(u128::from(seq))),
+            reply: Stamp { seq, by: me },
+            index: 0,
+            at: "2027-01-02T10:00:00Z".into(),
+            act: DirectorAct::Council {
+                question: question.into(),
+                choices: vec!["Keep it".into(), "Drop it".into()],
+                leaning: 2,
+                why: "I think so.".into(),
+                issues: match run {
+                    None => vec![DirectorIssue {
+                        repo: "acme/app".into(),
+                        issue: 7.into(),
+                    }],
+                    Some(_) => Vec::new(),
+                },
+                runs: run.into_iter().collect(),
+            },
+            before: None,
+            releases: Vec::new(),
+            result: None,
+            council: Some(CouncilAsked {
+                votes: vec![
+                    vote("Member 01", 1),
+                    vote("Member 02", decided.unwrap_or(2)),
+                ],
+                decided,
+                ..CouncilAsked::default()
+            }),
+            state: match decided {
+                Some(_) => DirectorActionState::Done,
+                None => DirectorActionState::Refused {
+                    reason: "The members did not agree.".into(),
+                },
+            },
+        };
+        store
+            .write_own_factory(me, FactoryBody::DirectorAction(action))
+            .unwrap();
+    }
+
+    fn with_project(served: &Served) {
+        let mut store = served.store.lock().unwrap();
+        let mut settings = store.settings().unwrap();
+        settings.seq += 1;
+        settings.projects.push(Project {
+            id: ProjectId::random(),
+            name: "App".into(),
+            repo: "https://github.com/acme/app.git".into(),
+            login: None,
+        });
+        store.apply_settings(settings).unwrap();
+    }
+
+    async fn newest(served: &Served) -> Value {
+        let (status, answer) = served.ask("GET /api/council/members", String::new()).await;
+        assert_eq!(status, 200, "{answer}");
+        answer["newest"].clone()
+    }
+
+    #[tokio::test]
+    async fn nothing_is_shown_before_a_question_is_asked() {
+        let served = Served::new().await;
+        assert_eq!(newest(&served).await, Value::Null);
+    }
+
+    #[tokio::test]
+    async fn a_question_shows_what_it_was_about_and_each_vote() {
+        let served = Served::new().await;
+        with_project(&served);
+        asks(&served, 4, "Keep the field?", Some(1), None);
+        let ballot = |member: &str| {
+            json!({
+                "member": member, "provider": "claude", "model": "opus",
+                "choice": 1, "why": "It is smaller.",
+            })
+        };
+        assert_eq!(
+            newest(&served).await,
+            json!({
+                "question": "Keep the field?",
+                "choices": ["Keep it", "Drop it"],
+                "project_name": "App",
+                "issue": 7,
+                "votes": [ballot("Member 01"), ballot("Member 02")],
+                "decided": 1,
+                "state": "done",
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_question_about_a_run_shows_the_issue_of_the_run() {
+        let served = Served::new().await;
+        let run = RunId::new("acme/app", 9, 1).unwrap();
+        asks(&served, 4, "Keep the field?", Some(1), Some(run));
+        let shown = newest(&served).await;
+        assert_eq!(shown["issue"], 9);
+        assert_eq!(shown.get("project_name"), None);
+    }
+
+    #[tokio::test]
+    async fn the_newest_decision_stays_when_a_later_question_had_none() {
+        let served = Served::new().await;
+        asks(&served, 9, "Second?", Some(2), None);
+        asks(&served, 4, "First?", Some(1), None);
+        asks(&served, 12, "Third?", None, None);
+        assert_eq!(newest(&served).await["question"], "Second?");
+    }
+
+    #[tokio::test]
+    async fn a_question_no_council_decided_shows_while_there_is_no_decision() {
+        let served = Served::new().await;
+        asks(&served, 4, "First?", None, None);
+        asks(&served, 6, "Second?", None, None);
+        let shown = newest(&served).await;
+        assert_eq!(shown["question"], "Second?");
+        assert_eq!(shown["state"], "refused");
+        assert_eq!(shown["reason"], "The members did not agree.");
+        assert_eq!(shown.get("decided"), None);
+    }
+}
