@@ -177,7 +177,7 @@ A project is a repo and a name, shared by every machine in the fleet. A machine 
 
 ![The Projects dialog listing two projects with their repos, and the Name and Repo URL fields to add one](images/getting-started-projects.png)
 
-- **Add a project.** Fill in **Name** and **Repo URL** and press **Add**. The new project shows up in the task box and is picked for you. If the daemon refuses, a red line under the form says why, and what you typed stays.
+- **Add a project.** Fill in **Name** and **Repo URL** and press **Add**. Foundry checks the repo first, as on the first-run screen, and offers **Add anyway** when git on this machine cannot read it. The new project shows up in the task box and is picked for you. If the daemon refuses, a red line under the form says why, and what you typed stays.
 - **Remove a project.** Press **Remove** beside it, then **Remove from every machine** to confirm. **Cancel** backs out. Foundry refuses while a live workspace made from the project exists, and says so beside the project.
 - **Close** leaves the dialog and clears anything half typed.
 

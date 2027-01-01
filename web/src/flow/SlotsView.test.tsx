@@ -62,6 +62,14 @@ describe("slot by slot", () => {
     expect(under("Machines with no run")).toEqual(["Waiting to hear from studio again"]);
   });
 
+  it("calls a machine with no GitHub login paused only once the factory is used", () => {
+    view([], [machine(ME, "studio")], { used: false });
+    expect(under("Machines with no run")).toEqual(["studio is online"]);
+    cleanup();
+    view([], [machine(ME, "studio")]);
+    expect(under("Machines with no run")).toEqual([expect.stringContaining("studio is paused for the factory")]);
+  });
+
   it("says a run is dead or needs you before what it was doing", () => {
     view([card(run(4, { activity: "setting_up" }), "building", { dead: true }), card(run(5, { activity: "setting_up" }), "need"), card(run(6, { activity: "setting_up" }), "building")], [machine(ME, "studio")]);
     const rows = Object.fromEntries(under("studio").map((text) => [/issue \d/.exec(text!)![0], text]));

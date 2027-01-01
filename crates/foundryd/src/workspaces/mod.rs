@@ -832,6 +832,7 @@ struct Inner {
     terminals: Arc<Terminals>,
     data: PathBuf,
     git_within: Duration,
+    read_within: Duration,
     gh_within: Duration,
     /// The program run to ask GitHub about a branch's pull request.
     gh: std::ffi::OsString,
@@ -903,6 +904,7 @@ impl Workspaces {
                 terminals,
                 data,
                 git_within,
+                read_within: READ_WITHIN,
                 gh_within: pr::GH_WITHIN,
                 gh: pr::gh(),
                 git: "git".into(),
@@ -931,9 +933,10 @@ impl Workspaces {
     }
 
     pub async fn can_read(&self, repo: &str) -> bool {
-        tokio::time::timeout(READ_WITHIN, self.inner.can_read(repo))
-            .await
-            .unwrap_or(false)
+        let until = tokio::time::Instant::now() + self.inner.read_within;
+        let (inner, repo) = (self.inner.clone(), repo.to_owned());
+        let check = tokio::spawn(async move { inner.can_read(&repo, until).await });
+        matches!(tokio::time::timeout_at(until, check).await, Ok(Ok(true)))
     }
 
     pub fn close_terminals_with(&self, closer: TerminalCloser) {

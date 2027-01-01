@@ -32,12 +32,13 @@ interface Given {
   logins?: string[];
   path?: string;
   projects?: typeof projects;
+  machines?: MachineView[];
 }
 
-const show = ({ factory = { p1: working, p2: working }, fleet, logins = ["bot"], path = "/settings/projects", projects: listed = projects }: Given = {}) =>
+const show = ({ factory = { p1: working, p2: working }, fleet, logins = ["bot"], path = "/settings/projects", projects: listed = projects, machines = [machine] }: Given = {}) =>
   renderApp(
     <FactoryContext.Provider value={factory}>
-      <SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects: listed, ...(fleet && { factory: fleet }) }), held: held(logins) }, machines: [machine] })} />
+      <SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects: listed, ...(fleet && { factory: fleet }) }), held: held(logins) }, machines })} />
     </FactoryContext.Provider>,
     path,
   );
@@ -236,6 +237,16 @@ describe("a default", () => {
     cleanup();
     await show({ fleet: seeded, logins: ["bot", "ops"] });
     expect(screen.queryByText("foundryd secret set github:<login>")).toBeNull();
+  });
+
+  it("links the login hint to the acting coordinator's page, and names no machine when none acts", async () => {
+    const hint = () => within(screen.getByText("foundryd secret set github:<login>").parentElement!);
+    await show({ fleet: seeded, logins: [], machines: [machine, { ...machine, id: "m2", name: "studio", acting: true }] });
+    expect(hint().getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([["studio", "/settings/machines/m2"]]);
+    cleanup();
+    await show({ fleet: seeded, logins: [] });
+    expect(hint().queryByRole("link")).toBeNull();
+    expect(screen.getByText(/open the coordinator in Settings → Machines/)).toBeDefined();
   });
 });
 

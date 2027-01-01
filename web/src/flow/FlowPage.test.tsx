@@ -570,10 +570,13 @@ describe("slots strip", () => {
   it("does not call a machine with no GitHub login paused while no project's factory is on", async () => {
     const machines = [machine("m1", "studio"), machine("m2", "rack", { limits: { max_sessions: 0, max_load_per_core: 1, min_free_disk: 0 } })];
     const none = { ...bot, logins: [] };
-    await showFlow(fleet({ held: { m1: none, m2: none } }, { machines }));
+    await showFlow(fleet({ held: { m1: none, m2: none }, factory: { p1: status("p1", { ready: [ready(10)] }) } }, { machines }));
     const groups = within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem");
     expect(groups.map((g) => g.textContent)).toEqual(["studio", "rackpaused"]);
     expect(groups.map((g) => g.getAttribute("title"))).toEqual(["studio", "rack is paused: its session limit is 0."]);
+    fireEvent.click(within(strip()).getByRole("button", { name: /^SLOTS/ }));
+    const idle = within(screen.getByRole("list", { name: "Machines with no run" })).getAllByRole("listitem");
+    expect(idle.map((row) => row.textContent)).toEqual(["studio is online", "rack is paused: its session limit is 0."]);
   });
 
   it("adds a vims group for a project on Vims, counting its runs on a host that hold a slot", async () => {

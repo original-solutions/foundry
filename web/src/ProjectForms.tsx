@@ -118,7 +118,7 @@ export function AddProjectForm({
       {heading}
       <label className="block text-xs text-(--set-muted)">
         Name
-        <input ref={nameRef} name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
+        <input ref={nameRef} name="name" autoComplete="off" spellCheck={false} disabled={add.isPending} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
       </label>
       <label className="block text-xs text-(--set-muted)">
         Repo URL
@@ -126,12 +126,16 @@ export function AddProjectForm({
           name="repo"
           autoComplete="off"
           spellCheck={false}
+          disabled={add.isPending}
           value={repo}
           onChange={(e) => typed(setRepo)(e.target.value)}
           placeholder="https://github.com/org/repo"
           className={`${field} font-mono`}
         />
       </label>
+      <p aria-live="polite" className="text-xs text-(--set-muted) empty:hidden">
+        {add.isPending && `Adding ${name.trim()} to the fleet…`}
+      </p>
       {add.isError && (
         <p role="alert" className="text-xs text-(--set-err)">
           <Words>{add.error.message}</Words>

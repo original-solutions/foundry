@@ -329,12 +329,9 @@ impl Inner {
         .map(|_| ())
     }
 
-    pub(super) async fn can_read(&self, repo: &str) -> bool {
-        if self
-            .git(&self.data, "ls-remote", ["--", repo, "HEAD"])
-            .await
-            .is_ok()
-        {
+    pub(super) async fn can_read(&self, repo: &str, until: tokio::time::Instant) -> bool {
+        let plain = self.git(&self.data, "ls-remote", ["--", repo, "HEAD"]);
+        if matches!(tokio::time::timeout_at(until, plain).await, Ok(Ok(_))) {
             return true;
         }
         let Ok(Some(login)) = self
@@ -356,10 +353,14 @@ impl Inner {
             return false;
         };
         self.in_fetch_repo(&ProjectId::random().to_string(), async |fetches: &Path| {
-            self.remote_head(fetches, repo, Some(&auth)).await
+            let read = self.remote_head(fetches, repo, Some(&auth));
+            Ok(matches!(
+                tokio::time::timeout_at(until, read).await,
+                Ok(Ok(_))
+            ))
         })
         .await
-        .is_ok()
+        .unwrap_or(false)
     }
 
     pub(super) async fn remote_head(

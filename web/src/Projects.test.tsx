@@ -163,6 +163,22 @@ describe("Projects", () => {
     expect(calls.map((call) => (call.body as { check?: boolean }).check)).toEqual([true, undefined]);
   });
 
+  it("locks both fields and says it is adding while the daemon checks the repo", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
+    await show();
+    type("api", "o/typo");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(repoField().disabled).toBe(true));
+    expect(nameField().disabled).toBe(true);
+    expect(within(dialog()).getByText("Adding api to the fleet…").getAttribute("aria-live")).toBe("polite");
+    answer(json(422, { error: "Foundry could not read that repo from this machine.", field: "repo" }));
+    await within(dialog()).findByRole("button", { name: "Add anyway" });
+    expect(repoField().disabled).toBe(false);
+    expect(nameField().disabled).toBe(false);
+    expect(within(dialog()).queryByText("Adding api to the fleet…")).toBeNull();
+  });
+
   it("keeps Add disabled while the request is pending", async () => {
     let answer: (response: Response) => void = () => {};
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))));
