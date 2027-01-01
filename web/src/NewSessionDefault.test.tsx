@@ -13,7 +13,7 @@ afterEach(endTest);
 const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low"] }] };
 const antigravity: AgentHeld = { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-high" }], signed_in: true };
 const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
-const account = (provider: "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
+const account = (provider: "claude" | "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
 const loggedOut = { id: "claude_logged_out:m1", kind: "claude_logged_out", project: null, machine: "m1", machine_name: "studio", what: "not logged in", todo: "log in", terminal: null, issue_url: null, pr_url: null, retryable: false, no_account: true };
 const stored: GatewayKeys = { key: true, management: false, url: "stored" };
 const codexes = [account("codex", { id: "r-a", identity: "codex/a", email: "a", status: "failed" }), account("codex")];
@@ -28,20 +28,24 @@ interface Fleet {
 let update: (next: Fleet) => void;
 
 function Page({ first }: { first: Fleet }) {
-  const [{ agents = [], accounts = [], gateway = null, machine = { id: "m1", name: "studio" } }, setFleet] = useState(first);
+  const [{ agents = [], accounts, gateway = null, machine = { id: "m1", name: "studio" } }, setFleet] = useState(first);
   useEffect(() => {
     update = setFleet;
   }, []);
+  const held = { logins: [], skill: false, default: null, gateway, vims: null, agents };
+  const protocol = Math.max(ANTIGRAVITY_SINCE, GROK_SINCE);
+  const capable = { machine_settings: true, hosts: true, start_choices: true };
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={machine ?? undefined} />, {
     here: "m1",
     machines: [{ id: "m1", name: "studio", listed: true, status: "online", sample: null, workspaces: [] }],
     state: {
       ...emptyState,
       synced: true,
-      protocol: Math.max(ANTIGRAVITY_SINCE, GROK_SINCE),
-      capabilities: { m1: { machine_settings: true, hosts: true, start_choices: true } },
+      protocol,
+      protocols: { m2: protocol },
+      capabilities: { m1: capable, m2: capable },
       accounts,
-      held: { m1: { logins: [], skill: false, default: null, gateway, vims: null, agents } },
+      held: { m1: held, m2: held },
     },
   });
 }
@@ -103,6 +107,24 @@ describe("the agent the New session form starts on", () => {
     expect(trigger(gatewayed.dialog).textContent).toContain("Claude · ");
     act(() => update({ ...all, machine: null }));
     expect(trigger(gatewayed.dialog).textContent).toContain("Claude · ");
+  });
+
+  it("is the agent of a workspace's own machine where that machine has no Claude account, and Start sends it", async () => {
+    const laptop = { id: "m2", name: "laptop" };
+    const { dialog, calls } = await dialogOf({ agents: [codex], accounts: [account("codex", { owner: "m2" })], machine: laptop }, { items: [] });
+    expect(trigger(dialog).textContent).toContain("Codex · gpt-5-codex");
+    expect(await sent(dialog, calls)).toMatchObject({ provider: "codex", model: "gpt-5-codex", account: "codex/work" });
+  });
+
+  it("is Antigravity on another machine of a fleet with no account record at all", async () => {
+    const { dialog } = await dialogOf({ agents: [antigravity], machine: { id: "m2", name: "laptop" } }, { items: [] });
+    expect(trigger(dialog).textContent).toContain("Antigravity · ");
+  });
+
+  it("is Claude in a workspace on another machine whose default login is Ready", async () => {
+    const accounts = [account("codex", { owner: "m2" }), account("claude", { owner: "m2", default_login: true })];
+    const { dialog } = await dialogOf({ agents: [codex], accounts, machine: { id: "m2", name: "laptop" } });
+    expect(trigger(dialog).textContent).toContain("Claude · ");
   });
 
   it("follows the fleet until an agent is picked, and keeps the prompt", async () => {

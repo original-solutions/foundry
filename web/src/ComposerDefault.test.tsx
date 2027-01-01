@@ -24,7 +24,7 @@ const views = machines.map(({ id, name }) => ({ id, name, listed: true, status: 
 const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low"] }] };
 const antigravity: AgentHeld = { provider: "antigravity", version: "1.6.4", models: [{ model: "gemini-4-neon-high" }], signed_in: true };
 const grok: AgentHeld = { provider: "grok", version: "1.0.116" };
-const account = (provider: "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
+const account = (provider: "claude" | "codex" | "grok", over: Partial<AccountRecord> = {}): AccountRecord => ({ id: `r-${provider}`, owner: "m1", provider, kind: "subscription", identity: `${provider}/work`, email: "work", directory: "/h/work", status: "ready", ...over });
 const loggedOut = { id: "claude_logged_out:m1", kind: "claude_logged_out", project: null, machine: "m1", machine_name: "studio", what: "not logged in", todo: "log in", terminal: null, issue_url: null, pr_url: null, retryable: false, no_account: true };
 const stored: GatewayKeys = { key: true, management: false, url: "stored" };
 const codexes = [account("codex", { id: "r-a", identity: "codex/a", email: "a", status: "failed" }), account("codex")];
@@ -40,7 +40,7 @@ let update: (next: Fleet) => void;
 
 function Box({ first, schedulable }: { first: Fleet; schedulable: boolean }) {
   const launch = useCreateWorkspace();
-  const [{ agents = [], elsewhere = [], accounts = [], gateway = null }, setFleet] = useState(first);
+  const [{ agents = [], elsewhere = [], accounts, gateway = null }, setFleet] = useState(first);
   useEffect(() => {
     update = setFleet;
   }, []);
@@ -145,15 +145,38 @@ describe("the agent the new task form starts on", () => {
     expect(screen.queryByText(NOTICE) !== null).toBe(agent === "Claude");
   });
 
-  it("is Claude on a machine whose Claude sign-in this page cannot tell, and the rule's agent again back here", async () => {
-    await show({ agents: [codex], accounts: [account("codex")], elsewhere: [antigravity] });
+  it("is Claude on another machine whose default login is Ready, and the rule's agent again back here", async () => {
+    await show({ agents: [codex], accounts: [account("codex"), account("claude", { owner: "m2", default_login: true })], elsewhere: [antigravity] });
     await modelButton("gpt-5-codex");
     await moveTo("m2");
     await modelButton("opus");
+    expect(screen.queryByText(/^No Claude account/)).toBeNull();
     await moveTo("choose");
     await modelButton("opus");
     await moveTo("");
     await modelButton("gpt-5-codex");
+  });
+
+  it("is the other machine's own agent where that machine has no Claude account, and Start sends it", async () => {
+    const reads = await show({ agents: [antigravity], accounts: [account("codex", { owner: "m2" })], elsewhere: [codex] });
+    await modelButton("gemini-4-neon-high");
+    type("fix the login page");
+    await moveTo("m2");
+    await modelButton("gpt-5-codex");
+    expect((document.getElementById("task") as HTMLTextAreaElement).value).toBe("fix the login page");
+    expect(await started(reads)).toMatchObject({ provider: "codex", model: "gpt-5-codex", account: "codex/work" });
+  });
+
+  it("is the other machine's agent though Claude can start here, and keeps a picked Claude", async () => {
+    await show({ agents: [codex], elsewhere: [antigravity] }, { items: [] });
+    await modelButton("opus");
+    await moveTo("m2");
+    await modelButton("gemini-4-neon-high");
+    await pick("Claude");
+    await modelButton("opus");
+    await moveTo("");
+    await moveTo("m2");
+    await modelButton("opus");
   });
 
   it.each([
