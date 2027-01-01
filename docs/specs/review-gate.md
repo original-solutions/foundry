@@ -171,8 +171,9 @@ The names and numbers in them are sample data. The Flow frames show only what th
 ## Wire
 
 - `SharedSettings.review_gate`, its own family with its own stamp: `built_in` (a boolean) `personas`, a map from a persona's id to `on` and `prompt`, each optional, and `shared` and `checker`, the two other texts, each optional. A text equal to the default is stored as none.
+- `GET /api/review-gate/settings` answers every persona in order with its id, name, default prompt, prompt in effect, whether it is on and whether it is edited, and the two other texts the same way. `POST` takes only what changes, and null resets a text ([ADR 207](../adr/0207-the-review-prompts-are-compiled-in-from-one-generated-file.md)).
 - An id this build does not know, saved by a later one, is kept and passed on. A machine that does not know one that is on refuses the review. The family is taken whole from one copy when two meet, so a merge cannot leave no persona on.
-- Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. `REVIEW_NOW_SINCE` gates a review by hand.
+- Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. Until then every save that turns it on is refused. `REVIEW_NOW_SINCE` gates a review by hand.
 - The review's start call gains the shared rules, the checker's prompt and every built-in persona, each with an id, a name, a prompt and whether it is on, so that a repo that turns test integrity on gets the coordinator's prompt for it. A call without them is a review by the Python program.
 - A session's record says which pull request, round and persona it is for.
 - Turning `built_in` on or off counts from the next review.
