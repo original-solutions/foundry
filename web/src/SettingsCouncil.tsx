@@ -1,12 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
 import { providerLabel } from "./accounts";
-import { factoryOverview, post, refused, refusedField } from "./api";
+import { factoryOverview, refusedField } from "./api";
 import { CouncilMembers } from "./CouncilMembers";
+import { saveCouncil, type CouncilBody, type SeatSent } from "./councilSave";
 import { factoryKey } from "./factory";
 import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
-import type { CouncilSaved } from "./generated/rest";
-import type { AgentHeldModel, AgentModel, CouncilLens, CouncilSeat, CouncilSettings, SeatAgent } from "./generated/wire";
+import type { AgentHeldModel, CouncilLens, CouncilSeat, CouncilSettings } from "./generated/wire";
 import { useLanding } from "./landing";
 import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
@@ -36,11 +36,9 @@ import {
 } from "./settingSpots";
 import { Row, Section, type PageProps } from "./SettingsRow";
 
-type SeatSent = Omit<CouncilSeat, "codex" | "agent"> & { codex?: AgentModel | null; agent?: SeatAgent | null };
 type AgentPart = Exclude<CouncilPart, "model" | "effort">;
 
 type SeatShown = Omit<SeatRow, "seat">;
-type Body = Record<string, SeatSent> | { seats: ({ lens: CouncilLens } & SeatSent)[] };
 
 const lensChoices = (lens: CouncilLens) => (councilLenses.some((l) => l.lens === lens) ? councilLenses : [lensNamed(lens), ...councilLenses]);
 
@@ -140,7 +138,7 @@ const seatOf = (values: CouncilTexts, edits: CouncilTexts, id: string, held: Cou
 const shutAgent = (values: CouncilTexts, edits: CouncilTexts, id: string, held: CouncilSeat | undefined): Pick<SeatSent, "codex" | "agent"> =>
   seatAgent(values, id) === "claude" && !(`${id}_agent` in edits) ? { codex: held?.codex, agent: held?.agent } : {};
 
-function wholeValue(values: CouncilTexts, edits: CouncilTexts, saved: SeatRow[], shown: SeatShown[], asList: boolean): Body {
+function wholeValue(values: CouncilTexts, edits: CouncilTexts, saved: SeatRow[], shown: SeatShown[], asList: boolean): CouncilBody {
   const accounts = saved.some(({ seat }) => seat?.account);
   const seats = shown.map(({ id, lens }) => {
     const held = saved.find((row) => row.id === id)?.seat;
@@ -155,12 +153,6 @@ function wholeValue(values: CouncilTexts, edits: CouncilTexts, saved: SeatRow[],
 const NONE: CouncilSettings = {};
 
 const fallback = (value: string | undefined) => (value ? `${FACTORYS} (${value})` : FACTORYS);
-
-async function saveCouncil(council: Body): Promise<CouncilSettings> {
-  const { status, json } = await post("/api/council/settings", council);
-  if (status !== 200) throw refused(status, json);
-  return (json as unknown as CouncilSaved).settings;
-}
 
 export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
   const seq = state.settings.seq;

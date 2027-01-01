@@ -3,11 +3,13 @@ import { Link } from "@tanstack/react-router";
 import { Dialog, Popover } from "radix-ui";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, PlusIcon } from "./accountIcons";
-import { outlined } from "./AddAccount";
-import { get, post, refused } from "./api";
-import { ArrowUpRightIcon, ArrowUpRightSmallIcon, ChevronRightIcon, CloseIcon, NoteIcon, SavedIcon, ShieldIcon, TrashIcon, VoteIcon, YesIcon } from "./councilIcons";
-import type { CouncilMembers as Checked, CouncilSaved } from "./generated/rest";
+import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
+import { get } from "./api";
+import { ArrowUpRightIcon, ArrowUpRightSmallIcon, ChevronRightIcon, NoteIcon, SavedIcon, ShieldIcon, TrashIcon, VoteIcon, YesIcon } from "./councilIcons";
+import { saveCouncil } from "./councilSave";
+import type { CouncilMembers as Checked } from "./generated/rest";
 import type { CouncilSeat, CouncilSettings } from "./generated/wire";
+import { EffortPicker } from "./EffortPicker";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
 import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, withAgent, withModel, type Choice, type MemberTexts } from "./memberFields";
@@ -30,10 +32,11 @@ const narrowHeading = "ml-0.5 text-[17px] leading-[21px] text-(--set-text)";
 const card = `bg-(--set-card) ${outlined}`;
 const accentLink = "text-[13px] font-semibold text-(--set-accent-text)";
 const columns = "grid grid-cols-[141px_minmax(0,325fr)_minmax(0,274fr)_minmax(0,316fr)_44px]";
-const rowBox = `h-[34px] rounded-[7px] text-[13px] font-medium ${card}`;
+const ringWithin = "has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none";
+const rowBox = `h-[34px] rounded-[7px] text-[13px] font-medium ${card} ${focusRing} ${ringWithin}`;
 const phoneBox = "max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]";
 
-const providerBar: Record<MemberTexts["provider"], string> = { claude: "bg-(--set-accent)", codex: "bg-[#5B8DEF]", antigravity: "bg-[#B98AF2]", grok: "bg-[#E5A64B]" };
+const providerBar: Record<MemberTexts["provider"], string> = { claude: "bg-(--set-accent)", codex: "bg-(--set-codex)", antigravity: "bg-(--set-antigravity)", grok: "bg-(--set-grok)" };
 
 const ordinal = (at: number) => String(at + 1).padStart(2, "0");
 const factorys = (value: string | undefined) => (value ? `Factory (${value})` : "Factory");
@@ -49,7 +52,7 @@ function Chosen({ value, choices, onChange, disabled, className, ...labels }: La
   const shown = choices.some((c) => c.value === value) ? choices : [...choices, { value, text: value }];
   return (
     <div className={`relative ${className} ${disabled ? "opacity-50" : ""}`}>
-      <select {...labels} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="h-full w-full min-w-0 appearance-none truncate rounded-[inherit] bg-transparent pt-px pr-8 pl-3 text-(--set-text) disabled:cursor-not-allowed">
+      <select {...labels} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="h-full w-full min-w-0 appearance-none truncate rounded-[inherit] bg-transparent pr-8 pl-3 text-(--set-text) disabled:cursor-not-allowed">
         {shown.map((c) => (
           <option key={c.value} value={c.value}>
             {c.text}
@@ -124,12 +127,12 @@ function EffortField({ texts, state, machines, factoryEffort, onChange, disabled
   const none = texts.provider === "antigravity";
   const unset = none ? "None" : texts.provider === "claude" ? factorys(factoryEffort) : "Choose an effort";
   const efforts = none ? [] : offeredEfforts(texts, offeredModels(texts, state, machines));
-  return <Chosen {...labels} className={className} disabled={disabled || none} value={texts.effort} choices={[{ value: "", text: unset }, ...efforts.map((effort) => ({ value: effort, text: effort }))]} onChange={(effort) => onChange({ ...texts, effort })} />;
+  return <EffortPicker {...labels} value={texts.effort} unset={unset} efforts={efforts} disabled={disabled || none} className={`text-(--set-text) [&>select]:pl-3 [&>svg]:mr-[11px] ${className}`} onChange={(effort) => onChange({ ...texts, effort })} />;
 }
 
 function Alert({ children, className = "" }: { children: ReactNode; className?: string }) {
   return (
-    <p role="alert" className={`text-[13px] leading-[18px] break-words text-red-400 ${className}`}>
+    <p role="alert" className={`text-[13px] leading-[18px] break-words text-(--set-err) ${className}`}>
       {children}
     </p>
   );
@@ -148,11 +151,11 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
     setTexts(next);
   };
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange: change, disabled: pending, className: `${rowBox} ${phoneBox} [&>select]:pt-0` };
+  const part = { ...on, texts, onChange: change, disabled: pending, className: `${rowBox} ${phoneBox}` };
   const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:ml-0.5 max-md:font-normal max-md:text-(--set-muted)";
   const listed = texts.account !== "" && offeredModels(texts, fleet.state, fleet.machines).length > 0;
   const accounts = (
-    <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? "mr-[5px] -mt-px flex items-center gap-2.5 text-[12px] font-semibold text-(--set-accent-text)" : `mt-8 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card}`}>
+    <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? `mr-[5px] -mt-px flex items-center gap-2.5 rounded-sm text-[12px] font-semibold text-(--set-accent-text) ${focusRing}` : `mt-8 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}>
       {roomy ? "AI accounts" : "Manage AI accounts"}
       {roomy ? <ArrowUpRightSmallIcon className="-mt-px" /> : <ChevronRightIcon className="text-(--set-muted)" />}
     </Link>
@@ -161,78 +164,68 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
     <Dialog.Root open onOpenChange={(open) => !open && !pending && onClose()}>
       <Dialog.Portal>
         <Dialog.Overlay className="absolute inset-0 z-50 bg-(--set-backdrop)" />
-        <Dialog.Content
-          {...returnFocus}
-          data-testid="member-dialog"
-          className={`absolute inset-0 z-50 flex flex-col overflow-hidden font-flow leading-[normal] ${roomy ? `m-auto h-fit max-h-[calc(100dvh-32px)] w-[564px] max-w-[calc(100vw-32px)] rounded-[14px] bg-(--set-card) shadow-[0_14px_50px_#00000099] ${outlined}` : "bg-(--set-bg)"}`}
-        >
-          <div className="flex min-h-0 grow flex-col overflow-y-auto max-md:px-4 max-md:pt-4 max-md:pb-6">
-            {!roomy && <Dialog.Close className="self-start text-[14px] font-semibold text-(--set-accent-text)">‹ Council</Dialog.Close>}
-            <div className="flex items-start justify-between md:px-[26px] md:pt-[23px]">
-              <Dialog.Title className="text-[22px] leading-[27px] font-semibold text-(--set-text) max-md:mt-5 max-md:text-[26px] max-md:leading-8 max-md:font-normal">{title}</Dialog.Title>
-              {roomy && (
-                <Dialog.Close aria-label="Close" className="mt-[5px] mr-[3px] text-(--set-muted)">
-                  <CloseIcon />
-                </Dialog.Close>
-              )}
-            </div>
-            <div className="flex flex-col md:px-[26px]">
-              <Dialog.Description className="mt-3 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-3.5 max-md:ml-0.5 max-md:max-w-[352px] max-md:text-[14px] max-md:leading-[19px] max-md:font-normal">This member votes on every question sent to Council.</Dialog.Description>
-              <div className="mt-[34px] flex items-center justify-between max-md:mt-[13px]">
-                <span id={`${id}-agent`} className={label}>
-                  Agent & connected account
-                </span>
-                {roomy && accounts}
-              </div>
-              <div className="mt-2.5 max-md:mt-[7px]">
-                <AgentField {...part} aria-labelledby={`${id}-agent`} />
-              </div>
-              <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
-                <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
-                  <span id={`${id}-model`} className={`truncate ${label}`}>
-                    Model on {memberName(texts, fleet.state.accounts)}
+        <BackTo value="Council">
+          <Shell {...returnFocus} data-testid="member-dialog" look="compact" width="md:w-[564px]" title={title} words="This member votes on every question sent to Council.">
+            <div className="flex min-h-0 grow flex-col overflow-y-auto max-md:px-4 max-md:pb-6">
+              <div className="flex flex-col md:px-[26px]">
+                <div className="mt-[34px] flex items-center justify-between max-md:mt-[13px]">
+                  <span id={`${id}-agent`} className={label}>
+                    Agent & connected account
                   </span>
-                  <ModelField {...part} factoryModel={factoryModel} aria-labelledby={`${id}-model`} />
+                  {roomy && accounts}
                 </div>
-                <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
-                  <span id={`${id}-effort`} className={label}>
-                    Effort
-                  </span>
-                  <EffortField {...part} factoryEffort={factoryEffort} aria-labelledby={`${id}-effort`} />
+                <div className="mt-2.5 max-md:mt-[7px]">
+                  <AgentField {...part} aria-labelledby={`${id}-agent`} />
                 </div>
+                <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
+                  <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
+                    <span id={`${id}-model`} className={`truncate ${label}`}>
+                      Model on {memberName(texts, fleet.state.accounts)}
+                    </span>
+                    <ModelField {...part} factoryModel={factoryModel} aria-labelledby={`${id}-model`} />
+                  </div>
+                  <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
+                    <span id={`${id}-effort`} className={label}>
+                      Effort
+                    </span>
+                    <EffortField {...part} factoryEffort={factoryEffort} aria-labelledby={`${id}-effort`} />
+                  </div>
+                </div>
+                <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:ml-0.5 max-md:text-[14px] max-md:leading-[19px] max-md:font-normal`}>
+                  {listed && (
+                    <>
+                      <NoteIcon className="relative top-px shrink-0 max-md:hidden" />
+                      Only models available on this account are listed.
+                    </>
+                  )}
+                </p>
+                {(missing ?? problem) && <Alert className="mt-3">{missing ?? problem}</Alert>}
+                {!roomy && accounts}
               </div>
-              <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:ml-0.5 max-md:text-[14px] max-md:leading-[19px] max-md:font-normal`}>
-                {listed && (
-                  <>
-                    <NoteIcon className="relative top-px shrink-0 max-md:hidden" />
-                    Only models available on this account are listed.
-                  </>
+              <Foot look="compact">
+                {member && (
+                  <button type="button" disabled={pending} onClick={onRemove} className={`mr-auto rounded-md text-[13px] font-semibold text-(--set-err) disabled:opacity-50 max-md:text-[14px] ${focusRing}`}>
+                    Remove member
+                  </button>
                 )}
-              </p>
-              {(missing ?? problem) && <Alert className="mt-3">{missing ?? problem}</Alert>}
-              {!roomy && accounts}
-            </div>
-            <div className="mt-[34px] flex items-center justify-end gap-[13px] border-t border-(--set-border) pt-[21px] pb-[21px] text-[13px] font-semibold max-md:mt-3 max-md:gap-2.5 max-md:border-0 max-md:pt-0 max-md:text-[14px] md:px-[26px]">
-              {member && (
-                <button type="button" disabled={pending} onClick={onRemove} className="mr-auto text-red-400 disabled:opacity-50">
-                  Remove member
+                <Dialog.Close disabled={pending} className={compactCancelButton}>
+                  Cancel
+                </Dialog.Close>
+                <button
+                  type="button"
+                  disabled={pending}
+                  onClick={() => {
+                    setAsked(true);
+                    if (!memberMissing(texts)) onSubmit(texts);
+                  }}
+                  className={compactPrimaryButton}
+                >
+                  {member ? "Save member" : "Add member"}
                 </button>
-              )}
-              <Dialog.Close disabled={pending} className={`h-[35px] w-[94px] rounded-[7px] pb-px text-(--set-text) disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] ${member ? "" : "max-md:w-auto max-md:flex-[158]"} ${outlined}`}>Cancel</Dialog.Close>
-              <button
-                type="button"
-                disabled={pending}
-                onClick={() => {
-                  setAsked(true);
-                  if (!memberMissing(texts)) onSubmit(texts);
-                }}
-                className={`h-[35px] w-[154px] rounded-[7px] pb-px bg-(--set-accent) text-(--set-on-accent) disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] ${member ? "max-md:w-[124px]" : "max-md:w-auto max-md:flex-[190]"}`}
-              >
-                {member ? "Save member" : "Add member"}
-              </button>
+              </Foot>
             </div>
-          </div>
-        </Dialog.Content>
+          </Shell>
+        </BackTo>
       </Dialog.Portal>
     </Dialog.Root>
   );
@@ -240,7 +233,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
 
 function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemove }: { at: number; fleet: Fleet; texts: MemberTexts; disabled: boolean; note?: string; problem?: string; onChange: (next: MemberTexts) => void; onRemove: () => void }) {
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange, disabled, className: rowBox };
+  const part = { ...on, texts, onChange, disabled, className: `${rowBox} [&>select]:pt-px` };
   return (
     <li aria-label={`Member ${ordinal(at)}`} className={`${columns} min-h-[74px] border-t border-(--set-border) pt-[19px] pb-5`}>
       <span className="ml-[22px] flex size-[34px] items-center rounded-full pl-[9px] bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">{ordinal(at)}</span>
@@ -253,10 +246,10 @@ function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemo
       <div className="min-w-0 pr-[88px]">
         <EffortField {...part} factoryEffort={factoryEffort} aria-label="Effort" />
       </div>
-      <button type="button" aria-label={`Remove ${memberName(texts, fleet.state.accounts)}`} disabled={disabled} onClick={onRemove} className="-ml-2 size-[33px] p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50">
+      <button type="button" aria-label={`Remove ${memberName(texts, fleet.state.accounts)}`} disabled={disabled} onClick={onRemove} className={`-ml-2 size-[33px] rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
         <TrashIcon />
       </button>
-      {note && <p className="col-span-3 col-start-2 mt-2.5 text-[13px] leading-[18px] text-amber-300">{note}</p>}
+      {note && <p className="col-span-3 col-start-2 mt-2.5 text-[13px] leading-[18px] text-(--set-warn)">{note}</p>}
       {problem && <Alert className="col-span-3 col-start-2 mt-2.5">{problem}</Alert>}
     </li>
   );
@@ -268,7 +261,7 @@ function NarrowRow({ at, fleet, texts, disabled, onOpen }: { at: number; fleet: 
   const effort = texts.effort || (factory ? fleet.factoryEffort : undefined);
   return (
     <li aria-label={`Member ${ordinal(at)}`}>
-      <button type="button" aria-label={`Edit ${name}`} disabled={disabled} onClick={onOpen} className="flex min-h-[69px] w-full items-center pl-3 text-left disabled:opacity-50">
+      <button type="button" aria-label={`Edit ${name}`} disabled={disabled} onClick={onOpen} className={`flex min-h-[69px] w-full items-center pl-3 text-left disabled:opacity-50 ${focusRing} focus-visible:-outline-offset-2`}>
         <span className="mr-2.5 flex size-[30px] shrink-0 items-center justify-center rounded-lg bg-(--set-raised) font-mono text-[12px] text-(--set-text)">{ordinal(at)}</span>
         <span className={`flex min-h-[69px] min-w-0 flex-1 items-center gap-1.5 pr-[13px] pb-[17px] ${at > 0 ? "border-t border-(--set-border) pt-[11px]" : "pt-3"}`}>
           <span className="min-w-0 flex-1">
@@ -373,6 +366,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
     queryKey: ["council-members", state.settings.seq, members, state.accounts, state.held],
     queryFn: async () => (await get("/api/council/members")) as Checked,
     retry: false,
+    placeholderData: (previous) => previous,
   });
   const ready = checked.isSuccess && !checked.data.missing;
   const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? WAITING) : "Checking the members…";
@@ -389,9 +383,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
     setPending(true);
     setProblem(undefined);
     try {
-      const { status, json } = await post("/api/council/settings", { members: next });
-      if (status !== 200) throw refused(status, json);
-      onSaved((json as unknown as CouncilSaved).settings);
+      onSaved(await saveCouncil({ members: next }));
       return true;
     } catch (error) {
       setProblem({ at, message: reason(error) });
@@ -404,8 +396,9 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   const put = async (texts: MemberTexts, at: number | undefined) => {
     const all = members.map(kept);
     const next: CouncilSeat[] = at === undefined ? [...all, memberSent(texts)] : all.map((member, i) => (i === at ? memberSent(texts) : member));
-    if (!(await store(next, at))) return false;
+    const stored = await store(next, at);
     if (at !== undefined) draftOn(at, undefined);
+    if (!stored) return false;
     setNotice(memberName(texts, state.accounts));
     return true;
   };

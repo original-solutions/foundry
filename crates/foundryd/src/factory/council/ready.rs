@@ -146,10 +146,7 @@ pub fn cannot_answer(
     if models.len() < 2 {
         return Some("it needs at least two members on different models".to_owned());
     }
-    let list = wanted(members);
-    ready_on(&list, settings, view)
-        .is_empty()
-        .then(|| not_ready(&list, settings, view).unwrap_or_default())
+    not_ready(&wanted(members), settings, view)
 }
 
 pub fn members_lack(
