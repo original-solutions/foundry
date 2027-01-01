@@ -79,7 +79,7 @@ function AccountRow({ accounts, line }: { accounts: Accounts; line: AccessLine }
       <Words>
         <div className="flex min-w-0 text-[15px] font-semibold whitespace-pre text-(--set-text)">
           {on ? (
-            <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`shrink-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default ${focusRing}`}>
+            <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`shrink-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${focusRing}`}>
               ⠿
             </button>
           ) : (

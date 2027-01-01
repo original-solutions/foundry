@@ -135,7 +135,7 @@ export function AccessSwitch({ accounts, line: { identity, provider, on, ordered
           disabled={accounts.reason !== undefined}
           aria-disabled={pending || undefined}
           onClick={hold}
-          onChange={() => ordered.act(identity, on ? "disable" : "enable")}
+          onChange={() => accounts.reason === undefined && ordered.act(identity, on ? "disable" : "enable")}
           className={`size-full cursor-pointer appearance-none rounded-[13px] outline-1 outline-offset-[-1px] outline-solid disabled:cursor-default ${focusRing} ${on ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-raised) outline-(--set-border)"}`}
         />
         <span aria-hidden="true" className={`pointer-events-none absolute top-[3px] size-5 rounded-[10px] ${on ? "left-[23px] bg-(--set-ok)" : "left-[3px] bg-(--set-dim)"}`} />

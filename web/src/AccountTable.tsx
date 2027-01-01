@@ -95,7 +95,7 @@ function Row({ accounts, row, position, ordered }: { accounts: Accounts; row: Ta
       <div className="sticky left-[150px] z-10 h-full w-[186px] shrink-0 bg-(--set-card)">
         {identity && ordered ? (
           <>
-            <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`absolute top-[22px] left-2.5 flex cursor-grab rounded text-(--set-muted) active:cursor-grabbing aria-disabled:cursor-default ${focusRing}`}>
+            <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`absolute top-[22px] left-2.5 flex cursor-grab rounded text-(--set-muted) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${focusRing}`}>
               <GripIcon />
             </button>
             <span data-testid="account-position" className="absolute top-[22px] left-[34px] text-[12px] font-medium text-(--set-muted)">

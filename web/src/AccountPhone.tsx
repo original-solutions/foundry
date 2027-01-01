@@ -84,7 +84,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
           type="button"
           aria-label="Drag to reorder"
           {...ordered.grip(identity)}
-          className={`ml-3 flex size-[30px] shrink-0 touch-none items-center justify-center rounded-lg font-flow-mono text-[13px] font-semibold text-(--set-muted) ${focusRing} ${position === 1 ? "bg-(--set-accent-wash)" : "bg-(--set-raised)"}`}>
+          className={`ml-3 flex size-[30px] shrink-0 touch-none items-center justify-center rounded-lg font-flow-mono text-[13px] font-semibold text-(--set-muted) aria-disabled:opacity-50 ${focusRing} ${position === 1 ? "bg-(--set-accent-wash)" : "bg-(--set-raised)"}`}>
           {String(position).padStart(2, "0")}
         </button>
       ) : (

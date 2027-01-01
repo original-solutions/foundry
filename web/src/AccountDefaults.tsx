@@ -23,7 +23,7 @@ export function ProviderControl({ accounts, phone }: { accounts: Accounts; phone
         Provider
       </span>
       <DropdownMenu.Root>
-        <DropdownMenu.Trigger asChild disabled={held}>
+        <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(held)} onKeyDown={ignoreWhile(held, menuKeys)}>
           <button type="button" aria-disabled={held || undefined} aria-labelledby={`${id}-label ${id}-value`} className={control}>
             <span id={`${id}-value`} className="flex-1 truncate">
               {providerLabel(defaults.provider)}
