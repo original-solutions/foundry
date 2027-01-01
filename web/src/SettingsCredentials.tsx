@@ -153,7 +153,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   const alone = phone && open !== null && accounts.length > 0;
 
   return (
-    <div className={`relative ${HEAD} ${alone ? "[&>section>header]:hidden [&>section>header+div]:mt-0" : ""}`}>
+    <div className={`relative ${HEAD} ${alone ? "[&>section>header]:hidden [&>section>header+div]:mt-0!" : ""}`}>
     <Page
       title="Credentials"
       intro="Choose a service and account, then select the machines that can use its token."
@@ -256,7 +256,7 @@ function Accounts({ entries, unread, adding, disabled, phone }: { entries: Entry
   const id = useId();
   return (
     <section aria-labelledby={id} className="flex min-w-0 flex-col md:rounded-[11px] md:bg-(--set-card) md:pt-[9px] md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid xl:min-h-[445px]">
-      <h3 id={id} className={`${box} h-[42px] px-3 pt-2.5 text-[15px] leading-[normal] font-semibold text-(--set-text) max-md:w-[182px] md:mx-2.5`}>
+      <h3 id={id} className={`${box} h-[42px] px-3 pt-2.5 text-[15px] leading-[normal] font-semibold text-(--set-text) max-md:w-[min(182px,calc(100%-126px))] md:mx-2.5`}>
         GitHub
       </h3>
       <ul aria-label="GitHub accounts" className="mt-[7px] flex flex-col gap-[9px] md:mx-[9px] md:mt-1.5 md:gap-2">
@@ -281,13 +281,13 @@ function AccountRow({ login, note, segments, count, current, disabled, phone, on
   const shade = current ? "bg-[color-mix(in_srgb,var(--set-accent)_var(--set-menu-new),transparent)]" : "enabled:hover:bg-(--set-raised)";
   const Arrow = phone && current ? ChosenIcon : ChevronRightIcon;
   return (
-    <li className="rounded-[10px] max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:rounded-lg">
+    <li className={`rounded-[10px] max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:rounded-lg ${current ? "" : "max-md:bg-(--set-card)"}`}>
       <button
         type="button"
         aria-current={current || undefined}
         disabled={disabled}
         onClick={onOpen}
-        className={`relative grid w-full grid-cols-[minmax(0,197px)_minmax(0,1fr)] rounded-[inherit] pr-12 pb-[21px] pl-3.5 text-left max-md:pt-3 md:grid-cols-[minmax(0,191px)_minmax(0,1fr)] md:pt-[13px] md:pb-[19px] ${shade}`}
+        className={`relative grid w-full grid-cols-[minmax(0,197px)_minmax(44px,1fr)] rounded-[inherit] pr-12 pb-[21px] pl-3.5 text-left max-md:pt-3 md:grid-cols-[minmax(0,191px)_minmax(0,1fr)] md:pt-[13px] md:pb-[19px] ${shade}`}
       >
         {login !== "" && <span className="truncate pr-3 font-flow-mono text-[15px] leading-5 font-semibold text-(--set-text) md:col-span-2 md:pr-0 md:text-[16px] md:leading-[21px]">{login}</span>}
         <span className={login === "" ? "col-span-2 text-[15px] leading-5 font-semibold text-(--set-text) md:text-[16px] md:leading-[21px]" : phone ? "mt-px truncate text-[12px] leading-[normal] font-medium text-(--set-muted)" : `col-span-2 mt-[7px] ${small}`}>
@@ -348,8 +348,8 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
   return (
     <section aria-labelledby={id} className={`min-w-0 max-md:mt-[23px] md:max-xl:mt-5 ${CARD}`}>
       <header className="flex items-start gap-4 md:pt-5 md:pr-[25px] md:pl-6">
-        <div className="min-w-0 flex-1 max-md:sr-only">
-          <h3 id={id} ref={titleRef} tabIndex={-1} className="font-flow-mono text-[21px] leading-7 font-semibold break-words text-(--set-text) outline-none">
+        <div className="min-w-0 flex-1">
+          <h3 id={id} ref={titleRef} tabIndex={-1} className="font-flow-mono text-[21px] leading-7 font-semibold break-words text-(--set-text) outline-none max-md:sr-only">
             {account.login}
           </h3>
           {!phone && (
@@ -377,7 +377,7 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
         {rows.map((row) => {
           const { word, mark, reason } = statusOf(row);
           return (
-            <li key={row.id} aria-label={row.name} className={`${line} flex-wrap pl-[3px] md:pr-2`}>
+            <li key={row.id} aria-label={row.name} className={`${line} flex-wrap pr-2 pl-[3px]`}>
               <Mark kind={mark} />
               <div className="flex min-w-0 flex-1 max-md:flex-col md:gap-2">
                 {row.linked ? (
@@ -667,7 +667,7 @@ function TokenForm({
             const state = row.lock ? "locked" : (row.outcome?.kind ?? (row.has ? "stored" : "add"));
             return (
               <li key={row.id} aria-label={row.name} className={`relative ${rule}`}>
-                <label className={`flex min-h-[62px] items-start pl-[3px] md:min-h-[59px] md:pr-2 ${row.lock ? "" : "cursor-pointer"}`}>
+                <label className={`flex min-h-[62px] items-start pr-2 pl-[3px] md:min-h-[59px] ${row.lock ? "" : "cursor-pointer"}`}>
                   {!row.lock && (
                     <input
                       type="checkbox"
@@ -702,8 +702,8 @@ function TokenForm({
         {unread !== undefined && <Unread reason={unread} className="py-3 md:px-[25px]" />}
         {!defaultRead && unread === undefined && <p className={`py-3 md:px-[25px] ${quiet}`}>Loading…</p>}
         {phone && <p className={`mt-5 pr-8 pl-px ${quiet}`}>Checking an existing login replaces its token on that machine only.</p>}
-        <div className="flex items-start gap-x-[13px] gap-y-3 max-md:mt-7 max-md:flex-wrap md:mr-[26px] md:ml-[25px] md:mt-[7px] md:border-t md:border-(--set-border) md:pt-7 md:pb-[52px]">
-          <p className={`max-md:order-last max-md:basis-full md:mt-3.5 md:min-w-0 md:flex-1 ${small}`}>The token field clears after this transfer.</p>
+        <div className="flex items-start gap-x-[13px] gap-y-3 flex-wrap max-md:mt-7 md:mr-[26px] md:ml-[25px] md:mt-[7px] md:border-t md:border-(--set-border) md:pt-7 md:pb-[52px]">
+          <p className={`max-md:order-last max-md:basis-full md:mt-3.5 md:min-w-[150px] md:flex-1 ${small}`}>The token field clears after this transfer.</p>
           <button type="button" className={`${plainButton} w-[113px] shrink-0 md:w-[110px]`} disabled={sending} onClick={onCancel}>
             Cancel
           </button>

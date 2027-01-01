@@ -130,9 +130,9 @@ export function BackTo({ children }: { children: string }) {
 
 export function SettingsBack({ groups, where, parent }: { groups: NavGroup[]; where: Where; parent: Parent | undefined }) {
   return (
-    <div id="settings-back" data-testid="settings-back" className="flex h-8 shrink-0 justify-between min-[720px]:hidden">
+    <div id="settings-back" data-testid="settings-back" className="flex h-8 shrink-0 justify-between min-[720px]:hidden has-[>[data-own-back]]:[&>:not([data-own-back])]:hidden">
       {parent && (
-        <Link to={parent.to} params={parent.params} hash={parent.hash} className={`${backLook} [:has(>[data-own-back])>&]:hidden`}>
+        <Link to={parent.to} params={parent.params} hash={parent.hash} className={backLook}>
           <BackTo>{parent.label}</BackTo>
         </Link>
       )}
