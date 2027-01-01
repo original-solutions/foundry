@@ -19,6 +19,7 @@ ADR 210 made the wrapper and set it nowhere. [machine-capacity.md](../specs/mach
 
 - A change of wrapper reaches a terminal when it opens, not while it runs.
 - A Codex session does not get the variable until #2929 has tried its sandbox.
+- On a Mac a Codex build is not granted `<home>/bin`. Only Linux has the wrapper, and each folder granted there adds denials to a list that ADR 0189 keeps at 340.
 - A scheduled session counts as other work, but the terminal that sets up its workspace counts as a person's: the machine that makes the workspace is not told who asked.
 - On macOS no command writes those files, so a setup command's clock runs as it did.
 

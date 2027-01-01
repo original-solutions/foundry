@@ -637,7 +637,13 @@ fn named_files(places: &BuildPlaces<'_>) -> Result<Files, SessionError> {
             given.to_path_buf(),
         ])
         .collect();
-    let reads = reach.read.iter().map(PathBuf::as_path).chain([program]);
+    let wrapper = claude::resolved(&data.join(crate::home::BIN));
+    let reads = reach
+        .read
+        .iter()
+        .filter(|path| cfg!(target_os = "linux") || **path != wrapper)
+        .map(PathBuf::as_path)
+        .chain([program]);
     let writes = reach.write.iter().map(PathBuf::as_path);
     let closed = reach
         .closed
@@ -1577,14 +1583,15 @@ pub(crate) mod tests {
         }
 
         fn before_the_rules(machinery: &Machinery, base_url: &str, mac: bool) -> toml::Table {
-            let mut shown = BUILD.to_owned();
-            if !mac {
-                shown = shown
-                    .lines()
-                    .filter(|line| !line.starts_with("\"@HOME@/Library/"))
-                    .collect::<Vec<_>>()
-                    .join("\n");
-            }
+            let elsewhere = match mac {
+                true => "\"@FOUNDRY_HOME@/bin\"",
+                false => "\"@HOME@/Library/",
+            };
+            let mut shown = BUILD
+                .lines()
+                .filter(|line| !line.starts_with(elsewhere))
+                .collect::<Vec<_>>()
+                .join("\n");
             let given = machinery.given();
             for (name, value) in [
                 ("EFFORT", "high"),
@@ -1919,11 +1926,12 @@ pub(crate) mod tests {
                 folder.clone(),
                 stage.clone(),
                 data.join("git-askpass"),
-                data.join("bin"),
                 machinery.program.clone(),
             ] {
                 assert_eq!(at(read.clone()), Some("read"), "{}", read.display());
             }
+            let linux = cfg!(target_os = "linux");
+            assert_eq!(at(data.join("bin")), linux.then_some("read"));
             assert_eq!(at(clone.join("config")), None);
             assert_eq!(at(worktree.join("AGENTS.md")), None);
         }

@@ -1000,7 +1000,7 @@ fn own_git_folder(worktree: &Path, clone: &Path) -> Result<Option<PathBuf>, Sess
         })
 }
 
-fn resolved(path: &Path) -> PathBuf {
+pub(super) fn resolved(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| in_resolved_parent(path))
 }
 

@@ -294,10 +294,13 @@ fn without_the_provider(profile: &str) -> String {
 }
 
 fn on_this_system(profile: &str) -> String {
-    let mac = std::env::consts::OS == "macos";
+    let elsewhere = match std::env::consts::OS {
+        "macos" => "\"@FOUNDRY_HOME@/bin\"",
+        _ => "\"@HOME@/Library/",
+    };
     profile
         .lines()
-        .filter(|line| mac || !line.starts_with("\"@HOME@/Library/"))
+        .filter(|line| !line.starts_with(elsewhere))
         .collect::<Vec<_>>()
         .join("\n")
         + "\n"
