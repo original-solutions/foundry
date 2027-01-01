@@ -8,7 +8,7 @@ import { SettingsMachines } from "./SettingsMachines";
 import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp, resizable } from "./test-utils";
 import { TelemetryContext } from "./FleetView";
 
 afterEach(() => {
@@ -266,6 +266,67 @@ describe("SettingsMachines", () => {
 
       expect((await screen.findByRole("alert")).textContent).toBe('a machine named "laptop" is already in the fleet');
       expect(nameField().value).toBe("Laptop");
+    });
+
+    describe("while the window crosses the phone's width", () => {
+      const onPhone = () => screen.queryByRole("group", { name: "Fleet summary", hidden: true }) !== null;
+
+      it("keeps the command, which is shown once", async () => {
+        const widen = resizable();
+        mockFetch(json(201, added));
+        await show();
+        add("trilogy-mac");
+        await screen.findByText(added.command);
+        widen(false);
+        expect(onPhone()).toBe(true);
+        expect(screen.getByText(added.command)).toBeDefined();
+        expect(screen.getByText("Waiting for trilogy-mac to join…")).toBeDefined();
+        widen(true);
+        expect(onPhone()).toBe(false);
+        expect(screen.getByText(added.command)).toBeDefined();
+        fireEvent.click(screen.getByRole("button", { name: "Done" }));
+        await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      });
+
+      it("shows the command that arrives after it, from a dialog opened on the phone", async () => {
+        const widen = resizable();
+        let answer: (response: Response) => void = () => {};
+        fakeDaemon({ "POST /api/machines/add": () => new Promise<Response>((resolve) => (answer = resolve)) });
+        await show();
+        widen(false);
+        add("trilogy-mac");
+        await waitFor(() => expect(screen.getByRole<HTMLButtonElement>("button", { name: "Add" }).disabled).toBe(true));
+        widen(true);
+        expect(onPhone()).toBe(false);
+        expect(nameField().value).toBe("trilogy-mac");
+        act(() => answer(json(201, added)));
+        expect(await screen.findByText(added.command)).toBeDefined();
+      });
+
+      it("keeps the name and why it was refused", async () => {
+        const widen = resizable();
+        mockFetch(json(409, { error: 'a machine named "laptop" is already in the fleet' }));
+        await show();
+        add("Laptop");
+        await screen.findByRole("alert");
+        widen(false);
+        expect(screen.getByRole("alert").textContent).toBe('a machine named "laptop" is already in the fleet');
+        expect(nameField().value).toBe("Laptop");
+      });
+    });
+
+    it("gives the focus back to its button, on a computer and on a phone", async () => {
+      const widen = resizable();
+      await show();
+      for (const wide of [true, false]) {
+        widen(wide);
+        const opener = screen.getByRole("button", { name: "Add machine" });
+        expect(opener.getAttribute("aria-haspopup")).toBe("dialog");
+        opener.focus();
+        fireEvent.click(opener);
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await waitFor(() => expect(document.activeElement).toBe(opener));
+      }
     });
 
     it("says the machine joined once it shows in the settings", async () => {

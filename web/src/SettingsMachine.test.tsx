@@ -10,7 +10,7 @@ import { settingsToFind } from "./settingSpots";
 import { forgetCliUpdates } from "./CliUpdates";
 import { forgetInstalls, UpdateChecklist } from "./UpdateChecklist";
 import { ME, OTHER, sample, settings } from "./test-fixtures";
-import { json, mockFetch, pageProps, renderApp } from "./test-utils";
+import { fakeDaemon, json, mockFetch, pageProps, renderApp, resizable } from "./test-utils";
 import { TelemetryContext } from "./FleetView";
 
 afterEach(() => {
@@ -1273,6 +1273,82 @@ describe("machine pause", () => {
     });
   });
 
+  describe("when another machine's page opens", () => {
+    async function pressedOnOther() {
+      let open: (id: string) => void = () => {};
+      const machines = fleet([at(ME, 1), at(OTHER, 1)], limited, {}, [ME, OTHER]);
+      function Live() {
+        const [id, setId] = useState(OTHER);
+        open = setId;
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: limited, protocol: MACHINE_PAUSE_SINCE }, machines, here: ME })} machineId={id} />;
+      }
+      await renderApp(<Live />);
+      fireEvent.click(taking());
+      return () => act(() => open(ME));
+    }
+
+    function expectOwnSwitch() {
+      const header = within(screen.getByRole("region", { name: "studio" }));
+      expect(header.getByRole("switch", { name: "Take new work" })).toBe(taking());
+      expect(taking().checked).toBe(true);
+      expect(taking().disabled).toBe(false);
+      expect(within(section()).getByText("Taking work")).toBeDefined();
+      expect(screen.queryByRole("alert")).toBeNull();
+    }
+
+    it("leaves a pause that was taken on its own machine", async () => {
+      mockFetch(new Response(null, { status: 204 }));
+      const openMe = await pressedOnOther();
+      await waitFor(() => expect(taking().disabled).toBe(false));
+      expect(taking().checked).toBe(false);
+      openMe();
+      expectOwnSwitch();
+    });
+
+    it("leaves a refusal on its own machine", async () => {
+      mockFetch(json(503, { error: "the acting coordinator cannot be reached" }));
+      const openMe = await pressedOnOther();
+      await within(section()).findByRole("alert");
+      openMe();
+      expectOwnSwitch();
+    });
+
+    it.each([
+      ["taken", () => new Response(null, { status: 204 })],
+      ["refused", () => json(503, { error: "the acting coordinator cannot be reached" })],
+    ])("leaves a pause %s after the move on its own machine", async (_, reply) => {
+      let answer: (response: Response) => void = () => {};
+      fakeDaemon({ [`POST /api/machines/${OTHER}/pause`]: () => new Promise<Response>((resolve) => (answer = resolve)) });
+      const openMe = await pressedOnOther();
+      expect(taking().disabled).toBe(true);
+      openMe();
+      expectOwnSwitch();
+      await act(async () => {
+        answer(reply());
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expectOwnSwitch();
+    });
+
+    it("keeps the next machine's own press when the first machine's answer arrives", async () => {
+      let answer: (response: Response) => void = () => {};
+      fakeDaemon({
+        [`POST /api/machines/${OTHER}/pause`]: () => new Promise<Response>((resolve) => (answer = resolve)),
+        [`POST /api/machines/${ME}/pause`]: () => new Promise<Response>(() => {}),
+      });
+      const openMe = await pressedOnOther();
+      openMe();
+      fireEvent.click(taking());
+      await act(async () => {
+        answer(json(503, { error: "the acting coordinator cannot be reached" }));
+        await new Promise((resolve) => setTimeout(resolve));
+      });
+      expect(taking().checked).toBe(false);
+      expect(taking().disabled).toBe(true);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+  });
+
   it("disables the switch for a machine the fleet's list does not hold", async () => {
     const calls = mockFetch();
     await show(OTHER, { given: { ...limited, machines: [{ id: ME, name: "studio", address: "", key: "" }] } });
@@ -1506,23 +1582,6 @@ describe("a machine's page on a phone", () => {
 });
 
 describe("a machine's page while the window crosses the phone's width", () => {
-  function resizable() {
-    let wide = true;
-    const heard = new Set<() => void>();
-    vi.stubGlobal("matchMedia", (query: string) => ({
-      get matches() {
-        return wide;
-      },
-      media: query,
-      addEventListener: (_: string, heed: () => void) => heard.add(heed),
-      removeEventListener: (_: string, heed: () => void) => heard.delete(heed),
-    }));
-    return (to: boolean) =>
-      act(() => {
-        wide = to;
-        heard.forEach((heed) => heed());
-      });
-  }
   const onPhone = () => screen.queryByRole("group", { name: "Machine summary" }) !== null;
 
   it("keeps the edits that are not saved yet, with their save bar", async () => {
@@ -1553,6 +1612,20 @@ describe("a machine's page while the window crosses the phone's width", () => {
     expect(typed()?.value).toBe("half a key");
     widen(true);
     expect(typed()?.value).toBe("half a key");
+  });
+
+  it("keeps the command to run on a machine being added", async () => {
+    const widen = resizable();
+    mockFetch(json(201, { code: "K7QX3M9PRT", command: "foundryd join 100.101.102.103 K7QX3M9PRT", expires_in_secs: 600, address: "100.64.0.9" }));
+    await show(OTHER);
+    fireEvent.click(screen.getByRole("button", { name: "Add machine" }));
+    fireEvent.change(screen.getByPlaceholderText(/^Tailscale name/), { target: { value: "trilogy-mac" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await screen.findByText("foundryd join 100.101.102.103 K7QX3M9PRT");
+    widen(false);
+    expect(screen.getByText("foundryd join 100.101.102.103 K7QX3M9PRT")).toBeDefined();
+    widen(true);
+    expect(screen.getByText("foundryd join 100.101.102.103 K7QX3M9PRT")).toBeDefined();
   });
 
   it("keeps why a pause was refused", async () => {
