@@ -6,7 +6,33 @@ import type { Api, Snapshot } from "./visual";
 
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
 
-const test = settingsTest({ frames: ["labs", "labs-on"], now: fleet.now, api: fleet.api, snapshot: fleet.snapshot });
+const waiting = (issue: number, title: string, after: number[] = []) => ({ issue, title, reason: "ready", run: null, blocked_by: after.map((number) => ({ number })), blockers_read: true });
+
+const factory = {
+  project: (fleet.snapshot as unknown as { settings: { projects: { id: string }[] } }).settings.projects[0]!.id,
+  pass: 1,
+  holds: true,
+  generation: 1,
+  not_holding: null,
+  idle: null,
+  owner_ignored: false,
+  ready: [waiting(2411, "API reference access rules"), waiting(2424, "Publish the API reference", [2411]), waiting(2427, "Test guest access", [2411])],
+  feedback_waiting: [],
+  runs: [],
+  held_up: [],
+  gate_infra: [],
+  finished: [],
+  foreign: [],
+  credential: null,
+};
+
+const test = settingsTest({
+  frames: ["labs", "labs-on"],
+  now: fleet.now,
+  api: fleet.api,
+  snapshot: fleet.snapshot,
+  events: [{ type: "factory_status", protocol: (fleet.snapshot as unknown as { protocol: number }).protocol, status: factory }],
+});
 
 const toggle = (pane: Locator) => pane.getByRole("switch", { name: "What this unlocks" });
 
@@ -42,8 +68,6 @@ for (const theme of themes) {
         await turnOn(pane);
         return pane;
       },
-      reference: { blank: ["Open Up next to see the issues under #24"] },
-      app: (pane) => ({ blank: [pane.getByText("Open Up next to see the issue names below each blocker.", { exact: true })] }),
     });
   });
 

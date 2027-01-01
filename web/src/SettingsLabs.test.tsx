@@ -1,8 +1,13 @@
 import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocation } from "@tanstack/react-router";
+import type { FactoryWaiting, Project } from "./api";
 import { forgetExperiments } from "./experiments";
+import { emptyState } from "./fleet";
 import { forgetColumn, inView } from "./flow/columnInView";
+import { clearFlowFilter, setFlowFilter } from "./flow/filter";
+import { COLUMNS, type FlowBoard, type FlowCard } from "./flow/place";
+import { FlowBoardContext } from "./flow/useFlowBoard";
 import { filledLinkButton, linkButton } from "./Modal";
 import { SettingsLabs } from "./SettingsLabs";
 import { pageProps, renderApp } from "./test-utils";
@@ -18,6 +23,38 @@ const show = (path = "/settings/labs") =>
     path,
   );
 
+const entry = (issue: number, after: number[] = [], extra: Partial<FactoryWaiting> = {}, project = "p1"): FlowCard => ({
+  key: `${project}#${issue}`,
+  kind: "ready",
+  column: "next",
+  project,
+  issue,
+  title: `issue ${issue}`,
+  ready: { issue, title: `issue ${issue}`, reason: "ready", run: null, blocked_by: after.map((number) => ({ number })), ...extra },
+  blocked: after.length > 0,
+  workspaces: [],
+  terminals: [],
+  items: [],
+  feedbackWaiting: false,
+  dead: false,
+  waitsForGateSlot: false,
+});
+
+const projects: Project[] = [
+  { id: "p1", name: "one", repo: "https://github.com/o/one" },
+  { id: "p2", name: "two", repo: "https://github.com/o/two" },
+];
+
+const showWith = (next: FlowCard[]) => {
+  const columns = Object.fromEntries(COLUMNS.map((id) => [id, id === "next" ? next : []])) as unknown as FlowBoard["columns"];
+  return renderApp(
+    <FlowBoardContext.Provider value={{ columns, offBoard: [] }}>
+      <SettingsLabs {...pageProps({ state: { ...emptyState, synced: true, settings: { ...emptyState.settings, projects } } })} />
+    </FlowBoardContext.Provider>,
+    "/settings/labs",
+  );
+};
+
 const card = () => screen.getByRole("region", { name: "What this unlocks" });
 const toggle = () => screen.getByRole<HTMLInputElement>("switch", { name: "What this unlocks" });
 const open = () => within(card()).getByRole("link", { name: "Open Up next" });
@@ -26,6 +63,7 @@ beforeEach(() => {
   localStorage.clear();
   forgetExperiments();
   forgetColumn();
+  clearFlowFilter();
 });
 
 afterEach(() => {
@@ -132,5 +170,45 @@ describe("the Labs page", () => {
   it("lands on the switch from Jump to", async () => {
     await show("/settings/labs#unlocks");
     await waitFor(() => expect(document.activeElement).toBe(toggle()));
+  });
+
+  describe("while the experiment is on, the line below Preview enabled", () => {
+    const ANY = "Open Up next to see the issue names below each blocker.";
+    const under = (issue: number) => `Open Up next to see the issues under #${issue}.`;
+    const says = (line: string) => {
+      fireEvent.click(toggle());
+      expect(within(card()).getByText(/^Open Up next to see/).textContent).toBe(line);
+    };
+
+    it("names the first issue in Up next that other issues wait on", async () => {
+      await showWith([entry(7), entry(8), entry(9), entry(10, [9]), entry(11, [8])]);
+      says(under(8));
+    });
+
+    it("names no issue when none in Up next waits on another", async () => {
+      await showWith([entry(7), entry(8)]);
+      says(ANY);
+    });
+
+    it("passes over a blocker that itself waits, and one whose waiting issues are postponed", async () => {
+      await showWith([entry(7), entry(8, [5]), entry(9, [8]), entry(10, [7], { postponed: true })]);
+      says(ANY);
+    });
+
+    it("passes over a blocker only another project's issues wait on", async () => {
+      await showWith([entry(7), entry(11, [], { blocked_by: [{ number: 7, repo: "o/one" }] }, "p2")]);
+      says(ANY);
+    });
+
+    it("passes over a blocker the column keeps behind its More row", async () => {
+      await showWith([...Array.from({ length: 30 }, (_, at) => entry(at + 1)), entry(40, [30])]);
+      says(ANY);
+    });
+
+    it("passes over a blocker that Flow's filter hides", async () => {
+      setFlowFilter({ project: "p2" });
+      await showWith([entry(7), entry(8, [7]), entry(9, [], {}, "p2"), entry(10, [9], {}, "p2")]);
+      says(under(9));
+    });
   });
 });

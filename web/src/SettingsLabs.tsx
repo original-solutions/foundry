@@ -1,9 +1,16 @@
 import { Link } from "@tanstack/react-router";
-import { type FC, type ReactNode, useId, useRef } from "react";
+import { type FC, type ReactNode, useContext, useId, useMemo, useRef } from "react";
+import type { Project } from "./api";
 import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments } from "./experiments";
+import { issueShown } from "./factory";
 import { lookAtColumn } from "./flow/columnInView";
+import { filterBoard, useFlowFilter } from "./flow/filter";
+import { unlockedBy } from "./flow/mergeFacts";
+import { upNextOrder } from "./flow/UpNext";
+import { FlowBoardContext } from "./flow/useFlowBoard";
 import { ArrowRightIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
 import { useLanding } from "./landing";
+import { MD, useMediaQuery } from "./media";
 import { filledLinkButton, linkButton } from "./Modal";
 import { spotOn } from "./settingSpots";
 import { Page, type PageProps } from "./SettingsRow";
@@ -94,8 +101,20 @@ interface Face {
   place: string;
   Drawing: FC<{ tone: string }>;
   off: string;
-  on: string;
+  On: FC<{ projects: Project[] }>;
   Open: FC<{ filled: boolean }>;
+}
+
+function UnlocksOn({ projects }: { projects: Project[] }) {
+  const all = useContext(FlowBoardContext);
+  const filter = useFlowFilter();
+  const phone = !useMediaQuery(MD, true);
+  const blocker = useMemo(() => {
+    const next = all ? filterBoard(all, filter).columns.next : [];
+    const rows = upNextOrder(next, { phone, open: false, shown: { postponed: false, waiting: false } });
+    return rows.find((card) => unlockedBy(card, next, projects).some((one) => one.card.project === card.project))?.issue;
+  }, [all, filter, phone, projects]);
+  return <>{blocker === undefined ? "Open Up next to see the issue names below each blocker." : `Open Up next to see the issues under ${issueShown(blocker)}.`}</>;
 }
 
 function OpenUpNext({ filled }: { filled: boolean }) {
@@ -117,12 +136,12 @@ const faces: Record<ExperimentKey, Face> = {
     place: "UP NEXT",
     Drawing: UnlocksDrawing,
     off: "Turn on to see the issue names below each blocker in Up next.",
-    on: "Open Up next to see the issue names below each blocker.",
+    On: UnlocksOn,
     Open: OpenUpNext,
   },
 };
 
-function ExperimentCard({ experiment: { key, title, help }, on }: { experiment: (typeof experiments)[number]; on: boolean }) {
+function ExperimentCard({ experiment: { key, title, help }, on, projects }: { experiment: (typeof experiments)[number]; on: boolean; projects: Project[] }) {
   const id = useId();
   const face = faces[key];
   return (
@@ -156,7 +175,7 @@ function ExperimentCard({ experiment: { key, title, help }, on }: { experiment: 
       <div className="mt-[34px] flex items-start gap-4 max-[719px]:mt-[19px] max-[719px]:flex-col max-[719px]:items-stretch max-[719px]:gap-[13px]">
         <div className="min-w-0 flex-1">
           <p className={`text-[15px] ${on ? "text-(--set-ok-text)" : "text-(--set-text)"}`}>{on ? "Preview enabled" : "Off by default"}</p>
-          <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? face.on : face.off}</p>
+          <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? <face.On projects={projects} /> : face.off}</p>
         </div>
         <div className="mt-2 flex max-[719px]:mt-0">
           <face.Open filled={on} />
@@ -166,7 +185,7 @@ function ExperimentCard({ experiment: { key, title, help }, on }: { experiment: 
   );
 }
 
-export const SettingsLabs: FC<PageProps> = () => {
+export const SettingsLabs: FC<PageProps> = ({ state }) => {
   const root = useRef<HTMLDivElement>(null);
   const enabled = useEnabledExperiments();
   useLanding(root, "labs", spotOn("labs"));
@@ -186,7 +205,7 @@ export const SettingsLabs: FC<PageProps> = () => {
       >
         <div className="mt-[41px] flex flex-col gap-4 max-[719px]:mt-[27px]">
           {experiments.map((experiment) => (
-            <ExperimentCard key={experiment.key} experiment={experiment} on={enabled.includes(experiment.key)} />
+            <ExperimentCard key={experiment.key} experiment={experiment} on={enabled.includes(experiment.key)} projects={state.settings.projects} />
           ))}
           <p className="mt-[18px] flex items-start gap-[11px] pl-px text-[14px] leading-[normal] text-(--set-muted) max-[719px]:mt-0">
             <span className="shrink-0">
