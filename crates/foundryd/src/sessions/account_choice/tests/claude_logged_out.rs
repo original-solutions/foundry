@@ -49,6 +49,8 @@ impl Fake {
 
 const LOGGED_OUT: &str = r#"{"loggedIn": false}"#;
 const LOGGED_IN: &str = r#"{"loggedIn": true}"#;
+const NAMED: &str =
+    r#"{"loggedIn": true, "email": "a@a.dev", "orgId": "org", "subscriptionType": "max"}"#;
 
 async fn until(what: &str, done: impl Fn() -> bool) {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -162,24 +164,40 @@ async fn a_check_that_began_earlier_never_overwrites_a_later_ones_answer() {
 async fn a_login_that_names_no_account_is_kept_until_it_names_one_or_is_out() {
     let fake = Fake::new(LOGGED_IN);
     let login = fake.login(None);
-    assert!(!login.signed_in_unnamed());
+    assert_eq!(login.signed_in_unnamed(), None);
 
     login.round().await;
-    assert!(login.signed_in_unnamed());
+    assert_eq!(login.signed_in_unnamed(), Some(true));
 
-    fake.answer(
-        r#"{"loggedIn": true, "email": "a@a.dev", "orgId": "org", "subscriptionType": "max"}"#,
-    );
+    fake.answer(NAMED);
     login.round().await;
-    assert!(!login.signed_in_unnamed());
+    assert_eq!(login.signed_in_unnamed(), Some(false));
 
     fake.answer(LOGGED_IN);
     login.round().await;
-    assert!(login.signed_in_unnamed());
+    assert_eq!(login.signed_in_unnamed(), Some(true));
 
     fake.answer(LOGGED_OUT);
     login.round().await;
-    assert!(!login.signed_in_unnamed());
+    assert_eq!(login.signed_in_unnamed(), Some(false));
+}
+
+#[tokio::test]
+async fn a_check_that_gave_no_answer_leaves_what_the_last_one_said_of_the_account() {
+    for (answer, said) in [(LOGGED_IN, true), (NAMED, false)] {
+        let fake = Fake::new("not json");
+        let login = fake.login(None);
+        login.round().await;
+        assert_eq!(login.signed_in_unnamed(), None);
+
+        fake.answer(answer);
+        login.round().await;
+        fake.answer("not json");
+        login.round().await;
+
+        assert_eq!(login.logged_out(), Some(LoggedOut::Unchecked));
+        assert_eq!(login.signed_in_unnamed(), Some(said));
+    }
 }
 
 mod stored_gateway_url {
@@ -216,11 +234,11 @@ mod stored_gateway_url {
         login.set_secrets(secrets.clone());
 
         login.round().await;
-        assert!(login.signed_in_unnamed());
+        assert_eq!(login.signed_in_unnamed(), Some(true));
 
         secrets.set(GATEWAY_URL, STORED).unwrap();
         login.round().await;
-        assert!(!login.signed_in_unnamed());
+        assert_eq!(login.signed_in_unnamed(), Some(false));
     }
 
     #[tokio::test]

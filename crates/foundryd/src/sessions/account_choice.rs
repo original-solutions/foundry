@@ -653,7 +653,7 @@ async fn directory_there(dir: &Path) -> Result<bool, SessionError> {
 struct LastAnswer {
     began: u64,
     out: Option<LoggedOut>,
-    unnamed: bool,
+    unnamed: Option<bool>,
 }
 
 pub struct Login {
@@ -792,7 +792,7 @@ impl Login {
         lock(&self.last).out
     }
 
-    pub(crate) fn signed_in_unnamed(&self) -> bool {
+    pub(crate) fn signed_in_unnamed(&self) -> Option<bool> {
         lock(&self.last).unnamed
     }
 
@@ -804,7 +804,11 @@ impl Login {
             *last = LastAnswer {
                 began,
                 out: answer.as_ref().err().copied(),
-                unnamed: matches!(answer, Ok(Err(_))),
+                unnamed: match &answer {
+                    Ok(sign_in) => Some(sign_in.is_err()),
+                    Err(LoggedOut::NotLoggedIn) => Some(false),
+                    Err(LoggedOut::Unchecked) => last.unnamed,
+                },
             };
         }
         answer
@@ -1182,7 +1186,7 @@ impl Login {
         } else {
             let mut last = lock(&self.last);
             last.out = None;
-            last.unnamed = false;
+            last.unnamed = Some(false);
         }
         let Some(held) = self.held.get() else {
             return;
