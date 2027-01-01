@@ -194,10 +194,18 @@ exec cat
         workspace: WorkspaceId,
         project: ProjectId,
     ) -> Result<SessionId, SessionError> {
+        seated_as(f, workspace, seat(project)).await
+    }
+
+    async fn seated_as(
+        f: &Fx,
+        workspace: WorkspaceId,
+        start: CouncilStart,
+    ) -> Result<SessionId, SessionError> {
         let start = CouncilStart {
             provider: Provider::Antigravity,
             effort: String::new(),
-            ..seat(project)
+            ..start
         };
         f.sessions
             .start_council_session(
@@ -325,6 +333,33 @@ exec cat
             assert_eq!(f.sessions.seat_reads_refused(id), refused);
             f.restart().await;
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_council_member_is_held_to_a_seats_rules_and_reads() {
+        let f = machine("0").await;
+        let start = member(ProjectId::random());
+
+        let id = seated_as(&f, WorkspaceId::random(), start).await.unwrap();
+
+        let seen = f.shown(id, |t| value(t, "READY=").is_some()).await;
+        for name in ["GH_TOKEN=", "GITHUB_TOKEN="] {
+            assert_eq!(value(&seen, name).as_deref(), Some("unset"), "{seen}");
+        }
+        assert_eq!(args(&seen)[..3], ["--mode", "plan", "--sandbox"]);
+        let denied = rules(&written(&f, id, "settings.json"), "deny");
+        for rule in ["write_file(*)", "command(*)", "read_url(*)"] {
+            assert!(denied.contains(&rule.to_owned()), "{rule}: {denied:?}");
+        }
+        let inside = f.worktree.path().join("lib.rs");
+        std::fs::write(&inside, "fn main() {}").unwrap();
+        let link = f.worktree.path().join("link");
+        std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+        for (path, wanted) in [(&inside, "allow"), (&link, "deny")] {
+            let answer = asked_to_read(&f, id, path).await;
+            assert_eq!(answer["decision"], wanted, "{path:?}");
+        }
+        assert_eq!(f.sessions.seat_reads_refused(id), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -586,6 +621,14 @@ fn seat(project: ProjectId) -> CouncilStart {
     }
 }
 
+fn member(project: ProjectId) -> CouncilStart {
+    CouncilStart {
+        lens: None,
+        label: "Member 01".into(),
+        ..seat(project)
+    }
+}
+
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter()
         .position(|a| a == name)
@@ -746,6 +789,58 @@ async fn a_seat_starts_read_only_on_its_own_model_with_no_github_token_hub_or_le
     assert_eq!(typed, SEAT_LINE);
     assert_eq!(f.sessions.is_factory(id), Some(project));
     assert!(f.sessions.is_gate_session(id));
+}
+
+#[tokio::test]
+async fn a_council_member_starts_read_only_and_is_held_to_a_seats_reads() {
+    let f = Fx::new(SEAT_SCRIPT).await;
+    let id = f
+        .sessions
+        .start_council_session(
+            WorkspaceId::random(),
+            f.worktree.path(),
+            member(ProjectId::random()),
+            Fx::message(SEAT_LINE),
+        )
+        .await
+        .unwrap();
+
+    let seen = f.shown(id, |t| value(t, "PROMPT=").is_some()).await;
+    let args = args(&seen);
+    for (name, wanted) in [("--tools", "Read,Grep,Glob"), ("--setting-sources", "")] {
+        assert_eq!(flag(&args, name).as_deref(), Some(wanted), "{args:?}");
+    }
+    for name in ["GH_TOKEN=", "GITHUB_TOKEN="] {
+        assert_eq!(value(&seen, name).as_deref(), Some(""), "{seen}");
+    }
+    assert!(!seen.contains(TOKEN), "{seen}");
+    assert_eq!(
+        settings_of(&f, id)["hooks"]["PreToolUse"],
+        claude::council_settings_json(
+            &f.sessions_dir().join(format!("{id}.curl")),
+            &seat_refusals(&folder(&f.sessions_dir(), id)),
+        )["hooks"]["PreToolUse"],
+    );
+
+    let inside = f.worktree.path().join("lib.rs");
+    std::fs::write(&inside, "fn main() {}").unwrap();
+    let link = f.worktree.path().join("link");
+    std::os::unix::fs::symlink("/etc/passwd", &link).unwrap();
+    for (tool, path, wanted) in [
+        ("Read", inside.as_path(), ALLOW),
+        ("Read", Path::new("/etc/passwd"), DENY),
+        ("Read", link.as_path(), DENY),
+        ("Write", inside.as_path(), DENY),
+    ] {
+        let input = serde_json::json!({"file_path": path});
+        let answer = asked(&f, id, tool, input, Duration::ZERO).await;
+        assert!(
+            answer.body.contains(wanted),
+            "{tool} {path:?}: {}",
+            answer.body
+        );
+    }
+    assert_eq!(f.sessions.seat_reads_refused(id), 3);
 }
 
 #[tokio::test]
