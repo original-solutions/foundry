@@ -2,7 +2,7 @@
 
 Product: Foundry. Rust compiles on a machine wait for memory instead of running the machine out of it.
 
-Status: draft 2027-01-01, version 5. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu). On version 4, Gemini, Grok and GLMu approved it as written, and Claude on one condition, which version 5 meets. Codex did not: it asked for a stricter memory rule and for no compile to start after 5 minutes unless what it asks for is free. Version 5 closes the case it gave for the first and lessens the second. No council has read version 5. See [docs/specs/README.md](README.md) for build status.
+Status: approved 2027-01-01, version 5. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu). On version 4, Gemini, Grok and GLMu approved it as written, and Claude on one condition, which version 5 meets. Codex did not: it asked for a stricter memory rule and for no compile to start after 5 minutes unless what it asks for is free. Version 5 closes the case it gave for the first and lessens the second. No council has read version 5. Tom approved it with the 5 minute rule as it stands. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
