@@ -135,7 +135,16 @@ On 2027-01-01, on one of the workers, with cargo 1.100.1 and prototypes:
 - A process in such a sandbox could raise its `oom_score_adj`, and its child had it too. In a group held to 600 MB, a growing process at 1000 was killed and one of 450 MB at 0 lived, three times out of three.
 - A line the wrapper writes to its error output shows at once, and again on a later build that compiles nothing.
 
-Not measured: a wrapper inside a live Claude Code or Codex session, whose sandboxes also filter system calls. The first issue does that before anything else. If one of them cannot take the lock, that agent kind does not get the variable, and the issue says so.
+On 2027-01-01, on `foundry-w1`, in a `bwrap` sandbox with the main flags of a live factory session's and with Claude Code 2.1.358's system call filter on (`Seccomp: 2`):
+
+- A lock could be taken, and one held outside the sandbox was seen.
+- `MemAvailable` was readable, and a file could be written and renamed.
+- A child's `oom_score_adj` could be set to 1000, and its own child had it too.
+- A lock that a child inherited stayed held after its parent ended, and was free once the child had ended.
+
+So a Claude Code session can use the queue.
+
+Not measured: a wrapper inside a live Codex session, whose sandbox filters system calls in its own way. Codex sessions do not get the variable until #2929 has checked that. Nor has the wrapper been measured on macOS, where it runs the compiler at once.
 
 ## Risks
 

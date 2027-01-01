@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
+use foundryd::capacity;
 use nix::sys::signal::{Signal, kill};
 use nix::unistd::Pid;
 use tempfile::TempDir;
@@ -799,6 +800,29 @@ mod told {
         assert!(lines[1].starts_with("waits") && lines[1].contains("gate"));
         assert!(lines[2].starts_with("waits") && lines[2].contains("second"));
         drop((second, gate));
+        bench.end(first);
+    }
+
+    #[test]
+    fn a_sample_counts_only_live_awake_waiters() {
+        let bench = Bench::new();
+        let home = bench.path("home");
+        assert_eq!(capacity::waiting(&home), capacity::Waiting::default());
+        let first = bench.running(&mut bench.compile("first"));
+        assert_eq!(capacity::waiting(&home).compiles, 0);
+        let second = bench.waiting(&mut bench.compile("second"));
+        let third = bench.waiting(&mut bench.compile("third"));
+        until("both have waited a second", || {
+            let waiting = capacity::waiting(&home);
+            waiting.compiles == 2 && waiting.longest_secs >= 1
+        });
+        second.signal(Signal::SIGSTOP);
+        third.signal(Signal::SIGKILL);
+        until("neither is counted", || {
+            capacity::waiting(&home) == capacity::Waiting::default()
+        });
+        second.signal(Signal::SIGCONT);
+        drop(second);
         bench.end(first);
     }
 
