@@ -72,3 +72,20 @@ async fn the_setup_of_a_workspace_waits_as_who_made_it() {
         assert_eq!(said[2], remote.project.to_string(), "{screen}");
     }
 }
+
+#[tokio::test]
+async fn the_setup_of_a_workspace_made_for_a_scheduled_session_waits_as_other_work() {
+    let config = format!("factory:\n  provision:\n    - '{TELL}'\n");
+    let setup = Setup::new();
+    let remote = setup.project(&[(".dw/config.yml", config.as_str())]);
+    let id = setup
+        .workspaces
+        .create_scheduled(remote.project, "main", "nightly")
+        .await
+        .unwrap();
+    let terminal = setup.setup_ended(id).await;
+    let screen = setup.screen(terminal.id).await;
+    let said = says(&screen);
+    assert_eq!(said[0], "other", "{screen}");
+    assert_eq!(said[2], remote.project.to_string(), "{screen}");
+}

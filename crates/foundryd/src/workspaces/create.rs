@@ -752,3 +752,23 @@ fn needed_ref(checkout: &Checkout) -> Option<String> {
         Checkout::Branch { .. } | Checkout::Commit { .. } => None,
     }
 }
+
+#[cfg(test)]
+mod turns {
+    use super::*;
+
+    #[test]
+    fn a_setup_takes_its_turn_as_who_the_workspace_is_made_for() {
+        let run = "owner__repo__7__1";
+        let tag = FactoryTag {
+            project: ProjectId::random(),
+            run: run.into(),
+        };
+        assert_eq!(turn_of(None, &Setup::Own, false), (Place::Person, None));
+        assert_eq!(turn_of(None, &Setup::Own, true), (Place::Other, None));
+        assert_eq!(
+            turn_of(Some(&tag), &Setup::Own, false),
+            (Place::Other, Some(run.parse().unwrap()))
+        );
+    }
+}
