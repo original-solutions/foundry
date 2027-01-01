@@ -134,6 +134,10 @@ impl Source for crate::sessions::account_choice::Login {
             .into_iter()
             .collect()
     }
+
+    fn pending(&self) -> bool {
+        self.check_pending()
+    }
 }
 
 /// How long a project whose factory is on may go with this machine neither holding its lease
@@ -1652,7 +1656,11 @@ impl Attention {
         let (dismissed, items) = items
             .into_iter()
             .partition(|item| fleet.settings.dismissed.contains(item.card()));
-        Ok(Listed { items, dismissed })
+        Ok(Listed {
+            items,
+            dismissed,
+            login_pending: self.sources.iter().any(|source| source.pending()),
+        })
     }
 }
 
@@ -1660,6 +1668,8 @@ impl Attention {
 pub struct Listed {
     pub items: Vec<Item>,
     pub dismissed: Vec<Item>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub login_pending: bool,
 }
 
 pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
@@ -1881,7 +1891,9 @@ impl Attention {
     }
 
     async fn standing(&self, id: &str) -> Result<Item, Refusal> {
-        let Listed { items, dismissed } = self
+        let Listed {
+            items, dismissed, ..
+        } = self
             .listed()
             .await
             .map_err(|e| Refusal::Failed(e.to_string()))?;

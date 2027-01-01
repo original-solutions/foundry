@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { accountsRead, agentsOn, defaultProvider, noClaudeAccount, recordsHoldNoClaude, usesGateway } from "./accounts";
+import { accountsRead, agentsOn, claudeLoggedOut, defaultProvider, recordsHoldNoClaude, usesGateway } from "./accounts";
 import { AddClaudeAccount } from "./AddAccount";
 import type { MachineHeld, Project, SharedSettings } from "./api";
 import { Composer, type Launch } from "./Composer";
@@ -8,15 +8,15 @@ import { useComposerDrafts, type ComposerDrafts } from "./composerDraft";
 import { FirstRepo } from "./FirstRepo";
 import type { WorkspaceView } from "./fleet";
 import { FleetViewContext } from "./FleetView";
-import { useAllAttention } from "./flow/attention";
+import { useAttention } from "./flow/attention";
 import { repoConfig, repoKey, repoUrl, type ListedRepo } from "./githubRepos";
 import { githubRepo } from "./integrations";
 import type { Glyph } from "./labels";
 import { Mark } from "./Mark";
-import { button, primaryButton } from "./Modal";
+import { primaryButton } from "./Modal";
 import { ProjectFace } from "./ProjectFace";
 import { addProject, downloadProject, newId } from "./projectApi";
-import { RepoPicker } from "./RepoPicker";
+import { RepoPicker, Retry } from "./RepoPicker";
 import { SignInWithGithub } from "./SignInWithGithub";
 import { glyphText, StateGlyph } from "./StateGlyph";
 
@@ -36,7 +36,8 @@ const textLink = "rounded text-sm text-neutral-300 underline decoration-neutral-
 
 function useClaudeStep(signedInNow: boolean, name: string, settings: SharedSettings | undefined, held: MachineHeld | undefined) {
   const fleet = useContext(FleetViewContext);
-  const attention = useAllAttention();
+  const answer = useAttention();
+  const attention = answer?.loginPending ? undefined : answer?.items;
   const here = fleet?.here;
   const gateway = usesGateway(held?.gateway?.url);
   const records = accountsRead(fleet?.state);
@@ -45,10 +46,19 @@ function useClaudeStep(signedInNow: boolean, name: string, settings: SharedSetti
   const named = mine.filter((record) => record.status !== "signed_out" && record.email !== "");
   const account = (named.find((record) => record.default_login) ?? named.at(0))?.email;
   const known = signedInNow || gateway || attention !== undefined || mine.length > 0;
-  const missing = attention === undefined ? here !== undefined && recordsHoldNoClaude(records, accounts, here) : noClaudeAccount(attention, here);
+  const loggedOut = claudeLoggedOut(attention, here);
+  const usable = here !== undefined && records !== undefined && !recordsHoldNoClaude(records, accounts, here);
+  const missing = attention === undefined ? !usable : loggedOut !== undefined && (loggedOut.no_account === true || !usable);
+  const done = signedInNow || gateway || (known && !missing);
+  const unchecked = done || loggedOut?.no_account === true ? undefined : loggedOut?.what;
   const on = agentsOn(fleet?.state, here, here, name);
   const starts = defaultProvider({ on, here, machine: here, name, accounts: records, settings: accounts, gateway: held?.gateway?.url, attention });
-  return { known, done: signedInNow || gateway || (known && !missing), otherAgent: starts !== "claude", text: gateway ? "Through this machine's gateway" : (account ?? "Signed in on this machine") };
+  return {
+    done,
+    canWait: starts !== "claude" || !known || unchecked !== undefined,
+    trouble: done ? undefined : (unchecked ?? (known ? undefined : CHECKING)),
+    text: gateway ? "Through this machine's gateway" : (account ?? "Signed in on this machine"),
+  };
 }
 
 interface Pick {
@@ -178,7 +188,7 @@ export function Launchpad({
   const repo = arriving ? undefined : (projects.find(({ id }) => id === added) ?? projects.at(0));
   const done: Record<StepName, boolean> = { claude: claude.done, github: logins.length > 0, repo: repo !== undefined, task: false };
   const firstNotDone = (): StepName => {
-    if (!done.claude && !(repo && (claude.otherAgent || !claude.known))) return "claude";
+    if (!done.claude && !(repo && claude.canWait)) return "claude";
     if (repo) return "task";
     return arriving || byAddress || done.github ? "repo" : "github";
   };
@@ -229,6 +239,7 @@ export function Launchpad({
             {open === "claude" ? (
               <>
                 <p className="mb-3 text-sm text-neutral-400">Foundry runs Claude Code on your own Claude account.</p>
+                {claude.trouble && <p className="mb-3 text-sm break-words text-neutral-400">{claude.trouble}</p>}
                 {machine && (
                   <button type="button" autoFocus className={primaryButton} onClick={() => setSigning("claude")}>
                     Sign in to Claude
@@ -236,7 +247,7 @@ export function Launchpad({
                 )}
               </>
             ) : (
-              <p className={`truncate text-sm ${done.claude ? "text-neutral-400" : "text-neutral-500"}`}>{done.claude ? claude.text : claude.known ? LATER : CHECKING}</p>
+              <p className={`text-sm ${done.claude ? "truncate text-neutral-400" : "break-words text-neutral-500"}`}>{done.claude ? claude.text : (claude.trouble ?? LATER)}</p>
             )}
           </Step>
           <Step n={2} at={at("github")} title="Sign in to GitHub">
@@ -285,7 +296,7 @@ export function Launchpad({
                   </span>
                 </p>
                 {download.isPending && (
-                  <p role="status" className="text-sm text-neutral-400">
+                  <p role="status" className="text-sm break-words text-neutral-400">
                     {`Downloading ${repo.name}…`}
                   </p>
                 )}
@@ -370,21 +381,10 @@ function Step({ n, at, title, last = false, children }: { n: number; at: "done" 
   );
 }
 
-function Retry({ reason, retry }: { reason: string; retry: () => void }) {
-  return (
-    <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-red-400">
-      <span className="min-w-0 break-words">{reason}</span>
-      <button type="button" className={button} onClick={retry}>
-        Try again
-      </button>
-    </div>
-  );
-}
-
 function PickNotice({ picked, arriving, empty, error, retry }: { picked: string | undefined; arriving: boolean; empty: boolean; error: Error | null; retry: () => void }) {
   if (arriving) {
     return (
-      <p role="status" className="text-sm text-neutral-400">
+      <p role="status" className="text-sm break-words text-neutral-400">
         {`Adding ${picked} to the fleet…`}
       </p>
     );
@@ -392,7 +392,7 @@ function PickNotice({ picked, arriving, empty, error, retry }: { picked: string 
   if (error) return <Retry reason={error.message} retry={retry} />;
   if (!empty) return null;
   return (
-    <p role="alert" className="text-sm text-amber-300">
+    <p role="alert" className="text-sm break-words text-amber-300">
       {`${picked} has no commits yet. Push one, then pick it again.`}
     </p>
   );

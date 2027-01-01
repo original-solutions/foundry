@@ -356,6 +356,72 @@ describe("the four first-run steps", () => {
       expect(within(steps()[0]).getByText("Signed in on this machine")).toBeDefined();
     });
 
+    const WHY = "Claude Code's default login on this machine could not be checked; see the daemon log";
+    const unchecked = { "/api/attention": () => json(200, { items: [{ id: "a1", kind: "claude_logged_out", machine: ME, what: WHY, todo: "See the daemon log" }] }) };
+
+    it("leaves the Claude step open and says why when the login could not be checked", async () => {
+      await show({ routes: unchecked });
+      expect(await within(steps()[0]).findByText(WHY)).toBeDefined();
+      expect(open()).toEqual([TITLES[0]]);
+      expect(ticked()).toEqual([]);
+      expect(screen.getByRole("button", { name: "Sign in to Claude" })).toBeDefined();
+    });
+
+    it("says why beside an open task when the fleet has a project", async () => {
+      await show({ projects: [blogProject], routes: unchecked });
+      expect(await within(steps()[0]).findByText(WHY)).toBeDefined();
+      expect(open()).toEqual([TITLES[3]]);
+      expect(ticked()).toEqual([TITLES[2]]);
+    });
+
+    it("says why when the account it holds here cannot start", async () => {
+      await show({ accounts: [account("claude", "signed_out")], routes: unchecked });
+      expect(await within(steps()[0]).findByText(WHY)).toBeDefined();
+      expect(ticked()).toEqual([]);
+    });
+
+    it("ticks the Claude step on a usable account whose login could not be checked", async () => {
+      const { fake } = await show({ accounts: [account("claude", "ready")], routes: unchecked });
+      await attentionRead(fake);
+      expect(ticked()).toEqual([TITLES[0]]);
+      expect(screen.queryByText(WHY)).toBeNull();
+    });
+
+    it.each<[string, Project[], number, string[]]>([
+      ["with no project", [], 0, []],
+      ["with a project", [blogProject], 3, [TITLES[2]]],
+    ])("reads as checking while the daemon's first login check is pending, %s", async (_, projects, step, done) => {
+      const { fake } = await show({ projects, routes: { "/api/attention": () => json(200, { items: [], dismissed: [], login_pending: true }) } });
+      await attentionRead(fake);
+      expect(within(steps()[0]).getByText("Checking the Claude sign-in on this machine…")).toBeDefined();
+      expect(open()).toEqual([TITLES[step]]);
+      expect(ticked()).toEqual(done);
+    });
+
+    it.each([[{ state: "absent", default_branch: "main" }], [{ state: "new" }], [{}]])("adds the repo and leaves the task empty when its config answer is %j", async (answer) => {
+      await show({ logins: ["octo"], routes: { "POST /api/machines/:id/github/repo-config": () => json(200, answer) } });
+      await pick("shop");
+      expect((await task()).value).toBe("");
+    });
+
+    it("keeps the repo list while the page is away", async () => {
+      const pages: Routes = {
+        "POST /api/machines/:id/github/repos": (init) => {
+          const { page } = JSON.parse(String(init.body)) as { page: number };
+          return json(200, page === 1 ? { repos: [shop], next: 2 } : { repos: [{ ...shop, name: "blog" }], next: null });
+        },
+      };
+      const { sent, visit } = await show({ logins: ["octo"], routes: pages });
+      await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+      expect(sent("/repos")).toHaveLength(2);
+
+      visit(false);
+      visit(true);
+      await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      expect(sent("/repos")).toHaveLength(2);
+    });
+
     const configs: Routes = {
       "POST /api/machines/:id/github/repo-config": (init) => {
         const { name } = JSON.parse(String(init.body)) as { name: string };
