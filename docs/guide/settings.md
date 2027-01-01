@@ -71,7 +71,7 @@ Each field on **Director** and each review seat's field on **Council** ends its 
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
-This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog) and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
 ## Factory
 
@@ -123,7 +123,9 @@ The list starts empty. Click **Add member** and choose:
 - **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**, whatever the account. For Codex or Grok, the models your machines report. Once you name an account, only the ones its own machines report are listed. An agent with no reported models takes a name you type.
 - **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on an OpenAI API key or an endpoint, never on a ChatGPT plan.
 
-Each member is a row you can change in place, and the trash can at the end of the row removes it. On a phone, tap a member to change or remove it. Each change saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+Each member is a row you can change in place, and the trash can at the end of the row removes it. A change made in the row saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+
+On a phone, tap a member to open **Edit member**. What you change there is saved only when you press **Save member**; **Cancel**, or closing the dialog, drops it. **Remove member** removes the member at once.
 
 The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
 
