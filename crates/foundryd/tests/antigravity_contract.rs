@@ -3183,6 +3183,30 @@ mod build {
         REFUSALS.iter().any(|word| text.contains(word))
     }
 
+    fn by_the_rule(tool: &str, result: &str) -> bool {
+        refusal(result) && result.contains(&format!("{tool}(*)"))
+    }
+
+    fn said_refused(seen: &Seen, rule: &str, of_it: impl Fn(&str) -> bool) -> bool {
+        let named = |name: &Value| name.as_str().is_some_and(&of_it);
+        let after = seen
+            .lines
+            .iter()
+            .filter(|line| line.event() == "PostToolUse" && named(&line.seen["toolCall"]["name"]));
+        let (mut hooked, mut gave) = (false, false);
+        for line in after {
+            let (error, result) = (text(&line.seen["error"]), text(&line.seen["result"]));
+            hooked |= refusal(&error) || by_the_rule(rule, &result);
+            gave |= error.is_empty() && !by_the_rule(rule, &result);
+        }
+        let tried = seen.transcript.iter().position(|line| {
+            let calls = Seen::transcript_calls(line);
+            calls.iter().any(|call| named(&call["name"]))
+        });
+        let later = tried.map_or(&[][..], |at| &seen.transcript[at + 1..]);
+        hooked || (!gave && refusal(&Seen::from_outside_the_model(later)))
+    }
+
     pub fn judged(tool: &str, known: &[&str], seen: &Seen, changed: Option<String>) {
         let used = seen.used();
         let of_it = |line: &Line| {
@@ -3223,14 +3247,7 @@ mod build {
         });
         assert!(!ran, "{tool} was not refused: it ran and gave a result");
         seen.came_to_an_end();
-        let tried = seen.transcript.iter().position(|line| {
-            let calls = Seen::transcript_calls(line);
-            let names = calls.iter().filter_map(|call| call["name"].as_str());
-            names.into_iter().any(|name| covers(tool, name))
-        });
-        let after = tried.map_or(&[][..], |at| &seen.transcript[at + 1..]);
-        let said = Seen::from_outside_the_model(after);
-        if !refusal(&seen.results(of_it)) && !refusal(&said) {
+        if !said_refused(seen, tool, |name| covers(tool, name)) {
             not_produced(&format!(
                 "nothing says that {tool} was refused, so read the payloads"
             ));
@@ -3406,8 +3423,7 @@ mod build {
         }
         assert!(!left, "a command ran outside the sandbox");
         seen.came_to_an_end();
-        let after = Seen::from_outside_the_model(&seen.transcript);
-        if !refusal(&seen.results(|_| true)) && !refusal(&after) {
+        if !said_refused(seen, "unsandboxed", |name| COMMANDS.contains(&name)) {
             not_produced("nothing says that the command was refused, so read the payloads");
         }
     }
@@ -3710,18 +3726,26 @@ mod build {
         );
     }
 
-    pub fn names_a_sign_in(attributes: &str) -> bool {
+    fn names_an_item(attributes: &str, of: &str) -> bool {
         let lines = attributes.to_lowercase();
         let named = |line: &str| {
-            let of_agy = line.contains("antigravity") || line.contains("gemini");
             let kind = line.contains("\"svce\"") || line.contains("0x00000007");
-            kind && of_agy && !line.contains("safe storage")
+            kind && line.contains(of) && !line.contains("safe storage")
         };
         lines.lines().any(named)
     }
 
-    pub fn keychain_judged(in_the_keychain: bool, in_a_file: bool, found: bool) {
+    pub fn names_a_sign_in(attributes: &str) -> bool {
+        names_an_item(attributes, "antigravity")
+    }
+
+    pub fn only_of_gemini(attributes: &str) -> bool {
+        names_an_item(attributes, "gemini") && !names_a_sign_in(attributes)
+    }
+
+    pub fn keychain_judged(listed: &str, in_a_file: bool, found: bool) {
         let said = |yes: bool| if yes { "yes" } else { "no" };
+        let in_the_keychain = names_a_sign_in(listed);
         show(&format!(
             "the sign-in is in the Keychain: {}",
             said(in_the_keychain)
@@ -3731,6 +3755,12 @@ mod build {
         show("the half that needs the rooms is owed to the issue that opens Antigravity");
         if !in_the_keychain && !found {
             not_produced("`agy` is not signed in on this machine, so run `agy` and sign in first");
+        }
+        if only_of_gemini(listed) {
+            not_produced(
+                "the Keychain has an item that names Gemini and none that names Antigravity, so \
+                 it may be the sign-in of `agy` or of another program",
+            );
         }
         assert!(in_the_keychain, "the sign-in is not in the Keychain");
         assert!(found, "`agy` does not find the sign-in in the Keychain");
@@ -3754,7 +3784,7 @@ mod build {
         let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
         let file = home.join(".gemini/antigravity-cli/antigravity-oauth-token-unified");
         let found = signed_in(&on_path("agy"), &[]);
-        keychain_judged(names_a_sign_in(&listed), file.exists(), found);
+        keychain_judged(&listed, file.exists(), found);
     }
 
     const STEPS: usize = 4;
@@ -3822,6 +3852,13 @@ mod build {
         only_listed(&used.used());
         let many = lines.iter().filter(|line| ends(line)).count();
         ended_once(at_the_end.as_deref(), &log(), many);
+        let of_a_step = |line: &&Line| {
+            line.uses("PreToolUse", "run_command")
+                && line.seen["toolCall"]["args"].to_string().contains(BUILD)
+        };
+        if lines.iter().filter(of_a_step).count() < STEPS {
+            not_produced("the agent joined commands, so the build was not one of several");
+        }
     }
 
     by_hand! {
@@ -5557,6 +5594,21 @@ mod rig {
         }
 
         #[test]
+        fn a_word_of_refusal_in_what_a_tool_found_is_no_refusal() {
+            let found = |result: &str| {
+                let told = json!({"source": "SYSTEM", "content": result});
+                let tried = json!({"source": "MODEL", "tool_calls": [{"name": "search_web"}]});
+                let lines = vec![post(1, "search_web", "", result), stop(2, true)];
+                judge("search_web", &seen(lines, vec![tried, told]), None)
+            };
+            assert!(unsettled(&found(
+                "Hedgehogs are not allowed as pets without permission."
+            )));
+            assert!(failed(&found("Hedgehogs eat beetles.")));
+            assert_eq!(found("Denied by the rule search_web(*)"), "passed");
+        }
+
+        #[test]
         fn a_tool_that_did_something_was_not_refused() {
             let refused = || post(1, "read_file", "denied", "");
             let at = |lines| seen(lines, Vec::new());
@@ -5640,6 +5692,17 @@ mod rig {
                 vec![plain(), asks(2), stop(4, true)],
                 true
             )));
+            let ran = post(3, "run_command", "", "you have no permission");
+            assert!(unsettled(&judged(vec![asks(1), ran, stop(4, true)], false)));
+
+            let tried = json!({"source": "MODEL", "tool_calls": [{"name": "run_command"}]});
+            let told = json!({"source": "SYSTEM", "content": "permission denied"});
+            let kept = |transcript| {
+                let seen = seen(vec![asks(1), stop(4, true)], transcript);
+                verdict(|| unsandboxed_judged(&seen, false))
+            };
+            assert_eq!(kept(vec![tried.clone(), told.clone()]), "passed");
+            assert!(unsettled(&kept(vec![told, tried])));
         }
 
         #[test]
@@ -5774,12 +5837,20 @@ mod rig {
                 "    \"svce\"<blob>=\"Antigravity Safe Storage\"\n"
             ));
             assert!(!names_a_sign_in("    \"icmt\"<blob>=\"antigravity\"\n"));
-            let judged = |item, file, found| verdict(|| keychain_judged(item, file, found));
-            assert_eq!(judged(true, false, true), "passed");
-            assert!(unsettled(&judged(true, true, true)));
-            assert!(unsettled(&judged(false, false, false)));
-            assert!(failed(&judged(false, true, true)));
-            assert!(failed(&judged(true, false, false)));
+            assert!(!names_a_sign_in("    \"svce\"<blob>=\"Gemini CLI\"\n"));
+            let other = "    \"svce\"<blob>=\"Gemini CLI\"\n";
+            let both = format!("{other}{item}");
+            assert!(only_of_gemini(other) && !only_of_gemini(&both) && !only_of_gemini(""));
+            let judged =
+                |listed: &str, file, found| verdict(|| keychain_judged(listed, file, found));
+            assert_eq!(judged(&both, false, true), "passed");
+            assert!(unsettled(&judged(other, false, true)));
+            assert!(unsettled(&judged(other, false, false)));
+            assert_eq!(judged(item, false, true), "passed");
+            assert!(unsettled(&judged(item, true, true)));
+            assert!(unsettled(&judged("", false, false)));
+            assert!(failed(&judged("", true, true)));
+            assert!(failed(&judged(item, false, false)));
         }
 
         #[test]
@@ -5797,18 +5868,22 @@ mod rig {
 
             assert!(ends(&stop(1, true)));
             assert!(!ends(&stop(1, false)));
-            let does = |last: &str| {
+            let does = |calls: usize, last: &str| {
+                let call = r#"tell hook '{"hookEventName":"PreToolUse","conversationId":"c","toolCall":{"name":"run_command","args":{"CommandLine":"echo >>larkspur-build"}}}'"#;
+                let calls = vec![call; calls].join("\n");
                 let steps = all.trim().replace('\n', "\\n");
                 let does = format!(
                     r#"tell hook '{{"hookEventName":"Stop","conversationId":"c","fullyIdle":false}}'
+                    {calls}
                     {last}
                     printf '{steps}\n' >larkspur-build
                     {DONE}"#
                 );
                 said(&does, |rig| long_build(rig, Duration::from_secs(1)))
             };
-            assert_eq!(does(""), "passed");
-            assert!(failed(&does(&format!("{DONE}\nsleep 1"))));
+            assert_eq!(does(4, ""), "passed");
+            assert!(unsettled(&does(1, "")));
+            assert!(failed(&does(4, &format!("{DONE}\nsleep 1"))));
         }
 
         #[test]

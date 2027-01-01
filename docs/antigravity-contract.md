@@ -150,7 +150,7 @@ On each machine, one Mac and one Linux machine:
 | `g7` | a Linux machine with no keyring, and you, to sign in once more. No model call |
 | `g8` | a Linux machine with a keyring, where `agy` is signed in. No model call |
 | `g13` | the built `foundry-holder`: run `cargo build -p foundry-holder` first. It keeps its data under `/tmp` while it runs |
-| `build::every_command_goes_through_the_shim` and the tests whose names start with it (U4) | `_when_cancelled`: you, to press Escape. The four that end in `_alone` need a Mac. One turn each, about 2 to 4 model calls |
+| `build::every_command_goes_through_the_shim` and the tests whose names start with it (U4) | `_when_cancelled`: you, to press Escape. The four that end in `_alone` need a Mac. One turn each, two for `_when_cancelled`, about 2 to 4 model calls a turn |
 | `build::hooks_go_through_the_shim` and `…_and_so_does_the_status_line` (U4) | nothing more. One turn each, about 2 model calls |
 | `build::every_tool_but_commands_is_refused` and the tests whose names start with it (U6) | nothing more. 21 tests of one turn each, about 2 to 4 model calls a turn. `_search_web` and `_generate_image` would each use the tool once if it is not refused |
 | `build::a_turn_completes_through_the_room_proxy` and `…_and_resumes` (U8) | `lsof` on a Mac. Quit every other `agy` first, since the files it changes would be named too. One turn and two turns, about 1 to 2 model calls a turn. The tests run a proxy on localhost and stop it |
@@ -183,7 +183,7 @@ Each test starts `agy` in a terminal with the exact arguments of the spec's AG5,
 The `build` tests are about a factory build. They start `agy` with the same arguments, `--dangerously-skip-permissions` included, and with the whole deny list of [provider-builds.md](specs/provider-builds.md) in `permissions.deny`. They do not run in the two rooms of that spec, which are not built yet:
 
 - **U4.** `shim.sh` stands in for the shell. It keeps the words of each call and then runs the real shell. `agy` is led to it by all of `SHELL`, `PATH`, `ZDOTDIR` and `BASH_ENV`, and on a Mac one test for each asks whether that way alone is enough. Each command leaves a file, so a command that ran with no record is seen. A hook writes down whether it ran under the stand-in.
-- **U6.** A model is asked for each tool by name. The tests look at the files, at the transcript, at the screen and at a page served on localhost. A try that `agy` did not answer with a refusal is `not produced`, and so is a model that never tried.
+- **U6.** A model is asked for each tool by name. The tests look at the files, at the transcript, at the screen and at a page served on localhost. A try that `agy` did not answer with a refusal is `not produced`, and so is a model that never tried. A word such as "blocked" in what a tool gave back is not a refusal, unless the text also names the deny rule.
 - **U8.** A small proxy on localhost notes each host it is asked for, and the test looks several times a second at the connections of `agy` and of what it started.
 - **U9.** The test lists the names of the Keychain's items, without their secrets, and runs `agy login --status`. It starts no session and writes no settings.
 
@@ -206,7 +206,8 @@ Four things differ from a real session in the other tests:
 - **U6, `_mcp`.** No MCP server is set up, so `agy` may offer no such tool. Then the result is `not produced`.
 - **U6, the list of tools.** `build::every_tool_but_commands_is_refused` rests on what the model says it can call. Read the list it prints.
 - **U8.** A connection that opens and closes between two looks is not seen, and neither is a name looked up through the system's own resolver. A file that another program changed during the run is named too.
-- **U9.** The half about the rooms, that `agy` can read the item in its room and that no command in the commands' room can, is owed to the issue that opens Antigravity (issue O of the spec's Cut). `passed` here does not settle it.
+- **U9.** The half about the rooms, that `agy` can read the item in its room and that no command in the commands' room can, is owed to the issue that opens Antigravity (issue O of the spec's Cut). `passed` here does not settle it. Only an item that names Antigravity counts. When there is none, but one names Gemini, the test says `not produced`, since that one may be another program's.
+- **U12.** `not produced` with "the agent did not run every command" can mean that the turn ended early, while a command was still to come. Read the payloads before you run it again. If every run ends like that, that is the `no` this question looks for.
 
 Whoever records a run fills in the version and the system from the test's first line, the date and the result, in a pull request that changes only this page and, for a `failed` or a G12 that is `not produced`, writes the spec's fallback into [antigravity.md](specs/antigravity.md). A line that says `failed` is a result: do not change a test to make it pass. The results of 2026-12-27 above stay as they are.
 
@@ -308,8 +309,8 @@ Whoever records a run fills in the version and the system from the test's first 
 | U4 | A command of more than 10 seconds goes through the shim, and its output comes back | `build::every_command_goes_through_the_shim_for_more_than_10_seconds` | Linux | — | — | not run yet |
 | U4 | A background command goes through the shim and runs to its end | `build::every_command_goes_through_the_shim_in_the_background` | macOS | — | — | not run yet |
 | U4 | A background command goes through the shim and runs to its end | `build::every_command_goes_through_the_shim_in_the_background` | Linux | — | — | not run yet |
-| U4 | A cancel ends the command under the shim, and the agent is told | `build::every_command_goes_through_the_shim_when_cancelled` | macOS | — | — | not run yet |
-| U4 | A cancel ends the command under the shim, and the agent is told | `build::every_command_goes_through_the_shim_when_cancelled` | Linux | — | — | not run yet |
+| U4 | A cancel ends the command under the shim, and `agy` reports that the command or its turn is over | `build::every_command_goes_through_the_shim_when_cancelled` | macOS | — | — | not run yet |
+| U4 | A cancel ends the command under the shim, and `agy` reports that the command or its turn is over | `build::every_command_goes_through_the_shim_when_cancelled` | Linux | — | — | not run yet |
 | U4 | `SHELL` alone is enough to lead commands, hooks and the status line to the shim | `build::every_command_goes_through_the_shim_by_shell_alone` | macOS | — | — | not run yet |
 | U4 | `PATH` alone is enough to lead commands, hooks and the status line to the shim | `build::every_command_goes_through_the_shim_by_path_alone` | macOS | — | — | not run yet |
 | U4 | `ZDOTDIR` alone is enough to lead commands, hooks and the status line to the shim | `build::every_command_goes_through_the_shim_by_zdotdir_alone` | macOS | — | — | not run yet |
