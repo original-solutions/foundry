@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import type { FC } from "react";
 import { SettingsAppearance } from "./SettingsAppearance";
-import { BrowserPage, useWide, wideButton } from "./SettingsBrowserParts";
+import { BrowserPage, useWide, wideLink } from "./SettingsBrowserParts";
 import { SettingsKeyboard } from "./SettingsKeyboard";
 import { watchingLine } from "./settingsNav";
 import { SettingsNotifications } from "./SettingsNotifications";
@@ -12,7 +12,7 @@ export const SettingsBrowser: FC<PageProps> = (props) => {
   const line = watchingLine({ away: props.state.settings.away, machines: props.machines, held: props.state.held });
   const watching = (
     <>
-      <Link to="/settings/$category" params={{ category: "watching" }} className={`${wideButton} min-[720px]:w-[242px] max-[720px]:h-[46px] max-[720px]:rounded-[9px] max-[720px]:text-[14px]`}>
+      <Link to="/settings/$category" params={{ category: "watching" }} className={`${wideLink} min-[720px]:w-[242px] max-[720px]:h-[46px] max-[720px]:rounded-[9px] max-[720px]:text-[14px]`}>
         {wide ? "When nobody is watching →" : "When nobody is watching"}
       </Link>
       {line && <span className="min-w-0 text-[12px] text-(--set-dim) max-[720px]:mt-2 max-[720px]:text-center">{line}</span>}
@@ -28,7 +28,7 @@ export const SettingsBrowser: FC<PageProps> = (props) => {
         {wide && (
           <div className="mt-[19px] flex flex-wrap items-center gap-[18px]">
             {watching}
-            <button type="button" onClick={props.onKeys} className={`${wideButton} w-[180px]`}>
+            <button type="button" onClick={props.onKeys} className={`${wideLink} w-[180px]`}>
               {"All shortcuts →"}
             </button>
           </div>

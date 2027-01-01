@@ -1,9 +1,10 @@
 import { useId, type ReactNode } from "react";
 import { useMediaQuery } from "./media";
+import { linkButton } from "./Modal";
 
 export const useWide = () => useMediaQuery("(min-width: 720px)", true);
 
-export const wideButton = "flex h-[34px] shrink-0 items-center justify-center rounded-md border border-(--set-border) bg-(--set-card) text-[13px] leading-[normal] font-semibold whitespace-pre text-(--set-text) hover:bg-(--set-raised)";
+export const wideLink = `${linkButton} text-(--set-text)`;
 
 export function BrowserPage({ title, intro, look, action, children }: { title: string; intro: ReactNode; look: "browser" | "away"; action?: ReactNode; children: ReactNode }) {
   const id = useId();

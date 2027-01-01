@@ -9,10 +9,11 @@ import { diff, type Field } from "./reviewDiff";
 import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
 import { browserZone } from "./scheduleApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
-import { BrowserPage, phoneCard, useWide, wideButton } from "./SettingsBrowserParts";
+import { BrowserPage, phoneCard, useWide, wideLink } from "./SettingsBrowserParts";
 import { Locked } from "./SettingsFactory";
 import { changeMark, type PageProps } from "./SettingsRow";
 import { PowerSwitch } from "./Switch";
+import { ChevronRightIcon } from "./workflowIcons";
 
 type Values = Pick<AwaySettings, "digest_at" | "zone"> & Record<AwayKind, boolean>;
 type Key = keyof Values;
@@ -97,7 +98,7 @@ export function SettingsAway({ state, machines, here, holds }: PageProps & { hol
       }
       action={
         wide && (
-          <Link to="/settings/$category" params={{ category: "browser" }} className={`${wideButton} mt-2.5 mr-0.5 w-[208px]`}>
+          <Link to="/settings/$category" params={{ category: "browser" }} className={`${wideLink} mt-2.5 mr-0.5 w-[208px]`}>
             {"This browser →"}
           </Link>
         )
@@ -140,14 +141,14 @@ function Destinations({ machines, holds }: { machines: MachineView[]; holds: (ma
               <span className={rowName}>Other machines</span>
               {wide && <span className={rowNote}>{summary}</span>}
             </div>
-            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={wide ? `${wideButton} w-[180px]` : `flex min-h-[54px] items-center gap-2 text-right text-[14px] ${rest.some((m) => holds(m.id) === false) ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>
+            <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={wide ? `${wideLink} w-[180px]` : `flex min-h-[54px] items-center gap-2 text-right text-[14px] ${rest.some((m) => holds(m.id) === false) ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}>
               {wide ? (
                 "Machines →"
               ) : (
                 <>
                   <span className="sr-only">Machines</span>
                   <span>{summary}</span>
-                  <Chevron open={open} />
+                  <ChevronRightIcon className={open ? "rotate-90" : ""} />
                 </>
               )}
             </button>
@@ -159,14 +160,6 @@ function Destinations({ machines, holds }: { machines: MachineView[]; holds: (ma
   );
 }
 
-function Chevron({ open = false }: { open?: boolean }) {
-  return (
-    <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={`size-4 shrink-0 ${open ? "rotate-90" : ""}`}>
-      <path d="m6 4 4 4-4 4" />
-    </svg>
-  );
-}
-
 function Destination({ machine, held, wide }: { machine: MachineView; held: Held; wide: boolean }) {
   const words = webhookWords(held);
   const sets = held === false;
@@ -174,20 +167,20 @@ function Destination({ machine, held, wide }: { machine: MachineView; held: Held
     <li className={cardRow}>
       <div className="flex min-w-0 flex-col gap-[7px] min-[720px]:gap-1.5 min-[720px]:pb-px">
         <span className={rowName}>{machine.name}</span>
-        {(wide || sets) && <span className={`${rowNote} max-[720px]:sr-only`}>{words}</span>}
+        <span className={`${rowNote} max-[720px]:sr-only`}>{words}</span>
       </div>
       <Link
         to="/settings/machines/$machine"
         params={{ machine: machine.id }}
         aria-label={sets ? `Set webhook on ${machine.name}` : `Manage ${machine.name}`}
-        className={wide ? `${wideButton} w-[180px]` : `flex min-h-[54px] shrink-0 items-center gap-2 text-[14px] ${sets ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}
+        className={wide ? `${wideLink} w-[180px]` : `flex min-h-[54px] shrink-0 items-center gap-2 text-[14px] ${sets ? "text-(--set-accent-text)" : "text-(--set-muted)"}`}
       >
         {wide ? (
           sets ? "Set webhook →" : "Manage"
         ) : sets ? (
           <>
             <span>Set webhook</span>
-            <Chevron />
+            <ChevronRightIcon />
           </>
         ) : (
           <span>{words}</span>
@@ -297,7 +290,7 @@ function Form({ saved, off, access, onSaved, children }: { saved: AwaySettings; 
                     type="time"
                     value={values.digest_at}
                     onChange={(e) => set("digest_at", e.target.value)}
-                    className={`${awayField} [&::-webkit-calendar-picker-indicator]:opacity-0 hover:[&::-webkit-calendar-picker-indicator]:opacity-60 focus:[&::-webkit-calendar-picker-indicator]:opacity-60 dark:[color-scheme:dark] [&::-webkit-datetime-edit]:p-0 [&::-webkit-datetime-edit-fields-wrapper]:p-0 [&::-webkit-datetime-edit-hour-field]:p-0 [&::-webkit-datetime-edit-minute-field]:p-0`}
+                    className={`${awayField} [&::-webkit-calendar-picker-indicator]:opacity-0 hover:[&::-webkit-calendar-picker-indicator]:opacity-60 focus:[&::-webkit-calendar-picker-indicator]:opacity-60 [&::-webkit-datetime-edit]:p-0 [&::-webkit-datetime-edit-fields-wrapper]:p-0 [&::-webkit-datetime-edit-hour-field]:p-0 [&::-webkit-datetime-edit-minute-field]:p-0`}
                   />
                 </div>
                 <div className="flex min-w-0 flex-1 flex-col gap-[7px] min-[720px]:gap-2">
@@ -330,7 +323,7 @@ function Form({ saved, off, access, onSaved, children }: { saved: AwaySettings; 
                         {scheduledOnly.has(kind) ? "Scheduled sessions" : "All projects"}
                       </p>
                     </div>
-                    <PowerSwitch id={`${id}-${kind}`} role="checkbox" size="large" checked={values[kind]} describedBy={`${id}-${kind}-scope`} onChange={(on) => set(kind, on)} />
+                    <PowerSwitch id={`${id}-${kind}`} role="checkbox" size="large" checked={values[kind]} disabled={!access.editable} describedBy={`${id}-${kind}-scope`} onChange={(on) => set(kind, on)} />
                   </div>
                 );
               })}

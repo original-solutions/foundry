@@ -21,27 +21,52 @@ export function SwitchTrack({ checked, disabled = false, tone = "accent" }: { ch
   );
 }
 
-export function Switch({ id, label, checked, disabled = false, tone, onChange }: { id?: string; label: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
+function CheckboxOver({
+  id,
+  label,
+  checked,
+  disabled,
+  role = "switch",
+  describedBy,
+  outline,
+  onChange,
+}: {
+  id?: string;
+  label?: string;
+  checked: boolean;
+  disabled: boolean;
+  role?: "switch" | "checkbox";
+  describedBy?: string;
+  outline: string;
+  onChange: (checked: boolean) => void;
+}) {
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key !== "Enter") return;
+    if (role !== "switch" || e.key !== "Enter") return;
     e.preventDefault();
     if (!disabled) onChange(!checked);
   };
   return (
+    <input
+      id={id}
+      type="checkbox"
+      role={role === "switch" ? "switch" : undefined}
+      aria-label={label}
+      aria-describedby={describedBy}
+      checked={checked}
+      disabled={disabled}
+      onChange={(e) => {
+        if (!disabled) onChange(e.target.checked);
+      }}
+      onKeyDown={onKeyDown}
+      className={`absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed ${outline}`}
+    />
+  );
+}
+
+export function Switch({ id, label, checked, disabled = false, tone, onChange }: { id?: string; label: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
+  return (
     <span className="relative inline-flex shrink-0">
-      <input
-        id={id}
-        type="checkbox"
-        role="switch"
-        aria-label={label}
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => {
-          if (!disabled) onChange(e.target.checked);
-        }}
-        onKeyDown={onKeyDown}
-        className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed"
-      />
+      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
       <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
     </span>
   );
@@ -74,24 +99,7 @@ export function PowerSwitch({
   const look = SIZES[size];
   return (
     <span className={`relative inline-flex shrink-0 items-center justify-between ${look.box}`}>
-      <input
-        id={id}
-        type="checkbox"
-        role={role === "switch" ? "switch" : undefined}
-        aria-label={label}
-        aria-describedby={describedBy}
-        checked={checked}
-        disabled={disabled}
-        onChange={(e) => {
-          if (!disabled) onChange(e.target.checked);
-        }}
-        onKeyDown={(e) => {
-          if (role !== "switch" || e.key !== "Enter") return;
-          e.preventDefault();
-          if (!disabled) onChange(!checked);
-        }}
-        className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed"
-      />
+      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} role={role} describedBy={describedBy} outline="focus-visible:outline-offset-4" onChange={onChange} />
       <span aria-hidden="true" className={`mb-px leading-[normal] font-semibold ${disabled ? "opacity-40" : ""} ${look.word} ${checked ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {checked ? "On" : "Off"}
       </span>
