@@ -2672,6 +2672,7 @@ mod tests {
                 Ok(CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::Wrote,
                     reason: "HEAD moved".into(),
+                    quoted: None,
                     turn: None,
                 })
             );

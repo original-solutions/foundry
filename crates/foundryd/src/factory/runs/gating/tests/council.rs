@@ -1574,6 +1574,7 @@ mod state {
         let mut flow = begin(Review::Council);
         flow.reviewed(CouncilReviewRead::CouldNotRun {
             reason: "a seat wrote src/lib.rs".into(),
+            quoted: None,
             kind: CouncilNoRun::Wrote,
             turn: None,
         });
@@ -2428,6 +2429,7 @@ mod moved_head {
             .worker
             .on_council_state(Ok(CouncilReviewRead::CouldNotRun {
                 reason: "a seat wrote".into(),
+                quoted: None,
                 kind: CouncilNoRun::Wrote,
                 turn: None,
             }));

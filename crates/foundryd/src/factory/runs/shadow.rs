@@ -44,13 +44,26 @@ const STATE_NOT_READ: &str = "the council review's state could not be read: ";
 
 #[derive(Clone, Debug)]
 struct Refused {
-    before: String,
-    said: String,
+    whole: String,
+    quoted: String,
 }
 
 impl Refused {
-    fn whole(&self) -> String {
-        format!("{}{}", self.before, self.said)
+    fn after(fixed: &str, quoted: String) -> Self {
+        Self {
+            whole: format!("{fixed}{quoted}"),
+            quoted,
+        }
+    }
+
+    fn by_the_worker(reason: String, quoted: Option<String>) -> Self {
+        let quoted = quoted
+            .filter(|quoted| reason.contains(quoted.as_str()))
+            .unwrap_or_else(|| reason.clone());
+        Self {
+            whole: reason,
+            quoted,
+        }
     }
 }
 
@@ -485,10 +498,9 @@ impl Driver<'_, '_> {
                 self.send(shadow, workspace, self.fresh(shadow, &events)?)
             }
             Ok(CouncilReviewRead::Lost) => as_said(COUNCIL_LOST),
-            Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => could_not(&Refused {
-                before: String::new(),
-                said: reason,
-            }),
+            Ok(CouncilReviewRead::CouldNotRun { reason, quoted, .. }) => {
+                could_not(&Refused::by_the_worker(reason, quoted))
+            }
             Ok(CouncilReviewRead::Done(done)) => {
                 self.complete(shadow, &events, kept.as_ref(), done)
             }
@@ -501,10 +513,7 @@ impl Driver<'_, '_> {
                 let whole = error.to_string();
                 let said = error.into_reason();
                 let kind = whole.strip_suffix(&said).unwrap_or_default();
-                could_not(&Refused {
-                    before: format!("{STATE_NOT_READ}{kind}"),
-                    said,
-                })
+                could_not(&Refused::after(&format!("{STATE_NOT_READ}{kind}"), said))
             }
         }
     }
@@ -885,22 +894,18 @@ impl Driver<'_, '_> {
     }
 
     fn refused(&self, before: &str, error: WorkerError) -> Refused {
-        Refused {
-            before: before.to_owned(),
-            said: self.ctx.hide(&error.into_reason()),
-        }
+        Refused::after(before, self.ctx.hide(&error.into_reason()))
     }
 
     fn incomplete(&self, shadow: &Shadow, seen: &Seen, refused: &Refused) -> Result<(), RunError> {
-        let whole = refused.whole();
-        let public = if self.names_an_account(shadow, &refused.said)? {
+        let public = if self.names_an_account(shadow, &refused.quoted)? {
             ACCOUNT_NOT_USED
-        } else if self.names_a_machine(&refused.said) {
+        } else if self.names_a_machine(&refused.quoted) {
             MACHINE_COULD_NOT
         } else {
-            &whole
+            &refused.whole
         };
-        self.could_not_run(shadow, seen, public, &whole)
+        self.could_not_run(shadow, seen, public, &refused.whole)
     }
 
     fn incomplete_as_said(

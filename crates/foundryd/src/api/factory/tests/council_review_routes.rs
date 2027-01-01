@@ -456,6 +456,7 @@ mod council_list {
         let saying = |bytes: usize| CouncilReviewRead::CouldNotRun {
             kind: CouncilNoRun::NoVerdict,
             reason: "x".repeat(bytes),
+            quoted: None,
             turn: Some(1),
         };
         let limit = crate::api::carry::CARRIED_FILE;
@@ -472,7 +473,8 @@ mod council_list {
             said,
             serde_json::json!({
                 "state": "could_not_run", "kind": "unprepared",
-                "reason": "the council's result is too large to read back"
+                "reason": "the council's result is too large to read back",
+                "quoted": ""
             })
         );
     }
@@ -501,7 +503,8 @@ mod council_list {
             said,
             serde_json::json!({
                 "state": "could_not_run", "kind": "unprepared",
-                "reason": "the council's result is too large to read back"
+                "reason": "the council's result is too large to read back",
+                "quoted": ""
             })
         );
     }

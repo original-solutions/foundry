@@ -452,6 +452,8 @@ pub enum CouncilReviewRead {
         kind: CouncilNoRun,
         reason: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        quoted: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         turn: Option<u64>,
     },
     Done(CouncilDone),
@@ -467,9 +469,15 @@ impl CouncilReviewRead {
             Self::Waits { reason } => Self::Waits {
                 reason: redact(&reason),
             },
-            Self::CouldNotRun { kind, reason, turn } => Self::CouldNotRun {
+            Self::CouldNotRun {
+                kind,
+                reason,
+                quoted,
+                turn,
+            } => Self::CouldNotRun {
                 kind,
                 reason: redact(&reason),
+                quoted: hide(quoted),
                 turn,
             },
             Self::Done(done) => Self::Done(CouncilDone {
@@ -6536,14 +6544,27 @@ mod tests {
                 CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::TimedOut,
                     reason: "turn 2".to_owned(),
+                    quoted: None,
                     turn: Some(2),
                 }
             );
+            let quoting = r#"{"state":"could_not_run","kind":"ended","reason":"seat 2: gone","quoted":"gone"}"#;
+            assert_eq!(
+                read(quoting),
+                CouncilReviewRead::CouldNotRun {
+                    kind: CouncilNoRun::Ended,
+                    reason: "seat 2: gone".to_owned(),
+                    quoted: Some("gone".to_owned()),
+                    turn: None,
+                }
+            );
+            assert_eq!(serde_json::to_string(&read(quoting)).unwrap(), quoting);
             assert_eq!(
                 read(r#"{"state":"could_not_run","kind":"melted","reason":"x"}"#),
                 CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::Unknown,
                     reason: "x".to_owned(),
+                    quoted: None,
                     turn: None,
                 }
             );

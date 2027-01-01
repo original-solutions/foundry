@@ -735,6 +735,21 @@ fn could(kind: CouncilNoRun, reason: impl Into<String>, turn: Option<u64>) -> Co
     CouncilReviewRead::CouldNotRun {
         kind,
         reason: reason.into(),
+        quoted: None,
+        turn,
+    }
+}
+
+fn could_quoting(
+    kind: CouncilNoRun,
+    reason: impl Into<String>,
+    quoted: impl ToString,
+    turn: Option<u64>,
+) -> CouncilReviewRead {
+    CouncilReviewRead::CouldNotRun {
+        kind,
+        reason: reason.into(),
+        quoted: Some(quoted.to_string()),
         turn,
     }
 }
@@ -742,11 +757,12 @@ fn could(kind: CouncilNoRun, reason: impl Into<String>, turn: Option<u64>) -> Co
 fn no_verdict(parsed: &[Result<Verdict, NoVerdict>], turn: u64) -> Option<CouncilReviewRead> {
     parsed.iter().enumerate().find_map(|(at, answer)| {
         answer.as_ref().err().map(|no| {
-            let reason = match no {
-                NoVerdict::Missing => format!("seat {}: no verdict block", at + 1),
-                NoVerdict::Malformed(why) => format!("seat {}: {why}", at + 1),
+            let why = match no {
+                NoVerdict::Missing => "no verdict block",
+                NoVerdict::Malformed(why) => why,
             };
-            could(CouncilNoRun::NoVerdict, reason, Some(turn))
+            let reason = format!("seat {}: {why}", at + 1);
+            could_quoting(CouncilNoRun::NoVerdict, reason, "", Some(turn))
         })
     })
 }
@@ -847,9 +863,10 @@ impl Job {
         };
         let asked = &self.start.seats;
         if asked.is_empty() {
-            return could(
+            return could_quoting(
                 CouncilNoRun::StartFailed,
                 "the council has no seat".to_owned(),
+                "",
                 None,
             );
         }
@@ -866,9 +883,10 @@ impl Job {
                     Ok(()) => {}
                     Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                     Err(Refused::Other(why)) => {
-                        return could(
+                        return could_quoting(
                             CouncilNoRun::StartFailed,
                             format!("a {agent} seat's account was not read: {why}"),
+                            why,
                             None,
                         );
                     }
@@ -882,12 +900,12 @@ impl Job {
             match instructs {
                 Ok(None) => {}
                 Ok(Some(path)) => {
+                    let path = path.escape_debug();
                     let why = format!(
-                        "this pull request changes {}, which Antigravity would follow as an \
-                         instruction, so an Antigravity council seat cannot review it.",
-                        path.escape_debug()
+                        "this pull request changes {path}, which Antigravity would follow as an \
+                         instruction, so an Antigravity council seat cannot review it."
                     );
-                    return could(CouncilNoRun::StartFailed, why, None);
+                    return could_quoting(CouncilNoRun::StartFailed, why, path, None);
                 }
                 Err(why) => return could(CouncilNoRun::Unprepared, why, None),
             }
@@ -895,9 +913,10 @@ impl Job {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
-                    return could(
+                    return could_quoting(
                         CouncilNoRun::StartFailed,
                         format!("an Antigravity seat is not ready: {why}"),
+                        why,
                         None,
                     );
                 }
@@ -917,7 +936,7 @@ impl Job {
                         },
                         Err(error) => {
                             let why = format!("the worktree is not resolved: {error}");
-                            return could(CouncilNoRun::Unprepared, why, None);
+                            return could_quoting(CouncilNoRun::Unprepared, why, error, None);
                         }
                     }
                 }
@@ -938,9 +957,10 @@ impl Job {
                 Ok(session) => opened.push((at, seat.clone(), session)),
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
-                    return could(
+                    return could_quoting(
                         CouncilNoRun::StartFailed,
                         format!("the {} seat did not start: {why}", labels[at]),
+                        why,
                         None,
                     );
                 }
@@ -993,9 +1013,10 @@ impl Job {
         }
         let Some(follow_up) = council::follow_up_within(&first, BODY_LIMIT, &|text| redact(text))
         else {
-            return could(
+            return could_quoting(
                 CouncilNoRun::Unprepared,
                 "the first turn's verdicts are too long to send to the seats",
+                "",
                 Some(2),
             );
         };
@@ -1074,16 +1095,18 @@ impl Job {
                         }
                         let seat = at + 1;
                         tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
-                        return Err(could(
+                        return Err(could_quoting(
                             CouncilNoRun::Ended,
                             format!("seat {seat}'s turn {turn} failed{after}: {cause}"),
+                            cause,
                             Some(turn),
                         ));
                     }
                     Ok(Look::Gone) => {
-                        return Err(could(
+                        return Err(could_quoting(
                             CouncilNoRun::Ended,
                             format!("seat {} ended before its turn {turn} answer", at + 1),
+                            "",
                             Some(turn),
                         ));
                     }
@@ -1091,9 +1114,10 @@ impl Job {
             }
             for (at, session) in sessions.iter().enumerate() {
                 if self.host.reads_refused(*session) > 0 {
-                    return Err(could(
+                    return Err(could_quoting(
                         CouncilNoRun::ReadRefused,
                         format!("seat {} tried to read outside its workspace", at + 1),
+                        "",
                         Some(turn),
                     ));
                 }
@@ -1103,12 +1127,13 @@ impl Job {
             }
             let now = Instant::now();
             if now >= cap {
-                return Err(could(CouncilNoRun::TimedOut, CAP, None));
+                return Err(could_quoting(CouncilNoRun::TimedOut, CAP, "", None));
             }
             if now >= until {
-                return Err(could(
+                return Err(could_quoting(
                     CouncilNoRun::TimedOut,
                     format!("turn {turn} did not end in its time"),
+                    "",
                     Some(turn),
                 ));
             }
@@ -1143,15 +1168,24 @@ impl Job {
             line: SERVER_ERROR_RETRY.to_owned(),
             body: None,
         };
-        let reason = match self.host.send(session, message).await {
+        let (reason, quoted) = match self.host.send(session, message).await {
             Ok(()) => return Ok(true),
             Err(Unsent::Busy) => return Ok(false),
-            Err(Unsent::Gone) => format!("seat {seat} ended before its turn {turn} answer"),
-            Err(Unsent::Failed(why)) => {
-                format!("seat {seat} was not sent its turn {turn} retry: {why}")
-            }
+            Err(Unsent::Gone) => (
+                format!("seat {seat} ended before its turn {turn} answer"),
+                String::new(),
+            ),
+            Err(Unsent::Failed(why)) => (
+                format!("seat {seat} was not sent its turn {turn} retry: {why}"),
+                why,
+            ),
         };
-        Err(could(CouncilNoRun::Ended, reason, Some(turn)))
+        Err(could_quoting(
+            CouncilNoRun::Ended,
+            reason,
+            quoted,
+            Some(turn),
+        ))
     }
 
     async fn send(
@@ -1167,21 +1201,23 @@ impl Job {
                 Err(Unsent::Busy) => {
                     let now = Instant::now();
                     if now >= cap {
-                        return Err(could(CouncilNoRun::TimedOut, CAP, None));
+                        return Err(could_quoting(CouncilNoRun::TimedOut, CAP, "", None));
                     }
                     tokio::time::sleep(self.look_every.min(cap - now)).await;
                 }
                 Err(Unsent::Gone) => {
-                    return Err(could(
+                    return Err(could_quoting(
                         CouncilNoRun::Ended,
                         format!("seat {seat} ended before its turn 2"),
+                        "",
                         Some(2),
                     ));
                 }
                 Err(Unsent::Failed(why)) => {
-                    return Err(could(
+                    return Err(could_quoting(
                         CouncilNoRun::Ended,
                         format!("seat {seat} was not sent its turn 2: {why}"),
+                        why,
                         Some(2),
                     ));
                 }
@@ -1197,14 +1233,16 @@ impl Job {
     ) -> Result<(), CouncilReviewRead> {
         match snapshot(worktree).await {
             Ok(now) if now == before => Ok(()),
-            Ok(_) => Err(could(
+            Ok(_) => Err(could_quoting(
                 CouncilNoRun::Wrote,
                 format!("the worktree changed during turn {turn}"),
+                "",
                 Some(turn),
             )),
-            Err(why) => Err(could(
+            Err(why) => Err(could_quoting(
                 CouncilNoRun::Wrote,
                 format!("the worktree could not be read after turn {turn}: {why}"),
+                why,
                 Some(turn),
             )),
         }
@@ -2265,7 +2303,16 @@ mod tests {
 
     fn could_not_run(read: &CouncilReviewRead) -> (CouncilNoRun, String, Option<u64>) {
         match read {
-            CouncilReviewRead::CouldNotRun { kind, reason, turn } => (*kind, reason.clone(), *turn),
+            CouncilReviewRead::CouldNotRun {
+                kind, reason, turn, ..
+            } => (*kind, reason.clone(), *turn),
+            other => panic!("not a could-not-run: {other:?}"),
+        }
+    }
+
+    fn quoted(read: &CouncilReviewRead) -> Option<&str> {
+        match read {
+            CouncilReviewRead::CouldNotRun { quoted, .. } => quoted.as_deref(),
             other => panic!("not a could-not-run: {other:?}"),
         }
     }
@@ -2448,9 +2495,10 @@ mod tests {
 
                 assert_eq!(
                     read,
-                    could(
+                    could_quoting(
                         CouncilNoRun::StartFailed,
                         "a Grok seat's account was not read: the store is gone".to_owned(),
+                        "the store is gone",
                         None,
                     )
                 );
@@ -2532,10 +2580,11 @@ mod tests {
 
                     assert_eq!(
                         read,
-                        could(
+                        could_quoting(
                             CouncilNoRun::StartFailed,
                             "an Antigravity seat is not ready: Antigravity is not signed in on w1."
                                 .to_owned(),
+                            "Antigravity is not signed in on w1.",
                             None,
                         )
                     );
@@ -2575,12 +2624,13 @@ mod tests {
             }
 
             fn instructed_by(path: &str) -> CouncilReviewRead {
-                could(
+                could_quoting(
                     CouncilNoRun::StartFailed,
                     format!(
                         "this pull request changes {path}, which Antigravity would follow as an \
                          instruction, so an Antigravity council seat cannot review it."
                     ),
+                    path,
                     None,
                 )
             }
@@ -2982,9 +3032,10 @@ mod tests {
 
                 assert_eq!(
                     read,
-                    could(
+                    could_quoting(
                         CouncilNoRun::StartFailed,
                         "a Codex seat's account was not read: the store is gone".to_owned(),
+                        "the store is gone",
                         None,
                     )
                 );
@@ -3651,6 +3702,7 @@ mod tests {
             let (kind, reason, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::NoVerdict);
             assert!(reason.contains("STILL-OPEN names c99"), "{reason}");
+            assert_eq!(quoted(&read), Some(""));
             assert_eq!(turn, Some(2));
             all_started_are_ended(&host);
         }
@@ -3813,6 +3865,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::NoVerdict);
             assert_eq!(turn, Some(2));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3840,6 +3893,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::TimedOut);
             assert_eq!(turn, Some(1));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3890,6 +3944,7 @@ mod tests {
             assert_eq!(reason, CAP);
             assert_eq!(turn, None);
             assert!(begun.elapsed() < Duration::from_secs(30));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3914,6 +3969,7 @@ mod tests {
             assert_eq!(kind, CouncilNoRun::ReadRefused);
             assert_eq!(turn, Some(1));
             assert!(reason.contains("seat 3"), "{reason}");
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3937,6 +3993,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::Ended);
             assert_eq!(turn, Some(1));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3967,6 +4024,7 @@ mod tests {
                         Some(turn)
                     )
                 );
+                assert_eq!(quoted(&read), Some("model overloaded"));
                 all_started_are_ended(&host);
             }
         }
@@ -4014,6 +4072,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::Wrote);
             assert_eq!(turn, Some(1));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -4100,6 +4159,10 @@ mod tests {
             assert!(
                 reason.contains("intent") && reason.contains("no room"),
                 "{reason}"
+            );
+            assert!(
+                quoted(&read)
+                    .is_some_and(|quoted| quoted.contains("no room") && !quoted.contains("intent"))
             );
             assert_eq!(turn, None);
             assert_eq!(host.started().len(), 2);

@@ -946,6 +946,7 @@ mod placed {
         side.reads(CouncilReviewRead::CouldNotRun {
             kind: CouncilNoRun::StartFailed,
             reason: why.into(),
+            quoted: None,
             turn: None,
         });
         drop(capture);
@@ -1142,6 +1143,14 @@ mod placed {
                     "the disk of Studio is full",
                     "its machine could not run the council",
                 ),
+                (
+                    "/home/studio-data is full",
+                    "its machine could not run the council",
+                ),
+                (
+                    "/home/studio_data is full",
+                    "its machine could not run the council",
+                ),
             ] {
                 let mut side = Side::asked();
                 side.seat_names_an_account();
@@ -1177,6 +1186,80 @@ mod placed {
         }
     }
 
+    fn worker_says(reason: String, quoted: Option<&str>) -> CouncilReviewRead {
+        CouncilReviewRead::CouldNotRun {
+            kind: CouncilNoRun::Ended,
+            reason,
+            quoted: quoted.map(str::to_owned),
+            turn: Some(1),
+        }
+    }
+
+    #[test]
+    fn a_label_or_a_machine_named_like_a_word_of_the_workers_own_reason_hides_nothing() {
+        for (reason, quoted) in [
+            ("seat 2 ended before its turn 1 answer", ""),
+            (
+                "seat 2's turn 1 failed: the council model is overloaded",
+                "model is overloaded",
+            ),
+            (
+                "this council pull request changes docs/a.md, so a seat cannot take its turn",
+                "docs/a.md",
+            ),
+        ] {
+            for word in ["seat", "turn", "council"] {
+                for is_a_label in [true, false] {
+                    let mut side = Side::asked();
+                    if is_a_label {
+                        labelled(&mut side, &[word]);
+                    } else {
+                        side.flow.settings.machines[0].name = word.into();
+                    }
+                    side.starts();
+                    side.reads(worker_says(reason.into(), Some(quoted)));
+                    side.incomplete(reason);
+                    assert_eq!(side.kept_in_full(), "", "{word}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_worker_quotes_is_still_checked_for_names() {
+        for (said, quoted, public) in [
+            (
+                "Person@example.com is signed out",
+                Some("Person@example.com is signed out"),
+                "an account a seat runs on could not be used",
+            ),
+            (
+                "the disk of Studio is full",
+                Some("the disk of Studio is full"),
+                "its machine could not run the council",
+            ),
+            (
+                "the disk of Studio is full",
+                Some("words the reason does not hold"),
+                "its machine could not run the council",
+            ),
+            (
+                "the disk of Studio is full",
+                None,
+                "its machine could not run the council",
+            ),
+        ] {
+            let mut side = Side::asked();
+            side.seat_names_an_account();
+            side.flow.settings.machines[0].name = "studio".into();
+            side.starts();
+            let whole = format!("seat 2 was not sent its turn 2: {said}");
+            side.reads(worker_says(whole.clone(), quoted));
+            side.incomplete(public);
+            assert_eq!(side.kept_in_full(), whole);
+        }
+    }
+
     #[test]
     fn a_shadow_whose_worker_names_only_its_machine_says_so_only_in_the_ledger_and_the_log() {
         for what in ["signed in", "installed"] {
@@ -1190,6 +1273,7 @@ mod placed {
             side.reads(CouncilReviewRead::CouldNotRun {
                 kind: CouncilNoRun::StartFailed,
                 reason: why.clone(),
+                quoted: None,
                 turn: None,
             });
             drop(capture);
@@ -1544,6 +1628,7 @@ mod driven {
                 CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::TimedOut,
                     reason: "a seat ran out of time".into(),
+                    quoted: None,
                     turn: Some(1),
                 },
                 "a seat ran out of time",
@@ -1671,6 +1756,7 @@ mod told {
         let refusal = || CouncilReviewRead::CouldNotRun {
             kind: CouncilNoRun::TimedOut,
             reason: "no seat took hunter2".into(),
+            quoted: None,
             turn: Some(1),
         };
         for read in [finding(), refusal()] {

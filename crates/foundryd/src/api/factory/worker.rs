@@ -920,6 +920,7 @@ fn result_too_large() -> CouncilReviewRead {
     CouncilReviewRead::CouldNotRun {
         kind: CouncilNoRun::Unprepared,
         reason: "the council's result is too large to read back".to_owned(),
+        quoted: Some(String::new()),
         turn: None,
     }
 }
