@@ -907,10 +907,12 @@ pub(super) async fn start_shell(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     let terminals = Arc::clone(&api.terminals);
+    let workspaces = Arc::clone(&api.workspaces);
     let terminal = api
         .workspaces
         .start_in(id, move |worktree| async move {
-            Ok::<_, ApiError>(terminals.start(id, &worktree, &shell(), &[]).await?)
+            let env = workspaces.shell_env(id, &worktree).await?;
+            Ok::<_, ApiError>(terminals.start(id, &worktree, &shell(), &env).await?)
         })
         .await?;
     Ok(created(terminal))

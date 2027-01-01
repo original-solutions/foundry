@@ -101,7 +101,7 @@
 //! the value of an option, so a name as typed never reads as an option and never leaves the
 //! project's folder of worktrees.
 
-use foundry_proto::factory::IssueKey;
+use foundry_proto::factory::{IssueKey, RunId};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fmt;
@@ -117,6 +117,8 @@ use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
 use self::access::{Access, Credential};
+use crate::capacity::Place;
+use crate::capacity::terminal::{self, Terminal, Turn};
 use crate::clock::Clock;
 use crate::git_auth::NoToken;
 use crate::lock::lock;
@@ -1262,6 +1264,16 @@ impl Workspaces {
         .await
     }
 
+    pub(crate) async fn shell_env(
+        &self,
+        id: WorkspaceId,
+        folder: &Path,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        self.inner
+            .in_the_queue(id, folder, (Place::Person, None), Vec::new())
+            .await
+    }
+
     /// Runs `start` with the worktree of live workspace `id`, to start a shell or session in it,
     /// holding the workspace's lifecycle lock for the whole start, so it never lands while the
     /// workspace is archived. A start queued behind an archive finds the workspace gone:
@@ -1830,6 +1842,28 @@ impl Inner {
             Ok(())
         })
         .await
+    }
+
+    async fn in_the_queue(
+        &self,
+        id: WorkspaceId,
+        folder: &Path,
+        (place, run): (Place, Option<RunId>),
+        env: Vec<(String, String)>,
+    ) -> Result<Vec<(String, String)>, WorkspaceError> {
+        let turn = self
+            .with_store(move |store| Turn::read(store, place, id, run.as_ref()))
+            .await?;
+        Ok(Terminal {
+            home: self.data.clone(),
+            folder: folder.to_path_buf(),
+            turn,
+            env,
+            may_wrap: true,
+            inherited: terminal::inherited_here(),
+        }
+        .environment()
+        .await)
     }
 
     async fn with_store<T: Send + 'static>(

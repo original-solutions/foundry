@@ -66,6 +66,10 @@ struct Queue {
 
 impl Queue {
     async fn new() -> Self {
+        Self::started_with(&[]).await
+    }
+
+    async fn started_with(named: &[(&str, &str)]) -> Self {
         let f = Fixture::new(
             "
 - hook: {event: SessionStart}
@@ -76,8 +80,9 @@ impl Queue {
 ",
         )
         .await;
-        f.sessions
-            .set_inherited(&[("HOME", f.home.path().to_str().unwrap())]);
+        let mut inherited = vec![("HOME", f.home.path().to_str().unwrap())];
+        inherited.extend(named);
+        f.sessions.set_inherited(&inherited);
         put(&f.data.path().join("bin/foundry-hold"), "");
         Self { f }
     }
@@ -217,10 +222,7 @@ async fn a_factory_session_is_judged_by_its_own_cargo_home_and_a_persons_by_thei
 
 #[tokio::test]
 async fn a_wrapper_the_daemon_was_started_with_keeps_ours_out() {
-    let q = Queue::new().await;
-    let home = q.f.home.path().to_str().unwrap();
-    q.f.sessions
-        .set_inherited(&[("HOME", home), ("RUSTC_WRAPPER", "sccache")]);
+    let q = Queue::started_with(&[("RUSTC_WRAPPER", "sccache")]).await;
     let env = q
         .given(Provider::Claude, Kind::Plain(&StartChoice::default()), &[])
         .await;

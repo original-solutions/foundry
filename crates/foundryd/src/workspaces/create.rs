@@ -1,10 +1,12 @@
-use foundry_proto::factory::IssueKey;
 use std::ffi::OsStr;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use foundry_proto::factory::{IssueKey, RunId};
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
+
+use crate::capacity::Place;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
@@ -34,6 +36,15 @@ pub(super) fn only_here_count(printed: &str) -> Result<usize, WorkspaceError> {
                 printed.trim()
             ),
         })
+}
+
+fn turn_of(factory: Option<&FactoryTag>, provision: &Setup) -> (Place, Option<RunId>) {
+    let place = match (factory, provision) {
+        (None, _) => Place::Person,
+        (Some(_), Setup::Commands { .. }) => Place::Gate,
+        (Some(_), _) => Place::Other,
+    };
+    (place, factory.and_then(|tag| tag.run.parse().ok()))
 }
 
 impl Inner {
@@ -68,6 +79,7 @@ impl Inner {
         } else {
             Vec::new()
         };
+        let turn = turn_of(factory, &provision);
         let (repo, credential) = self.source_of(project, login).await?;
         let id = WorkspaceId::random();
         let folder = self.id_folder(project, id);
@@ -76,7 +88,7 @@ impl Inner {
         if let Some(tag) = factory
             && let Some((made, due)) = self.answered(project, tag, name).await?
         {
-            return self.retry_setup(made, due, env).await;
+            return self.retry_setup(made, due, turn, env).await;
         }
         let auth = self.access(credential).await?;
         let clone = self.clone_for(project, &repo).await?;
@@ -260,13 +272,14 @@ impl Inner {
                 return Err(e);
             }
         };
-        self.start_setup(body, &folder, argv, env).await
+        self.start_setup(body, &folder, argv, turn, env).await
     }
 
     async fn retry_setup(
         &self,
         made: Workspace,
         due: Option<Vec<String>>,
+        turn: (Place, Option<RunId>),
         env: Vec<(String, String)>,
     ) -> Result<WorkspaceId, WorkspaceError> {
         let id = made.id;
@@ -277,7 +290,7 @@ impl Inner {
             return Ok(id);
         }
         let folder = self.folder(&made).await;
-        self.start_setup(made, &folder, Some(due), env).await
+        self.start_setup(made, &folder, Some(due), turn, env).await
     }
 
     async fn resolve_setup(
@@ -375,10 +388,12 @@ impl Inner {
         body: Workspace,
         folder: &Path,
         argv: Option<Vec<String>>,
+        turn: (Place, Option<RunId>),
         env: Vec<(String, String)>,
     ) -> Result<WorkspaceId, WorkspaceError> {
         let id = body.id;
         if let Some(argv) = argv {
+            let env = self.in_the_queue(id, folder, turn, env).await?;
             let terminal = self
                 .terminals
                 .start(id, folder, &argv, &env)

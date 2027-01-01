@@ -39,6 +39,11 @@ impl Turn {
         })
     }
 
+    pub(crate) fn of_project(mut self, project: Option<ProjectId>) -> Self {
+        self.project = self.project.or(project);
+        self
+    }
+
     fn named(&self) -> Vec<(String, String)> {
         let mut named = vec![
             (PLACE.to_owned(), self.place.name().to_owned()),
@@ -106,8 +111,46 @@ fn wrapper(
     folder: &Path,
     variable: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let _ = (home, folder, variable, CONFIGS);
-    None
+    let copy = crate::home::hold_copy(home);
+    if !copy.is_file() || WRAPPERS.iter().any(|name| variable(name).is_some()) {
+        return None;
+    }
+    let held = |name| variable(name).filter(|value| !value.is_empty());
+    let cargo = held(CARGO_HOME)
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from(held(HOME)?).join(".cargo")));
+    let real = folder.canonicalize().ok()?;
+    let above = folder
+        .ancestors()
+        .chain(real.ancestors())
+        .map(|folder| folder.join(".cargo"));
+    let named = cargo
+        .into_iter()
+        .chain(above)
+        .flat_map(|folder| CONFIGS.map(|name| folder.join(name)))
+        .any(|config| names_a_wrapper(&config));
+    if named {
+        return None;
+    }
+    copy.to_str().map(str::to_owned)
+}
+
+fn names_a_wrapper(config: &Path) -> bool {
+    let text = match std::fs::read_to_string(config) {
+        Ok(text) => text,
+        Err(error) => {
+            return !matches!(
+                error.kind(),
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+            );
+        }
+    };
+    text.parse::<toml::Table>().map_or(true, |table| {
+        table
+            .get("build")
+            .and_then(|build| build.get("rustc-wrapper"))
+            .is_some()
+    })
 }
 
 #[cfg(test)]
