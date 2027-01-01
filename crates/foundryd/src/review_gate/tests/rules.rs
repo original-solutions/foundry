@@ -23,6 +23,7 @@ fn texts() -> Texts {
             "## Wanted\n\nGuests may log in. They see no prices, and no stock.\n".to_owned(),
             "- Keep the **old** page too.\n- And its link\n".to_owned(),
         ],
+        ..Texts::default()
     }
 }
 
