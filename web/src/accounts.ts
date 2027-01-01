@@ -250,6 +250,9 @@ export function grokRefusal(agent: AgentHeld, machine: string, account: AccountR
 const enabledOn = (records: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string, provider: Provider): AccountRecord[] =>
   groupAccounts(records, settings, undefined, provider).enabled.flatMap((identity) => identity.signins.filter((s) => s.machine === machine).map((s) => s.record));
 
+export const startableCodex = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] =>
+  enabledOn(records, settings, machine, "codex").filter(({ status }) => status !== "signed_out" && status !== "failed");
+
 function startableGrok(agent: AgentHeld, machine: string, name: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord | undefined {
   const enabled = enabledOn(records, settings, machine, "grok");
   return grokAccounts(records, machine).find((record) => enabled.includes(record) && grokRefusal(agent, name, record) === undefined);
@@ -283,9 +286,18 @@ export function defaultProvider({ on: { agents }, machine, name, accounts, setti
   if (machine === undefined || usesGateway(gateway) || !noClaudeAccount(attention, machine)) return "claude";
   const { codex, antigravity, grok } = agents;
   const namesModel = (agent: AgentHeld) => (agent.models ?? []).length > 0;
-  if (codex && namesModel(codex) && enabledOn(accounts, settings, machine, "codex").some(({ status }) => status !== "signed_out" && status !== "failed")) return "codex";
+  if (codex && namesModel(codex) && startableCodex(machine, accounts, settings).length > 0) return "codex";
   if (antigravity && namesModel(antigravity) && antigravityRefusal(antigravity, name) === undefined) return "antigravity";
   return grok && startableGrok(grok, machine, name, accounts, settings) ? "grok" : "claude";
+}
+
+export function defaultAccount(provider: SessionProvider, unpicked: SessionProvider, { on, machine, name, accounts, settings }: StartsOn): AccountRecord | undefined {
+  if (machine === undefined) return undefined;
+  const ruled = unpicked !== "claude";
+  if (provider === "codex") return ruled ? startableCodex(machine, accounts, settings)[0] : undefined;
+  const grok = provider === "grok" ? on.agents.grok : undefined;
+  if (grok === undefined) return undefined;
+  return ruled ? defaultGrokAccount(grok, machine, name, accounts, settings) : grokAccounts(accounts, machine)[0];
 }
 
 export { EFFORTS, KNOWN_MODELS };

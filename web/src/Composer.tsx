@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultGrokAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -135,16 +135,25 @@ export function Composer({
   const accounts = view?.state.accounts;
   const accountSettings = view?.state.settings.accounts;
   const gateway = runsOn === undefined ? undefined : everyHeld[runsOn]?.gateway?.url;
-  const unpicked = defaultProvider({ on, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention });
+  const starts = { on, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention };
+  const unpicked = defaultProvider(starts);
   const provider = providerOn(on, draft.provider ?? unpicked);
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
   const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
   const grokHeld = grok && runsOn !== undefined ? grokAccounts(accounts, runsOn) : [];
-  const grokAccount = grokHeld.find((record) => record.identity === draft.grokAccount) ?? (grok && runsOn !== undefined && unpicked !== "claude" ? defaultGrokAccount(grok, runsOn, runsOnName, accounts, accountSettings) : grokHeld[0]);
-  const pinned = draft.provider === undefined && runsOn !== undefined ? { provider, ...(grokAccount ? { grokAccount: grokAccount.identity } : {}) } : {};
+  const accountOn = (next: SessionProvider) => {
+    const held = runsOn === undefined ? [] : next === "grok" ? grokAccounts(accounts, runsOn) : next === "codex" ? startableCodex(runsOn, accounts, accountSettings) : [];
+    return held.find((record) => record.identity === (next === "grok" ? draft.grokAccount : draft.codexAccount)) ?? defaultAccount(next, unpicked, starts);
+  };
+  const pin = (next: SessionProvider) => {
+    const identity = accountOn(next)?.identity;
+    return { provider: next, ...(identity === undefined ? {} : next === "grok" ? { grokAccount: identity } : { codexAccount: identity }) };
+  };
+  const account = accountOn(provider);
+  const pinned = draft.provider === undefined && runsOn !== undefined ? pin(provider) : {};
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
-  const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
+  const grokBlocked = grok && grokRefusal(grok, runsOnName, account);
   const refusal = antigravityBlocked ?? grokBlocked;
   const noClaude = provider === "claude" && noClaudeAccount(attention, runsOn);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
@@ -252,7 +261,7 @@ export function Composer({
     sentDraft.current = draft;
     each.run.reset();
     if (plan) {
-      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: startModel, effort: sentEffort, provider, account: grokAccount?.identity, tryAgain, capabilities, here, prompt: p.prompt }));
+      const inputs = plan.map((p) => ({ project: project.id, base: base.trim(), name: p.name, then: p.then, where: whereOf(machine), model: startModel, effort: sentEffort, provider, account: account?.identity, tryAgain, capabilities, here, prompt: p.prompt }));
       each.run.mutate(inputs, {
         onSuccess: ({ missed, warned }) => (missed.length > 0 || warned.length > 0 ? change({ task: leftOver(missed) }) : done()),
       });
@@ -267,7 +276,7 @@ export function Composer({
         model: startModel,
         effort: sentEffort,
         provider,
-        account: grokAccount?.identity,
+        account: account?.identity,
         tryAgain,
         capabilities,
         here,
@@ -413,7 +422,7 @@ export function Composer({
                   current: provider,
                   offered: on.offered,
                   missing: on.missing,
-                  onPick: (picked) => change(picked === provider ? { provider, ...pinned } : { provider: picked }),
+                  onPick: (picked) => change(pin(picked)),
                 }}
                 onModel={(picked) => change({ ...pinned, ...{ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider] })}
                 trigger={(open) => (
@@ -440,7 +449,7 @@ export function Composer({
             {grokHeld.length > 0 && (
               <label className="flex items-center gap-1.5">
                 on
-                <select aria-label="Account" value={grokAccount?.identity} onChange={(e) => change({ provider, grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate font-sans`}>
+                <select aria-label="Account" value={account?.identity} onChange={(e) => change({ provider, grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate font-sans`}>
                   {grokHeld.map((record) => (
                     <option key={record.identity} value={record.identity}>
                       {record.email}
@@ -527,7 +536,7 @@ export function Composer({
               <button
                 type="button"
                 disabled={grokBlocked.button === "try_again" && !ready}
-                onClick={() => (grokBlocked.button === "try_again" ? submit(true) : setSigningIn({ provider: "grok", selected: runsOn, ...(grokBlocked.button === "sign_in" ? { email: grokAccount?.email } : {}) }))}
+                onClick={() => (grokBlocked.button === "try_again" ? submit(true) : setSigningIn({ provider: "grok", selected: runsOn, ...(grokBlocked.button === "sign_in" ? { email: account?.email } : {}) }))}
                 className="font-medium text-neutral-200 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-100 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {GROK_BUTTONS[grokBlocked.button]}

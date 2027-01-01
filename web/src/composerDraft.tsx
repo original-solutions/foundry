@@ -14,6 +14,7 @@ export interface Draft {
   provider?: SessionProvider;
   codexModel?: string;
   codexEffort?: string;
+  codexAccount?: string;
   antigravityModel?: string;
   grokModel?: string;
   grokEffort?: string;
