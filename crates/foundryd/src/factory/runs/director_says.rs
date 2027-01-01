@@ -6,8 +6,10 @@ use super::feedback::{ISSUE_COMMENT_ID, issue_comment_feedback_id};
 use super::progress::{Seen, read_progress};
 use super::{RunContext, RunError};
 use crate::factory::director_records::{SAID_ID, Said};
-use crate::factory::ledger::events::{Cause, CauseStep, Event};
+use crate::factory::ledger::events::{Cause, CauseStep, Event, names};
 use crate::factory::messages::{self, INSTRUCTION_LIMIT};
+
+const AT_LAUNCH: &str = "comment-forwarded";
 
 fn had(seen: &Seen, said: &Said) -> bool {
     seen.forwarded.contains(&said.id)
@@ -16,7 +18,26 @@ fn had(seen: &Seen, said: &Said) -> bool {
             .contains(&issue_comment_feedback_id(&said.id))
 }
 
-pub(super) fn had_by(seen: &Seen) -> BTreeSet<String> {
+fn at_launch() -> Cause {
+    Cause::new(CauseStep::Start, AT_LAUNCH)
+}
+
+fn given_to_no_session(events: &[RunEvent]) -> BTreeSet<String> {
+    let at_launch = serde_json::to_value(at_launch()).ok();
+    events
+        .iter()
+        .rev()
+        .take_while(|event| event.event != names::SESSION_LAUNCHED)
+        .filter(|event| event.cause == at_launch)
+        .filter_map(|event| match Event::from_parts(&event.event, &event.data) {
+            Some(Event::CommentForwarded { comment_id }) => Some(comment_id),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(super) fn had_by(seen: &Seen, events: &[RunEvent]) -> BTreeSet<String> {
+    let unheard = given_to_no_session(events);
     let undelivered = seen
         .feedback_undelivered
         .iter()
@@ -29,6 +50,7 @@ pub(super) fn had_by(seen: &Seen) -> BTreeSet<String> {
         .filter_map(|id| id.strip_prefix(ISSUE_COMMENT_ID));
     seen.forwarded
         .iter()
+        .filter(|id| !unheard.contains(*id))
         .map(String::as_str)
         .chain(in_rounds)
         .filter(|id| id.starts_with(SAID_ID))
@@ -59,7 +81,7 @@ pub(super) fn give_at_launch(ctx: &RunContext<'_>, run: &RunId) -> Result<(), Ru
             Event::CommentForwarded {
                 comment_id: said.id,
             },
-            &Cause::new(CauseStep::Start, "comment-forwarded"),
+            &at_launch(),
         )?;
     }
     Ok(())

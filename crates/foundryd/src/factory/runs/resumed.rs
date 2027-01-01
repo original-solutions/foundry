@@ -839,7 +839,7 @@ fn missing(
                 missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
             }
         }
-        for comment_id in super::director_says::had_by(before) {
+        for comment_id in super::director_says::had_by(before, &ctx.ledger.read(&ask.run)?) {
             if !at.forwarded.contains(&comment_id) {
                 missing.push((Event::CommentForwarded { comment_id }, cause.clone()));
             }

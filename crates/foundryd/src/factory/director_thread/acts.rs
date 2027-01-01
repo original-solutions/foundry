@@ -393,6 +393,20 @@ enum Looked {
     Posted(Option<String>),
 }
 
+fn repo_of(act: &DirectorAct) -> Option<&str> {
+    match act {
+        DirectorAct::Retry { run }
+        | DirectorAct::Resume { run, .. }
+        | DirectorAct::Answer { run, .. }
+        | DirectorAct::Stop { run } => Some(run.repo()),
+        DirectorAct::Label { repo, .. }
+        | DirectorAct::Comment { repo, .. }
+        | DirectorAct::Close { repo, .. }
+        | DirectorAct::QueueNote { repo, .. } => Some(repo),
+        _ => None,
+    }
+}
+
 struct Quiet {
     revision: (u64, i64),
     waiting: Vec<(String, DirectorAction)>,
@@ -407,7 +421,7 @@ pub struct Acting {
     owed: Option<DirectorAction>,
     quiet: Option<Quiet>,
     notes: HashMap<(Stamp, u32), u64>,
-    waited: u32,
+    waits: HashMap<(Stamp, u32), u32>,
 }
 
 impl Part for Acting {
@@ -420,6 +434,7 @@ impl Part for Acting {
     fn stop(&mut self, _: &dyn ThreadSessions) {
         self.quiet = None;
         self.notes.clear();
+        self.waits.clear();
     }
 }
 
@@ -440,7 +455,7 @@ impl Acting {
             owed: None,
             quiet: None,
             notes: HashMap::new(),
-            waited: 0,
+            waits: HashMap::new(),
         }
     }
 
@@ -471,12 +486,18 @@ impl Acting {
             .collect();
         replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
         let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
+        let mut held_back: Vec<&str> = Vec::new();
         for reply in &replies {
             for (index, act, state) in results.each(reply) {
                 if state.ended() {
                     continue;
                 }
-                let begun = results.held.get(&(reply.place, index));
+                let key = (reply.place, index);
+                let begun = results.held.get(&key);
+                let repo = repo_of(act);
+                let behind = repo.is_some_and(|repo| {
+                    held_back.iter().any(|held| held.eq_ignore_ascii_case(repo))
+                });
                 let ended = match (act, begun) {
                     (DirectorAct::QueueNote { repo, .. }, _)
                         if waiting
@@ -492,18 +513,22 @@ impl Acting {
                         };
                         ended
                     }
+                    _ if behind => continue,
                     _ => self.act(&settings, reply, index, act, begun.cloned(), &results)?,
                 };
                 let noted = matches!(act, DirectorAct::QueueNote { .. });
                 if !noted && ended.state == DirectorActionState::Asked {
-                    self.waited += 1;
-                    return Ok(());
+                    *self.waits.entry(key).or_default() += 1;
+                    held_back.extend(repo);
+                    continue;
                 }
-                self.waited = 0;
+                self.waits.remove(&key);
                 return self.end(ended);
             }
         }
-        self.quiet = Some(Quiet { revision, waiting });
+        if held_back.is_empty() {
+            self.quiet = Some(Quiet { revision, waiting });
+        }
         Ok(())
     }
 
@@ -658,7 +683,13 @@ impl Acting {
                 }
                 (200..=299, Some(reason)) => refused(&(self.hide)(&reason)),
                 (500 | 502 | 504, _) => self.checked(act, &asked, said(status, &body))?,
-                _ if half_done && self.waited < WAITS && no_holder(status, &body) => {
+                _ if half_done
+                    && self
+                        .waits
+                        .get(&(reply.place, index))
+                        .is_none_or(|n| *n < WAITS)
+                    && no_holder(status, &body) =>
+                {
                     DirectorActionState::Asked
                 }
                 _ => not_pressed(&(self.hide)(&said(status, &body))),

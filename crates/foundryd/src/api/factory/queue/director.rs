@@ -312,12 +312,12 @@ fn close(
     }
     let releases = releases(tracker, repo, issue)?;
     if !told {
-        if let Some(why) = runs.live(tracker)? {
+        if let Some(why) = taken_up(tracker, runs)? {
             return Err(Unclosed::why(why));
         }
         tracker.post_marked(repo, issue, &own.marker, &closing.comment())?;
     }
-    if let Some(why) = runs.live(tracker).map_err(after_the_comment)? {
+    if let Some(why) = taken_up(tracker, runs).map_err(after_the_comment)? {
         return Err(Unclosed::why(format!("{why}. {TOLD}")));
     }
     tracker
@@ -327,13 +327,24 @@ fn close(
 }
 
 fn after_the_comment(unclosed: Unclosed) -> Unclosed {
+    let after = format!("; the reason was posted as a comment, but {NOT_CLOSED}");
     match unclosed {
-        Unclosed::Tracker(refused) => Unclosed::Tracker(Refused {
-            after: format!("; the reason was posted as a comment, but {NOT_CLOSED}"),
-            ..refused
-        }),
+        Unclosed::Tracker(refused) => Unclosed::Tracker(Refused { after, ..refused }),
+        Unclosed::Answered(ApiError::Store(error)) => Unclosed::Answered(ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{error}{after}"),
+        )),
         answered => answered,
     }
+}
+
+fn taken_up(tracker: &Hiding, runs: &Runs) -> Result<Option<String>, Unclosed> {
+    if let Some(pull) = open_pull(tracker, &runs.repo, runs.issue, &runs.pulls()?)? {
+        return Ok(Some(format!(
+            "pull request {pull} of the issue is open, so {NOT_CLOSED}: a person closes the pull request first"
+        )));
+    }
+    runs.live(tracker)
 }
 
 fn not_closed(
@@ -341,12 +352,7 @@ fn not_closed(
     other: Option<&Named>,
     runs: &Runs,
 ) -> Result<Option<String>, Unclosed> {
-    if let Some(pull) = open_pull(tracker, &runs.repo, runs.issue, &runs.pulls()?)? {
-        return Ok(Some(format!(
-            "pull request {pull} of the issue is open, so {NOT_CLOSED}: a person closes the pull request first"
-        )));
-    }
-    if let Some(why) = runs.live(tracker)? {
+    if let Some(why) = taken_up(tracker, runs)? {
         return Ok(Some(why));
     }
     if let Some(other) = other
