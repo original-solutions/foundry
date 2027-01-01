@@ -76,6 +76,13 @@ impl Inner {
                             command: "fetch",
                             stderr,
                         },
+                        WorkspaceError::GitWithStoredToken {
+                            command: "ls-remote",
+                            stderr,
+                        } => WorkspaceError::GitWithStoredToken {
+                            command: "fetch",
+                            stderr,
+                        },
                         other => other,
                     })?;
                 if let Some(remote_refs) = parse_ls_remote_refs(&listed)

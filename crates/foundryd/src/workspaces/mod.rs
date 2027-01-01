@@ -453,6 +453,11 @@ pub enum WorkspaceError {
         command: &'static str,
         stderr: String,
     },
+    #[error("git {command} failed: {stderr}")]
+    GitWithStoredToken {
+        command: &'static str,
+        stderr: String,
+    },
     #[error("a merge of the base branch could not be taken back: {0}")]
     HalfMerged(Box<WorkspaceError>),
     #[error("workspaces: {0}")]
@@ -883,6 +888,7 @@ pub enum RepoRead {
     NotByGit,
     NotByLogin(String),
     NotByStoredToken(String),
+    StoredTokensUnread(String),
 }
 
 pub type TerminalCloser =
@@ -960,9 +966,16 @@ impl Workspaces {
         let unread = credential
             .login()
             .map_or(RepoRead::NotByGit, RepoRead::NotByLogin);
-        let Ok(Ok(access)) = tokio::time::timeout_at(until, self.inner.access(credential)).await
-        else {
-            return unread;
+        let access = match tokio::time::timeout_at(until, self.inner.access(credential)).await {
+            Ok(Ok(access)) => access,
+            Ok(Err(WorkspaceError::NoToken(NoToken::Host { host, source }))) => {
+                tracing::warn!(
+                    "workspaces: a repo was not checked: the tokens stored for {host} could not \
+                     be read: {source}"
+                );
+                return RepoRead::StoredTokensUnread(host);
+            }
+            _ => return unread,
         };
         let unread = match &access {
             Some(access) => access

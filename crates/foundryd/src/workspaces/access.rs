@@ -98,17 +98,17 @@ impl Access {
         let WorkspaceError::Git { command, stderr } = error else {
             return error;
         };
-        let more = match &self.explains {
-            Explains::Service { .. } => Some(used_stored_token(self.auth.login())),
-            Explains::Refused(refused) if token_refused(&stderr) => Some(refused.clone()),
-            _ => None,
-        };
-        WorkspaceError::Git {
-            command,
-            stderr: match more {
-                Some(more) => format!("{}\n{more}", stderr.trim_end()),
-                None => stderr,
+        let with = |more: &str| format!("{}\n{more}", stderr.trim_end());
+        match &self.explains {
+            Explains::Service { .. } => WorkspaceError::GitWithStoredToken {
+                command,
+                stderr: with(&used_stored_token(self.auth.login())),
             },
+            Explains::Refused(refused) if token_refused(&stderr) => WorkspaceError::Git {
+                command,
+                stderr: with(refused),
+            },
+            _ => WorkspaceError::Git { command, stderr },
         }
     }
 }

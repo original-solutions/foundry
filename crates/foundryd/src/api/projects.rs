@@ -82,6 +82,13 @@ fn unread_with(name: &str) -> String {
     )
 }
 
+fn unchecked_for(host: &str) -> String {
+    format!(
+        "Foundry could not read the tokens this machine stores for {host}, so it did not check \
+         that repo. The foundryd log on this machine says why."
+    )
+}
+
 fn unread_by(login: &str) -> String {
     format!(
         "Foundry could not read that repo from this machine. A new project on GitHub uses the \
@@ -194,6 +201,9 @@ async fn add(
             }
             RepoRead::NotByStoredToken(name) => {
                 return Err(unprocessable_field(unread_with(&name), "repo"));
+            }
+            RepoRead::StoredTokensUnread(host) => {
+                return Err(unprocessable_field(unchecked_for(&host), "repo"));
             }
         }
     }
@@ -801,6 +811,9 @@ mod tests {
                         match added.project_factory.get(&id).filter(|factory| factory.on) {
                             Some(factory) => RepoRead::NotByLogin(factory.logins.join(", ")),
                             None if repo.contains("typo") => RepoRead::NotByGit,
+                            None if repo.contains("sealed") => {
+                                RepoRead::StoredTokensUnread("gitlab.com".into())
+                            }
                             None if repo.contains("stored") => {
                                 RepoRead::NotByStoredToken("gitlab:alice".into())
                             }
@@ -1040,6 +1053,28 @@ mod tests {
             answer["error"],
             "Foundry could not read that repo from this machine. Check the address for a typo, \
              and that the token can read the repo. Foundry used the stored token gitlab:alice."
+        );
+        assert!(served.settings().projects.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_does_not_blame_the_repo_when_the_stored_tokens_cannot_be_read() {
+        let served = Served::new(|_, _| {}).await;
+        let (status, body) = served
+            .post(
+                "/api/projects",
+                Some(json!({
+                    "name": "public", "repo": "https://gitlab.com/o/sealed", "check": true,
+                })),
+            )
+            .await;
+        assert_eq!(status, 422, "{body}");
+        let answer: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(answer["field"], "repo");
+        assert_eq!(
+            answer["error"],
+            "Foundry could not read the tokens this machine stores for gitlab.com, so it did \
+             not check that repo. The foundryd log on this machine says why."
         );
         assert!(served.settings().projects.is_empty());
     }

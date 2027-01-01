@@ -547,3 +547,49 @@ async fn a_store_that_cannot_be_read_stops_the_fetch_instead_of_going_without_th
         );
     }
 }
+
+#[tokio::test]
+async fn a_repo_is_not_blamed_when_the_stored_tokens_for_its_host_cannot_be_read() {
+    let logs = Logged::everywhere();
+    let setup = Setup::with_git_log(Some(Arc::new(UnreadableSecrets)));
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    move_repo(&setup, remote.project, PRIVATE);
+    let settings = setup.store.lock().unwrap().settings().unwrap();
+
+    let read = setup.workspaces.can_read(remote.project, &settings).await;
+
+    assert_eq!(format!("{read:?}"), "StoredTokensUnread(\"gitlab.com\")");
+    assert!(
+        logs.text()
+            .contains("the tokens stored for gitlab.com could not be read"),
+        "{}",
+        logs.text()
+    );
+}
+
+#[tokio::test]
+async fn a_first_and_a_later_fetch_refused_with_a_stored_token_say_one_was_used() {
+    let h = hosted(&[("gitlab:alice", ALICE)]);
+    h.refuse("remote: HTTP Basic: Access denied");
+    let first = h.create("main", "first").await.unwrap_err();
+
+    let h = hosted(&[("gitlab:alice", ALICE)]);
+    h.create("main", "first").await.unwrap();
+    h.setup.past_the_last_fetch();
+    h.refuse("remote: HTTP Basic: Access denied");
+    let later = h.create("main", "second").await.unwrap_err();
+
+    for err in [first, later] {
+        assert!(
+            matches!(
+                &err,
+                WorkspaceError::GitWithStoredToken {
+                    command: "fetch",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        assert!(err.to_string().starts_with("git fetch failed: "), "{err}");
+    }
+}
