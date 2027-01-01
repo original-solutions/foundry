@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router";
 import { useEffect, useId, useRef, useState, type FC, type ReactNode, type Ref } from "react";
 import { createPortal } from "react-dom";
-import { CheckIcon, ChevronRightIcon, ChosenIcon, CrossIcon, FieldLockIcon, KeyIcon, LockIcon, MinusIcon } from "./credentialIcons";
+import { CheckIcon, XIcon } from "./accountIcons";
+import { ChevronRightIcon, ChosenIcon, FieldLockIcon, KeyIcon, LockIcon, MinusIcon } from "./credentialIcons";
 import { useFactoryOverview } from "./factory";
 import { LOGIN_PATTERN, LOGIN_RULE } from "./generated/limits";
 import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storing, targetsOf, type Account, type Answer, type Held, type Login, type Outcome, type Target, type Transfer, type Transfers, type Unsaved } from "./githubAccounts";
@@ -673,7 +674,7 @@ function TokenForm({
                       onChange={(e) => onPick(row.id, e.target.checked)}
                     />
                   )}
-                  {row.lock || aside ? <Mark kind={row.lock ? "locked" : "stored"} /> : <span className="relative mt-[17px] mr-[13px] flex size-6 shrink-0 items-center justify-center text-(--set-on-accent)">{row.picked && <CheckIcon className="pointer-events-none" />}</span>}
+                  {row.lock || aside ? <Mark kind={row.lock ? "locked" : "stored"} /> : <span className="relative mt-[17px] mr-[13px] flex size-6 shrink-0 items-center justify-center text-(--set-on-accent)">{row.picked && <CheckIcon size={16} className="pointer-events-none" />}</span>}
                   <span className="flex min-w-0 flex-1 max-md:flex-col md:gap-2">
                     <span className={`${machineName} ${row.lock ? "text-(--set-muted)" : "text-(--set-text)"}`}>{row.name}</span>
                     <span role={row.lock ? undefined : heard(row.outcome)} className={`${machineWord} ${FORM_WORD[state]}`}>
@@ -726,7 +727,7 @@ const MARK: Record<MarkKind, { look: string; Icon?: typeof CheckIcon }> = {
   stored: { look: "bg-[color-mix(in_srgb,var(--set-ok)_var(--set-menu-wash),transparent)] text-(--set-ok-text)", Icon: CheckIcon },
   locked: { look: `bg-(--set-raised) text-(--set-muted) ${edge}`, Icon: MinusIcon },
   none: { look: `bg-(--set-card) ${edge}` },
-  failed: { look: "bg-[color-mix(in_srgb,var(--set-err)_var(--set-menu-wash),transparent)] text-(--set-err)", Icon: CrossIcon },
+  failed: { look: "bg-[color-mix(in_srgb,var(--set-err)_var(--set-menu-wash),transparent)] text-(--set-err)", Icon: XIcon },
   unsure: { look: "text-(--set-warn) outline-1 outline-offset-[-0.5px] outline-(--set-warn) outline-solid", Icon: MinusIcon },
 };
 
@@ -734,7 +735,7 @@ function Mark({ kind }: { kind: MarkKind }) {
   const { look, Icon } = MARK[kind];
   return (
     <span aria-hidden="true" data-mark={kind} className={`mt-[17px] mr-[13px] flex size-6 shrink-0 items-center justify-center rounded-full ${look}`}>
-      {Icon ? <Icon /> : <span className="size-1.5 rounded-full bg-(--set-border)" />}
+      {Icon ? <Icon size={16} /> : <span className="size-1.5 rounded-full bg-(--set-border)" />}
     </span>
   );
 }
