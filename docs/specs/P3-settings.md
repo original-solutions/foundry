@@ -76,7 +76,7 @@ INTELLIGENCE
   Director                 running
   Council                  2 voting members
 REVIEW GATES
-  Council Review Gate      Advises
+  Council Review Gate      Shadow · 3 seats · 3 lenses
 INTEGRATIONS
   Credentials              Services and tokens
   Vims                     8 vCPU
