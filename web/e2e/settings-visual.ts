@@ -76,7 +76,7 @@ export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], un
     ({ remove, blank, unlabel, unfill }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const names = path.split("/");
+        const names = path.split(/(?<! )\/(?! )/);
         const up = names.at(-1) === "..";
         const matches = [
           ...document.querySelectorAll<HTMLElement>(
