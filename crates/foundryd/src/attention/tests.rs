@@ -834,6 +834,45 @@ mod overwritten_allowed_machines {
     }
 
     #[test]
+    fn two_values_that_differ_only_in_a_project_s_own_director_words_read_differently() {
+        use foundry_proto::settings::{
+            DirectorResponses, DisputedFindingMode, ProjectNeedsInfo, StuckRetryMode,
+        };
+
+        let world = World::new();
+        let fleet = Fleet {
+            me: world.me,
+            accounts: Vec::new(),
+            records: Vec::new(),
+            settings: world.settings.clone(),
+            online: BTreeSet::new(),
+        };
+        let own = |director_responses| {
+            let factory = ProjectFactory {
+                director_responses,
+                ..Default::default()
+            };
+            value_text(&fleet, Some(&SettingValue::ProjectFactory(factory)))
+        };
+        assert_eq!(own(DirectorResponses::default()), "off");
+        assert_eq!(
+            own(DirectorResponses {
+                needs_info: Some(ProjectNeedsInfo::Off),
+                ..Default::default()
+            }),
+            "off, own needs info off"
+        );
+        assert_eq!(
+            own(DirectorResponses {
+                needs_info: Some(ProjectNeedsInfo::Draft),
+                stuck_retry: Some(StuckRetryMode::Send),
+                disputed_finding: Some(DisputedFindingMode::Rule),
+            }),
+            "off, own needs info draft, own retry send, own disputed finding rule"
+        );
+    }
+
+    #[test]
     fn two_values_that_differ_only_in_what_a_project_owns_or_follows_read_differently() {
         use foundry_proto::factory::{FactorySettings, Follows, Priority, ProjectDefaults};
 
