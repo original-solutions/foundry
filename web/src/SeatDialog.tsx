@@ -9,7 +9,7 @@ import { inWords, nextSeat, seatMissing, signedInOn, type SeatDraft } from "./ga
 import type { AddedLens } from "./generated/wire";
 import { MD, useMediaQuery } from "./media";
 import { agentValue, memberName, NEW_MEMBER, offeredModels, withAgent, withModel, ordinal, type MemberTexts } from "./memberFields";
-import { Alert, card, EffortField, ModelField, type Fleet } from "./memberParts";
+import { card, EffortField, ModelField, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import { CHOOSE_MODEL } from "./SettingsFactory";
 import { allLenses, councilLenses, lensNamed, seatAgents } from "./settingSpots";
