@@ -68,7 +68,7 @@ const on = settingsTest({ frames: ["factory"], ...drawn(false) });
 const off = settingsTest({ frames: ["factory-off"], ...drawn(true) });
 
 const reference = {
-  remove: ["Build agent  →#1 of 2", "Related settings/Review Gate", "Related settings/arrow-up-right#3 of 3"],
+  remove: ["Build agent  →", "Related settings/Review Gate", "Related settings/arrow-up-right#3 of 3"],
   blank: ["Segmented"],
 };
 
@@ -117,7 +117,7 @@ for (const theme of themes) {
 
 on("the harness refuses a numbered layer when the frame holds another count", async ({ page, guard }) => {
   await openReference(page, guard, "light", "factory");
-  expect(await leaveOut(page, { remove: ["Related settings/arrow-up-right#1 of 2", "Build agent  →"] })).toEqual(["Related settings/arrow-up-right#1 of 2: 3", "Build agent  →: 2"]);
+  expect(await leaveOut(page, { remove: ["Related settings/arrow-up-right#1 of 2", "Related settings/arrow-up-right"] })).toEqual(["Related settings/arrow-up-right#1 of 2: 3", "Related settings/arrow-up-right: 3"]);
   expect(await leaveOut(page, { blank: ["Related settings/arrow-up-right#3 of 3"] })).toEqual([]);
   await expect(page.locator('[data-pencil-name="arrow-up-right"]').nth(2)).toBeHidden();
   await expect(page.locator('[data-pencil-name="arrow-up-right"]').nth(1)).toBeVisible();

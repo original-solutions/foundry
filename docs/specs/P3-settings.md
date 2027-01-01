@@ -101,7 +101,7 @@ Browser settings belong to the address the page was opened from. Opening the UI 
 | Header update checklist (`UpdateBadge.tsx`) | Settings → Machines | The header keeps its one-line summary, as a link |
 | Alerts bell popover's notification choices (`NotifyButton`) | Settings → This browser, under Notifications | The bell keeps its icon and alerts and links to Settings → This browser |
 | Theme toggle | Settings → This browser, under Theme, shows the same choice | The toggle stays. Both use one theme state, so each shows the other's change at once |
-| KeySheet | Settings → This browser, under Keyboard, lists its Anywhere group, read-only | `?` still opens the sheet, and so does All shortcuts → |
+| KeySheet | Settings → This browser, under Keyboard, lists the keys of its Anywhere group in shorter words of its own, read-only | `?` still opens the sheet, and so does All shortcuts → |
 
 The launchpad's first step (`FirstRepo`) stays where it is. It is the first-run flow, not project management.
 
@@ -179,8 +179,8 @@ Landing on a control: a link to a machine's page can name one control in its has
 This browser: "Kept here only. Other browsers and other people keep their own.", then three sections. A button, "When nobody is watching →", opens `/settings/watching`, with the digest and webhook line beside it once that setting has been saved, such as `digest 07:30 · webhook on 2 of 7 · not on the coordinator`.
 
 - Notifications: the three choices the bell has today (cards, desktop alerts, catch-up), each with the word On or Off, with the browser's permission state under desktop alerts while it is not granted, and the bell's note that the tab's title and icon always show news. In the menu's line they read `notifications`, or `notifications off` with all three off.
-- Theme: dark, light or system, each a card with a small picture of Foundry in that theme's colours. Below 720px the pictures go and the three are one row of buttons. System follows the device's colour scheme, its card drawn in the theme the device asks for now, and is where a browser that never chose starts. The picked theme opens out from its card, as it does from the theme button.
-- Keyboard: the KeySheet's Anywhere group, read from it, and "All shortcuts →", which opens the sheet.
+- Theme: dark, light or system, each a card with a small picture of Foundry in that theme's colours. Below 720px the pictures go and the three are one row of buttons. System follows the device's colour scheme, its card drawn half in the light theme and half in the dark, and is where a browser that never chose starts. The picked theme opens out from its card, as it does from the theme button.
+- Keyboard: the keys of the KeySheet's Anywhere group, each with shorter words kept in `web/src/SettingsKeyboard.tsx`. "All shortcuts →" opens the sheet. It is at the foot of the page, beside "When nobody is watching →", and in the Keyboard heading below 720px.
 
 When nobody is watching: the fleet's `away` key, as [unattended-work.md](unattended-work.md) says, with "This browser →" back.
 

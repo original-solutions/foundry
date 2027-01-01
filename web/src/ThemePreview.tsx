@@ -1,90 +1,55 @@
+import type { ReactNode } from "react";
 import type { Theme } from "./theme";
 
-const nav = [
-  { title: "w-[11cqw]", line: "w-[15cqw]" },
-  { title: "w-[9cqw]", line: "w-[12cqw]" },
-  { title: "w-[12cqw]", line: "w-[10cqw]" },
-  { title: "w-[8cqw]", line: "w-[13cqw]" },
+const fills = { short: "w-4", middle: "w-6", long: "w-8" };
+const columns: (keyof typeof fills)[][] = [
+  ["short", "middle", "long"],
+  ["short", "middle"],
+  ["short", "middle", "long"],
 ];
 
-const browser = [
-  { title: "w-[12cqw]", line: "w-[9cqw]", open: false },
-  { title: "w-[13cqw]", line: "w-[5cqw]", open: true },
-];
-
-const rows: { title: string; line: string; control: "on" | "off" | "chip" }[] = [
-  { title: "w-[17cqw]", line: "w-[31cqw]", control: "on" },
-  { title: "w-[13cqw]", line: "w-[26cqw]", control: "off" },
-  { title: "w-[20cqw]", line: "w-[22cqw]", control: "chip" },
-  { title: "w-[15cqw]", line: "w-[28cqw]", control: "on" },
-];
-
-function NavItem({ title, line, open = false }: { title: string; line: string; open?: boolean }) {
+function Look({ look, className = "", children }: { look: Theme; className?: string; children: ReactNode }) {
   return (
-    <span className={`flex flex-col gap-[0.8cqw] rounded-[0.8cqw] px-[1.4cqw] py-[1cqw] ${open ? "bg-(--set-raised)" : ""}`}>
-      <span className={`h-[1.1cqw] rounded-full ${title} ${open ? "bg-(--set-text)" : "bg-(--set-muted)"}`} />
-      <span className={`h-[0.7cqw] rounded-full bg-(--set-dim) opacity-70 ${line}`} />
+    <span data-look={look} aria-hidden="true" className={`block max-[720px]:hidden ${className}`}>
+      {children}
     </span>
   );
 }
 
-function Control({ kind }: { kind: "on" | "off" | "chip" }) {
-  if (kind === "chip") {
-    return (
-      <span className="flex h-[2.6cqw] w-[9cqw] items-center justify-center rounded-full border-[0.25cqw] border-(--set-ok)">
-        <span className="h-[0.8cqw] w-[5cqw] rounded-full bg-(--set-ok)" />
-      </span>
-    );
-  }
-  const on = kind === "on";
+export function ThemePreview({ look, on }: { look: Theme; on: boolean }) {
   return (
-    <span className={`flex h-[2.8cqw] w-[5cqw] items-center rounded-full p-[0.4cqw] ${on ? "justify-end bg-(--set-accent)" : "bg-(--set-raised)"}`}>
-      <span className={`aspect-square h-full rounded-full ${on ? "bg-(--set-on-accent)" : "bg-(--set-dim)"}`} />
-    </span>
-  );
-}
-
-export function ThemePreview({ look }: { look: Theme }) {
-  return (
-    <span data-look={look} aria-hidden="true" className="@container block max-[720px]:hidden">
-      <span className="flex aspect-[16/9] flex-col overflow-hidden bg-(--set-bg)">
-        <span className="flex h-[7.5cqw] shrink-0 items-center gap-[2cqw] border-b border-(--flow-border) bg-(--flow-bg) px-[3cqw]">
-          <span className="aspect-square h-[2.6cqw] rounded-[0.5cqw] border-[0.35cqw] border-(--flow-accent)" />
-          <span className="h-[1.4cqw] w-[9cqw] rounded-full bg-(--flow-text)" />
-          <span className="ml-[1cqw] h-[1cqw] w-[5cqw] rounded-full bg-(--flow-muted)" />
-          <span className="h-[1cqw] w-[6cqw] rounded-full bg-(--flow-muted)" />
-          <span className="h-[1cqw] w-[5cqw] rounded-full bg-(--flow-text)" />
-          <span className="ml-auto h-[3.6cqw] w-[20cqw] rounded-[0.8cqw] border border-(--flow-border) bg-(--flow-card)" />
-          <span className="h-[3.6cqw] w-[10cqw] rounded-[0.8cqw] bg-(--flow-accent)" />
-        </span>
-        <span className="flex min-h-0 flex-1">
-          <span className="flex w-[27cqw] shrink-0 flex-col gap-[0.6cqw] border-r border-(--set-border) px-[1.6cqw] py-[2.4cqw]">
-            <span className="mb-[0.6cqw] ml-[1.4cqw] h-[0.7cqw] w-[5cqw] rounded-full bg-(--set-dim)" />
-            {nav.map((item, at) => (
-              <NavItem key={at} {...item} />
-            ))}
-            <span className="mt-[1.4cqw] mb-[0.6cqw] ml-[1.4cqw] h-[0.7cqw] w-[9cqw] rounded-full bg-(--set-dim)" />
-            {browser.map((item, at) => (
-              <NavItem key={at} {...item} />
-            ))}
-          </span>
-          <span className="flex min-w-0 flex-1 flex-col px-[5cqw] py-[3.4cqw]">
-            <span className="h-[2cqw] w-[19cqw] rounded-full bg-(--set-text)" />
-            <span className="mt-[2.4cqw] h-[0.9cqw] w-[38cqw] rounded-full bg-(--set-dim)" />
-            <span className="mt-[2.4cqw] flex flex-col rounded-[1.2cqw] border border-(--set-border) bg-(--set-card)">
-              {rows.map((row, at) => (
-                <span key={at} className={`flex items-center justify-between gap-[2cqw] px-[2.6cqw] py-[2.2cqw] ${at < rows.length - 1 ? "border-b border-(--set-border)" : ""}`}>
-                  <span className="flex flex-col gap-[1cqw]">
-                    <span className={`h-[1.3cqw] rounded-full bg-(--set-text) ${row.title}`} />
-                    <span className={`h-[0.8cqw] rounded-full bg-(--set-muted) ${row.line}`} />
-                  </span>
-                  <Control kind={row.control} />
+    <Look look={look} className="w-full">
+      <span className={`flex h-[120px] w-full flex-col gap-1.5 overflow-hidden rounded-lg bg-(--set-bg) p-2.5 ${on ? "outline-2 -outline-offset-1 outline-(--set-accent)" : "outline -outline-offset-[0.5px] outline-(--set-border)"}`}>
+        <span className="h-2 shrink-0 rounded-xs bg-(--set-card)" />
+        <span className="flex min-h-0 flex-1 gap-1.5">
+          {columns.map((cards, column) => (
+            <span key={column} className="flex min-w-0 flex-1 flex-col gap-[5px]">
+              {cards.map((fill) => (
+                <span key={fill} className="relative h-5 shrink-0 overflow-clip rounded-[3px] bg-(--set-card) outline -outline-offset-[0.5px] outline-(--set-border)">
+                  <span className={`absolute top-3.5 left-[5px] h-0.5 bg-(--set-accent) ${fills[fill]}`} />
                 </span>
               ))}
             </span>
-          </span>
+          ))}
         </span>
       </span>
+    </Look>
+  );
+}
+
+export function BothThemesPreview({ on }: { on: boolean }) {
+  return (
+    <span className={`flex h-[121px] w-full max-w-[214px] rounded-lg bg-(--set-card) px-[9px] py-2 max-[720px]:hidden ${on ? "outline-2 -outline-offset-1 outline-(--set-accent)" : "outline -outline-offset-[0.5px] outline-(--set-border)"}`}>
+      {(["light", "dark"] as const).map((look) => (
+        <Look key={look} look={look} className="min-w-0 flex-1">
+          <span className="flex h-[104px] flex-col gap-3.5 rounded-[5px] bg-(--set-bg) pt-[13px] pr-[13px] pl-2">
+            <span className="h-[7px] w-[42px] max-w-full rounded-xs bg-(--set-accent)" />
+            <span className="h-[7px] rounded-xs bg-(--set-border)" />
+            <span className="h-[7px] rounded-xs bg-(--set-border)" />
+            <span className="h-[7px] rounded-xs bg-(--set-border)" />
+          </span>
+        </Look>
+      ))}
     </span>
   );
 }

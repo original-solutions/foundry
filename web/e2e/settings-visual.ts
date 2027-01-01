@@ -69,13 +69,16 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const [, names = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
-        const found = document.querySelectorAll<HTMLElement>(
-          names
-            .split("/")
-            .map((name) => `[data-pencil-name="${name}"]`)
-            .join(" "),
-        );
+        const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
+        const names = layers.split("/");
+        const up = names.at(-1) === "..";
+        const matches = [
+          ...document.querySelectorAll<HTMLElement>(
+            (up ? names.slice(0, -1) : names).map((name) => `[data-pencil-name="${name}"]`).join(" "),
+          ),
+        ];
+        const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
+        const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : outermost;
         if (found.length !== Number(count)) wrong.push(`${path}: ${found.length}`);
         return found.length === Number(count) ? found[Number(nth) - 1] : undefined;
       };
