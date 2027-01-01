@@ -8,7 +8,7 @@ use foundry_proto::messages::{
     COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE,
     GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
     MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, STORAGE_SINCE,
+    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -95,6 +95,7 @@ fn build() -> String {
         ("QUEUE_RECORD_SINCE", None, json!(QUEUE_RECORD_SINCE)),
         ("DISMISSED_SINCE", None, json!(DISMISSED_SINCE)),
         ("FLEET_LIMITS_SINCE", None, json!(FLEET_LIMITS_SINCE)),
+        ("REVIEW_PERSONAS_SINCE", None, json!(REVIEW_PERSONAS_SINCE)),
         ("INSTALL_CLI_SINCE", None, json!(INSTALL_CLI_SINCE)),
         ("INSTALL_GROK_SINCE", None, json!(INSTALL_GROK_SINCE)),
         ("ANTIGRAVITY_SINCE", None, json!(ANTIGRAVITY_SINCE)),
@@ -457,6 +458,7 @@ mod setting_access {
             Family::Queue => "QUEUE_RECORD_SINCE",
             Family::Dismissed => "DISMISSED_SINCE",
             Family::FleetLimits => "FLEET_LIMITS_SINCE",
+            Family::ReviewGate => "REVIEW_PERSONAS_SINCE",
         }
     }
 

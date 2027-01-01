@@ -1,6 +1,6 @@
 use super::*;
 use crate::factory::ProjectFactory;
-use crate::messages::{DIRECTOR_RESPONSES_SINCE, LOGIN_CASE_SINCE, PROTOCOL};
+use crate::messages::{DIRECTOR_RESPONSES_SINCE, PROTOCOL, REVIEW_PERSONAS_SINCE};
 use serde_json::json;
 
 fn every_word() -> DirectorResponses {
@@ -28,7 +28,7 @@ fn read(responses: serde_json::Value) -> DirectorResponses {
 
 #[test]
 fn the_constant_is_the_newest_thing_this_build_speaks() {
-    assert_eq!(DIRECTOR_RESPONSES_SINCE, LOGIN_CASE_SINCE + 1);
+    assert_eq!(DIRECTOR_RESPONSES_SINCE, REVIEW_PERSONAS_SINCE + 1);
     assert_eq!(PROTOCOL, DIRECTOR_RESPONSES_SINCE);
 }
 
