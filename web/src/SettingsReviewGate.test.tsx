@@ -207,6 +207,26 @@ describe("the projects the council replaced it for", () => {
     expect(within(panel()!).getAllByRole("link").map((one) => one.textContent)).toEqual(["name-a"]);
   });
 
+  it("leaves out a project the factory does not watch", async () => {
+    await ready({ projects: [project("a"), project("b")], factories: { a: factory({ on: false, council_gate: "decides" }), b: factory() }, configs: { b: config("council") } });
+    await waitFor(() => expect(panel()).not.toBeNull());
+    expect(within(panel()!).getAllByRole("link").map((one) => one.textContent)).toEqual(["name-b"]);
+  });
+
+  it("asks before a link out loses an edit, and not when nothing is edited", async () => {
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    await ready({ projects: [project("a")], factories: { a: factory() }, configs: { a: config("council") } });
+    const link = await screen.findByRole("link", { name: "name-a" });
+    fireEvent.click(personaSwitch("Security"));
+    await act(async () => fireEvent.click(link));
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(bar()).not.toBeNull();
+    fireEvent.click(personaSwitch("Security"));
+    await act(async () => fireEvent.click(link));
+    expect(confirm).toHaveBeenCalledTimes(1);
+  });
+
   it("has no panel when the council decides nowhere", async () => {
     const daemon = await ready({ projects: [project("a")], factories: { a: factory() }, configs: { a: config("review-gate") } });
     await waitFor(() => expect(daemon.reads.some(({ url }) => url.includes("factory-config"))).toBe(true));
