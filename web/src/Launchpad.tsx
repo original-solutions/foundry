@@ -152,7 +152,7 @@ export function Launchpad({
     return arriving || byAddress || done.github ? "repo" : "github";
   };
   const open = signing ?? firstNotDone();
-  useSetupTask(machine?.id, open === "task" && added === undefined ? repo : undefined);
+  useSetupTask(machine?.id, open === "task" ? repo : undefined);
   const at = (name: StepName) => (name === open ? "now" : done[name] ? "done" : "next");
   const addressLink = (
     <button

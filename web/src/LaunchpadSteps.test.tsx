@@ -26,16 +26,19 @@ type Extra = { logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: P
 
 async function show({ logins = [], gateway = null, projects = [], routes = {}, lag = false, typed }: Extra = {}) {
   let arrive: () => void = () => {};
+  let visit: (on: boolean) => void = () => {};
   const late: Project[] = [];
   function Screen() {
     const [list, setList] = useState(projects);
+    const [here, setHere] = useState(true);
     const launch = useCreateWorkspace();
     const drafts = useComposerDrafts();
     useEffect(() => {
       if (typed !== undefined) drafts.change("launch-task", { task: typed });
     }, [drafts]);
     arrive = () => setList([...projects, ...late]);
-    return <Launchpad projects={list} workspaces={[]} launch={launch} onCreated={() => {}} onMenu={() => {}} held={held(logins, gateway)} settings={settings({ projects: list })} />;
+    visit = setHere;
+    return here && <Launchpad projects={list} workspaces={[]} launch={launch} onCreated={() => {}} onMenu={() => {}} held={held(logins, gateway)} settings={settings({ projects: list })} />;
   }
   const fake = fakeDaemon({
     "/api/attention": loggedIn,
@@ -53,7 +56,7 @@ async function show({ logins = [], gateway = null, projects = [], routes = {}, l
   });
   await renderApp(withFleet(<Screen />, { here: ME, machines: [studio] }));
   const sent = (end: string) => fake.reads.filter((c) => c.method === "POST" && c.url.endsWith(end));
-  return { fake, sent, arrive: () => act(() => arrive()) };
+  return { fake, sent, arrive: () => act(() => arrive()), visit: (on: boolean) => act(() => visit(on)) };
 }
 
 const attentionRead = async (fake: FakeDaemon) => {
@@ -247,14 +250,16 @@ describe("the four first-run steps", () => {
   const shopProject: Project = { id: "p1", name: "shop", repo: "https://github.com/acme/shop", login: "octo" };
 
   it("offers the setup task again after a reload, and only once", async () => {
-    const { sent, arrive } = await show({ logins: ["octo"], projects: [shopProject] });
+    const { sent, visit } = await show({ logins: ["octo"], projects: [shopProject] });
     const box = await task();
     await waitFor(() => expect(box.value).toBe(SETUP));
     expect(sent("/repo-config").map((c) => c.body)).toEqual([{ login: "octo", owner: "acme", name: "shop" }]);
     fireEvent.change(box, { target: { value: "" } });
-    arrive();
+    visit(false);
+    visit(true);
+    const back = await task();
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
-    expect(box.value).toBe("");
+    expect(back.value).toBe("");
     expect(sent("/repo-config")).toHaveLength(1);
   });
 
