@@ -25,7 +25,7 @@ Amends [ADR 0180](0180-a-council-review-keeps-the-seats-it-started-with.md) and 
 ## Consequences
 
 - A machine that has not yet seen a gate the acting coordinator holds cannot mark it as kept when it passes on a project's edit. Only `off` can be stored today, which reads the same as no value, so nothing changes. The issue that opens the gate has to keep this in mind.
-- A person cannot see any of this until the pages are built. The routes are the only way to it.
+- A person sees and changes the members in Settings → Council, the seats, lenses and default gate in Settings → Council Review Gate, and a project's own gate in Settings → Projects. When this was decided, the routes were the only way to them.
 
 ## Code
 

@@ -207,7 +207,7 @@ The rest of CN2 holds as written:
 - Codex also takes a project's `AGENTS.md` as instructions. A pull request can change that file, so a seat must not follow it. A seat starts outside the workspace (AP14) and its profile sets `project_doc_max_bytes = 0`. Either one kept the file out of the prompt.
 - A seat starts outside its workspace, so its brief names the workspace, `.factory/council-patch.diff` and `.factory/council-body.md` by their full paths.
 
-`SettingsCouncil.tsx` gains an agent for each seat. Choosing Codex sets the seat's `codex`, with a model and an effort of its own (AP5); choosing Claude clears it. The note "One vendor: these seats can share blind spots." shows only when two or more seats are all on one agent.
+`SettingsCouncilGate.tsx` has an agent for each seat. Choosing Codex sets the seat's `codex`, with a model and an effort of its own (AP5); choosing Claude clears it. The page says when every seat is on one provider.
 
 ## Decisions: Codex, step 3, factory builds
 
