@@ -1,6 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { AlertDialog } from "radix-ui";
-import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type HTMLAttributes, type KeyboardEvent, type RefObject, type SyntheticEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type KeyboardEvent, type RefObject, type SyntheticEvent } from "react";
 import { fullOrder, groupAccounts, isKey, moved, saveDefaults, saveOrder, sendAction, sessionDefaults, withAction, withDefaults, withOrder, type AccountAction, type Identity } from "./accounts";
 import { AddAccount, outlined, useAntigravitySignIn, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import type { AccountKind, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
@@ -8,11 +8,8 @@ import { lostFocus } from "./Modal";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import type { PageProps } from "./SettingsRow";
 
-const edge = "linear-gradient(var(--set-border), var(--set-border))";
-
-export const mainStyle: CSSProperties = {
-  background: `${edge} left top / calc(100% - 4px) 1px no-repeat, ${edge} left top / 1px 100% no-repeat, var(--set-bg)`,
-};
+export const mainLook =
+  "flex min-h-full flex-row items-start bg-(--set-bg) px-10 py-7 font-flow leading-[normal] max-md:px-4 max-md:py-5 min-[720px]:bg-[linear-gradient(var(--set-border),var(--set-border)),linear-gradient(var(--set-border),var(--set-border))] min-[720px]:bg-[length:calc(100%-4px)_1px,1px_100%] min-[720px]:bg-no-repeat";
 
 export const menu = `z-50 flex min-w-40 flex-col rounded-md bg-(--set-card) p-1 font-flow shadow-lg ${outlined}`;
 export const menuItem = "flex cursor-default items-center gap-2 rounded px-2 py-1.5 text-[12px] text-(--set-text) outline-none select-none data-highlighted:bg-(--set-raised) data-[state=checked]:font-semibold";

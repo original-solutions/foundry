@@ -4,7 +4,7 @@ import { accountRows, antigravityRow, columnsOf } from "./accountCells";
 import { DefaultsBand, providerHelp } from "./AccountDefaults";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { Legend, ProblemLines } from "./accountMenu";
-import { mainStyle, Refusal, useAccounts, type Accounts } from "./accountParts";
+import { mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
 import { PhoneAccounts } from "./AccountPhone";
 import { AccountTable, DisabledLine } from "./AccountTable";
 import { ArrowUpRightIcon, BigArrowUpRightIcon, NoteIcon } from "./accountTableIcons";
@@ -92,7 +92,7 @@ export function SettingsAccounts(props: PageProps) {
   const phone = usePhone();
   useLanding(root, "accounts", spotOn("accounts"));
   return (
-    <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start px-10 py-7 font-flow leading-[normal] max-md:px-4 max-md:py-5" style={mainStyle}>
+    <div ref={root} data-testid="settings-main" className={mainLook}>
       {phone ? <PhoneAccounts accounts={accounts} /> : <Desktop accounts={accounts} />}
       {dialogs}
     </div>

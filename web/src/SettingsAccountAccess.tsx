@@ -2,7 +2,7 @@ import { Link } from "@tanstack/react-router";
 import { useId, useRef, type ComponentProps, type ReactNode } from "react";
 import { AccessSwitch, accessLines, antigravityLines, useGrokLines, type AccessLine, type GrokLine } from "./accessRows";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
-import { mainStyle, Refusal, useAccounts, type Accounts } from "./accountParts";
+import { mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
 import { PhoneAccess } from "./AccountPhone";
 import { providerLabel } from "./accounts";
 import { LockedReason } from "./SettingsFactory";
@@ -191,7 +191,7 @@ export function SettingsAccountAccess(props: PageProps) {
   const { dialogs } = accounts;
   const phone = usePhone();
   return (
-    <div ref={root} data-testid="settings-main" className="flex min-h-full flex-row items-start px-10 py-7 font-flow leading-[normal] max-md:px-4 max-md:py-5" style={mainStyle}>
+    <div ref={root} data-testid="settings-main" className={mainLook}>
       {phone ? <PhoneAccess accounts={accounts} /> : <Desktop accounts={accounts} />}
       {dialogs}
     </div>

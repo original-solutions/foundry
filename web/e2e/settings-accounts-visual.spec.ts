@@ -194,7 +194,7 @@ for (const theme of themes) {
   });
 
   test(`${theme}: on a phone AI accounts is in the drawn order and does not scroll sideways`, async ({ page, guard }, info) => {
-    await page.setViewportSize({ width: 390, height: 1480 });
+    await page.setViewportSize({ width: 390, height: 1620 });
     const pane = await openSettings(page, guard, theme, ACCOUNTS);
     const title = pane.getByRole("heading", { name: "AI accounts", exact: true });
     await expect(title).toHaveCSS("font-size", "26px");
@@ -203,6 +203,7 @@ for (const theme of themes) {
     expect((await pane.getByRole("button", { name: "Add account", exact: true }).boundingBox())!.height).toBe(46);
     expect((await pane.getByRole("list", { name: "Claude accounts" }).getByRole("listitem").first().boundingBox())!.height).toBe(69);
     expect(await sideways(pane)).toBe(0);
+    await expect(pane.getByTestId("settings-main")).toHaveCSS("background-image", "none");
     await page.screenshot({ path: info.outputPath(`mobile-accounts-${theme}.png`) });
   });
 
@@ -216,6 +217,7 @@ for (const theme of themes) {
     await inOrder([title, heading("Grok"), heading("Antigravity"), heading("Claude and Codex"), add]);
     expect((await add.boundingBox())!.height).toBe(46);
     expect(await sideways(pane)).toBe(0);
+    await expect(pane.getByTestId("settings-main")).toHaveCSS("background-image", "none");
     await page.screenshot({ path: info.outputPath(`mobile-account-access-${theme}.png`) });
   });
 }
