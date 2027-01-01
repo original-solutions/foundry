@@ -37,7 +37,10 @@ impl Rig {
                        while [ -f \"$here/held\" ]; do sleep 0.02; done\n\
                        echo 'Signed in as {EMAIL}'\n\
                        if [ -f \"$here/code\" ]; then exit \"$(cat \"$here/code\")\"; fi\n\
-                       ls \"$HOME\"/.gemini/antigravity-cli/{TOKEN} > /dev/null 2>&1 ;;\n\
+                       case \"$HOME\" in\n\
+                       '{}'/*) ls \"$HOME\"/.gemini/antigravity-cli/{TOKEN} > /dev/null 2>&1 ;;\n\
+                       *) exit 1 ;;\n\
+                       esac ;;\n\
                      --no-server)\n\
                        pwd > \"$here/cwd\"\n\
                        env > \"$here/env\"\n\
@@ -48,7 +51,8 @@ impl Rig {
                          case \"$line\" in /exit) exit 0 ;; esac\n\
                        done ;;\n\
                      esac\n",
-                rig.agy.0.display()
+                rig.agy.0.display(),
+                rig.data.path().join("home").join("accounts").display()
             ),
         );
         Self(rig)
@@ -520,6 +524,25 @@ async fn a_failed_install_adds_nothing_and_changes_nothing() {
         assert_eq!(rig.records(), held);
         assert_eq!(rig.folders().len(), held.len());
     }
+}
+
+#[test]
+fn the_stand_in_looks_for_a_sign_in_only_in_the_homes_of_its_own_rig() {
+    let rig = Rig::new();
+    let person = tempfile::tempdir().unwrap();
+    let added = rig.accounts().join("added");
+    for home in [person.path(), &added] {
+        signed_in_at(home, SECRET);
+    }
+
+    let finds = |home: &Path| {
+        let mut status = std::process::Command::new(&rig.agy.command()[0]);
+        status.args(["login", "--status"]).env("HOME", home);
+        status.output().unwrap().status.success()
+    };
+
+    assert!(finds(&added));
+    assert!(!finds(person.path()));
 }
 
 #[tokio::test]
