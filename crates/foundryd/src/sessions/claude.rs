@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 
 use crate::claude_auth::CONFIG_DIR_VAR;
 use crate::file_stamp::FileStamp;
-use crate::git_auth::ASKPASS;
+use crate::git_auth::{ASKPASS, SERVICE_ASKPASS};
 use crate::lock::lock;
 use crate::sign_in_terminal::GITHUB_SIGN_INS;
 use crate::terminals::HELD;
@@ -392,7 +392,7 @@ fn foundry_machinery() -> Vec<String> {
     .map(str::to_owned)
     .into_iter()
     .chain(marks.map(|mark| format!("/sessions/*/{mark}")))
-    .chain([format!("/{ASKPASS}")])
+    .chain([ASKPASS, SERVICE_ASKPASS].map(|script| format!("/{script}")))
     .collect()
 }
 
