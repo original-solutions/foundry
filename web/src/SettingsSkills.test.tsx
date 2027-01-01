@@ -227,6 +227,51 @@ describe("SettingsSkills find", () => {
   });
 });
 
+describe("SettingsSkills drawn rows", () => {
+  it("puts the skill with the most new lessons first, and orders equal ones by name", async () => {
+    lessonServer([held(1, "lint", "- a"), held(2, "review", "- b"), held(3, "review", "- c"), held(4, "deploy", "- d")]);
+    await open({ m1: withHub([hubSkill("alpha"), hubSkill("deploy"), hubSkill("lint"), hubSkill("review")]) });
+    await waitFor(() => expect(shownNames()).toEqual(["review", "deploy", "lint", "alpha"]));
+  });
+
+  it("counts one new lesson in the singular and two in the plural", async () => {
+    lessonServer([held(1, "lint", "- a"), held(2, "review", "- b"), held(3, "review", "- c")]);
+    await open({ m1: withHub([hubSkill("lint"), hubSkill("review")]) });
+    await waitFor(() => expect(within(rowOf("lint")).getByTestId("skill-new").textContent).toBe("1 new lesson"));
+    expect(within(rowOf("review")).getByTestId("skill-new").textContent).toBe("2 new lessons");
+  });
+
+  it("brings every skill back on Escape, and leaves Escape alone while nothing is typed", async () => {
+    lessonServer([]);
+    await open({ m1: withHub([hubSkill("alpha"), hubSkill("beta")]) });
+    const find = screen.getByRole("searchbox", { name: "Find a skill" }) as HTMLInputElement;
+    fireEvent.change(find, { target: { value: "alpha" } });
+    expect(shownNames()).toEqual(["alpha"]);
+    expect(fireEvent.keyDown(find, { key: "Escape" })).toBe(false);
+    expect(find.value).toBe("");
+    expect(shownNames()).toEqual(["alpha", "beta"]);
+    expect(fireEvent.keyDown(find, { key: "Escape" })).toBe(true);
+  });
+
+  it("says a skill has no new lessons only once the lessons are read", async () => {
+    let answer: (response: Response) => void = () => {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Promise<Response>((resolve) => (answer = resolve))),
+    );
+    await open({ m1: withHub([hubSkill("alpha")]) });
+    expect(rowOf("alpha").textContent).not.toContain("No new lessons");
+    await act(async () => answer(json(200, { lessons: [] })));
+    await waitFor(() => expect(rowOf("alpha").textContent).toContain("No new lessons"));
+  });
+
+  it("says Claude sessions, not every session, use the skills of their own machine", async () => {
+    lessonServer([]);
+    await open({ m1: withHub([hubSkill("alpha")]) });
+    expect(screen.getByText("Named by slash command. Claude sessions use their own machine's skills.")).toBeDefined();
+  });
+});
+
 describe("SettingsSkills lessons band", () => {
   const NONE = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
   const band = () => screen.getByRole("region", { name: "Lessons" });
@@ -300,6 +345,7 @@ describe("SettingsSkills lessons band", () => {
     );
     await open({ m1: withHub([hubSkill("review")]) });
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the lessons: the store is locked");
+    expect(rowOf("review").textContent).not.toContain("No new lessons");
   });
 
   it("reads the list again when the settings change", async () => {
