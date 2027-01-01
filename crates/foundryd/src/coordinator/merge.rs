@@ -13,7 +13,7 @@ use foundry_proto::messages::{
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
-    ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
+    Project, ProviderAccounts, Returned, Schedule, SettingKey, SettingValue, SharedSettings, Stamp,
     StampKey,
 };
 use serde::Serialize;
@@ -1287,15 +1287,30 @@ fn later_tracker_first(
     }
 }
 
+fn share_login(one: &mut Project, other: &mut Project) {
+    if one.id != other.id || one.repo != other.repo {
+        return;
+    }
+    if one.login.is_none() {
+        one.login.clone_from(&other.login);
+    } else if other.login.is_none() {
+        other.login.clone_from(&one.login);
+    }
+}
+
 fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
     for (kept, other) in [
         (&mut kept.kept, &mut other.kept),
         (&mut kept.lost, &mut other.lost),
     ] {
-        if let (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) =
-            (kept, other)
-        {
-            later_limit_first(kept, other);
+        match (kept, other) {
+            (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) => {
+                later_limit_first(kept, other);
+            }
+            (Some(SettingValue::Project(kept)), Some(SettingValue::Project(other))) => {
+                share_login(kept, other);
+            }
+            _ => {}
         }
     }
 }
@@ -1338,7 +1353,14 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     };
     for key in keys(a).union(&keys(b)) {
         let (sa, sb) = (stamp(a, key), stamp(b, key));
-        let (va, vb) = (get(a, key), get(b, key));
+        let (mut va, mut vb) = (get(a, key), get(b, key));
+        if let (
+            Some(Value::Setting(SettingValue::Project(one))),
+            Some(Value::Setting(SettingValue::Project(other))),
+        ) = (&mut va, &mut vb)
+        {
+            share_login(one, other);
+        }
         let (ra, rb) = match key {
             StampKey::Setting(SettingKey::Machine(id) | SettingKey::Paused(id)) => {
                 (a.is_removed(*id), b.is_removed(*id))

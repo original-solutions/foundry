@@ -1,11 +1,12 @@
 //! Adds, renames and removes projects through the acting coordinator, as every shared-settings
 //! change goes, so each shows on every machine, and reads and proposes a project's factory config.
 //!
-//! - `POST /api/projects` `{name, repo, id?}`: adds a project with its name and repo trimmed,
+//! - `POST /api/projects` `{name, repo, id?, login?}`: adds a project with its name and repo trimmed,
 //!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
-//!   and cannot make a second project; one that finds it held, same name and repo, answers `201`
+//!   and cannot make a second project; one that finds it held, same name, repo and login, answers `201`
 //!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
-//!   holding whitespace or a NUL, is `422`. A name another project has in any case, or an id held
+//!   holding whitespace or a NUL, is `422`, as is a `login` that is no GitHub login or whose repo
+//!   is not `https://github.com/<owner>/<repo>`. A name another project has in any case, or an id held
 //!   under another name or repo, is `409`.
 //! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
 //!   repo, `204`, also for its own name in any case. A name add refuses is `422` as add answers it;
@@ -49,8 +50,8 @@ use crate::coordinator::{Coordinator, holding};
 use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
 use crate::factory::github::{CodeHost, TrackerError};
-use crate::factory::github_repo;
-use crate::secrets::redact;
+use crate::factory::{github_path, github_repo};
+use crate::secrets::{LOGIN_RULE, is_login, redact};
 use crate::store::Store;
 use crate::sync::Peers;
 use crate::sync::call::CallError;
@@ -80,6 +81,7 @@ struct Add {
     name: String,
     repo: String,
     id: Option<ProjectId>,
+    login: Option<String>,
 }
 
 async fn add(
@@ -95,11 +97,19 @@ async fn add(
             "a repo URL holds no spaces, tabs, line breaks or NULs".to_owned(),
         ));
     }
+    let login = add.login.as_deref().map(str::trim);
+    if let Some(login) = login {
+        login_fits(login, repo)?;
+    }
     let settings = on_store(&projects.store, |store| store.settings()).await?;
     let id = add.id.unwrap_or_else(ProjectId::random);
     // The caller's own add, sent again after it landed: the same answer, and nothing sent.
     if let Some(held) = settings.project(id) {
-        if held.name == name && held.repo == repo {
+        let same_login = match (held.login.as_deref(), login) {
+            (Some(held), Some(login)) => held.eq_ignore_ascii_case(login),
+            (held, login) => held == login,
+        };
+        if held.name == name && held.repo == repo && same_login {
             return Ok(created(id));
         }
         return Err(conflict(format!(
@@ -116,7 +126,7 @@ async fn add(
         id,
         name: name.to_owned(),
         repo: repo.to_owned(),
-        login: None,
+        login: login.map(str::to_owned),
     };
     edit(&projects, Edit::SetProject { project }).await?;
     Ok(created(id))
@@ -179,11 +189,24 @@ async fn rename(
             id,
             name: name.to_owned(),
             repo: held.repo.clone(),
-            login: None,
+            login: held.login.clone(),
         };
         edit(&projects, Edit::SetProject { project }).await?;
     }
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+fn login_fits(login: &str, repo: &str) -> Result<(), ApiError> {
+    if !is_login(login) {
+        return Err(unprocessable(format!("a GitHub login is {LOGIN_RULE}")));
+    }
+    if github_path(repo).and_then(|_| github_repo(repo)).is_none() {
+        return Err(unprocessable(
+            "a project with a GitHub login needs a repo URL like https://github.com/<owner>/<repo>"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn project_name(name: &str) -> Result<&str, ApiError> {
