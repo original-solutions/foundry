@@ -159,7 +159,7 @@ A machine's limit is its own value where it has one, and the fleet's where its o
 
 Under the list are the release (the update checklist while one waits, which still installs on the machine serving the page last and keeps its waiting and restart feedback), the agent CLI updates while there are any, Other hosts, which links each integration's page, and Credentials, which links to the Credentials page. That page (#2824) lists each GitHub login the fleet uses with the machines that hold its token, and stores one token on the machines a person checks.
 
-A machine's page has the same parts in the same order for every machine:
+On a wide screen a machine's page lists the other machines at its left, in coordinator order, with a link back to All machines above them. On a desktop it has the same parts in the same order for every machine:
 
 1. Its name, with a rename, its standing, Take new work, and Reset to fleet defaults. Then one row per limit: the live value, the fleet's default, and `Inherited` with Override, or the machine's own value with Use default. Under them, one line for Take new work and one for each limit say what it does. On a phone each limit is one row with its value, and a tap opens its controls.
 2. AI accounts. One row per agent provider, with its sign-in on this machine and what starts one.
@@ -172,7 +172,9 @@ A machine's page has the same parts in the same order for every machine:
    - Model gateway, on or off, with Change.
 6. Remove from fleet, which asks once more. It isn't offered on the machine serving the page, as today.
 
-Landing on a control: a link to a machine's page can name one control in its hash, as `#update`, `#max_sessions`, `#max_load_per_core`, `#min_free_disk_gb`, `#gateway`, `#gateway-management`, an integration's token name such as `#vims`, or `#github:<login>`. The page scrolls that control into view once, focuses its field and lights its row for a moment. `#github:<login>` types the login into Add token and focuses the token field. While "Kept on this machine" is locked, a kept control's link lands on the banner that says why. The link only places focus: nothing is sent until the person sends it, by the rules under "Saving".
+On a phone the parts are the same, in the order of the `mobile-machine` frame: the limits, AI accounts, Take new work, On this machine, Update, Kept on this machine, then Remove from fleet.
+
+Landing on a control: a link to a machine's page can name one control in its hash, as `#update`, `#max_sessions`, `#max_load_per_core`, `#min_free_disk_gb`, `#gateway`, `#gateway-management`, an integration's token name such as `#vims`, or `#github:<login>`. The page scrolls that control into view once, focuses its field and lights its row for a moment. On a phone a limit's link opens that limit's controls first, and focuses its value, or Override when the machine inherits it. `#github:<login>` types the login into Add token and focuses the token field. While "Kept on this machine" is locked, a kept control's link lands on the banner that says why. The link only places focus: nothing is sent until the person sends it, by the rules under "Saving".
 
 This browser: "Kept here only. Other browsers and other people keep their own.", then three sections. A button, "When nobody is watching →", opens `/settings/watching`, with the digest and webhook line beside it once that setting has been saved, such as `digest 07:30 · webhook on 2 of 7 · not on the coordinator`.
 

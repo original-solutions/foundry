@@ -166,7 +166,7 @@ for (const theme of themes) {
       open: `/settings/machines/${w4}`,
       reference: {
         remove: ["Local credentials  →"],
-        blank: ["Session #2405/Progress"],
+        blank: ["Session #2405/Progress", "Remove from the fleet. Its s"],
       },
       app: (pane) => ({
         remove: [
@@ -178,7 +178,7 @@ for (const theme of themes) {
           pane.getByTestId("kept-model-gateway"),
           pane.getByTestId("kept-session-keys"),
         ],
-        blank: [pane.getByTestId("held-run-time")],
+        blank: [pane.getByTestId("held-run-time"), pane.getByText("Sessions already running here carry on, outside the fleet.")],
       }),
     });
   });

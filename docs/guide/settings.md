@@ -383,7 +383,7 @@ The section shows only while an update waits.
 
 ### A machine's page
 
-**All machines**, at the top of a machine's page, goes back to the list. Under it the page has, in this order:
+**All machines**, at the top of a machine's page, goes back to the list. A machine's page lists the other machines at its left, on a wide screen, so you can go from one to the next. Under **All machines** the page has, in this order on a computer:
 
 - **Its name and status**, the **Take new work** switch, which [pauses the machine](#pause-a-machine), and **Reset to fleet defaults**.
 - **Placement limits**: each limit's fleet default, and the machine's own value where it has one.
@@ -392,6 +392,8 @@ The section shows only while an update waits.
 - **On this machine**: the factory runs and sessions there now. A run that needs you reads `failed` or `needs info`. **Open in Machines view →** opens the [machines view](machines.md).
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
 - **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
+
+On a phone, **Take new work** is under **AI accounts**, and **Update** is under **On this machine**.
 
 ![A machine's page: its name and switch, three placement limits with one overridden, what each control does, its AI accounts, and under them what runs on it](images/settings-machine.png)
 
@@ -421,7 +423,7 @@ The machine's card then shows the limits in effect, its own and the fleet's toge
 
 ### Pause a machine
 
-Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. At the top of the machine's page, turn off **Take new work**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Placement then sends the machine no new factory run, gate, review-gate round, Director session or ruling, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and work already on the machine carries on. The switch leaves the machine's limits as they are.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. At the top of the machine's page, or under **AI accounts** on a phone, turn off **Take new work**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Placement then sends the machine no new factory run, gate, review-gate round, Director session or ruling, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and work already on the machine carries on. The switch leaves the machine's limits as they are.
 
 When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
