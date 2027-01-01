@@ -115,6 +115,12 @@ describe("council", () => {
     expect(entry("council", { council: { seats: [{ lens: "intent" }] } }).summary).toBe("Factory's model");
   });
 
+  it("counts the voting members once there are any", () => {
+    expect(entry("council", { council: { members: [{}], correctness: { model: "opus" } } }).summary).toBe("1 voting member");
+    expect(entry("council", { council: { members: [{}, { model: "sonnet" }] } }).summary).toBe("2 voting members");
+    expect(entry("council", { council: { members: [], correctness: { model: "opus" } } }).summary).toBe("opus · Factory's · Factory's");
+  });
+
   it("reads Factory's model when no seat has a model of its own", () => {
     expect(entry("council").summary).toBe("Factory's model");
     expect(entry("council", { council: {} }).summary).toBe("Factory's model");

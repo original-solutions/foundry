@@ -48,7 +48,7 @@ const peer = { machine: PEER, here: false };
 
 describe("settingAccess", () => {
   it("lists each family the daemon gates", () => {
-    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "director", "factory", "fleet_limits", "host", "learning", "lesson", "pause", "project_builder", "project_defaults", "project_model", "review_gate", "schedule", "skill"]);
+    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "council_members", "director", "factory", "fleet_limits", "host", "learning", "lesson", "pause", "project_builder", "project_defaults", "project_model", "review_gate", "schedule", "skill"]);
   });
 
   describe.each(FAMILIES)("the %s family", (family) => {
