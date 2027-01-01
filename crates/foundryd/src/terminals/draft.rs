@@ -5,6 +5,8 @@ const LEAVES_THE_BOX: &[u8] = &[
 ];
 const ANSWERS: &[u8] = b"123456789yna";
 const PAD_KEY: u8 = 0x7e;
+const BEGINS_A_CONVERSATION: &[&[u8]] = &[b"/clear", b"/reset", b"/new", b"/resume", b"/continue"];
+const LONGEST_NAME: usize = 16;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Held {
@@ -21,6 +23,7 @@ enum Line {
     BeforeThis,
     Prompt,
     Command,
+    NewConversation,
     Unknown,
 }
 
@@ -28,6 +31,7 @@ enum Line {
 pub(super) struct Draft {
     held: Held,
     line: Option<Line>,
+    command: Vec<u8>,
     waiting: Vec<Line>,
     pasting: bool,
     escaped: bool,
@@ -78,7 +82,11 @@ impl Draft {
             .position(|line| matches!(line, Line::Prompt | Line::Unknown));
         match taken {
             Some(at) => drop(self.waiting.drain(..=at)),
-            None if self.waiting.first() == Some(&Line::Command) => {
+            None if matches!(
+                self.waiting.first(),
+                Some(Line::Command | Line::NewConversation)
+            ) =>
+            {
                 self.waiting.remove(0);
             }
             None => {}
@@ -88,7 +96,10 @@ impl Draft {
 
     pub(super) fn handled(&mut self) {
         let at = |kind| self.waiting.iter().position(|line| *line == kind);
-        if let Some(at) = at(Line::Command).or_else(|| at(Line::Unknown)) {
+        let began = at(Line::NewConversation)
+            .or_else(|| at(Line::Command))
+            .or_else(|| at(Line::Unknown));
+        if let Some(at) = began {
             let chosen = self.waiting[at + 1..]
                 .iter()
                 .take_while(|line| **line == Line::Unknown)
@@ -127,9 +138,19 @@ impl Draft {
 
     fn enter(&mut self, line: Line) {
         self.follow_what_came_before();
-        self.waiting.push(line);
-        self.line = None;
+        let name = self.command.split(u8::is_ascii_whitespace).next();
+        let begins = name.is_some_and(|name| BEGINS_A_CONVERSATION.contains(&name));
+        self.waiting.push(match line {
+            Line::Command if begins => Line::NewConversation,
+            line => line,
+        });
+        self.forget_line();
         self.held = Held::Sent;
+    }
+
+    fn forget_line(&mut self) {
+        self.line = None;
+        self.command.clear();
     }
 
     pub(super) fn typed(&mut self, bytes: &[u8]) {
@@ -172,7 +193,7 @@ impl Draft {
             match key {
                 Key::Enter if !escaped => {
                     if matches!(before, Held::Clear | Held::Sent) {
-                        self.line = None;
+                        self.forget_line();
                     }
                     self.held = before;
                     self.asked = None;
@@ -213,6 +234,9 @@ impl Draft {
             (Some(Line::Unknown), _) | (_, b'/' | 0..=0x1f) => Some(Line::Unknown),
             _ => Some(Line::Prompt),
         };
+        if self.line == Some(Line::Command) && self.command.len() < LONGEST_NAME {
+            self.command.push(byte);
+        }
         self.follow_what_came_before();
         self.held = match self.held {
             Held::Clear | Held::Unseen | Held::Typed => Held::Typed,

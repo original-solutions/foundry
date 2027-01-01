@@ -368,3 +368,32 @@ fn words_typed_into_a_dialog_are_no_part_of_the_next_line() {
     draft.typed(b"/model\r");
     assert_eq!(held_after_each(&mut draft, 1), [Held::Sent]);
 }
+
+#[test]
+fn a_new_conversation_ends_the_hold_of_the_commands_before_the_one_that_began_it() {
+    for began in [
+        &b"/clear\r"[..],
+        b"/clear\t\r",
+        b" /clear soon\r",
+        b"/new\r",
+        b"/resume\r",
+        b"\x1b[200~/clear\x1b[201~\r",
+    ] {
+        let mut draft = Draft::default();
+        draft.typed(b"/help\r");
+        draft.typed(began);
+        draft.handled();
+        assert!(draft.is_clear(), "{began:?}");
+    }
+}
+
+#[test]
+fn a_command_not_known_to_begin_a_conversation_ends_no_hold_but_the_first() {
+    for other in [&b"/model\r"[..], b"/clearly\r", b"/clear\x1b[B\r"] {
+        let mut draft = Draft::default();
+        draft.typed(b"/help\r");
+        draft.typed(other);
+        draft.handled();
+        assert_eq!(draft.held, Held::Sent, "{other:?}");
+    }
+}
