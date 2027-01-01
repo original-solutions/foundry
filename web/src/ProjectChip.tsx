@@ -13,7 +13,7 @@ const LOOK: Record<number, string> = {
 export function ProjectChip({ project }: { project: string }) {
   const { letters, hue } = faceOf(project, useContext(Faces));
   return (
-    <span aria-hidden="true" title={project} className={`project-chip inline-flex shrink-0 rounded-[4px] px-[5px] py-0.5 font-flow-hint text-[10px] leading-[normal] font-semibold ${LOOK[hue]}`}>
+    <span data-testid="project-chip" aria-hidden="true" title={project} className={`inline-flex shrink-0 rounded-[4px] px-[5px] py-0.5 font-flow-hint text-[10px] leading-[normal] font-semibold ${LOOK[hue]}`}>
       {letters}
     </span>
   );

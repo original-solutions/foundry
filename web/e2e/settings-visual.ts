@@ -70,7 +70,7 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const names = path.split("/");
+        const names = path.split(/(?<! )\/(?! )/);
         const up = names.at(-1) === "..";
         const matches = [
           ...document.querySelectorAll<HTMLElement>(
@@ -158,7 +158,7 @@ export async function compareSettings(page: Page, guard: Guard, { theme, frame, 
   await fitWindow(page, pane, expected.box);
   await leaveOutOfApp(app?.(pane) ?? {});
   await settle(page, guard);
-  if (hover) await hover(pane).hover();
+  await hover?.(pane).hover();
 
   const stem = `${name}-${theme}`;
   snapshotOf(renders, `${stem}.png`, expected.png);

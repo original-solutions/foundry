@@ -9,7 +9,7 @@ const UNBUILT = ["Check access Button", ...FACELESS.map((name) => `${name} Row/P
 const SCHEMA = "mypick Row/building the schema · 25 iss";
 
 const row = (page: Page, name: string) => page.getByRole("button", { name: `Edit ${name}`, exact: true });
-const lettered = (page: Page) => FACELESS.map((name) => row(page, name).locator(".project-chip"));
+const lettered = (page: Page) => FACELESS.map((name) => row(page, name).getByTestId("project-chip"));
 const schema = (page: Page) => page.locator(`[id="${projectId("mypick")}-about-status"]`);
 
 for (const theme of themes) {

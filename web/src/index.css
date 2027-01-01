@@ -102,6 +102,15 @@ body {
   color: oklch(40% 0.12 var(--hue));
   box-shadow: inset 0 0 0 1px oklch(72% 0.09 var(--hue) / 0.6);
 }
+.project-chip {
+  --chip: oklch(71% 0.145 var(--hue));
+  background: color-mix(in srgb, var(--chip) 15%, transparent);
+  color: var(--chip);
+}
+:root[data-theme="light"] .project-chip {
+  --chip: oklch(56% 0.145 var(--hue));
+  background: color-mix(in srgb, var(--chip) 10%, transparent);
+}
 
 ::view-transition-old(root),
 ::view-transition-new(root) {
@@ -242,7 +251,9 @@ body {
   --set-accent: var(--flow-accent);
   --set-accent-text: var(--flow-accent);
   --set-accent-wash: var(--flow-accent-wash);
-  --set-accent-line: #C8F06033;
+  --set-accent-line: #c8f06033;
+  --set-rail: #9fbc6a;
+  --set-err-line: color-mix(in srgb, var(--set-err) 33.3%, transparent);
   --set-chip-green: #9BD35A;
   --set-chip-teal: #3CC6B4;
   --set-chip-blue: #5B8DEF;
@@ -252,7 +263,6 @@ body {
   --set-chip-wash: 15%;
   --set-accent-row: color-mix(in oklab, var(--set-accent) 7%, var(--set-card));
   --set-accent-mark: color-mix(in oklab, var(--set-accent) 14%, var(--set-card));
-  --set-rail: #9FBC6A;
   --set-on-accent: var(--flow-on-accent);
   --set-scrim: #00000070;
   --set-backdrop: #00000099;
@@ -289,7 +299,9 @@ body {
   --set-accent: #9DD12A;
   --set-accent-text: #5C8A0C;
   --set-accent-wash: #9DD12A14;
-  --set-accent-line: #7FAE1A66;
+  --set-accent-line: #7fae1a66;
+  --set-rail: #688338;
+  --set-err-line: #d13b3655;
   --set-chip-green: #4D8C1B;
   --set-chip-teal: #0D8A7C;
   --set-chip-blue: #2D64CF;
@@ -299,7 +311,6 @@ body {
   --set-chip-wash: 10%;
   --set-accent-row: color-mix(in oklab, var(--set-accent) 7%, var(--set-card));
   --set-accent-mark: color-mix(in oklab, var(--set-accent) 14%, var(--set-card));
-  --set-rail: #688338;
   --set-on-accent: #0E0F11;
   --set-scrim: #0E0F1129;
   --set-backdrop: #0E0F1166;
