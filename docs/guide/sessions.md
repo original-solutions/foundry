@@ -365,7 +365,7 @@ Every 10 minutes each machine looks at its own workspaces, apart from the factor
 On a Linux machine, two big Rust compiles at once can need more memory than there is, and the system then stops one of them. So in every terminal Foundry opens there, a compile starts only when its memory fits beside the compiles that already run.
 
 - **What waits.** A compile of your own crates, tests included, by cargo and `clippy`. The crates cargo downloads, from a registry or from git, never wait. Nothing that runs is ever stopped to make room.
-- **The order.** Compiles in terminals you work in go first: every shell you open, and every session you start or resume. Then the ones in a factory gate. Then everything else, such as factory builds and scheduled sessions. Among equals, the session or run that started first goes first.
+- **The order.** Compiles in terminals you work in go first: every shell you open, and every session you start or resume. Then the ones in a factory gate. Then everything else, such as factory builds and scheduled sessions, with the setup of their workspaces. Among equals, the session or run that started first goes first.
 - **How to see it.** The terminal says what it waits for, such as `foundry: foundryd (test) waits for memory: needs 16 GB, 9 GB is free, 1 ahead`. `foundryd capacity`, run on the machine, lists every compile that runs or waits, in order. The machine's card on the [machines view](machines.md#read-a-machines-card) counts those that wait, and a machine where one has waited for a minute [takes less new work](machines.md#limits).
 - **Turn it off in one terminal.** Run `unset RUSTC_WRAPPER`. Compiles you start in that terminal after that do not wait. Cargo builds nothing again because of it.
 

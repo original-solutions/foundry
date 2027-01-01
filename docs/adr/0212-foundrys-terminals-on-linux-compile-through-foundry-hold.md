@@ -20,7 +20,7 @@ ADR 210 made the wrapper and set it nowhere. [machine-capacity.md](../specs/mach
 - A change of wrapper reaches a terminal when it opens, not while it runs.
 - A Codex session does not get the variable until #2929 has tried its sandbox.
 - On a Mac a Codex build is not granted `<home>/bin`. Only Linux has the wrapper, and each folder granted there adds denials to a list that ADR 0189 keeps at 340.
-- A scheduled session counts as other work, but the terminal that sets up its workspace counts as a person's: the machine that makes the workspace is not told who asked.
+- A scheduled session counts as other work, and so does the terminal that sets up its workspace. The machine that queues the session tells the one that makes the workspace, with `scheduled` on the create, from `SCHEDULED_CREATE_SINCE`. An older machine refuses a create with a field it does not know, so it is not told, and its setup counts as a person's.
 - On macOS no command writes those files, so a setup command's clock runs as it did.
 
 ## Code
@@ -31,3 +31,5 @@ ADR 210 made the wrapper and set it nowhere. [machine-capacity.md](../specs/mach
 - `crates/foundryd/src/service.rs`: `stage`
 - `crates/foundryd/src/workspaces/mod.rs`: `SETUP_LIMITED`, `in_the_queue`
 - `crates/foundryd/src/sessions/mod.rs`: `in_the_queue`
+- `crates/foundryd/src/workspaces/create.rs`: `turn_of`
+- `crates/foundry-proto/src/messages.rs`: `SCHEDULED_CREATE_SINCE`

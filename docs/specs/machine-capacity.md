@@ -121,7 +121,8 @@ When that is 60 seconds or more, the machine is skipped for a fresh claim and fo
 ## Wire
 
 - `MachineSample` gains `compiles_waiting` and `longest_wait_secs`, absent when 0. A machine that does not send them has nothing waiting.
-- Nothing else. The place in the order and the project's id are in the environment of the terminal. They come from what the machine knows when it opens the terminal: a gate's workspace, a factory or scheduled session, or else a person's.
+- The create of a workspace for a scheduled session carries `scheduled: true`, so the terminal that sets it up is `other`. It is sent only to a machine that speaks `SCHEDULED_CREATE_SINCE` or later. An older one gets the create without it, and its setup is `person`.
+- Nothing else. The place in the order and the project's id are in the environment of the terminal. They come from what the machine knows when it opens the terminal: a gate's workspace, a factory or scheduled session, the workspace made for one, or else a person's.
 
 ## Measured so far
 
