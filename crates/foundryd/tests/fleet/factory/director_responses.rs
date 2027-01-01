@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use foundry_proto::factory::{DirectorDraft, DirectorState, ProjectFactory, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -10,7 +11,7 @@ use foundryd::factory::gate;
 use super::{
     FakeTracker, Harness, INSTRUCTOR, LOGIN, ORIGINS, Options, REPO, WAIT, git, github, isolated,
 };
-use crate::{lock, until};
+use crate::{Logged, lock, until};
 
 const OFF_REPO: &str = "acme/gadgets";
 const FOLLOWS: u64 = 12;
@@ -82,12 +83,23 @@ fn finished(h: &Harness, repo: &str, issue: u64) -> bool {
         .any(|event| event.event == "finished")
 }
 
+fn warnings(logged: &Logged) -> String {
+    let text = logged.text();
+    let lines: BTreeSet<&str> = text
+        .lines()
+        .filter(|line| line.contains(" WARN ") || line.contains(" ERROR "))
+        .filter_map(|line| line.split_once(' ').map(|(_, said)| said.trim()))
+        .collect();
+    lines.into_iter().take(60).collect::<Vec<_>>().join("\n")
+}
+
 #[test]
 fn only_the_project_that_follows_the_fleet_gets_a_draft() {
     isolated(
         module_path!(),
         "only_the_project_that_follows_the_fleet_gets_a_draft",
         || async {
+            let logged = Logged::everywhere();
             let h = Harness::start(Options::default()).await;
             let off = a_project_at_off(&h).await;
             h.script(OFF, ASKS);
@@ -109,12 +121,20 @@ fn only_the_project_that_follows_the_fleet_gets_a_draft() {
                     .director_records(repo)
                     .unwrap()
             };
-            until(WAIT, "the project that follows gets a draft", || {
-                drafts(REPO)
-                    .iter()
-                    .any(|held| held.record.state == DirectorState::Drafted)
-            })
-            .await;
+            let start = Instant::now();
+            while !drafts(REPO)
+                .iter()
+                .any(|held| held.record.state == DirectorState::Drafted)
+            {
+                assert!(
+                    start.elapsed() <= WAIT,
+                    "the project that follows has no draft within {WAIT:?}\nrecords: {:#?}\nunknown calls: {:?}\nwarnings:\n{}",
+                    drafts(REPO),
+                    h.github.unknown(),
+                    warnings(&logged),
+                );
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
 
             let drafted = drafts(REPO);
             assert_eq!(drafted.len(), 1, "{drafted:?}");
