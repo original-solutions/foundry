@@ -54,7 +54,7 @@ for (const [width, height] of [
 
     test("a digest time saved on When nobody is watching shows beside the way back to it", async ({ page }) => {
       await page.goto(url("/settings/browser"));
-      await page.getByRole("link", { name: "When nobody is watching →" }).click();
+      await page.getByRole("link", { name: /^When nobody is watching/ }).click();
       await expect(page).toHaveURL(url("/settings/watching"));
       await expect(page.getByRole("heading", { level: 2, name: "When nobody is watching" })).toBeVisible();
       const time = page.getByLabel("Send at");

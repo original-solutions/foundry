@@ -41,7 +41,15 @@ const drawn = {
 } as unknown as { now: number; api: Api; snapshot: Snapshot };
 
 const test = settingsTest({ frames: ["browser", "away"], ...drawn });
-test.use({ locale: "en-GB" });
+test.use({
+  locale: "en-GB",
+  launchOptions: [
+    async ({ launchOptions }, use) => {
+      await use({ ...launchOptions, args: [...(launchOptions.args ?? []), "--lang=en-GB"], env: { ...process.env, LANGUAGE: "en_GB" } as Record<string, string> });
+    },
+    { scope: "worker" },
+  ],
+});
 
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {

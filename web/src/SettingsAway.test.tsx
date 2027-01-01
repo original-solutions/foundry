@@ -455,7 +455,7 @@ describe("away", () => {
         const { speaks } = await acting();
         fireEvent.change(time(), { target: { value: "08:15" } });
         await speaks(TOO_OLD);
-        fireEvent.click(screen.getByRole("link", { name: "machine-1: unknown" }));
+        fireEvent.click(screen.getByRole("link", { name: "Manage machine-1" }));
         await waitFor(() => expect(confirm).toHaveBeenCalledTimes(1));
         expect(time().value).toBe("08:15");
         confirm.mockRestore();

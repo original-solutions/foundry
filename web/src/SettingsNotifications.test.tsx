@@ -71,7 +71,7 @@ describe("the notifications of this browser", () => {
       phone();
       await show();
       expect(row("cards").getByText("While you are in Foundry.")).toBeDefined();
-      expect(row("desktop").getByText("Browser permission not requested.")).toBeDefined();
+      expect(row("desktop").getByText("Permission not requested.")).toBeDefined();
       expect(row("away").getByText("Catch-up on return")).toBeDefined();
       expect(row("away").getByText("After two minutes away.")).toBeDefined();
       expect(screen.getAllByRole("switch").map((s) => s.getAttribute("aria-label"))).toEqual(["Cards in the page", "Desktop alerts", "Catch-up when you come back"]);

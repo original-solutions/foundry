@@ -46,3 +46,63 @@ export function Switch({ id, label, checked, disabled = false, tone, onChange }:
     </span>
   );
 }
+
+const SIZES = {
+  small: { box: "h-5 w-[63px]", word: "text-[12px]", track: "h-5 w-9", thumb: "top-[3px] size-3.5", on: "left-[19px]" },
+  large: { box: "h-[26px] w-20", word: "text-[14px]", track: "h-[26px] w-[46px]", thumb: "top-[3px] size-5", on: "left-[23px]" },
+};
+
+export function PowerSwitch({
+  id,
+  label,
+  checked,
+  disabled = false,
+  size,
+  role = "switch",
+  describedBy,
+  onChange,
+}: {
+  id?: string;
+  label?: string;
+  checked: boolean;
+  disabled?: boolean;
+  size: keyof typeof SIZES;
+  role?: "switch" | "checkbox";
+  describedBy?: string;
+  onChange: (checked: boolean) => void;
+}) {
+  const look = SIZES[size];
+  return (
+    <span className={`relative inline-flex shrink-0 items-center justify-between ${look.box}`}>
+      <input
+        id={id}
+        type="checkbox"
+        role={role === "switch" ? "switch" : undefined}
+        aria-label={label}
+        aria-describedby={describedBy}
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => {
+          if (!disabled) onChange(e.target.checked);
+        }}
+        onKeyDown={(e) => {
+          if (role !== "switch" || e.key !== "Enter") return;
+          e.preventDefault();
+          if (!disabled) onChange(!checked);
+        }}
+        className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed"
+      />
+      <span aria-hidden="true" className={`mb-px leading-[normal] font-semibold ${disabled ? "opacity-40" : ""} ${look.word} ${checked ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
+        {checked ? "On" : "Off"}
+      </span>
+      <span
+        aria-hidden="true"
+        data-switch-track=""
+        data-checked={checked ? "" : undefined}
+        className={`relative rounded-full outline -outline-offset-[0.5px] transition-colors motion-reduce:transition-none ${look.track} ${disabled ? "opacity-40" : ""} ${checked ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-bg) outline-(--set-dim)"}`}
+      >
+        <span className={`absolute rounded-full transition-[left] duration-200 ease-out motion-reduce:transition-none ${look.thumb} ${checked ? `bg-(--set-ok) ${look.on}` : "left-[3px] bg-(--set-muted)"}`} />
+      </span>
+    </span>
+  );
+}
