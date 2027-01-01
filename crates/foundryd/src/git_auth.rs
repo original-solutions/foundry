@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::secrets::service_tokens::HostToken;
+use crate::secrets::service_tokens::{HostToken, usable};
 use crate::secrets::{self, Secrets, SecretsError};
 
 /// The variable the askpass script reads the token from. It is set on one child only.
@@ -411,11 +411,6 @@ pub fn first_login_with_token(
         }
     }
     Ok(None)
-}
-
-pub(crate) fn usable(token: &str) -> Option<&str> {
-    let token = token.trim();
-    (!token.is_empty() && !token.chars().any(char::is_control)).then_some(token)
 }
 
 impl fmt::Debug for GitAuth {

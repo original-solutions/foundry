@@ -1,5 +1,4 @@
 use super::{Secrets, SecretsError};
-use crate::git_auth::usable;
 
 pub const GITLAB_PREFIX: &str = "gitlab:";
 pub const BITBUCKET_PREFIX: &str = "bitbucket:";
@@ -136,6 +135,11 @@ impl HostRemote {
     }
 }
 
+pub(crate) fn usable(token: &str) -> Option<&str> {
+    let token = token.trim();
+    (!token.is_empty() && !token.chars().any(char::is_control)).then_some(token)
+}
+
 fn held(
     secrets: &dyn Secrets,
     name: String,
@@ -160,8 +164,8 @@ fn decoded(user: &str) -> Option<String> {
         let escaped = (bytes[at] == b'%')
             .then(|| user.get(at + 1..at + 3))
             .flatten()
-            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+            .and_then(foundry_proto::hex::decode)
+            .and_then(|byte| byte.first().copied());
         out.push(escaped.unwrap_or(bytes[at]));
         at += if escaped.is_some() { 3 } else { 1 };
     }
