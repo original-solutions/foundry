@@ -20,7 +20,8 @@ Some rules were also still written out in several modules, after the decisions t
 - That refusal drops a first sign-in. `accounts.rs` decides what a cancel means for the others, as it did before:
   - A repeat Codex sign-in stands once Codex has written a new login that `codex login status` accepts. A cancel after the new login was written answers that it came too late.
   - A repeat Grok sign-in stands only when Grok had also exited with code 0 before the cancel, which then answers that it came too late. Without that exit code the cancel ends the sign-in, and the account's status does not change.
-  - An Antigravity sign-in keeps no login in Foundry. Its outcome is what the machine's own status says, cancelled or not.
+  - A sign-in to the machine's own Antigravity login keeps nothing in Foundry. Its outcome is what the machine's own status says, cancelled or not.
+  - A cancelled first sign-in of an added Antigravity account adds nothing. A repeat one stands as a repeat Grok sign-in does: only when `agy` had also exited with code 0 and left a new login before the cancel, which then answers that it came too late.
 - `lacks_program` is in `process.rs`, and `make_own` is in `private_folder.rs`. A GitHub sign-in and the factory no longer name `accounts`.
 - `start_unless_stopped` starts a job's session, and ends it when the job was stopped meanwhile. `Failed` words why a start failed. A review round and a council review use them, but a council seat's start does not look at the stop, because the review ends its seats itself.
 - `Faults::settle` keeps a pass's faults. A lost lease is not a fault, so it is returned.
