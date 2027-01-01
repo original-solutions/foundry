@@ -737,17 +737,9 @@ pub fn branch_refused(branch: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'/' | b'.' | b'_' | b'-'))
 }
 
-pub const STDERR_TAIL: usize = 1024;
-
-pub fn stderr_tail(text: &str) -> String {
-    let said = text
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .collect::<Vec<_>>()
-        .join(" / ");
-    crate::tail::tail_bytes(&said, STDERR_TAIL).to_owned()
-}
+#[cfg(test)]
+pub(crate) use crate::tail::STDERR_TAIL;
+pub use crate::tail::stderr_tail;
 
 /// Whether `sha` is a full object id: 40 or 64 lower case hex digits.
 pub fn is_commit_id(sha: &str) -> bool {
@@ -1113,6 +1105,36 @@ impl Workspaces {
         .await?
     }
 
+    pub async fn create_held(
+        &self,
+        project: ProjectId,
+        name: &str,
+        head: &str,
+        others: Vec<String>,
+        from: &Path,
+    ) -> Result<WorkspaceId, WorkspaceError> {
+        let inner = self.inner.clone();
+        let (name, head, from) = (name.to_owned(), head.to_owned(), from.to_owned());
+        tokio::spawn(async move {
+            let commits = std::iter::once(head.clone()).chain(others);
+            inner
+                .hold_commits(project, commits.collect(), &from)
+                .await?;
+            inner
+                .create(
+                    project,
+                    &name,
+                    Checkout::Commit { sha: head },
+                    Setup::None,
+                    None,
+                    None,
+                    LocalCommits::Held,
+                )
+                .await
+        })
+        .await?
+    }
+
     pub async fn create_on_pull_request(
         &self,
         project: ProjectId,
@@ -1344,6 +1366,7 @@ enum Plan {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LocalCommits {
+    Held,
     Logged,
     Refused,
 }
@@ -1456,6 +1479,33 @@ impl Inner {
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
         Ok((repo, logins?))
+    }
+
+    async fn hold_commits(
+        &self,
+        project: ProjectId,
+        commits: Vec<String>,
+        from: &Path,
+    ) -> Result<(), WorkspaceError> {
+        if let Some(wrong) = commits.iter().find(|sha| !is_commit_id(sha)) {
+            return Err(WorkspaceError::NotACommitId(wrong.clone()));
+        }
+        let (repo, _) = self.source_of(project, None).await?;
+        let lock = self.lock(project);
+        let _held = lock.lock().await;
+        let clone = self.clone_for(project, &repo).await?;
+        for sha in commits {
+            let commit = format!("{sha}^{{commit}}");
+            if self.rev(&clone, &commit).await?.is_some() {
+                continue;
+            }
+            let fetch = crate::git_copy::fetch_command(&clone, from, &sha, &sha);
+            let _ = crate::git_copy::run(fetch, "the fetch from the checkout").await;
+            if self.rev(&clone, &commit).await?.is_none() {
+                return Err(WorkspaceError::UnknownCommitId(sha));
+            }
+        }
+        Ok(())
     }
 
     async fn fetch_unless_held(&self, project: ProjectId, sha: &str) -> Result<(), WorkspaceError> {

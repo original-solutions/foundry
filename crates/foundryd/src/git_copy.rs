@@ -34,7 +34,7 @@ pub(crate) async fn run(command: std::process::Command, what: &str) -> Result<Ve
         Some(Err(_)) => Err(format!("{what} could not run")),
         Some(Ok(out)) if out.status.success() => Ok(out.stdout),
         Some(Ok(out)) => {
-            tracing::warn!(stderr = %crate::workspaces::stderr_tail(&redact(&String::from_utf8_lossy(&out.stderr))), "{what} failed");
+            tracing::warn!(stderr = %crate::tail::stderr_tail(&redact(&String::from_utf8_lossy(&out.stderr))), "{what} failed");
             Err(format!("{what} failed"))
         }
     }

@@ -2006,6 +2006,17 @@ impl Sessions {
         all_refusals_in(&folder(&self.inner.dir, session))
     }
 
+    pub async fn seat_idle(&self, session: SessionId) -> bool {
+        if !lock(&self.inner.factory).marks.contains_key(&session) {
+            return false;
+        }
+        let Some(live) = self.inner.live(session) else {
+            return false;
+        };
+        let body = live.body.lock().await;
+        self.inner.is_live(&live) && body.state == SessionState::Idle
+    }
+
     pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {
         if !lock(&self.inner.factory).marks.contains_key(&session) {
             return Ok(());

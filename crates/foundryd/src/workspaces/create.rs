@@ -78,9 +78,10 @@ impl Inner {
         {
             return self.retry_setup(made, due, env).await;
         }
+        let held = local == LocalCommits::Held;
         let auth = match logins {
-            Some(logins) => Some(self.auth(logins).await?),
-            None => None,
+            Some(logins) if !held => Some(self.auth(logins).await?),
+            _ => None,
         };
         let clone = self.clone_for(project, &repo).await?;
         let recent = factory
@@ -108,7 +109,7 @@ impl Inner {
             },
             _ => false,
         };
-        let landed_refs = if !fetched {
+        let landed_refs = if !fetched && !held {
             let started = self.clock.now();
             let landed = self.fetch(project, &repo, &clone, auth.as_ref()).await?;
             self.record_fetch(project, &repo, started, None, landed.clone());
@@ -508,27 +509,29 @@ impl Inner {
                             });
                         }
                     }
-                    (Some(was), LocalCommits::Logged) => match self.only_here(clone, was).await {
-                        Ok(only_here) if only_here.count > 0 => {
-                            tracing::warn!(
-                                branch = %name,
-                                count = only_here.count,
-                                commits = ?only_here.commits,
-                                "a local branch is moved to origin's and holds commits no remote \
-                                 branch has; they stay in git until it collects them"
-                            );
+                    (Some(was), LocalCommits::Held | LocalCommits::Logged) => {
+                        match self.only_here(clone, was).await {
+                            Ok(only_here) if only_here.count > 0 => {
+                                tracing::warn!(
+                                    branch = %name,
+                                    count = only_here.count,
+                                    commits = ?only_here.commits,
+                                    "a local branch is moved to origin's and holds commits no remote \
+                                     branch has; they stay in git until it collects them"
+                                );
+                            }
+                            Ok(_) => {}
+                            Err(error) => {
+                                tracing::warn!(
+                                    branch = %name,
+                                    tip = %was,
+                                    %error,
+                                    "a local branch is moved to origin's and the commits it holds \
+                                     that no remote branch has could not be listed"
+                                );
+                            }
                         }
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::warn!(
-                                branch = %name,
-                                tip = %was,
-                                %error,
-                                "a local branch is moved to origin's and the commits it holds \
-                                 that no remote branch has could not be listed"
-                            );
-                        }
-                    },
+                    }
                     (None, _) => {}
                 }
                 Ok(Plan::Existing {

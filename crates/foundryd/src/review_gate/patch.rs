@@ -108,10 +108,10 @@ impl Change {
             if let Some(text) = self.copy.plain(commit, path.as_bytes()).await? {
                 texts.since.insert(path.clone(), shown(&text));
             }
-            if let Some(now) = renamed.get(path.as_bytes()) {
-                if let Some(text) = self.copy.plain(&self.head, now).await? {
-                    texts.moved.insert(path.clone(), shown(&text));
-                }
+            if let Some(now) = renamed.get(path.as_bytes())
+                && let Some(text) = self.copy.plain(&self.head, now).await?
+            {
+                texts.moved.insert(path.clone(), shown(&text));
             }
         }
         Ok(texts)

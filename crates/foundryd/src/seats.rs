@@ -99,6 +99,21 @@ impl<H: SeatHost> Seats<H> {
             .unwrap_or_else(|_| Err(Refused::Other(said.to_owned())))
     }
 
+    pub(crate) fn host(&self) -> &H {
+        &self.host
+    }
+
+    pub(crate) async fn end(&self, session: SessionId) {
+        let ours = {
+            let mut seated = lock(&self.seated);
+            let at = seated.sessions.iter().position(|one| *one == session);
+            at.map(|at| seated.sessions.remove(at))
+        };
+        if let Some(session) = ours {
+            let _ = tokio::spawn(self.host.end_seat(session)).await;
+        }
+    }
+
     fn take(&self) -> Vec<SessionId> {
         let mut seated = lock(&self.seated);
         seated.closed = true;
