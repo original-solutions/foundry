@@ -1,0 +1,30 @@
+# 214. A finished review deletes the transcripts of the one before
+
+Status: accepted, 2027-01-02
+
+## Context
+
+Foundry deletes no transcript, because they belong to Claude Code, which removes its own after 30 days. A review of the built-in Review Gate starts about ten sessions, and a pull request can have many reviews. [review-gate.md](../specs/review-gate.md) asks that a person can open a review's sessions again for 7 days, and that a pull request keeps only the sessions of its last finished review, with no transcript of the others left behind. The issue is #2899.
+
+## Decision
+
+- **The exception.** Foundry deletes the transcript of a session the built-in Review Gate started, and of no other. The mark is `review` on the session's record, which only the review's start and a Resume of such a session write. It goes when a later review of the pull request finished, when a later one started and its own review was incomplete or stopped, 7 days after the session ended, or when a person forgets the session. A forgotten session's record is gone, so nothing could find its transcript later.
+- **Rounds order reviews.** A review takes the next round of its pull request from the records the machine holds, deleted ones included. Two machines that review one pull request before their records meet can take the same round. The workspace's id then breaks the tie, the same way on both.
+- **One conversation for each session.** A review's session records the conversation of its first prompt only. A `/clear` by a person starts another transcript. Foundry does not delete that one: Claude Code does, after its 30 days.
+- **What is deleted is checked first, on open folders.** The path is resolved one step at a time, from the `projects` folder of the account the session ran on, without following a link. The file must be plain, have one link, be named for the conversation and carry its id inside. It is unlinked from the folder that was opened, after a last look that it is still the file that was read. A transcript that another session's record names is left. What is left is logged with the session's id and the reason, and never with its path.
+- **The record goes even when the transcript is left.** A file that Foundry may not delete would otherwise hold its record for ever. Claude Code's 30 days still apply to it.
+- **The folder of saved tool output** that Claude Code may keep beside a transcript, `<id>/`, is left. Deleting a folder of files that carry no id would need a wider exception than the spec gives.
+- **How a review ended is on its records,** as `outcome`, so that each machine can judge its own sessions alone. A daemon that starts again marks the reviews it was running `incomplete` and ends their sessions.
+
+## Consequences
+
+- A person who wants to keep what a persona said copies it before the next review of the pull request finishes, or keeps the session open.
+- A Resume of a review's session adds to the same transcript, and the resumed session is replaced by the next finished review as the first was.
+- If Claude Code moves its transcripts, renames them or changes how they carry their id, Foundry deletes nothing and logs each one. The sessions still go.
+
+## Code
+
+- `crates/foundry-proto/src/record.rs`: `ReviewSession`, `ReviewOutcome`
+- `crates/foundryd/src/sessions/reviews.rs`: `next_round`, `expire_reviews`, `remove_transcript`
+- `crates/foundryd/src/sessions/transcripts.rs`: `remove`
+- `crates/foundryd/src/workspaces/mod.rs`: `restore_at`

@@ -330,7 +330,7 @@ A session that has been sent at least one prompt can be resumed for 7 days after
 - Under a session that stopped by itself, beside **Clear**, until you clear it.
 - The jump palette, under **Ended sessions**. `Enter` opens the session's page, and `Tab` lists **Resume**.
 
-If its workspace was archived, Foundry makes the worktree again from the branch. Uncommitted files lost with the worktree do not come back. **Resume** is off while the session's machine is unreachable. If Foundry refuses, the page says why. When the workspace cannot be made again, for example because its branch is gone, the page also shows **Forget**, which takes the session off the list. The agent keeps its own transcript.
+If its workspace was archived, Foundry makes the worktree again from the branch. Uncommitted files lost with the worktree do not come back. **Resume** is off while the session's machine is unreachable. If Foundry refuses, the page says why. When the workspace cannot be made again, for example because its branch is gone, the page also shows **Forget**, which takes the session off the list. The agent keeps its own transcript, except for a session of Foundry's own review, whose transcript is deleted with it.
 
 A factory run's build session does not resume this way. It resumes through its run: see [Retry or Resume](factory.md#retry-or-resume).
 
