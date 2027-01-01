@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Capabilities } from "./api";
 import type { MachineView } from "./fleet";
 import { MachineKept } from "./MachineKept";
+import { SignInWithGithub } from "./SignInWithGithub";
 import { ME, OTHER } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet } from "./test-utils";
 
@@ -44,6 +45,7 @@ describe("Sign in with GitHub", () => {
     });
   }
 
+  const daemonRestart = (fake: ReturnType<typeof daemon>) => fake.answer("POST /api/machines/:id/github/sign-in", () => json(200, { sign_in: "s2", terminal: "t2" }));
   const pending = () => json(200, { state: "pending" });
   const stuck = () => json(500, { error: "the sign-in's terminal could not be closed; cancel it again" });
   const show = async (capabilities = speaking(true)) => {
@@ -63,6 +65,28 @@ describe("Sign in with GitHub", () => {
     const token = screen.getByLabelText("Token");
     expect(signIn().compareDocumentPosition(token) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("button", { name: "Add token" })).toBeDefined();
+  });
+
+  it("closes by itself and names the login on the first-run screen, and a failure stays", async () => {
+    let outcome: unknown = { state: "failed", reason: "You cancelled the sign-in." };
+    const fake = daemon(() => json(200, outcome));
+    const onSignedIn = vi.fn();
+    const onOpen = vi.fn();
+    await renderApp(withFleet(<SignInWithGithub machine={laptop} editable here={ME} first={{ onSignedIn, onOpen }} />));
+    expect(signIn()).toBe(document.activeElement);
+    expect(screen.queryByText(/paste it below/)).toBeNull();
+    fireEvent.click(signIn());
+    expect((await screen.findByTestId("sign-in-failed-modal")).textContent).toContain("You cancelled the sign-in.");
+    expect(onSignedIn).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+
+    outcome = signedIn;
+    daemonRestart(fake);
+    fireEvent.click(signIn());
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledExactlyOnceWith("Octo-Cat"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(onOpen.mock.calls.map(([open]) => open)).toEqual([false, true, false, true, false]);
+    expect(cancels(fake)).toBe(0);
   });
 
   it("is not offered while the machine is locked", async () => {

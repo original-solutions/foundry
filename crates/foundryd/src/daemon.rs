@@ -3767,6 +3767,51 @@ chmod 755 "$bin/grok"
             assert_eq!(github.api(), crate::github_http::API);
         }
 
+        mod github_stand_in {
+            use super::*;
+
+            const STAND_IN: &str = "http://127.0.0.1:4";
+
+            fn api_with(set: &'static str) -> String {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path().as_os_str().to_owned();
+                let config = node_config(
+                    dir.path().join("data"),
+                    PORT,
+                    shared_store(secrets::MemorySecrets::default()),
+                    dir.path().join("foundryd"),
+                    move |asked: &str| match asked {
+                        "HOME" => Some(home.clone()),
+                        "FOUNDRY_GITHUB_API" => Some(OsString::from(set)),
+                        _ => None,
+                    },
+                )
+                .unwrap();
+                let github = config.seams.github.expect("no way to reach GitHub");
+                github.api().to_owned()
+            }
+
+            #[cfg(debug_assertions)]
+            #[test]
+            fn this_debug_build_takes_foundry_github_api() {
+                assert_eq!(api_with(STAND_IN), STAND_IN);
+            }
+
+            #[cfg(not(debug_assertions))]
+            #[test]
+            fn this_release_build_ignores_foundry_github_api() {
+                assert_eq!(api_with(STAND_IN), crate::github_http::API);
+            }
+
+            #[test]
+            fn a_build_that_does_not_take_it_or_an_empty_value_reads_github() {
+                let set = |value: &str| Some(OsString::from(value));
+                assert_eq!(github_api(set(STAND_IN), false), crate::github_http::API);
+                assert_eq!(github_api(set(""), true), crate::github_http::API);
+                assert_eq!(github_api(None, true), crate::github_http::API);
+            }
+        }
+
         #[tokio::test]
         async fn a_built_nodes_sessions_read_commit_identities_where_its_config_says() {
             let dir = tempfile::tempdir().unwrap();
