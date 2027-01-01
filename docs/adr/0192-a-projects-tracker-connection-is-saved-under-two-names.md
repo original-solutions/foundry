@@ -1,6 +1,6 @@
 # 192. A project's tracker connection is saved under two names
 
-Status: superseded by [ADR 0212](0212-foundry-has-no-plugins-in-v1.md)
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 

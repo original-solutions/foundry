@@ -2,7 +2,7 @@
 
 Product: Foundry. The council's first job is to help make decisions. Reviewing pull requests becomes its second job, off until a person turns it on. This turns [council.md](council.md) round: that spec was written for a council that only reviews.
 
-Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, which is built, and issue 2 is #2785. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0212](../adr/0212-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, which is built, and issue 2 is #2785. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0213](../adr/0213-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 

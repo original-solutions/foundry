@@ -4134,6 +4134,16 @@ async fn a_commit_the_remote_does_not_have_is_unprocessable() {
 }
 
 #[tokio::test]
+async fn a_checkout_that_cannot_be_read_is_unprocessable() {
+    let unread = WorkspaceError::CheckoutUnread {
+        sha: "a".repeat(40),
+        checkout: "/work/foundry".into(),
+        why: "the fetch from the checkout failed".into(),
+    };
+    assert_answered(unread, 422).await;
+}
+
+#[tokio::test]
 async fn a_branch_checked_out_in_another_workspace_is_a_conflict() {
     assert_answered(WorkspaceError::BranchCheckedOut("fac/9-1".into()), 409).await;
 }
@@ -6806,6 +6816,8 @@ mod schedule_effort;
 mod factory_resume_by_comment;
 
 mod council_seat;
+
+mod dropped_review_try;
 
 mod skill_placement {
     use foundry_proto::factory::{HubSkill, MachineHeld};

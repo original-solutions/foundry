@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use super::jobs::Jobs;
 use crate::factory::messages::Message;
 use crate::plain_file::{WHOLE, read_plain};
+pub(crate) use crate::seats::Look;
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
 use crate::sessions::{SessionError, Sessions};
@@ -22,13 +23,6 @@ pub(super) type Running = Jobs<(String, String), Arc<AtomicBool>>;
 pub(crate) struct Unprepared {
     pub(super) worktree: Option<PathBuf>,
     pub(super) why: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Look {
-    Ended(String),
-    Running,
-    Gone,
 }
 
 pub(crate) trait Kind: Send + Sync + 'static {
