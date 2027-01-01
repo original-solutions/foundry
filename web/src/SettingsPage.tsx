@@ -67,7 +67,6 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
     director: state.settings.director,
     council: state.settings.council,
     projects: state.settings.projects,
-    projectFactory: state.settings.project_factory ?? {},
     machines,
     host: state.settings.host,
     schedules: state.settings.schedules,

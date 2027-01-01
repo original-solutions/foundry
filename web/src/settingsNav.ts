@@ -1,7 +1,7 @@
 import { linkOptions } from "@tanstack/react-router";
 import { accountsAtLimit, accountsSummary, providerLabel } from "./accounts";
 import { directorDefaults } from "./directorApi";
-import type { FactorySettings, MachineHeld, Project, ProjectFactory, Schedule, SharedSettings } from "./api";
+import type { FactorySettings, MachineHeld, Project, Schedule, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import { rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
@@ -21,7 +21,6 @@ export interface NavInput {
   director?: SharedSettings["director"];
   council?: SharedSettings["council"];
   projects: Project[];
-  projectFactory: Record<string, ProjectFactory>;
   machines: MachineView[];
   host?: SharedSettings["host"];
   schedules?: SharedSettings["schedules"];

@@ -1,5 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type CSSProperties } from "react";
+import { LineChevronIcon } from "./accountIcons";
 import { Modal } from "./Modal";
 import { categoryLink, groupLooks, type Category, type NavBadge, type NavEntry, type NavGroup } from "./settingsNav";
 
@@ -121,9 +122,7 @@ function SlidersIcon() {
 function BackTo({ children }: { children: string }) {
   return (
     <>
-      <svg aria-hidden="true" viewBox="0 0 24 24" className="size-5 shrink-0 fill-none stroke-current stroke-2" strokeLinecap="round" strokeLinejoin="round">
-        <path d="m15 18-6-6 6-6" />
-      </svg>
+      <LineChevronIcon to="left" size={20} />
       <span className="mt-px min-w-0 truncate">{children}</span>
     </>
   );
