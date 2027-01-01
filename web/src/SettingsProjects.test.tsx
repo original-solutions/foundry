@@ -10,7 +10,6 @@ import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { BUILDER_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
-import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
 import { factoryStatus, heldUp, liveRun, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
@@ -96,7 +95,8 @@ const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
 const block = (name: string) => screen.getByRole("region", { name });
 const input = (label: string) => screen.getByLabelText(label) as HTMLInputElement;
 const type = (label: string, value: string) => fireEvent.change(input(label), { target: { value } });
-const settingRow = (name: string, setting: string) => within(block(name)).getByText(setting, { selector: "td p" }).closest("tr") as HTMLElement;
+const statusOf = (name: string) => screen.getByRole("button", { name: `Edit ${name}` }).querySelector<HTMLElement>("[id$='-about-status']")!;
+const settingRow = (name: string, setting: string) => within(block(name)).getByText(setting, { selector: "td p" }).closest("tbody") as HTMLElement;
 const control = (name: string, setting: string) => within(settingRow(name, setting)).queryByLabelText(`${setting} for ${name}`) as HTMLSelectElement | null;
 const press = (name: string, setting: string, button: "Override" | "Use default") => fireEvent.click(within(settingRow(name, setting)).getByRole("button", { name: `${button === "Override" ? button : `${button} for`} ${setting}` }));
 function own(name: string, setting: string): HTMLSelectElement {
@@ -528,7 +528,7 @@ describe("SettingsProjects", () => {
   describe("priority", () => {
     it("shows the stored priority, Normal for a project with none, and says what it does", async () => {
       await show({ factory: { p1: { ...both.p1, priority: "low" }, p2: { on: true, logins: ["ops"], login: "ops", paused: false } as ProjectFactory } });
-      expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+      expect(screen.getByText("Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.")).toBeDefined();
       await go("demo");
       expect(shown("demo", "Priority")).toBe("low");
       expect(Array.from(own("demo", "Priority").options).map((o) => [o.value, o.text])).toEqual([
@@ -1286,12 +1286,11 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(rings("demo")).toBe(4);
     expect(rings("foundry")).toBe(3);
     const foundry = screen.getByRole("button", { name: "Edit foundry" });
-    expect(within(foundry).getByText("Priority: High")).toBeDefined();
     expect(within(foundry).getByText("High")).toBeDefined();
-    expect(within(screen.getByRole("button", { name: "Edit demo" })).queryByText(/^Priority: /)).toBeNull();
+    expect(within(screen.getByRole("button", { name: "Edit demo" })).queryByText("High")).toBeNull();
     expect(screen.getByText("Uses default")).toBeDefined();
     expect(screen.getByText("Project override")).toBeDefined();
-    expect(screen.getByText("Priority: a free machine goes to the project furthest below its share. High takes about twice Normal's share, and Low about half.")).toBeDefined();
+    expect(screen.getByText("Priority: a free slot goes to the project furthest below its share. High takes about twice Normal's share, Low about half.")).toBeDefined();
   });
 
   it("describes each project's button by its status and by what it overrides and follows", async () => {
@@ -1828,7 +1827,7 @@ describe("SettingsProjects: a project's own settings", () => {
 
   it("marks the open project in the list beside it, and goes back to the list from the breadcrumb", async () => {
     await show(undefined, "foundry");
-    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("foundry")).toBeDefined();
+    expect(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByText("/ foundry")).toBeDefined();
     expect(screen.getByRole("button", { name: "Edit foundry" }).getAttribute("aria-current")).toBe("true");
     expect(screen.getByRole("button", { name: "Edit demo" }).hasAttribute("aria-current")).toBe(false);
     expect(screen.getByText("Return to shared defaults")).toBeDefined();
@@ -1841,7 +1840,7 @@ describe("SettingsProjects: a project's own settings", () => {
 
 describe("SettingsProjects: what each project's factory is doing", () => {
   const status = (pid: string, over: Partial<FactoryStatus> = {}) => ({ ...factoryStatus(pid, {})[pid], ...over });
-  const line = (name: string) => screen.getByRole("button", { name: `Edit ${name}` }).querySelector("p")!;
+  const line = statusOf;
 
   it("reads what it builds and gates, what is ready, idle or nothing ready, and factory off", async () => {
     await show({
@@ -1853,7 +1852,7 @@ describe("SettingsProjects: what each project's factory is doing", () => {
     act(() => setGiven({ statuses: { p1: status("p1", { idle: "the gate is red" }) } }));
     expect(line("demo").textContent).toBe("idle");
     act(() => setGiven({ statuses: { p1: status("p1") } }));
-    expect(line("demo").textContent).toBe("nothing ready");
+    expect(line("demo").textContent).toBe("done for now · nothing ready");
   });
 
   it("reads the status as it loads, and never as nothing ready before it does", async () => {
@@ -1880,7 +1879,7 @@ describe("SettingsProjects: the credential the factory acts with", () => {
   const SLUG = "acme/foundry";
   const HREF = "https://github.com/apps/acme%2Ffoundry/installations/new";
   const status = (over: Partial<FactoryStatus>): FactoryStatus => ({ ...factoryStatus("p2", {}).p2, ...over });
-  const line = () => screen.getByRole("button", { name: "Edit foundry" }).querySelector("p")!;
+  const line = () => statusOf("foundry");
   const acts = () => within(settingRow("foundry", "GitHub login")).queryByTestId("acts-as");
   const install = () => within(settingRow("foundry", "GitHub login")).queryByRole("link", { name: /Install GitHub App/ });
 
@@ -1892,12 +1891,12 @@ describe("SettingsProjects: the credential the factory acts with", () => {
     await waitFor(() => expect(line().textContent).not.toBe("reading status…"));
   }
 
-  it("says under the help text which bot or login the factory acts as", async () => {
+  it("says in the GitHub login row which bot or login the factory acts as", async () => {
     await open({ credential: { kind: "app", slug: "foundry-app" } });
     await go("foundry");
     expect(acts()?.textContent).toBe("Factory acts as foundry-app[bot]. Sessions use this login.");
     expect(acts()?.className).toContain("text-(--set-muted)");
-    expect(acts()?.previousElementSibling?.textContent).toBe(SETTING_HELP.login);
+    expect(settingRow("foundry", "GitHub login").contains(acts())).toBe(true);
     expect(install()).toBeNull();
     act(() => setGiven({ statuses: { p2: status({ credential: { kind: "app", slug: "foundry-app" }, app_to_install: SLUG }) } }));
     expect(acts()?.textContent).toBe("Factory acts as foundry-app[bot]. Sessions use this login.");
@@ -1952,7 +1951,7 @@ describe("SettingsProjects: the credential the factory acts with", () => {
   it("reads what a project that builds only on its Vims host is doing, and factory off once that is off", async () => {
     const vimsHost = (on: boolean): Record<string, ProjectHost> => ({ p2: { kind: "vims", on, paused: false, login: "ops", template: "tpl", gate_template: "" } });
     await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] }, { factory: { ...both, p2: { ...both.p2, on: false } }, projectHost: vimsHost(true) });
-    expect(line().textContent).toBe("1 building");
+    expect(line().textContent).toBe("1 building, first attempt");
     act(() => setGiven({ projectHost: vimsHost(false) }));
     expect(line().textContent).toBe("factory off");
   });
@@ -1960,7 +1959,7 @@ describe("SettingsProjects: the credential the factory acts with", () => {
   it("counts the Vims host for nothing once a project whose factory was on is switched off", async () => {
     const bothOn: Record<string, ProjectHost> = { p2: { kind: "vims", on: true, paused: false, login: "ops", template: "tpl", gate_template: "" } };
     await open({ credential: LOGIN, app_to_install: SLUG }, { projectHost: bothOn });
-    expect(line().textContent).toBe("nothing ready");
+    expect(line().textContent).toBe("done for now · nothing ready");
     await go("foundry");
     expect(acts()).not.toBeNull();
     act(() => setGiven({ factory: { ...both, p2: { ...both.p2, on: true, paused: true } }, projectHost: bothOn }));
@@ -1970,10 +1969,10 @@ describe("SettingsProjects: the credential the factory acts with", () => {
 
   it("does not show acting as a login as a problem, and still shows any other", async () => {
     await open({ credential: LOGIN, app_to_install: SLUG, runs: [liveRun({ run: "o__foundry__1__1", holds_slot: true })] });
-    expect(line().textContent).toBe("1 building");
-    expect(line().className).toContain("text-(--set-muted)");
+    expect(line().textContent).toBe("1 building, first attempt");
+    expect(line().className).not.toContain("text-(--set-err)");
     act(() => setGiven({ statuses: { p2: status({ credential: LOGIN }) } }));
-    expect(line().textContent).toBe("nothing ready");
+    expect(line().textContent).toBe("done for now · nothing ready");
     act(() => setGiven({ statuses: { p2: status({ credential: LOGIN, owner_ignored: true }) } }));
     expect(line().textContent).toBe("This repo sets factory.owner, which Foundry ignores: the lease decides which machine acts.");
     expect(line().className).toContain("text-(--set-err)");

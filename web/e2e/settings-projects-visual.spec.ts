@@ -21,10 +21,10 @@ for (const theme of themes) {
       open: async (page, guard, theme) => {
         const pane = await openSettings(page, guard, theme, "/settings/projects");
         await expect(page.getByRole("heading", { name: "8 projects", exact: true })).toBeVisible();
-        await row(page, "mypick").hover();
         return pane;
       },
       reference: { remove: UNBUILT, blank: [SCHEMA] },
+      hover: () => row(page, "mypick"),
       app: () => ({ remove: lettered(page), blank: [schema(page)] }),
     });
   });
@@ -40,7 +40,7 @@ for (const theme of themes) {
         return pane;
       },
       reference: { remove: [...UNBUILT, "Factory config & Vims  →", "Run settings  →"], blank: [SCHEMA] },
-      app: (pane) => ({ remove: [...lettered(page), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)] }),
+      app: (pane) => ({ remove: [...lettered(page), pane.getByTestId("login-notes"), pane.getByRole("row", { name: /Build workflow/ }), pane.getByTestId("project-sections")], blank: [schema(page)] }),
     });
   });
 }

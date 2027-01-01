@@ -45,7 +45,7 @@ const show = ({ factory = { p1: working, p2: working }, fleet, logins = ["bot"],
 
 const open = (name: string) => fireEvent.click(screen.getByRole("button", { name: `Edit ${name}` }));
 const project = (name: string) => screen.findByRole("region", { name });
-const row = (region: HTMLElement, setting: string) => within(region).getByText(setting, { selector: "td p" }).closest("tr")!;
+const row = (region: HTMLElement, setting: string) => within(region).getByText(setting, { selector: "td p" }).closest("tbody")!;
 const press = (region: HTMLElement, setting: string, name: string) => fireEvent.click(within(row(region, setting)).getByRole("button", { name: name === "Override" ? `Override ${setting}` : `Use default for ${setting}` }));
 const bar = () => screen.getByRole("region", { name: "Unsaved changes" });
 const lines = () => within(bar()).getAllByRole("listitem").map((li) => li.textContent);
@@ -264,4 +264,78 @@ it.each([
 ])("finds a renamed Factory setting by its old name, %s", (old, label) => {
   const found = settingsToFind({ factory: FACTORY_DEFAULTS, machines: [], notify: { cards: true, desktop: false, away: true }, desktop: "ask", theme: "dark" });
   expect(found.filter((s) => s.words.toLowerCase().includes(old)).map((s) => s.label)).toContain(label);
+});
+
+describe("the drawn page", () => {
+  const phone = () => vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }));
+  const mixed = { p1: { ...working, follows: following }, p2: { ...working, priority: "high" as const, follows: { ...following, priority: false } } };
+  const headings = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent);
+  const links = (region: HTMLElement) => within(region).getAllByRole("link").map((link) => [link.textContent?.replace(/ ?→$/, ""), link.getAttribute("href")]);
+
+  it("counts the projects that follow every default and those that do not", async () => {
+    await show({ factory: mixed, fleet: seeded });
+    expect(screen.getByRole("heading", { name: "2 projects" })).toBeDefined();
+    expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
+  });
+
+  it("links the pages under the list, and names none that is not built", async () => {
+    await show({ factory: mixed, fleet: seeded });
+    expect(links(screen.getByRole("navigation", { name: "Related settings" }))).toEqual([
+      ["Director responses", "/settings/director"],
+      ["GitHub logins", "/settings/credentials"],
+      ["Factory settings", "/settings/factory"],
+    ]);
+    expect(screen.queryByText("Check access")).toBeNull();
+  });
+
+  it("links an open project's workflow, and builds no link to a page that is not there", async () => {
+    await show({ factory: mixed, fleet: seeded, path: "/settings/projects#project:p2" });
+    const region = await project("foundry");
+    expect(within(region).getByRole("link", { name: "Workflow" }).getAttribute("href")).toBe("/settings/projects/p2/workflow");
+    expect(within(region).queryByText(/Run settings|Factory config & Vims/)).toBeNull();
+  });
+
+  it("says there are no pending changes until there is one", async () => {
+    await show({ factory: mixed, fleet: seeded, path: "/settings/projects#project:p2" });
+    const region = await project("foundry");
+    expect(screen.getByText("No pending changes")).toBeDefined();
+    press(region, "Priority", "Use default");
+    expect(screen.queryByText("No pending changes")).toBeNull();
+    expect(lines()).toEqual([" · foundry priority High → Normal (All projects)"]);
+  });
+
+  it("groups the projects on a phone by whether they have an override", async () => {
+    phone();
+    await show({ factory: mixed, fleet: seeded });
+    expect(screen.getByText("1 follows every default")).toBeDefined();
+    expect(screen.getByText("1 project has overrides.")).toBeDefined();
+    expect(headings()).toEqual(["All projects", "Project overrides", "Using defaults"]);
+    const order = screen.getAllByRole("button", { name: /^Edit / }).map((b) => b.getAttribute("aria-label"));
+    expect(order).toEqual(["Edit foundry", "Edit demo"]);
+    expect(within(screen.getByRole("button", { name: "Edit foundry" })).getByText("High")).toBeDefined();
+    expect(links(screen.getByRole("navigation", { name: "Related settings" }))).toEqual([["Director responses", "/settings/director"], ["GitHub logins", "/settings/credentials"], ["Factory settings", "/settings/factory"]]);
+  });
+
+  it("edits and takes back an override on a phone", async () => {
+    phone();
+    await show({ factory: mixed, fleet: seeded, path: "/settings/projects#project:p1" });
+    const region = await project("demo");
+    expect(headings().slice(0, 3)).toEqual(["GitHub login", "Factory runs", "Project settings"]);
+    expect(links(within(region).getByRole("navigation", { name: "Related settings" }))).toEqual([
+      ["Workflow", "/settings/projects/p1/workflow"],
+      ["GitHub logins", "/settings/credentials"],
+      ["Factory defaults", "/settings/factory"],
+    ]);
+    fireEvent.click(within(region).getByRole("button", { name: "Override Priority" }));
+    fireEvent.change(within(region).getByLabelText("Priority for demo"), { target: { value: "low" } });
+    expect(lines()).toEqual([" · demo priority Normal → Low"]);
+    fireEvent.click(within(region).getByRole("button", { name: "Use default for Priority" }));
+    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
+  });
+
+  it("puts every project in one group on a phone before the settings arrive", async () => {
+    phone();
+    await renderApp(<SettingsProjects {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects }) }, machines: [machine] })} />, "/settings/projects");
+    expect(headings()).toEqual(["All projects", "Projects"]);
+  });
 });

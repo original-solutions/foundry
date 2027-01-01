@@ -22,6 +22,9 @@ const running = (id: string, at: number, gate: boolean) => ({
   minutes_used: 12,
   holds_slot: !gate,
   holds_gate: gate,
+  workspaces: [],
+  sessions: [],
+  relaunching: false,
   gating: gate,
 });
 const queued = (issue: number, blockedBy?: number) => ({ issue, title: `Issue ${issue}`, reason: "ready", run: null, blocked_by: blockedBy ? [{ number: blockedBy }] : [], blockers_read: true });
@@ -40,7 +43,7 @@ const DRAWN = [
 const entry = (one: (typeof DRAWN)[number] & { building?: number; gating?: number; ready?: object[]; idle?: string; config_missing?: boolean; priority?: string }) => ({
   id: one.id,
   name: one.name,
-  factory: { on: true, logins: [LOGIN], login: LOGIN, paused: false, priority: one.priority ?? "normal", follows: ["login", "on", "model", "effort", ...(one.priority ? [] : ["priority"])] },
+  factory: { on: true, logins: [LOGIN], login: LOGIN, paused: false, priority: one.priority ?? "normal", follows: { login: true, on: true, priority: one.priority === undefined } },
   writer: me,
   status: {
     project: one.id,
@@ -58,7 +61,7 @@ const entry = (one: (typeof DRAWN)[number] & { building?: number; gating?: numbe
     gate_infra: [],
     finished: [],
     foreign: [],
-    credential: { kind: "app" },
+    credential: { kind: "app", slug: "foundry-app" },
   },
 });
 
@@ -72,14 +75,34 @@ const machineSettings = { ...overview.settings, project_defaults: { login: LOGIN
 
 export const drawnProjects = {
   now: fleet.now,
-  api: { ...fleet.api, ...Object.fromEntries(PROJECTS.map(({ id }) => [`GET /api/projects/${id}/merge-queue`, { open: true, waits_for: [], refused: "" }])), "GET /api/factory": { ...overview, settings: machineSettings, projects: entries } },
+  api: { ...fleet.api, ...Object.fromEntries(PROJECTS.flatMap(({ id }) => [[`GET /api/projects/${id}/merge-queue`, { open: true, waits_for: [], refused: "" }], [`GET /api/projects/${id}/factory-config`, { text: "", head: "0123456", branch: "main" }]])), "GET /api/factory": { ...overview, settings: machineSettings, projects: entries } },
   snapshot: {
     ...base,
+    protocol: 95,
     settings: {
       ...base.settings,
-      projects: entries.map(({ id, name, factory }) => ({ id, name, repo: `https://github.com/tomkaczocha/${name.toLowerCase().replaceAll(" ", "-")}`, factory })),
+      projects: entries.map(({ id, name }) => ({ id, name, repo: `https://github.com/tomkaczocha/${name.toLowerCase().replaceAll(" ", "-")}` })),
+      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, factory])),
       factory: machineSettings,
     },
     held: Object.fromEntries(Object.entries(base.held).map(([id, held]) => [id, { ...held, logins: [LOGIN], default: LOGIN }])),
   },
-} as unknown as { now: number; api: Api; snapshot: Snapshot };
+  events: entries.map(({ status }) => ({ type: "factory_status", protocol: 95, status })),
+} as unknown as { now: number; api: Api; snapshot: Snapshot; events: object[] };
+
+const LONG = "a-very-long-project-name-that-no-cell-of-the-table-could-ever-hold-on-one-line";
+const LONG_LOGIN = "a-login-of-thirty-nine-characters-in-all";
+const WORDS = "the login cannot read the repo's issues, its pull requests or its checks, and nothing starts until it can";
+
+export const longProjects = {
+  ...drawnProjects,
+  snapshot: {
+    ...drawnProjects.snapshot,
+    settings: {
+      ...(drawnProjects.snapshot as unknown as { settings: object }).settings,
+      projects: entries.map(({ id, name }) => ({ id, name: `${name} ${LONG}`, repo: `https://github.com/tomkaczocha/${name.toLowerCase().replaceAll(" ", "-")}` })),
+      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, login: LONG_LOGIN, logins: [LONG_LOGIN], follows: { ...factory.follows, login: false } }])),
+    },
+  },
+  events: entries.map(({ status }) => ({ type: "factory_status", protocol: 95, status: { ...status, idle: WORDS, config_missing: status.config_missing } })),
+} as unknown as typeof drawnProjects;
