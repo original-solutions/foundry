@@ -396,9 +396,9 @@ WantedBy=multi-user.target\n"
 
 /// Puts `exe` and the holder beside it in `versions/<version>` and points `current` there,
 /// and records the install: a version lower than the one `current` named is kept by refusing
-/// the higher one. Returns the tag a go-back left refused. A copy is made in a stage
-/// directory outside the update lock and renamed in under it; when `exe` already runs from that
-/// directory nothing is copied.
+/// the higher one. Returns the tag a go-back left refused. The version is staged outside the
+/// update lock, unless `exe` already runs from it, and renamed in under it. The copy Rust
+/// compiles wait behind is always put under the lock, before `current` moves.
 fn place(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, UpdateError> {
     let from = exe.parent().unwrap_or(Path::new("."));
     let holder = from.join(HOLDER);

@@ -13,9 +13,9 @@
 //!
 //! Its setup ([`Setup`]) runs in a terminal of the workspace: the `factory.provision` list in
 //! the worktree's own `.dw/config.yml`, a list of commands the caller gives, each stopped when
-//! it runs past its limit, or none. A setup that fails leaves the workspace as it is: the
-//! terminal shows what failed and exits with the failing command's code, or 124 for a command
-//! that was stopped for running too long.
+//! it runs past its limit, less its wait for memory, or past twice that limit, or none. A setup
+//! that fails leaves the workspace as it is: the terminal shows what failed and exits with the
+//! failing command's code, or 124 for a command that was stopped for running too long.
 //!
 //! A workspace made for the factory carries a [`FactoryTag`]. It is marked in a file beside its
 //! folder, `<workspace id>.factory`, so a create with the same tag and name answers with the

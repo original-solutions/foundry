@@ -2,8 +2,8 @@
 //!
 //! A gate is a workspace of its own, `fac/<N>-<attempt>-g<k>`, detached at the pull request's
 //! head commit with no branch. Its setup is the default branch's `provision` and then `gate`,
-//! each command stopped after 30 minutes, so a pull request cannot change what gates it: the
-//! commands come from the config the caller gives, never from the worktree.
+//! each stopped after 30 minutes, less its wait for memory, or after 60. A pull request cannot
+//! change what gates it: the commands are from the caller's config, never from the worktree.
 //!
 //! The wording of the results comment is the runner's `src/gate.ts`, less its merge: the
 //! runner gated the head merged with the base branch's tip, and Foundry's gate checks out the
