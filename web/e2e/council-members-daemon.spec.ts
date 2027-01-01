@@ -13,7 +13,7 @@ test.afterAll(async () => factory?.stop());
 const dialog = (page: Page) => page.getByTestId("member-dialog");
 const members = (page: Page) => page.getByRole("list", { name: "Voting members" }).getByRole("listitem");
 const models = (page: Page) => members(page).getByRole("button", { name: "Model" });
-const WAITING = "Members saved. Foundry cannot ask them yet.";
+const READY = "Ready for questions";
 const MISSING = /at least two members on different models/;
 
 async function open(page: Page) {
@@ -37,15 +37,15 @@ test("add two members on different models, find both after a reload, and read wh
   await expect(page.getByTestId("example-vote")).toBeVisible();
 
   await add(page, "opus");
-  await expect(page.getByTestId("member-saved")).toHaveText("Claude is saved.");
+  await expect(page.getByTestId("member-saved")).toHaveText("Claude will vote on the next question sent to Council.");
   await expect(page.getByRole("heading", { name: MISSING })).toBeVisible();
   await add(page, "sonnet");
   await expect(models(page)).toHaveText(["opus", "sonnet"]);
-  await expect(page.getByRole("heading", { name: WAITING })).toBeVisible();
+  await expect(page.getByRole("heading", { name: READY })).toBeVisible();
 
   await page.reload();
   await expect(models(page)).toHaveText(["opus", "sonnet"]);
-  await expect(page.getByRole("heading", { name: WAITING })).toBeVisible();
+  await expect(page.getByRole("heading", { name: READY })).toBeVisible();
   await expect(page.getByTestId("example-vote")).toBeVisible();
 
   await members(page).nth(1).getByRole("button", { name: "Remove Claude" }).click();

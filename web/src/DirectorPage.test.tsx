@@ -723,3 +723,75 @@ describe("DirectorPage actions", () => {
     expect(reads.length > before).toBe(fast);
   });
 });
+
+describe("DirectorPage council", () => {
+  const council = {
+    do: "council" as const,
+    question: "Is #12 still wanted?",
+    choices: ["Close it", "Keep it"],
+    leaning: "Close it",
+    why: "The page is gone.",
+    issues: [{ repo: "acme/foundry", issue: 12 }],
+    runs: ["acme__foundry__13__2"],
+  };
+  const votes = [
+    { member: "Member 01", provider: "claude" as const, model: "opus", choice: 1, why: "Nothing uses it." },
+    { member: "Member 02", provider: "codex" as const, model: "gpt-5.4", why: "Only they know." },
+  ];
+  const agreed = { act: council, state: "done" as const, council: { votes: [votes[0]!, { ...votes[1]!, choice: 1 }], decided: 1 } };
+  const split = { act: council, state: "refused" as const, reason: "The council did not agree.", council: { votes } };
+  const acted = (seq: number, extra: Pick<DirectorReplyEntry, "actions" | "follow_up" | "decision">): DirectorThreadEntry => ({ ...replyTo(seq, asked, "Tidy up.", { state: "answered", text: `Reply ${seq}.` }), ...extra }) as DirectorThreadEntry;
+  const asking = async () => within(within(await screen.findByRole("list", { name: "Actions" })).getByRole("listitem", { name: "Ask the council" }));
+
+  it("shows the question, its choices, the Director's leaning and what it is about", async () => {
+    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [{ act: council, state: "asked" }] })));
+    const line = await asking();
+    expect(line.getByText("Is #12 still wanted?")).toBeDefined();
+    expect(within(line.getByRole("list", { name: "Choices" })).getAllByRole("listitem").map((choice) => choice.textContent)).toEqual(["1. Close it", "2. Keep it"]);
+    expect(line.getByText("The Director leans to: Close it. The page is gone.")).toBeDefined();
+    expect(line.getAllByRole("link").map((link) => [link.textContent, link.getAttribute("href")])).toEqual([
+      ["acme/foundry#12", "https://github.com/acme/foundry/issues/12"],
+      ["acme/foundry#13, run 2", "/?card=acme__foundry__13__2"],
+    ]);
+    expect(line.queryByRole("list", { name: "Votes" })).toBeNull();
+  });
+
+  it("shows each member's model, choice and reason, and what the council decided", async () => {
+    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [agreed] })));
+    const line = await asking();
+    expect(within(line.getByRole("list", { name: "Votes" })).getAllByRole("listitem").map((vote) => vote.textContent)).toEqual(["Member 01Claude · opus1. Close itNothing uses it.", "Member 02Codex · gpt-5.41. Close itOnly they know."]);
+    expect(line.getByText("The council decided: 1. Close it")).toBeDefined();
+  });
+
+  it("shows a split's choices and reasons, with no decision", async () => {
+    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [split] })));
+    const line = await asking();
+    expect(line.getByText("Refused: The council did not agree.")).toBeDefined();
+    expect(within(line.getByRole("list", { name: "Votes" })).getAllByRole("listitem")[1]!.textContent).toBe("Member 02Codex · gpt-5.4The personOnly they know.");
+    expect(line.queryByText(/The council decided/)).toBeNull();
+  });
+
+  it("gives a comment that was not posted in its own words, not the Release Manager's", async () => {
+    const result = "The council's decision was not posted on #12: GitHub did not answer.";
+    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [{ ...agreed, result }] })));
+    expect((await asking()).getByText(result)).toBeDefined();
+    expect(screen.queryByText(/Release Manager/)).toBeNull();
+  });
+
+  it("titles the turn that acts on a decision, and the one that says what it did", async () => {
+    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [agreed] }), acted(3, { decision: true }), acted(4, { decision: true, follow_up: true })));
+    expect((await screen.findAllByRole("heading", { level: 2 })).slice(1).map((title) => title.textContent)).toEqual(["The Director's reply", "What the Director did with the council's decision", "What the Director's actions did"]);
+  });
+
+  it.each([
+    ["the council has decided and the Director has not acted on it", [acted(2, { actions: [agreed] })], true],
+    ["the Director has acted on it", [acted(2, { actions: [agreed] }), acted(3, { decision: true })], false],
+  ] satisfies [string, DirectorThreadEntry[], boolean][])("reads the thread every 3 seconds only while something is to come: %s", async (_, replies, fast) => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const { reads } = await openPage(threadOf(said(1, asked, "Tidy up."), ...replies));
+    await screen.findByText("Reply 2.");
+    const before = reads.length;
+    await act(() => vi.advanceTimersByTimeAsync(7000));
+    expect(reads.length > before).toBe(fast);
+  });
+});
