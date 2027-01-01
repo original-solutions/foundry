@@ -824,6 +824,7 @@ mod limits {
 #[cfg(test)]
 mod added_accounts {
     use std::os::unix::fs::PermissionsExt;
+    use std::time::UNIX_EPOCH;
 
     use super::stand_in::StandIn;
     use super::*;
@@ -987,6 +988,37 @@ mod added_accounts {
             "the test must not run as root"
         );
         assert_eq!(home.read("exit 0").await, Some(true));
+    }
+
+    #[test]
+    fn a_login_replaced_by_one_of_the_same_size_is_a_new_one() {
+        let token = "antigravity-oauth-token-unified";
+        let home = Home::holding(&[(token, "one login")]);
+        let file = home.folder().join(token);
+        let dated = |path: &Path, millis: u64| {
+            let at = UNIX_EPOCH + Duration::from_millis(millis);
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            file.set_modified(at).unwrap();
+        };
+        let look = || account_sign_ins(home.0.path()).unwrap();
+        dated(&file, 1_000_000);
+        let first = look();
+        assert!(!look().new_since(&first), "an untouched file");
+
+        let beside = home.folder().join("written-beside");
+        std::fs::write(&beside, "two login").unwrap();
+        dated(&beside, 1_000_000);
+        std::fs::rename(&beside, &file).unwrap();
+        let renamed = look();
+        assert!(renamed.new_since(&first), "another file of the same time");
+
+        for millis in [1_000_005, 1_001_000] {
+            dated(&file, 1_000_000);
+            assert!(!look().new_since(&renamed), "the same file and time");
+            std::fs::write(&file, "six login").unwrap();
+            dated(&file, millis);
+            assert!(look().new_since(&renamed), "written in place at {millis}");
+        }
     }
 
     #[tokio::test]
