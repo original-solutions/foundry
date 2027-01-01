@@ -1,6 +1,6 @@
 # 179. A machine's setup does not install sccache
 
-Status: accepted, 2026-12-30
+Status: accepted, 2026-12-30. Amended by [ADR 0210](0210-a-rust-compile-waits-for-memory-behind-one-wrapper.md): Foundry may set one wrapper, `foundry-hold`.
 
 ## Context
 

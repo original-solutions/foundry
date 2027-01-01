@@ -432,6 +432,7 @@ esac
             id: ProjectId::random(),
             name: "demo".into(),
             repo: root.join("remote.git").to_string_lossy().into_owned(),
+            login: None,
         }
     }
 
@@ -916,6 +917,7 @@ fn the_daemon_serves_a_projects_factory_config_as_its_login_and_hides_that_login
         id: ProjectId::random(),
         name: "demo".into(),
         repo: "https://github.com/octocat/demo".into(),
+        login: None,
     };
     fixture.seed(|settings| {
         settings.projects.push(project.clone());
@@ -1240,6 +1242,56 @@ fn a_session_start_with_a_gateway_gives_the_child_its_url_and_key() {
     });
     assert_eq!(lines, ["http://gw.invalid:8317", key]);
     assert!(!fixture.log().contains(key), "the key reached the log");
+}
+
+#[test]
+fn a_sessions_foundry_bin_writes_a_factory_config_that_it_accepts() {
+    let mut fixture = Fixture::new();
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let (seen, config) = (
+        fixture.user.path().join("foundry-bin.seen"),
+        fixture.user.path().join("config.yml"),
+    );
+    let script = bin.join("claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n{ANSWERS_VERSION}if [ \"$*\" = 'auth status --json' ]; then printf '{{\"loggedIn\": true}}'; exit 0; fi\n{{ \"$FOUNDRY_BIN\" factory init --login a --gate true > {config} && \"$FOUNDRY_BIN\" factory check {config}; }} > /dev/null 2>&1\nprintf '%s\\n%s\\n' \"$FOUNDRY_BIN\" \"$?\" > {seen}\nexec sleep {SLEEP_CLAUDE}\n",
+            config = config.display(),
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    let project = fixture.project();
+    fixture.seed(|settings| settings.projects.push(project.clone()));
+    fixture.start();
+    let workspace = fixture.workspace(&project);
+
+    let (status, body) = fixture.call(
+        "POST",
+        &format!("/api/workspaces/{workspace}/sessions"),
+        Some(serde_json::json!({"model": "opus"})),
+    );
+    assert!(
+        (200..300).contains(&status),
+        "{status}: {body}; {}",
+        fixture.log()
+    );
+
+    let lines = wait_for("the fake claude to run the daemon's own binary", || {
+        let text = fs::read_to_string(&seen).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2).then_some(lines)
+    });
+    let daemon = fs::canonicalize(env!("CARGO_BIN_EXE_foundryd")).unwrap();
+    assert_eq!(fs::canonicalize(&lines[0]).unwrap(), daemon);
+    assert!(Path::new(&lines[0]).is_absolute(), "{}", lines[0]);
+    assert_eq!(lines[1], "0", "factory init then factory check");
+    let written = fs::read_to_string(&config).unwrap();
+    assert!(written.contains("- a\n"), "{written}");
 }
 
 #[test]
@@ -3100,6 +3152,7 @@ fn named_project() -> Project {
         id: ProjectId::random(),
         name: "foundry".into(),
         repo: "https://github.com/o/foundry.git".into(),
+        login: None,
     }
 }
 
@@ -3775,6 +3828,181 @@ mod council_decisions {
         );
         assert_eq!(after.members, council.members);
         assert_eq!(after.lenses, council.lenses);
+    }
+}
+
+mod project_login {
+    use super::*;
+
+    const TOKEN: &str = "ghp_daemon_project_0123456789";
+
+    struct Seen {
+        fetched: Vec<String>,
+        answered: String,
+        gh: String,
+    }
+
+    fn program(bin: &Path, name: &str, text: &str) {
+        let path = bin.join(name);
+        fs::write(&path, text).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn real_git() -> PathBuf {
+        std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|folder| folder.join("git"))
+            .find(|path| path.is_file())
+            .unwrap()
+    }
+
+    fn fixture() -> Fixture {
+        let mut fixture = Fixture::new();
+        FileSecrets::new(fixture.home.path().join("secrets.json"))
+            .set("github:alice", TOKEN)
+            .unwrap();
+        FileSecrets::new(fixture.home.path().join("secrets.json"))
+            .set("gateway", "sk-test-project-0123456789")
+            .unwrap();
+        fixture.gateway_url = Some("http://gw.invalid:8317".into());
+        let remote = fixture.project().repo;
+        let hub = fixture.user.path().join("hub");
+        fs::create_dir_all(hub.join("acme")).unwrap();
+        fs::rename(remote, hub.join("acme/shop.git")).unwrap();
+        let bin = fixture.user.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let user = fixture.user.path().display();
+        program(
+            &bin,
+            "git",
+            &format!(
+                "#!/bin/sh\n\
+                 case \" $* \" in *' fetch '*' origin '*|*' fetch '*' https://github.com/acme/shop '*) echo \"<$FOUNDRY_GIT_TOKEN>\" >> {user}/fetches ;; esac\n\
+                 GIT_ALLOW_PROTOCOL=file\nexport GIT_ALLOW_PROTOCOL\n\
+                 exec {} -c url.{}/.insteadOf=https://github.com/ \"$@\"\n",
+                real_git().display(),
+                hub.display(),
+            ),
+        );
+        program(
+            &bin,
+            "claude",
+            &format!(
+                "#!/bin/sh\n{ANSWERS_VERSION}\
+                 printf 'protocol=https\\nhost=github.com\\n\\n' | GIT_TERMINAL_PROMPT=0 {} credential fill > {user}/answered 2> /dev/null\n\
+                 echo \"<$GH_TOKEN>\" > {user}/gh\nexec sleep {SLEEP_CLAUDE}\n",
+                real_git().display(),
+            ),
+        );
+        fixture.path_first = Some(bin);
+        for name in [
+            "GH_TOKEN",
+            "GIT_ASKPASS",
+            "SSH_ASKPASS",
+            "FOUNDRY_GIT_TOKEN",
+        ] {
+            fixture.env.push((name, String::new()));
+        }
+        fixture
+    }
+
+    fn fetched(fixture: &Fixture) -> Vec<String> {
+        fs::read_to_string(fixture.user.path().join("fetches"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn downloaded(fixture: &Fixture, login: Option<&str>) -> String {
+        let id = ProjectId::random();
+        let mut add = serde_json::json!({
+            "id": id, "name": "shop", "repo": "https://github.com/acme/shop",
+        });
+        if let Some(login) = login {
+            add["login"] = login.into();
+        }
+        let (status, body) = fixture.call("POST", "/api/projects", Some(add));
+        assert_eq!(status, 201, "{body}");
+        let (status, body) = fixture.call("POST", &format!("/api/projects/{id}/download"), None);
+        assert_eq!(status, 200, "{body}; {}", fixture.log());
+        assert!(!body.contains(TOKEN), "{body}");
+        assert_eq!(fetched(fixture).len(), 1);
+        let (status, body) = fixture.call(
+            "POST",
+            "/api/workspaces",
+            Some(serde_json::json!({"project": id, "base": "main", "name": "w"})),
+        );
+        assert_eq!(status, 201, "{body}");
+        assert!(!body.contains(TOKEN), "{body}");
+        id_of(&body)
+    }
+
+    fn seen(login: Option<&str>) -> Seen {
+        let mut fixture = fixture();
+        fixture.start();
+        let workspace = downloaded(&fixture, login);
+
+        let (status, body) = fixture.call(
+            "POST",
+            &format!("/api/workspaces/{workspace}/sessions"),
+            Some(serde_json::json!({"model": "opus"})),
+        );
+        assert!((200..300).contains(&status), "{body}; {}", fixture.log());
+        assert!(!body.contains(TOKEN), "{body}");
+
+        let gh = wait_for("the fake claude to write what it saw", || {
+            let text = fs::read_to_string(fixture.user.path().join("gh")).ok()?;
+            text.strip_suffix('\n').map(str::to_owned)
+        });
+        let (_, state) = fixture.call("GET", "/api/state", None);
+        assert!(!state.contains(TOKEN), "the token is in a record");
+        assert!(!fixture.log().contains(TOKEN), "the token reached the log");
+        Seen {
+            fetched: fetched(&fixture),
+            answered: fs::read_to_string(fixture.user.path().join("answered")).unwrap(),
+            gh,
+        }
+    }
+
+    #[test]
+    fn a_project_is_downloaded_with_its_logins_token_and_its_workspace_made() {
+        let mut fixture = fixture();
+        fixture.start();
+
+        downloaded(&fixture, Some("alice"));
+
+        let all = fetched(&fixture);
+        assert!(
+            all.iter().all(|token| *token == format!("<{TOKEN}>")),
+            "{all:?}"
+        );
+        assert!(!fixture.log().contains(TOKEN), "the token reached the log");
+    }
+
+    #[test]
+    fn a_projects_login_downloads_it_and_answers_its_sessions_github_prompt() {
+        let seen = seen(Some("alice"));
+
+        let all = &seen.fetched;
+        assert!(
+            all.iter().all(|token| *token == format!("<{TOKEN}>")),
+            "{all:?}"
+        );
+        assert!(
+            seen.answered.contains(&format!("password={TOKEN}\n")),
+            "{}",
+            seen.answered
+        );
+        assert_eq!(seen.gh, format!("<{TOKEN}>"));
+    }
+
+    #[test]
+    fn a_project_with_no_login_is_downloaded_and_its_sessions_started_with_no_token() {
+        let seen = seen(None);
+
+        assert!(seen.fetched.iter().all(|token| token == "<>"));
+        assert_eq!(seen.answered, "");
+        assert_eq!(seen.gh, "<>");
     }
 }
 

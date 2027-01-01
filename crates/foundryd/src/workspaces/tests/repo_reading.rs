@@ -8,6 +8,15 @@ const LOGIN_ONLY: &str = "[ -n \"$FOUNDRY_GIT_TOKEN\" ] && exit 0; exit 128";
 const GIT_ONLY: &str = "[ -n \"$FOUNDRY_GIT_TOKEN\" ] && exit 128; exit 0";
 
 fn added(setup: &Setup, repo: &str, on: bool) -> (ProjectId, SharedSettings) {
+    added_with(setup, repo, on, None)
+}
+
+fn added_with(
+    setup: &Setup,
+    repo: &str,
+    on: bool,
+    login: Option<&str>,
+) -> (ProjectId, SharedSettings) {
     let mut settings = setup.store.lock().unwrap().settings().unwrap();
     settings.factory.get_or_insert_default().project_defaults = Some(ProjectDefaults {
         login: "rawphp".into(),
@@ -19,6 +28,7 @@ fn added(setup: &Setup, repo: &str, on: bool) -> (ProjectId, SharedSettings) {
         id,
         name: "added".into(),
         repo: repo.into(),
+        login: login.map(str::to_owned),
     };
     let next = numbered(&settings, &Edit::SetProject { project }, setup.me);
     (id, next)
@@ -169,4 +179,47 @@ async fn the_sweep_at_the_start_removes_what_a_stopped_daemons_check_left_and_no
     }
     setup.workspaces.sweep().await.unwrap();
     assert_eq!(fetch_folders(&setup), [project]);
+}
+
+mod project_login {
+    use super::*;
+
+    async fn read_as(setup: &Setup, on: bool, login: &str) -> RepoRead {
+        let (id, settings) = added_with(setup, PRIVATE, on, Some(login));
+        setup.workspaces.can_read(id, &settings).await
+    }
+
+    fn alice_signed_in() -> Arc<dyn Secrets> {
+        let secrets = secrets_with_token();
+        secrets.set("github:alice", TOKEN).unwrap();
+        secrets
+    }
+
+    #[tokio::test]
+    async fn a_repo_added_with_a_login_is_read_with_its_token_alone() {
+        for (script, answer) in [
+            (LOGIN_ONLY, RepoRead::Read),
+            (GIT_ONLY, RepoRead::NotByLogin("alice".into())),
+        ] {
+            let setup = with_git_that(script, alice_signed_in());
+            assert_eq!(read_as(&setup, false, "alice").await, answer, "{script}");
+            assert_eq!(reads_with_token(&setup), [true], "{script}");
+            assert_eq!(fetch_folders(&setup), Vec::<PathBuf>::new());
+        }
+    }
+
+    #[tokio::test]
+    async fn a_login_this_machine_holds_no_token_for_leaves_the_read_to_its_own_git() {
+        for (script, answer) in [(GIT_ONLY, RepoRead::Read), ("exit 128", RepoRead::NotByGit)] {
+            let setup = with_git_that(script, secrets_with_token());
+            assert_eq!(read_as(&setup, false, "alice").await, answer, "{script}");
+            assert_eq!(reads_with_token(&setup), [false], "{script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_factory_the_defaults_turn_on_reads_with_its_own_login() {
+        let setup = with_git_that("exit 128", alice_signed_in());
+        assert_eq!(read_as(&setup, true, "alice").await, by_login());
+    }
 }

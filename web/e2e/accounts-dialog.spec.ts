@@ -41,7 +41,7 @@ test("a Codex sign-in, then an endpoint on one machine, are both in the list aft
 
   await openOn(page, "Codex");
   await dialog(page).getByRole("textbox", { name: "Label" }).fill(LABELS[0]);
-  await dialog(page).getByRole("button", { name: "Open terminal", exact: true }).click();
+  await dialog(page).getByRole("button", { name: "Sign in with a device code", exact: true }).click();
   const signedIn = page.getByTestId("signed-in-modal");
   await expect(signedIn).toContainText(`Signed in as ${LABELS[0]}`, { timeout: 60_000 });
   await signedIn.getByRole("button", { name: "Done", exact: true }).click();
@@ -71,7 +71,7 @@ test.describe("on a phone", () => {
 
   for (const [provider, kind, last] of [
     ["Codex", "Endpoint", "Add account"],
-    ["Codex", "Sign-in", "Open terminal"],
+    ["Codex", "Sign-in", "Sign in with a device code"],
     ["Grok", undefined, "Sign in"],
   ] as const) {
     test(`the ${provider} ${kind ?? "sign-in"} form fits the width, and its last button can be reached`, async ({ page }) => {

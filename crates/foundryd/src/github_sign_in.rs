@@ -696,11 +696,13 @@ mod tests {
                 Some(Ok((status, body))) => Ok(Reply {
                     status: *status,
                     body: body.clone(),
+                    more: false,
                 }),
                 Some(Err(why)) => Err(why.clone()),
                 None => Ok(Reply {
                     status: 404,
                     body: r#"{"message":"Not Found"}"#.into(),
+                    more: false,
                 }),
             }
         }
@@ -875,6 +877,7 @@ mod tests {
                     id: ProjectId::random(),
                     name: (*name).to_owned(),
                     repo: (*repo).to_owned(),
+                    login: None,
                 })
                 .collect();
             store.apply_settings(settings).unwrap();

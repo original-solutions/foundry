@@ -60,6 +60,7 @@ fn only_projects_whose_factory_is_on_with_a_login_and_a_github_repo_are_watched(
             id: project(n),
             name: format!("p{n}"),
             repo: repo.into(),
+            login: None,
         });
     }
     let on = |login: &str| ProjectFactory {
@@ -111,6 +112,7 @@ fn settings_of(repo: &str) -> SharedSettings {
         id: project(1),
         name: "p1".into(),
         repo: repo.into(),
+        login: None,
     });
     settings
 }
@@ -372,6 +374,7 @@ fn a_watched_project_keeps_its_valid_logins_in_order_and_starts_with_the_first()
         id: project(1),
         name: "p1".into(),
         repo: "https://github.com/o/one".into(),
+        login: None,
     });
     let mut factory = ProjectFactory {
         on: true,
@@ -399,6 +402,7 @@ mod the_arbiter_login {
             id: project(1),
             name: "p1".into(),
             repo: "https://github.com/o/one".into(),
+            login: None,
         });
         settings.project_factory.insert(
             project(1),
@@ -433,6 +437,7 @@ mod the_director_login {
             id: project(1),
             name: "p1".into(),
             repo: "https://github.com/o/one".into(),
+            login: None,
         });
         settings.project_factory.insert(
             project(1),
@@ -696,6 +701,7 @@ fn settings_with(projects: &[(u128, &str)]) -> SharedSettings {
             } else {
                 format!("https://github.com/rawphp/softfac{n}")
             },
+            login: None,
         });
         settings.project_factory.insert(
             project(*n),
@@ -1580,6 +1586,7 @@ fn the_trackers_bot_is_the_slug_of_the_app_held_for_the_owner() {
             Ok(crate::github_http::Reply {
                 status: 200,
                 body: r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                more: false,
             })
         }
 
@@ -1733,6 +1740,7 @@ fn projects_that_name_one_repo_are_watched_from_none_and_another_repo_still_is()
             id: project(n),
             name: format!("p{n}"),
             repo: repo.into(),
+            login: None,
         });
         settings.project_factory.insert(
             project(n),

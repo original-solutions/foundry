@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::factory::{GivenAnswer, IssueKey, RunId};
-use crate::ids::{MachineId, ProjectId};
+use crate::ids::{MachineId, ProjectId, SessionId};
 use crate::settings::Stamp;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -164,6 +164,13 @@ pub enum DirectorAct {
         #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         why: Option<String>,
     },
+    Message {
+        session: SessionId,
+        text: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<bool>", optional))]
+        answer: bool,
+    },
     QueueNote {
         repo: String,
         note: String,
@@ -181,6 +188,7 @@ impl DirectorAct {
         match self {
             Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
             Self::QueueNote { .. } => crate::messages::QUEUE_NOTE_SINCE,
+            Self::Message { .. } => crate::messages::DIRECTOR_MESSAGE_SINCE,
             Self::Retry { .. }
             | Self::Resume { .. }
             | Self::Answer { .. }
@@ -701,7 +709,9 @@ pub(crate) mod director_acts {
     use super::*;
     use crate::assert_round_trip;
     use crate::factory::{AnswerKind, FactoryBody, FactoryRecord, GivenAnswer};
-    use crate::messages::{DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE};
+    use crate::messages::{
+        DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE, QUEUE_NOTE_SINCE,
+    };
 
     fn run() -> RunId {
         RunId::new("original-solutions/foundry", 2783, 1).unwrap()
@@ -751,7 +761,7 @@ pub(crate) mod director_acts {
     }
 
     #[test]
-    fn a_comment_a_close_and_a_note_need_a_newer_link_than_the_first_five_actions() {
+    fn a_comment_a_close_a_message_and_a_note_need_a_newer_link_than_the_first_five_actions() {
         let since = |act| {
             FactoryBody::DirectorAction(DirectorAction {
                 act,
@@ -769,6 +779,12 @@ pub(crate) mod director_acts {
             note: "#12 first".into(),
         };
         assert_eq!(since(note), QUEUE_NOTE_SINCE);
+        let message = DirectorAct::Message {
+            session: SessionId(Uuid::from_u128(70)),
+            text: "Is the branch done?".into(),
+            answer: true,
+        };
+        assert_eq!(since(message), DIRECTOR_MESSAGE_SINCE);
         assert_eq!(since(DirectorAct::Stop { run: run() }), DIRECTOR_ACTS_SINCE);
     }
 
@@ -976,5 +992,58 @@ pub(crate) mod director_acts {
         later["actions"] = json!([{"do": "ponder", "pr": 4}]);
         let read: DirectorReply = serde_json::from_value(later).unwrap();
         assert_eq!(read.actions, [DirectorAct::Unknown]);
+    }
+}
+
+#[cfg(test)]
+mod director_message {
+    use serde_json::json;
+
+    use super::director_acts::action;
+    use super::*;
+    use crate::assert_round_trip;
+
+    fn message(answer: bool) -> DirectorAct {
+        DirectorAct::Message {
+            session: SessionId(Uuid::from_u128(5)),
+            text: "What is left?".into(),
+            answer,
+        }
+    }
+
+    #[test]
+    fn a_message_names_its_session_its_text_and_whether_the_answer_was_asked_for() {
+        let session = SessionId(Uuid::from_u128(5));
+        for (act, json) in [
+            (
+                message(false),
+                json!({"do": "message", "session": session, "text": "What is left?"}),
+            ),
+            (
+                message(true),
+                json!({"do": "message", "session": session, "text": "What is left?", "answer": true}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&act).unwrap(), json);
+            assert_round_trip(&act);
+        }
+    }
+
+    #[test]
+    fn an_action_carries_the_answer_it_brought_back_and_one_without_still_parses() {
+        let plain = action(DirectorActionState::Done);
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("answer").is_none(), "{json}");
+        assert_round_trip(&plain);
+        let answered = DirectorAction {
+            act: message(true),
+            result: Some("Two tests.".into()),
+            ..plain
+        };
+        assert_eq!(
+            serde_json::to_value(&answered).unwrap()["result"],
+            "Two tests."
+        );
+        assert_round_trip(&answered);
     }
 }

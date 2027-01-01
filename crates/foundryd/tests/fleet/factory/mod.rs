@@ -19,6 +19,7 @@
 
 mod build;
 mod codex;
+mod director_message;
 mod director_responses;
 mod failover;
 mod github;
@@ -1073,6 +1074,7 @@ impl Harness {
                     id: project,
                     name: "widgets".into(),
                     repo: format!("https://github.com/{REPO}.git"),
+                    login: None,
                 });
             }
             if on_vims {

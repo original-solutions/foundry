@@ -60,6 +60,7 @@ fn named(rig: &mut Rig, project: ProjectId, name: &str) {
         id: project,
         name: name.into(),
         repo: REPO.into(),
+        login: None,
     });
 }
 
