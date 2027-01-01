@@ -30,10 +30,10 @@ use foundry_proto::factory::{
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
-    ARBITER_SINCE, BUILDER_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE, DIRECTOR_CALLS_SINCE,
-    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE, LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE,
-    RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE,
-    SANDBOX_SINCE,
+    ARBITER_SINCE, BUILDER_SINCE, BUILT_IN_REVIEW_SINCE, COUNCIL_REVIEW_SINCE, CREATE_LOGIN_SINCE,
+    DIRECTOR_CALLS_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, GATE_SESSION_SINCE,
+    LOGIN_CASE_SINCE, QUEUE_NOTE_SINCE, RELEASE_MANAGER_SINCE, REVIEW_SESSION_SINCE,
+    REVIEW_SETTLES_SINCE, RULING_UNNAMED_SINCE, SANDBOX_SINCE,
 };
 use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
@@ -151,6 +151,7 @@ pub struct For<'a> {
     codex_build: Option<&'a SharedSettings>,
     builder: &'a str,
     floor: Floor,
+    built_in_review: bool,
 }
 
 impl<'a> For<'a> {
@@ -167,6 +168,7 @@ impl<'a> For<'a> {
             codex_build: None,
             builder: "",
             floor: Floor::Any,
+            built_in_review: false,
         }
     }
 
@@ -185,6 +187,7 @@ impl<'a> For<'a> {
             .collect();
         For {
             allowed,
+            built_in_review: settings.review_gate.built_in,
             ..For::any(login)
         }
         .seats_on(settings, &seats)
@@ -1202,6 +1205,13 @@ fn not_held(
     match need {
         Need::Run => why.extend(cannot_build_with(held, speaks, who.builder)),
         Need::Gate if !held.skill => why.push(NO_FACTORY_BUILD.to_owned()),
+        Need::GateSession if who.built_in_review => {
+            why.extend(below(
+                speaks,
+                BUILT_IN_REVIEW_SINCE,
+                "BUILT_IN_REVIEW_SINCE",
+            ));
+        }
         Need::GateSession if !held.review => why.push("no review-gate".to_owned()),
         Need::GateSession => why.extend(
             below(speaks, GATE_SESSION_SINCE, "GATE_SESSION_SINCE")
@@ -2575,6 +2585,89 @@ mod tests {
             place_run(&view, &settings, "tomkaczocha", &mut Reserved::default()),
             Ok(Target::Machine(vps))
         );
+    }
+
+    mod built_in_review {
+        use super::*;
+        use foundry_proto::messages::BUILT_IN_REVIEW_SINCE;
+
+        fn with(mut settings: SharedSettings, built_in: bool) -> SharedSettings {
+            settings.review_gate.built_in = built_in;
+            settings
+        }
+
+        fn placed(view: &StoreView, settings: &SharedSettings) -> Result<Target, Vec<String>> {
+            let who = For::project(LOGIN, settings, ProjectId::random());
+            place_gate(view, settings, who, true).map_err(|refused| refused.reasons)
+        }
+
+        #[test]
+        fn a_free_machine_without_review_gate_takes_a_review_only_with_the_built_in_one_on() {
+            let (mac, view, settings) = one_machine(plain());
+            assert_eq!(
+                placed(&view, &with(settings.clone(), true)),
+                Ok(Target::Machine(mac))
+            );
+            assert_eq!(
+                placed(&view, &with(settings, false)),
+                Err(vec!["mac: no review-gate".to_owned()])
+            );
+        }
+
+        #[test]
+        fn a_review_goes_to_the_free_machine_whichever_has_review_gate() {
+            let (mac, vps, settings) = two();
+            let view = StoreView::builder()
+                .sample(sample(mac, 0, 0.1))
+                .sample(sample(vps, 0, 0.5))
+                .held(mac, plain())
+                .held(
+                    vps,
+                    MachineHeld {
+                        review: true,
+                        ..plain()
+                    },
+                )
+                .online(mac)
+                .online(vps)
+                .speaks(mac, PROTOCOL)
+                .speaks(vps, PROTOCOL)
+                .build();
+            assert_eq!(
+                placed(&view, &with(settings.clone(), true)),
+                Ok(Target::Machine(mac))
+            );
+            assert_eq!(
+                placed(&view, &with(settings, false)),
+                Ok(Target::Machine(vps))
+            );
+        }
+
+        #[test]
+        fn a_built_in_review_goes_to_no_machine_older_than_it_or_at_its_gate_slots() {
+            let (mac, _, settings) = two();
+            let on = with(settings, true);
+            let old = one(mac, 0, plain(), BUILT_IN_REVIEW_SINCE - 1);
+            assert_eq!(
+                placed(&old, &on),
+                Err(vec![format!(
+                    "mac: speaks protocol {}, below BUILT_IN_REVIEW_SINCE",
+                    BUILT_IN_REVIEW_SINCE - 1
+                )])
+            );
+            let now = one(mac, 0, plain(), BUILT_IN_REVIEW_SINCE);
+            let who = || For::project(LOGIN, &on, ProjectId::random());
+            let full = place_check(
+                &now,
+                &on,
+                who(),
+                Need::GateSession,
+                &|_| u32::MAX,
+                &ForGates::default(),
+            );
+            assert!(full.is_err());
+            assert!(placed(&now, &paused(on.clone(), mac)).is_err());
+        }
     }
 
     mod gate_session {
