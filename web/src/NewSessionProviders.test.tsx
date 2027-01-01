@@ -4,7 +4,7 @@ import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
 import { AGENT_PROVIDERS_SINCE, EFFORTS } from "./generated/limits";
 import type { AccountKind, AccountRecord, AccountSettings, AgentHeld, MachineHeld, Provider } from "./generated/wire";
-import { fakeDaemon, json, mockFetch, renderApp, withFleet } from "./test-utils";
+import { accountOption, fakeDaemon, isOff, json, mockFetch, renderApp, withFleet } from "./test-utils";
 
 
 afterEach(() => {
@@ -385,9 +385,10 @@ describe("a Codex start New Session was refused", () => {
     const { dialog } = await onCodex({ others: ["m2"] });
     fireEvent.click(startButton(dialog));
     fireEvent.click(await within(dialog).findByRole("button", { name: "Sign in again" }));
-    const other = await screen.findByRole<HTMLButtonElement>("radio", { name: "name-m2" });
+    await screen.findByTestId("add-account-modal");
+    const other = accountOption("name-m2");
     expect(other.textContent).toBe("name-m2Codex not installed");
-    expect(other.disabled).toBe(true);
+    expect(isOff(other)).toBe(true);
   });
 
   it("clears the refusal when the provider changes", async () => {
