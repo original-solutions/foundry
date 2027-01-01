@@ -270,10 +270,23 @@ interface LoggedOutItem {
 export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine: string | undefined): boolean =>
   (attention ?? []).some((item) => item.kind === "claude_logged_out" && item.no_account === true && item.machine === machine);
 
+export const accountsRead = (fleet: { synced: boolean; accounts?: AccountRecord[] } | undefined): AccountRecord[] | undefined =>
+  fleet?.synced ? (fleet.accounts ?? []) : undefined;
+
+function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
+  if (accounts === undefined) return false;
+  const { disabled = [], removed = [] } = settings?.providers?.claude ?? {};
+  const held = accounts.filter((record) => record.owner === machine && record.provider === "claude" && !record.removed);
+  const loginIsIn = held.some((record) => record.default_login && record.status !== "signed_out");
+  const hasAnother = held.some((record) => record.kind !== "unknown" && !removed.includes(record.identity) && (disabled.includes(record.identity) || !record.default_login));
+  return !loginIsIn && !hasAnother;
+}
+
 export const usesGateway = (gateway: GatewayUrlSource | undefined): boolean => gateway === "stored" || gateway === "install";
 
 export interface StartsOn {
   on: AgentsOn;
+  here: string | undefined;
   machine: string | undefined;
   name: string;
   accounts: AccountRecord[] | undefined;
@@ -282,8 +295,10 @@ export interface StartsOn {
   attention: LoggedOutItem[] | undefined;
 }
 
-export function defaultProvider({ on: { agents }, machine, name, accounts, settings, gateway, attention }: StartsOn): SessionProvider {
-  if (machine === undefined || usesGateway(gateway) || !noClaudeAccount(attention, machine)) return "claude";
+export function defaultProvider({ on: { agents }, here, machine, name, accounts, settings, gateway, attention }: StartsOn): SessionProvider {
+  if (machine === undefined || here === undefined || usesGateway(gateway)) return "claude";
+  const noClaude = machine === here ? noClaudeAccount(attention, machine) : recordsHoldNoClaude(accounts, settings, machine);
+  if (!noClaude) return "claude";
   const { codex, antigravity, grok } = agents;
   const namesModel = (agent: AgentHeld) => (agent.models ?? []).length > 0;
   if (codex && namesModel(codex) && startableCodex(machine, accounts, settings).length > 0) return "codex";

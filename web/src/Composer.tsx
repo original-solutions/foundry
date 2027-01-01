@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
+import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startableCodex, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -132,10 +132,10 @@ export function Composer({
   const runsOnName = listedName ?? "this machine";
   const on = agentsOn(view?.state, view?.here, runsOn, runsOnName);
   const attention = useAllAttention();
-  const accounts = view?.state.accounts;
+  const accounts = accountsRead(view?.state);
   const accountSettings = view?.state.settings.accounts;
   const gateway = runsOn === undefined ? undefined : everyHeld[runsOn]?.gateway?.url;
-  const starts = { on, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention };
+  const starts = { on, here: view?.here ?? listed.data?.me, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention };
   const unpicked = defaultProvider(starts);
   const provider = providerOn(on, draft.provider ?? unpicked);
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;

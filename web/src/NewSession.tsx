@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
+import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
 import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
@@ -291,7 +291,7 @@ export function NewSession({
   const on = agentsOn(fleet, view?.here, machine?.id, machine?.name ?? "");
   const attention = useAllAttention(on.offered.length > 0 && wanted === undefined);
   const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
-  const starts = { on, machine: machine?.id, name: machine?.name ?? "", accounts: fleet?.accounts, settings: fleet?.settings.accounts, gateway, attention };
+  const starts = { on, here: view?.here, machine: machine?.id, name: machine?.name ?? "", accounts: accountsRead(fleet), settings: fleet?.settings.accounts, gateway, attention };
   const unpicked = defaultProvider(starts);
   const provider = providerOn(on, wanted ?? unpicked);
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
