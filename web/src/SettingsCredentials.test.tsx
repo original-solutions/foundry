@@ -407,6 +407,20 @@ describe("the page on a phone", () => {
     expect(projectLinks()).toEqual(["/settings/projects"]);
   });
 
+  it("calls the default account Default, and only speaks the note on project overrides", async () => {
+    await show();
+    expect(within(account(/^octo/)).getByText("Default")).toBeTruthy();
+    expect(within(account(/^octo/)).queryByText("Project default")).toBeNull();
+    expect(within(account(/^Work-Bot/)).getByText("Available for project overrides").classList.contains("sr-only")).toBe(true);
+  });
+
+  it("leaves the word Selected off a checked machine", async () => {
+    await show();
+    press("Add token");
+    expect(ticked()).toEqual(["laptop"]);
+    expect(choice("laptop").textContent).toBe("laptopAdd token");
+  });
+
   it("counts one machine that needs a token as one", async () => {
     await show({ machines: [studio, laptop] });
     expect(screen.getByText("1 machine needs a token")).toBeTruthy();
