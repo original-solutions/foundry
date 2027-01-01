@@ -139,7 +139,8 @@ pub const QUEUE_NOTE_SINCE: u16 = 90;
 pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
-pub const COUNCIL_GATE_SINCE: u16 = 94;
+pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
+pub const COUNCIL_GATE_SINCE: u16 = 95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2555,8 +2556,9 @@ mod review_personas {
     use super::*;
 
     #[test]
-    fn the_review_personas_came_after_a_login_in_any_letter_case() {
+    fn the_review_personas_follow_a_login_found_in_any_case() {
         assert_eq!(REVIEW_PERSONAS_SINCE, LOGIN_CASE_SINCE + 1);
+        const { assert!(PROTOCOL >= REVIEW_PERSONAS_SINCE) };
     }
 }
 
@@ -2566,7 +2568,7 @@ mod council_gate {
 
     #[test]
     fn the_councils_gate_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_GATE_SINCE, REVIEW_PERSONAS_SINCE + 1);
+        assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_GATE_SINCE);
     }
 }

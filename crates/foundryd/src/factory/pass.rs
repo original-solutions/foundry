@@ -1272,7 +1272,7 @@ fn run_settings(world: &World<'_>) -> RunSettings {
         },
         machines: world.shared.machines.clone(),
         claim_mode: claim_mode(world.shared, world.project.claims_on()),
-        director: world.shared.director.clone(),
+        director: world.shared.director_of(project),
     }
 }
 
@@ -3180,14 +3180,15 @@ impl<'a, 'w> Pass<'a, 'w> {
                 }
             })
             .collect();
-        let asking = world.shared.director.needs_info != NeedsInfoMode::Off;
-        let retrying = world.shared.director.stuck_retry != StuckRetryMode::Off;
+        let responses = world.shared.director_of(world.project.id);
+        let asking = responses.needs_info != NeedsInfoMode::Off;
+        let retrying = responses.stuck_retry != StuckRetryMode::Off;
         let director = (asking || retrying).then(|| Director {
             project: world.project,
             guard: world.guard,
             ledger: self.ledger,
             tracker: world.tracker,
-            settings: &world.shared.director,
+            settings: &responses,
             snapshot: self.memo.snapshot.as_deref(),
             endings: self
                 .memo
@@ -3244,7 +3245,7 @@ impl<'a, 'w> Pass<'a, 'w> {
             guard: world.guard,
             tracker: world.tracker,
             records: &sent,
-            settings: &world.shared.director,
+            settings: &responses,
             instructors: &self.config.instructors,
             authors: directing::authors(world.project.identity(), world.director),
         };
