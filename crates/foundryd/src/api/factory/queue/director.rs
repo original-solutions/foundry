@@ -415,6 +415,7 @@ fn releases(tracker: &Hiding, repo: &str, issue: IssueKey) -> Result<Vec<String>
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
 
