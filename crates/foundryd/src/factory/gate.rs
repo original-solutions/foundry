@@ -699,6 +699,41 @@ pub(in crate::factory) mod tests {
         }
 
         #[test]
+        fn a_build_and_the_test_run_after_it_each_fail_under_their_own_name() {
+            let build = "cargo nextest run --workspace --locked --no-run";
+            let tests = "cargo nextest run --workspace --locked";
+            let compile_error = "error: could not compile `foundryd`\n";
+            let test_failure = "FAIL foundryd a\n";
+            for (code, ending, how) in [
+                (101, "exited 101", "exit code 101"),
+                (124, "ran past 1800 s and was stopped", RAN_TOO_LONG),
+            ] {
+                let build_failed = tail(
+                    &[(build, compile_error)],
+                    &format!("setup failed: {build} {ending}\n"),
+                );
+                let tests_failed = tail(
+                    &[(build, "Finished\n"), (tests, test_failure)],
+                    &format!("setup failed: {tests} {ending}\n"),
+                );
+                for (text, command, output) in [
+                    (&build_failed, build, compile_error),
+                    (&tests_failed, tests, test_failure),
+                ] {
+                    assert_eq!(
+                        result(
+                            TerminalState::Exited,
+                            Some(code),
+                            text,
+                            &strs(&[build, tests])
+                        ),
+                        failed(command, how, output)
+                    );
+                }
+            }
+        }
+
+        #[test]
         fn exit_code_124_reads_as_ran_longer_than_30_minutes() {
             let stopped = tail(
                 &[("cargo test", "still going\n")],

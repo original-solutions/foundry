@@ -1,4 +1,5 @@
 import type { ComponentProps, SelectHTMLAttributes } from "react";
+import { focusRing, outlined } from "./AccountDialog";
 import { ChevronIcon } from "./accountIcons";
 import { EffortPicker } from "./EffortPicker";
 
@@ -9,9 +10,26 @@ const LOOK: Record<Tone, { box: string; chevron: string }> = {
   override: { box: "border-(--set-accent-text)/50 bg-(--set-accent-wash) font-medium text-(--set-accent-text)", chevron: "text-(--set-accent-text)" },
 };
 
+const memberBox = `h-[34px] rounded-[7px] bg-(--set-card) text-[13px] font-medium text-(--set-text) ${outlined} ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none`;
+
+const MEMBER = {
+  row: `${memberBox} [&>select]:pt-px`,
+  dialog: `${memberBox} max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
+};
+
+export type MemberLook = keyof typeof MEMBER;
+
 const settingBox = (tone: Tone = "plain", size = "h-10 text-sm") => `${size} w-full rounded-lg border ${LOOK[tone].box}`;
 
-export function SettingPick({ tone = "plain", className = "", children, ...pick }: ComponentProps<"button"> & { tone?: Tone }) {
+export function SettingPick({ tone = "plain", member, className = "", children, ...pick }: ComponentProps<"button"> & { tone?: Tone; member?: MemberLook }) {
+  if (member) {
+    return (
+      <button {...pick} type="button" className={`relative flex w-full items-center pr-8 pl-3 text-left disabled:opacity-50 ${MEMBER[member]} ${className}`}>
+        <span className="truncate leading-4">{children}</span>
+        <ChevronIcon className="absolute top-1/2 right-[11px] -translate-y-1/2 text-(--set-muted)" />
+      </button>
+    );
+  }
   return (
     <button {...pick} type="button" className={`${settingBox(tone)} flex items-center gap-2 px-3 text-left disabled:opacity-50 ${className}`}>
       <span className="min-w-0 flex-1 truncate">{children}</span>
@@ -20,25 +38,29 @@ export function SettingPick({ tone = "plain", className = "", children, ...pick 
   );
 }
 
-export function SettingInput({ compact = false, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean }) {
-  return <input autoComplete="off" spellCheck={false} {...input} className={`${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} px-3 font-mono disabled:opacity-50`} />;
+export function SettingInput({ compact = false, member, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook }) {
+  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${MEMBER[member]}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
+  return <input autoComplete="off" spellCheck={false} {...input} className={`${look} px-3 disabled:opacity-50`} />;
 }
 
-export function SettingEffort({ tone = "plain", className = "", ...effort }: Omit<ComponentProps<typeof EffortPicker>, "chevron"> & { tone?: Tone }) {
-  return <EffortPicker {...effort} className={`${settingBox(tone)} ${className}`} chevron={LOOK[tone].chevron} />;
+export function SettingEffort({ tone = "plain", member, className = "", ...effort }: Omit<ComponentProps<typeof EffortPicker>, "chevron"> & { tone?: Tone; member?: MemberLook }) {
+  const look = member ? `[&>select]:pl-3 [&>svg]:mr-[11px] ${MEMBER[member]}` : settingBox(tone);
+  return <EffortPicker {...effort} className={`${look} ${className}`} chevron={LOOK[tone].chevron} />;
 }
 
-export function SettingSelect({ tone = "plain", width = "", mono = false, options, ...select }: Omit<SelectHTMLAttributes<HTMLSelectElement>, "className"> & { tone?: Tone; width?: string; mono?: boolean; options: readonly { value: string; label: string; disabled?: boolean }[] }) {
+export function SettingSelect({ tone = "plain", width = "", mono = false, member, options, ...select }: Omit<SelectHTMLAttributes<HTMLSelectElement>, "className"> & { tone?: Tone; width?: string; mono?: boolean; member?: MemberLook; options: readonly { value: string; label: string; disabled?: boolean }[] }) {
+  const box = member ? `${MEMBER[member]} ${select.disabled ? "opacity-50" : ""}` : "";
+  const inner = member ? "h-full w-full min-w-0 truncate rounded-[inherit] bg-transparent pr-8 disabled:cursor-not-allowed" : `${settingBox(tone)} pr-9 disabled:opacity-50`;
   return (
-    <span className={`relative block ${width}`}>
-      <select {...select} className={`${settingBox(tone)} appearance-none pr-9 pl-3 disabled:opacity-50 ${mono ? "font-mono" : ""}`}>
+    <span className={`relative block ${box} ${width}`}>
+      <select {...select} className={`${inner} appearance-none pl-3 ${mono ? "font-mono" : ""}`}>
         {options.map((o) => (
           <option key={o.value} value={o.value} disabled={o.disabled}>
             {o.label}
           </option>
         ))}
       </select>
-      <ChevronIcon className={`pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 ${LOOK[tone].chevron}`} />
+      <ChevronIcon className={`pointer-events-none absolute top-1/2 ${member ? "right-[11px]" : "right-3"} -translate-y-1/2 ${LOOK[tone].chevron}`} />
     </span>
   );
 }

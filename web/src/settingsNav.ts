@@ -132,6 +132,8 @@ function webhookSummary(machines: MachineView[], held: NavInput["held"]): string
 }
 
 export function councilSummary(council: SharedSettings["council"]): string {
+  const members = council?.members?.length ?? 0;
+  if (members > 0) return plural(members, "voting member");
   const seats = councilSeats(council).map(({ seat }) => {
     const agent = seatNamed(seat);
     return agent ? `${providerLabel(agent.provider)} ${agent.model}` : seat?.model;

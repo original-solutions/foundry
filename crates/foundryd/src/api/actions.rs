@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::factory::vims::relay::ending;
 use crate::placement::{Created, Refusal, Scheduling, Started, Want};
 use crate::secrets::redact;
-use crate::sessions::{Forgot, StartChoice, Unsettled};
+use crate::sessions::{ANTIGRAVITY_ACCOUNTS_SHUT, Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, WorkspaceError};
 
@@ -782,13 +782,14 @@ pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, A
 }
 
 impl Start {
-    fn only_antigravity(&self) -> Result<(), ApiError> {
-        let refused = if self.account.is_some() {
-            Some((
+    fn only_antigravity(&self, accounts_open: bool) -> Result<(), ApiError> {
+        if self.account.is_some() && !accounts_open {
+            return Err(unprocessable_field(
+                ANTIGRAVITY_ACCOUNTS_SHUT.to_owned(),
                 "account",
-                "it uses the Google account signed in on the machine",
-            ))
-        } else if self.try_again {
+            ));
+        }
+        let refused = if self.try_again {
             Some(("try_again", "it has no other account to try"))
         } else if self.effort.is_some() {
             Some(("effort", "its model sets how much it thinks"))
@@ -822,10 +823,10 @@ impl Start {
         Ok(())
     }
 
-    fn choice(&self) -> Result<StartChoice, ApiError> {
+    fn choice_when(&self, antigravity_accounts_open: bool) -> Result<StartChoice, ApiError> {
         can_start(self.provider)?;
         match self.provider {
-            Provider::Antigravity => self.only_antigravity()?,
+            Provider::Antigravity => self.only_antigravity(antigravity_accounts_open)?,
             Provider::Grok => self.only_grok()?,
             Provider::Claude | Provider::Codex | Provider::Unknown => {}
         }
@@ -861,8 +862,8 @@ impl Start {
         })
     }
 
-    fn chosen(&self) -> Result<StartChoice, ApiError> {
-        let choice = self.choice()?;
+    fn chosen_when(&self, antigravity_accounts_open: bool) -> Result<StartChoice, ApiError> {
+        let choice = self.choice_when(antigravity_accounts_open)?;
         if choice.provider == Provider::Codex && choice.origin.is_some() {
             return Err(unprocessable_field(
                 "A Codex session cannot start from a schedule.".to_owned(),
@@ -893,7 +894,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.chosen()?;
+    let choice = start.chosen_when(api.sessions.antigravity_accounts_open())?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
@@ -1930,11 +1931,59 @@ mod grok {
 }
 
 #[cfg(test)]
+impl Start {
+    fn choice(&self) -> Result<StartChoice, ApiError> {
+        self.choice_when(foundry_proto::factory::ANTIGRAVITY_ACCOUNTS_OPEN)
+    }
+
+    fn chosen(&self) -> Result<StartChoice, ApiError> {
+        self.chosen_when(foundry_proto::factory::ANTIGRAVITY_ACCOUNTS_OPEN)
+    }
+}
+
+#[cfg(test)]
 #[cfg(not(macos_check))]
 mod antigravity {
     use serde_json::{Value, json};
 
     use super::*;
+
+    mod accounts {
+        use super::*;
+
+        fn on_an_account(more: &Value) -> Start {
+            let identity = foundry_proto::factory::IdentityKey::new("antigravity", "one");
+            let mut body = more.clone();
+            body["account"] = json!(identity);
+            asked(body)
+        }
+
+        #[test]
+        fn a_closed_build_says_they_are_not_open() {
+            match on_an_account(&json!({})).choice() {
+                Err(ApiError::Refused { message, .. }) => assert_eq!(
+                    message,
+                    "Antigravity accounts are not open in this Foundry yet."
+                ),
+                _ => panic!("not refused"),
+            }
+        }
+
+        #[test]
+        fn an_open_build_takes_the_account_and_still_none_of_the_other_choices() {
+            let choice = on_an_account(&json!({})).chosen_when(true).ok().unwrap();
+            assert_eq!(choice.account.unwrap().email(), "one");
+            for (name, more) in unread() {
+                if name != "account" {
+                    let refused = on_an_account(&more).choice_when(true).err();
+                    assert!(
+                        matches!(refused, Some(ApiError::Refused { field: Some(f), .. }) if f == name),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
 
     fn asked(more: Value) -> Start {
         let mut body = json!({ "model": "gemini", "provider": "antigravity" });
