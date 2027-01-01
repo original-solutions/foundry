@@ -18,6 +18,7 @@ use crate::factory::runs::{RunReads, shadow};
 use crate::factory::worker::{
     CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart, FileRead, ReviewState,
 };
+use crate::test_log::Logged;
 use foundry_proto::factory::{AccountRecord, IdentityKey, Provider};
 use foundry_proto::messages::COUNCIL_REVIEW_SINCE;
 
@@ -938,20 +939,78 @@ mod placed {
         );
     }
 
-    #[test]
-    fn a_shadow_whose_worker_names_an_account_says_so_only_in_the_ledger() {
-        let mut side = Side::asked();
-        side.seat_names_an_account();
-        side.starts();
+    fn its_worker_names_the_account(mut side: Side) {
         let why = "Person@example.com is not signed in on builder";
+        let logged = Logged::default();
+        let capture = logged.capture();
         side.reads(CouncilReviewRead::CouldNotRun {
             kind: CouncilNoRun::StartFailed,
             reason: why.into(),
             turn: None,
         });
+        drop(capture);
         side.incomplete("an account a seat runs on could not be used");
         let full = side.kept_in_full();
         assert!(full.contains(why), "{full}");
+        let run = side.flow.run.to_string();
+        let warnings = logged.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains(why) && line.contains(&run)),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_shadow_whose_worker_names_an_account_says_so_only_in_the_ledger_and_the_log() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.starts();
+        its_worker_names_the_account(side);
+    }
+
+    #[test]
+    fn an_account_only_the_fleet_lists_is_kept_out_of_the_comment() {
+        let mut side = Side::asked();
+        let none_named = side.flow.settings.council.clone();
+        side.seat_names_an_account();
+        side.flow.settings.council = none_named;
+        side.starts();
+        assert!(
+            side.flow.starts()[0]
+                .seats
+                .iter()
+                .all(|seat| seat.account.is_none())
+        );
+        its_worker_names_the_account(side);
+    }
+
+    #[test]
+    fn an_account_only_a_seat_names_is_kept_out_of_the_comment() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.starts();
+        side.accounts.clear();
+        its_worker_names_the_account(side);
+    }
+
+    #[test]
+    fn an_account_whose_label_is_part_of_a_word_leaves_the_reason_as_it_is() {
+        let mut side = Side::asked();
+        let account = side.seat_names_an_account();
+        side.accounts.push(AccountRecord {
+            identity: IdentityKey::new("key", "work"),
+            email: "work".into(),
+            ..account
+        });
+        side.starts();
+        side.live.clear();
+        for _ in 0..UNSEEN_PASSES {
+            side.drives();
+        }
+        side.incomplete(NOT_SHOWN);
+        assert_eq!(side.kept_in_full(), "");
     }
 
     const NOT_SHOWN: &str = "its workspace is not in the fleet";
@@ -1801,6 +1860,11 @@ mod with_the_merge_queue_on {
 
     fn with_queue(mode: MergeQueue) -> Side {
         let mut side = Side::running();
+        turn_on(&mut side, mode);
+        side
+    }
+
+    pub(super) fn turn_on(side: &mut Side, mode: MergeQueue) {
         side.flow.settings.project_factory.insert(
             project_id(),
             ProjectFactory {
@@ -1809,7 +1873,6 @@ mod with_the_merge_queue_on {
                 ..ProjectFactory::default()
             },
         );
-        side
     }
 
     const ALL_READY: &str = "\
@@ -2658,8 +2721,10 @@ mod beside_the_run {
 mod council_list {
     use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, LensSeat};
 
-    use super::super::council::council_list::{FIVE, all_ready, seated};
+    use super::super::council::council_list::{FIVE, all_ready, on_an_added_lens, seated};
     use super::*;
+    use foundry_proto::factory::MergeQueue;
+    use foundry_proto::ids::LensId;
 
     fn running(lenses: &[CouncilLens]) -> Side {
         let mut flow = begin(Review::Shadow);
@@ -2710,6 +2775,25 @@ mod council_list {
         seated(&mut side.flow, &FIVE[1..]);
         side.reads(all_ready(&FIVE[1..]));
         side.incomplete("a council seat gave no verdict");
+    }
+
+    #[test]
+    fn the_comment_names_an_added_lens_by_the_name_a_person_gave_it() {
+        for queued in [false, true] {
+            let id = LensId::random();
+            let mut flow = begin(Review::Shadow);
+            on_an_added_lens(&mut flow, id, "Is the schema safe?");
+            let mut side = Side::asked_of(flow);
+            side.starts();
+            if queued {
+                with_the_merge_queue_on::turn_on(&mut side, MergeQueue::Press);
+            }
+            side.reads(all_ready(&[CouncilLens::Added(id)]));
+            let comment = side.only_comment();
+            assert_eq!(comment.contains(WOULD), !queued, "{comment}");
+            assert!(comment.contains("- Schema (model"), "{comment}");
+            assert!(!comment.contains("added"), "{comment}");
+        }
     }
 
     #[test]

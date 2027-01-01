@@ -37,6 +37,18 @@ const MACHINE_NOT_READY: &str =
     "its machine no longer has every account and agent the council's seats need";
 const ACCOUNT_NOT_USED: &str = "an account a seat runs on could not be used";
 
+fn names(reason: &str, account: &str) -> bool {
+    !account.is_empty()
+        && reason.match_indices(account).any(|(at, _)| {
+            let before = reason[..at].chars().next_back();
+            let after = reason[at + account.len()..].chars().next();
+            ![before, after]
+                .into_iter()
+                .flatten()
+                .any(char::is_alphanumeric)
+        })
+}
+
 #[derive(Debug, Default)]
 pub struct Shadows {
     kept: BTreeMap<String, Kept>,
@@ -883,9 +895,7 @@ impl Driver<'_, '_> {
             .accounts()
             .iter()
             .map(|account| account.email.to_lowercase());
-        Ok(of_seats
-            .chain(of_fleet)
-            .any(|email| !email.is_empty() && reason.contains(&email)))
+        Ok(of_seats.chain(of_fleet).any(|email| names(&reason, &email)))
     }
 
     fn could_not_run(
@@ -898,11 +908,16 @@ impl Driver<'_, '_> {
         let comment = self.posted(shadow, self.pull_request(seen)?, |hide| {
             Ok(council::shadow_incomplete_text(public, hide))
         })?;
-        let why = (public != full).then(|| Step::CouncilShadowWhy {
-            k: shadow.k,
-            why: self.ctx.hide(full),
-        });
-        self.record(shadow, seen, why.into_iter().collect(), false, comment)?;
+        let why = (public != full).then(|| self.ctx.hide(full));
+        if let Some(why) = &why {
+            tracing::warn!(
+                run = %shadow.run,
+                review = shadow.k,
+                "factory: a shadow review could not run: {why}"
+            );
+        }
+        let kept = why.map(|why| Step::CouncilShadowWhy { k: shadow.k, why });
+        self.record(shadow, seen, kept.into_iter().collect(), false, comment)?;
         self.archive(shadow)
     }
 

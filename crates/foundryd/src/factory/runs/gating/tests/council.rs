@@ -3999,7 +3999,11 @@ pub(super) mod council_list {
         assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
     }
 
-    fn on_an_added_lens(flow: &mut Flow, id: LensId, question: &str) {
+    pub(in crate::factory::runs::gating::tests) fn on_an_added_lens(
+        flow: &mut Flow,
+        id: LensId,
+        question: &str,
+    ) {
         let mut council = CouncilSettings::of(vec![LensSeat {
             lens: CouncilLens::Added(id),
             seat: CouncilSeat::default(),
@@ -4039,6 +4043,18 @@ pub(super) mod council_list {
             flow.go();
             assert_eq!(questions(&flow), ["Is the schema safe?"; 2]);
         }
+    }
+
+    #[test]
+    fn the_posted_record_names_an_added_lens_by_the_name_a_person_gave_it() {
+        let id = LensId::random();
+        let mut flow = begin(Review::Council);
+        on_an_added_lens(&mut flow, id, "Is the schema safe?");
+        let step = flow.reviewed(all_ready(&[CouncilLens::Added(id)]));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+        let comments = flow.comments().join("\n");
+        assert!(comments.contains("Schema"), "{comments}");
+        assert!(!comments.contains("added"), "{comments}");
     }
 
     #[test]
