@@ -9,6 +9,7 @@ Settings → This browser shows each theme as a small picture of Foundry, so a p
 ## Decision
 
 - The `--set-*` blocks in `index.css` and the `--flow-*` blocks in `flow.css` also match `[data-look="dark"]` and `[data-look="light"]`. A preview sets `data-look` on its own root and draws only with `--set-*` and `--flow-*` tokens, so each picture, its top bar included, is in its theme's real colours whichever theme the page is in.
+- **System** follows the device, so its card shows both: a light half beside a dark half, each drawn as above.
 - The preview selector goes first in each block, so the `:root` and `:root[data-theme="light"]` blocks still start where the tests that read them look.
 - Picking a theme opens it out from the picked card with the same reveal as the theme button, `revealTheme`, which switches at once when the browser asks for reduced motion. Picking the theme in use does nothing.
 
@@ -16,6 +17,6 @@ Settings → This browser shows each theme as a small picture of Foundry, so a p
 
 - `web/src/index.css`: `[data-look="dark"]`, `[data-look="light"]`
 - `web/src/flow/flow.css`: `[data-look="dark"]`, `[data-look="light"]`
-- `web/src/ThemePreview.tsx`: `ThemePreview`
+- `web/src/ThemePreview.tsx`: `ThemePreview`, `BothThemesPreview`
 - `web/src/theme.ts`: `revealTheme`
 - `web/src/SettingsAppearance.tsx`: `SettingsAppearance`
