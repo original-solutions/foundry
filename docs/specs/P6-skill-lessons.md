@@ -247,7 +247,7 @@ No route adds a lesson. Only a harvest adds one.
 
 P5 builds Settings → Skills. P6 adds to it. Every count below includes only lessons whose skill is held.
 
-- **The nav summary** adds the new-lesson count when it is above 0: `14 skills · 3 new lessons`, or `1 new lesson`.
+- **The nav entry** has the new-lesson count as a badge when it is above 0: `3 new`, named `3 new lessons`. The summary stays `14 skills`.
 - **A band at the top**, while any lesson is new: `3 new lessons in 2 skills. Write them to your skill folders, then run apply-field-lesson there and upload again.` It carries Write all where that is shown.
 - **Each skill row** shows `2 new lessons` when it has new ones, and `3 written, waiting for upload` when it has written ones. A row with both shows both. Rows with new lessons come first, then rows with only written ones, then the rest. P5's order holds inside each group.
 - **An open row** lists its new lessons, then its written ones under "Written to folder". Each shows the text (first three lines, expandable), the project name, `at` as a date, and Discard after a confirm. The row's button is Write N lessons to folder, or Download N lessons, while it has new lessons. On success the row says `Wrote 2 lessons to field-lessons.md`.

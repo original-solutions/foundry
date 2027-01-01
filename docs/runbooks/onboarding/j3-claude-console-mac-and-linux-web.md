@@ -160,7 +160,7 @@ Record: the minutes from the stop to the draft, and the login the answer posted 
 
 ## C8 Pause
 
-1. **Pause the VPS**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then `<linux>` under **Machines**. At the top of its page, turn off **Take new work**. It saves at once and reads an amber **Paused**.
+1. **Pause the VPS**, as [Pause a machine](../../guide/settings.md#pause-a-machine) says. Open **Settings**, then **Machines**, then click the `<linux>` row. At the top of its page, turn off **Take new work**. It saves at once and reads an amber **Paused**.
 2. **Check the other machine takes the work.** File a small issue on the test repo and label it `factory:ready`. The run is claimed and goes to `<mac>`. Nothing waits on `<linux>`, and nothing fails.
 3. **Pause the Mac too.** Turn off **Take new work** on `<mac>`'s page. Both machines read **Paused**.
 4. **Check it waits.** File a second small issue and label it `factory:ready`. In the project's **Up next** ([What each project shows](../../guide/factory.md#what-each-project-shows)), the issue reads `every machine that can take it is paused:` and why. On GitHub it keeps `factory:ready`. Nothing goes stuck and no attention item calls it a failure.
