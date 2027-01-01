@@ -119,6 +119,15 @@ pub enum Why {
     /// Every limit its newest sample is at or over, in the order sessions, load, disk.
     Over(Vec<Over>),
     NoSkill(String),
+    Compiles(u32),
+}
+
+pub const COMPILE_WAIT_SKIPS_AFTER_SECS: u64 = 60;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Work {
+    Fresh,
+    Other,
 }
 
 impl Reason {
@@ -135,6 +144,8 @@ impl Reason {
             Why::Paused => "paused".to_owned(),
             Why::Over(_) => self.over(name).join(", "),
             Why::NoSkill(skill) => format!("no {skill} skill"),
+            Why::Compiles(1) => "1 compile waits for memory".to_owned(),
+            Why::Compiles(compiles) => format!("{compiles} compiles wait for memory"),
         }
     }
 
@@ -189,6 +200,7 @@ fn passed_over(
     online: &BTreeSet<MachineId>,
     paused: &BTreeSet<MachineId>,
     skill: Option<Skill<'_>>,
+    work: Work,
 ) -> Option<Why> {
     if !online.contains(&sample.owner) {
         return Some(Why::Offline);
@@ -211,7 +223,11 @@ fn passed_over(
         .into_iter()
         .map(|reason| reason.over)
         .collect();
-    (!over.is_empty()).then_some(Why::Over(over))
+    if !over.is_empty() {
+        return Some(Why::Over(over));
+    }
+    let waits = sample.body.longest_wait_secs >= COMPILE_WAIT_SKIPS_AFTER_SECS;
+    (work == Work::Fresh && waits).then_some(Why::Compiles(sample.body.compiles_waiting))
 }
 
 pub(crate) fn why_not(
@@ -230,6 +246,7 @@ pub(crate) fn why_not(
             online,
             &settings.paused,
             None,
+            Work::Other,
         ),
         None if !online.contains(&machine) => Some(Why::Offline),
         None if settings.paused.contains(&machine) => Some(Why::Paused),
@@ -248,11 +265,12 @@ pub fn place(
     online: &BTreeSet<MachineId>,
     paused: &BTreeSet<MachineId>,
     skill: Option<Skill<'_>>,
+    work: Work,
 ) -> Result<MachineId, Vec<Reason>> {
     let mut reasons = Vec::new();
     let mut best: Option<&Record<MachineSample>> = None;
     for sample in samples {
-        match passed_over(sample, limits, online, paused, skill) {
+        match passed_over(sample, limits, online, paused, skill, work) {
             Some(why) => reasons.push(Reason {
                 machine: sample.owner,
                 why,
@@ -298,7 +316,15 @@ pub struct Preview {
 fn preview(me: MachineId, view: &View) -> Preview {
     let limits = &view.settings.limits_in_effect();
     let paused = &view.settings.paused;
-    let pick = place(&view.samples, limits, &view.online, paused, None).ok();
+    let pick = place(
+        &view.samples,
+        limits,
+        &view.online,
+        paused,
+        None,
+        Work::Other,
+    )
+    .ok();
     let mut room: BTreeMap<MachineId, Room> = view
         .settings
         .machines
@@ -309,7 +335,7 @@ fn preview(me: MachineId, view: &View) -> Preview {
     let mut reasons = Vec::new();
     for sample in &view.samples {
         let machine = sample.owner;
-        let shown = match passed_over(sample, limits, &view.online, paused, None) {
+        let shown = match passed_over(sample, limits, &view.online, paused, None, Work::Other) {
             _ if pick == Some(machine) => Room::Pick,
             None => Room::Room,
             Some(why) => {
@@ -322,7 +348,7 @@ fn preview(me: MachineId, view: &View) -> Preview {
                     Why::Over(_) => Room::Full {
                         over: reason.over(&name),
                     },
-                    Why::NoSkill(_) => Room::Full {
+                    Why::NoSkill(_) | Why::Compiles(_) => Room::Full {
                         over: vec![reason.what(&name)],
                     },
                 }
@@ -720,12 +746,14 @@ impl Queue {
                 name,
                 hubs: &view.helds,
             });
+        let work = if scheduled { Work::Fresh } else { Work::Other };
         match place(
             &candidates,
             &view.settings.limits_in_effect(),
             &view.online,
             &view.settings.paused,
             skill,
+            work,
         ) {
             Ok(machine) => {
                 let id = Uuid::new_v4();
@@ -1372,7 +1400,14 @@ mod tests {
                 .map(|m| (m.id, m.name.as_str()))
                 .collect();
             match (
-                place(&samples, &limits, &online, &BTreeSet::new(), None),
+                place(
+                    &samples,
+                    &limits,
+                    &online,
+                    &BTreeSet::new(),
+                    None,
+                    Work::Other,
+                ),
                 case.pick,
             ) {
                 (Ok(picked), Some(wanted)) => assert_eq!(picked, wanted, "{}", case.about),
@@ -1489,7 +1524,8 @@ mod tests {
                 &limited(&[a, b, c]),
                 &all(&[a, b, c]),
                 &BTreeSet::new(),
-                None
+                None,
+                Work::Other
             ),
             Ok(b)
         );
@@ -1508,7 +1544,8 @@ mod tests {
                     &limited(&[a, b]),
                     &all(&[a, b]),
                     &BTreeSet::new(),
-                    None
+                    None,
+                    Work::Other
                 ),
                 Ok(b)
             );
@@ -1525,7 +1562,8 @@ mod tests {
                 &limited(&[a, b]),
                 &all(&[b]),
                 &BTreeSet::new(),
-                None
+                None,
+                Work::Other
             ),
             Ok(b)
         );
@@ -1536,6 +1574,7 @@ mod tests {
             &all(&[b]),
             &BTreeSet::new(),
             None,
+            Work::Other,
         )
         .unwrap_err();
         assert_eq!(texts(&refused, &names), ["old-mini: offline"]);
@@ -1552,7 +1591,8 @@ mod tests {
                 &limited(&[b]),
                 &all(&[a, b]),
                 &BTreeSet::new(),
-                None
+                None,
+                Work::Other
             ),
             Ok(a)
         );
@@ -1577,6 +1617,7 @@ mod tests {
             &all(&[mac, vps]),
             &BTreeSet::new(),
             None,
+            Work::Other,
         )
         .unwrap_err();
         assert_eq!(
@@ -1597,7 +1638,8 @@ mod tests {
                 &BTreeMap::new(),
                 &BTreeSet::new(),
                 &BTreeSet::new(),
-                None
+                None,
+                Work::Other
             ),
             Err(Vec::new())
         );
@@ -2271,7 +2313,8 @@ mod machine_pause {
                 &limited(&[a, b]),
                 &online,
                 &BTreeSet::from([a]),
-                None
+                None,
+                Work::Other
             ),
             Ok(b)
         );
@@ -2281,6 +2324,7 @@ mod machine_pause {
             &online,
             &BTreeSet::from([a, b]),
             None,
+            Work::Other,
         )
         .unwrap_err();
         assert_eq!(
@@ -2308,6 +2352,7 @@ mod machine_pause {
             &BTreeSet::from([a]),
             &BTreeSet::from([a]),
             None,
+            Work::Other,
         )
         .unwrap_err();
         assert_eq!(refused[0].why, Why::Paused);
@@ -2559,11 +2604,25 @@ mod skill_placement {
             hubs: &helds,
         };
         assert_eq!(
-            place(&samples, &limits, &online, &BTreeSet::new(), Some(skill)),
+            place(
+                &samples,
+                &limits,
+                &online,
+                &BTreeSet::new(),
+                Some(skill),
+                Work::Other
+            ),
             Ok(mac)
         );
         assert_eq!(
-            place(&samples, &limits, &online, &BTreeSet::new(), None),
+            place(
+                &samples,
+                &limits,
+                &online,
+                &BTreeSet::new(),
+                None,
+                Work::Other
+            ),
             Ok(w3)
         );
     }
@@ -2579,7 +2638,15 @@ mod skill_placement {
             name: SKILL,
             hubs: &helds,
         };
-        let refused = place(&samples, &limits, &online, &BTreeSet::new(), Some(skill)).unwrap_err();
+        let refused = place(
+            &samples,
+            &limits,
+            &online,
+            &BTreeSet::new(),
+            Some(skill),
+            Work::Other,
+        )
+        .unwrap_err();
         let names = BTreeMap::from([(mac, "mac"), (w3, "foundry-w3")]);
         assert_eq!(
             texts(&refused, &names),
@@ -2603,7 +2670,14 @@ mod skill_placement {
             hubs: &helds,
         };
         assert_eq!(
-            place(&samples, &limits, &online, &BTreeSet::new(), Some(skill)),
+            place(
+                &samples,
+                &limits,
+                &online,
+                &BTreeSet::new(),
+                Some(skill),
+                Work::Other
+            ),
             Ok(mac)
         );
         let none_held = BTreeMap::new();
@@ -2616,6 +2690,7 @@ mod skill_placement {
                 name: SKILL,
                 hubs: &none_held,
             }),
+            Work::Other,
         )
         .unwrap_err();
         assert_eq!(
@@ -3114,6 +3189,150 @@ mod scheduled {
         assert!(queue.list().is_empty());
         assert_eq!(*lock(&api.started), [Scheduling::default()]);
         assert!(events(&api).is_empty());
+    }
+
+    mod compiles_waiting {
+        use super::*;
+
+        fn waiting(owner: MachineId, compiles: u32, secs: u64) -> Record<MachineSample> {
+            let mut sample = sample(owner, 0.1);
+            sample.version = 2;
+            sample.body.compiles_waiting = compiles;
+            sample.body.longest_wait_secs = secs;
+            sample
+        }
+
+        fn queue_on(api: &Fleet, sample: Record<MachineSample>) {
+            let owner = sample.owner;
+            let record = AnyRecord::MachineSample(sample);
+            assert_eq!(
+                lock(&api.store).apply(&record, owner).unwrap(),
+                crate::store::Applied::Stored
+            );
+        }
+
+        fn placed(sample: &Record<MachineSample>, work: Work) -> Result<MachineId, Vec<String>> {
+            place(
+                std::slice::from_ref(sample),
+                &BTreeMap::new(),
+                &BTreeSet::from([sample.owner]),
+                &BTreeSet::new(),
+                None,
+                work,
+            )
+            .map_err(|reasons| reasons.iter().map(|reason| reason.text("vps")).collect())
+        }
+
+        #[test]
+        fn a_minute_of_waiting_skips_a_machine_with_no_limits_for_fresh_work_only() {
+            let vps = MachineId::random();
+            assert_eq!(placed(&waiting(vps, 2, 59), Work::Fresh), Ok(vps));
+            assert_eq!(
+                placed(&waiting(vps, 2, 60), Work::Fresh),
+                Err(vec!["vps: 2 compiles wait for memory".to_owned()])
+            );
+            assert_eq!(
+                placed(&waiting(vps, 1, 61), Work::Fresh),
+                Err(vec!["vps: 1 compile waits for memory".to_owned()])
+            );
+            assert_eq!(placed(&waiting(vps, 2, 600), Work::Other), Ok(vps));
+        }
+
+        #[test]
+        fn a_machine_over_a_limit_keeps_that_reason() {
+            let vps = MachineId::random();
+            let mut sample = waiting(vps, 2, 60);
+            sample.body.load_per_core = 1.5;
+            let refused = place(
+                &[sample],
+                &settings(&[(vps, "vps")]).limits,
+                &BTreeSet::from([vps]),
+                &BTreeSet::new(),
+                None,
+                Work::Fresh,
+            )
+            .unwrap_err();
+            assert_eq!(refused[0].text("vps"), "vps: load 1.5 over limit 1.0");
+        }
+
+        #[tokio::test]
+        async fn a_scheduled_request_waits_for_the_compiles_and_then_is_placed() {
+            let data = tempfile::tempdir().unwrap();
+            let [hub, vps] = [MachineId::random(), MachineId::random()];
+            let api = Arc::new(fleet(
+                data.path(),
+                &[(vps, "vps", 0.1, Some(SCHEDULED_STARTS_SINCE))],
+                Answer::Starts,
+            ));
+            queue_on(&api, waiting(vps, 2, 60));
+            let queue = Arc::new(Queue::new(hub));
+            queue.wait(want("nightly", Some(origin())), Vec::new());
+            round(&queue, &api).await;
+            assert!(lock(&api.created).is_empty());
+            assert_eq!(queue.list()[0].reasons, ["vps: 2 compiles wait for memory"]);
+            let mut free = waiting(vps, 2, 59);
+            free.version = 3;
+            queue_on(&api, free);
+            round(&queue, &api).await;
+            assert_eq!(*lock(&api.asked), [vps]);
+            assert!(queue.list().is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_request_a_person_made_is_placed_whatever_waits() {
+            let data = tempfile::tempdir().unwrap();
+            let [hub, vps] = [MachineId::random(), MachineId::random()];
+            let api = Arc::new(fleet(
+                data.path(),
+                &[(vps, "vps", 0.1, Some(SCHEDULED_STARTS_SINCE))],
+                Answer::Starts,
+            ));
+            queue_on(&api, waiting(vps, 2, 600));
+            let queue = Arc::new(Queue::new(hub));
+            queue.wait(want("fix", None), Vec::new());
+            round(&queue, &api).await;
+            assert_eq!(*lock(&api.asked), [vps]);
+        }
+
+        #[test]
+        fn a_runs_own_machine_is_free_to_resume_on_whatever_waits() {
+            let data = tempfile::tempdir().unwrap();
+            let vps = MachineId::random();
+            let api = fleet(
+                data.path(),
+                &[(vps, "vps", 0.1, Some(SCHEDULED_STARTS_SINCE))],
+                Answer::Starts,
+            );
+            queue_on(&api, waiting(vps, 2, 600));
+            let why = why_not(
+                &lock(&api.store),
+                &settings(&[(vps, "vps")]),
+                &BTreeSet::from([vps]),
+                vps,
+            );
+            assert_eq!(why.unwrap(), None);
+        }
+
+        #[test]
+        fn a_preview_picks_and_gives_room_to_a_machine_whatever_waits() {
+            let [pick, busier] = [MachineId::random(), MachineId::random()];
+            let mut second = waiting(busier, 2, 600);
+            second.body.load_per_core = 0.5;
+            let view = View {
+                samples: vec![waiting(pick, 2, 600), second],
+                settings: settings(&[(pick, "pick"), (busier, "busier")]),
+                online: BTreeSet::from([pick, busier]),
+                helds: BTreeMap::new(),
+                protocols: BTreeMap::new(),
+            };
+            let shown = preview(pick, &view);
+            assert_eq!(shown.pick, Some(pick));
+            assert_eq!(
+                shown.room,
+                BTreeMap::from([(pick, Room::Pick), (busier, Room::Room)])
+            );
+            assert!(shown.reasons.is_empty(), "{:?}", shown.reasons);
+        }
     }
 
     #[tokio::test]

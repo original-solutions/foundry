@@ -395,6 +395,8 @@ fn build_heavy_fleet(
                     update_ready: None,
                     archive_refused: Vec::new(),
                     cleanup_failed: 0,
+                    compiles_waiting: 0,
+                    longest_wait_secs: 0,
                 },
             }));
     }
@@ -930,6 +932,8 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                         update_ready: None,
                         archive_refused: Vec::new(),
                         cleanup_failed: 0,
+                        compiles_waiting: 0,
+                        longest_wait_secs: 0,
                     },
                 });
                 st.apply(&rec, me).expect("apply sample");

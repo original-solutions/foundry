@@ -107,6 +107,24 @@ describe("Machines", () => {
     expect(within(card("laptop")).queryByText(/waiting/)).toBeNull();
   });
 
+  it("says how many compiles wait for memory, and nothing when none do or the machine does not say", async () => {
+    const showing = (fields: { compiles_waiting?: number }) => {
+      const first = { ...records[0], body: { ...records[0].body, ...fields } } as (typeof records)[number];
+      return renderApp(<Machines machines={live([first, ...records.slice(1)], twoMachines, {}, [ME])} history={{}} here={ME} connected />);
+    };
+    for (const [fields, line] of [
+      [{ compiles_waiting: 2 }, "2 compiles wait for memory"],
+      [{ compiles_waiting: 1 }, "1 compile waits for memory"],
+      [{ compiles_waiting: 0 }, null],
+      [{}, null],
+    ] as const) {
+      const { unmount } = await showing(fields);
+      const shown = within(card("studio")).queryByText(/for memory/);
+      expect(shown?.textContent ?? null).toBe(line);
+      unmount();
+    }
+  });
+
   it("draws the load since the page opened, up to ten minutes, as a line saying its range", async () => {
     await show();
     const line = within(card("studio")).getByRole("img", { name: /load per core, last 1 min/i });

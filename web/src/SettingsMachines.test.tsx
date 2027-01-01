@@ -341,6 +341,14 @@ describe("the fleet's limits", () => {
     expect(facts().className).toContain("--set-err");
   });
 
+  it("says on a machine's row how many compiles wait for memory", async () => {
+    const waiting = records.map((r) => (r.kind === "machine_sample" && r.owner === ME ? { ...r, body: { ...r.body, compiles_waiting: 2 } } : r)) as typeof records;
+    const machines = fleet(waiting, given, {}, [ME, OTHER]);
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: given, records: waiting }, machines, here: ME })} />);
+    expect(entry("studio").textContent).toContain("2 compiles wait for memory");
+    expect(entry("laptop").textContent).not.toContain("for memory");
+  });
+
   it("marks an edited limit, and marks it stale once the saved value moves under the edit", async () => {
     const change = await live(given);
     const cell = (label: string) => limit(label).closest("[data-row]")!;
