@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { allAttention, type AttentionItem } from "../attention/attention";
+import { allAttention, type Attention, type AttentionItem } from "../attention/attention";
 import { pollEvery } from "../poll";
 
 export const ATTENTION_EVERY = 2000;
@@ -14,9 +14,11 @@ const attentionQuery = {
   retry: false,
 };
 
-export const useAllAttention = (enabled = true): AttentionItem[] | undefined => useQuery({ ...attentionQuery, enabled }).data;
+export const useAttention = (enabled = true): Attention | undefined => useQuery({ ...attentionQuery, enabled }).data;
 
-const undismissed = (items: AttentionItem[]) => items.filter((item) => item.dismissed !== true);
+export const useAllAttention = (enabled = true): AttentionItem[] | undefined => useAttention(enabled)?.items;
+
+const undismissed = ({ items }: Attention) => items.filter((item) => item.dismissed !== true);
 
 export function useFlowAttention(): { items: AttentionItem[] | undefined; error: Error | null } {
   const { data, error } = useQuery({ ...attentionQuery, select: undismissed });

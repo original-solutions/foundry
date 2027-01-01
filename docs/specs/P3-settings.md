@@ -39,8 +39,8 @@ Out:
 | # | Topic | Decision |
 |---|-------|----------|
 | S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Credentials, Vims) and Personal (This browser, Labs). Review Gates shows once one of its pages is built. A page keeps its address whichever group it is in. Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
-| S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
-| S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
+| S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it, except that Schedules reads `GET /api/schedules` for its next run |
+| S3 | Machines | A page per machine, opened from the list on the Machines page. The nav lists no machines. The Machines page itself holds only that list and what spans the fleet |
 | S4 | Login coverage | The open project in Projects says which machines report holding its login |
 | S5 | Saving | Three rules, by where a value lives. See "Saving" |
 | S6 | Old spots | Consolidate. Each old spot keeps a one-line summary or a link to its Settings page, not a second copy of the controls |
@@ -66,29 +66,26 @@ The nav:
 
 ```
 OPERATIONS
-  Factory          opus · high · 3 runs · 2 gates
-  Projects         3 projects · factory on 2
-  Schedules        2 schedules · 1 paused
-  Machines         3 machines · 1 offline
-    personal-mac   coordinator
-    studio-mini    update ready
-    build-box      offline
+  Factory    2 to do       opus · high · 3 runs · 2 gates
+  Projects   1             3 projects · 1 stopped
+  Schedules  1 paused      2 daily · 1 weekly · next 09:00 tomorrow
+  Machines   1 offline     3 machines · Vims
 INTELLIGENCE
-  AI accounts      Claude · 2 accounts
-  Skills           12 skills
-  Director         needs info: off · retry: off · disputed: off · 1 answer per issue
-  Council          Factory's model
+  AI accounts  1 at limit  Claude · Codex
+  Skills     2 new         12 skills
+  Director                 running
+  Council                  Factory's model
 INTEGRATIONS
-  Credentials      Services and tokens
-  Vims             8 vCPU
+  Credentials              Services and tokens
+  Vims                     8 vCPU
 PERSONAL
-  This browser     notifications · dark · keys
-  Labs             Experimental features
+  This browser  no webhook  notifications · dark · keys
+  Labs                     Experimental features
 ```
 
-Factory's summary is today's `settingsLine`. A machine's chip is the first that applies of: offline, update ready, coordinator. Each chip is a word as well as a colour. A "← Board" link at the top of the nav goes back to `/`.
+The middle column is the entry's badge, drawn beside its name, and the last is the caption under it. The menu and its look are the `Settings Nav` layer of [settings-design.md](settings-design.md)'s frames. Factory's caption is `settingsLine`. A badge appears only while it has something to say: Factory's `N to do`, the count of stopped projects, paused schedules, machines offline, paused or with an update ready, accounts at their limit, new lessons, and `no webhook` while no machine holds one once When nobody is watching is set up. Each badge is a word or a count as well as a colour, and where it shows only a count its accessible name and its tooltip hold the words. With more than one kind on Machines, each badge shows its count. The menu lists no machines: the Machines page does.
 
-Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead. An "All settings" button stays at the row's right end and opens the whole nav in a dialog: every group with its name, every summary and each machine with its chip, the open page marked and focused. Picking an entry opens its page and closes the dialog.
+Below 720px the nav is hidden and a page has a back link above it, `‹ Settings`. It opens the whole nav in a dialog named "All settings": every group with its name, and every entry with its badges and caption, the open page marked and focused. Picking an entry opens its page and closes the dialog. A machine's page, an open project, its Workflow page and When nobody is watching go back to their parent instead: `‹ All machines`, `‹ All projects`, the project's name and `‹ This browser`. There a sliders icon named "All settings" at the right end opens the same dialog, so every category is at most two presses away.
 
 Browser settings belong to the address the page was opened from. Opening the UI from another machine's address can show different ones.
 

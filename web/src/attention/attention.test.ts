@@ -24,7 +24,7 @@ describe("allAttention: a spent GitHub limit in local time", () => {
       retryable: false,
     };
     fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
-    const [got] = await allAttention();
+    const [got] = (await allAttention()).items;
     expect(got!.what).toBe(`GitHub's REST limit for softfac-bot is spent until ${LOCAL}`);
     expect(got!.todo).toBe(`Wait until ${LOCAL}`);
     expect(got!.id).toBe(item.id);
@@ -53,7 +53,7 @@ describe("allAttention: an item's title and detail in local time", () => {
       detail: `GitHub's REST limit is spent until ${INSTANT}`,
     };
     fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
-    const [got] = await allAttention();
+    const [got] = (await allAttention()).items;
     expect(got!.title).toBe(`The factory's run of foundry#7 is stuck since ${LOCAL}`);
     expect(got!.detail).toBe(`GitHub's REST limit is spent until ${LOCAL}`);
   });
@@ -61,7 +61,7 @@ describe("allAttention: an item's title and detail in local time", () => {
   it("leaves an item's title and detail absent when the daemon sends neither", async () => {
     const item = { ...base, what: `The factory's run of foundry#7 is stuck: spent until ${INSTANT}` };
     fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
-    const [got] = await allAttention();
+    const [got] = (await allAttention()).items;
     expect(got).not.toHaveProperty("title");
     expect(got).not.toHaveProperty("detail");
   });
@@ -69,7 +69,7 @@ describe("allAttention: an item's title and detail in local time", () => {
   it("leaves an item's detail absent when the daemon sends a title alone", async () => {
     const item = { ...base, what: `Stuck since ${INSTANT}`, title: `Stuck since ${INSTANT}` };
     fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
-    const [got] = await allAttention();
+    const [got] = (await allAttention()).items;
     expect(got!.title).toBe(`Stuck since ${LOCAL}`);
     expect(got).not.toHaveProperty("detail");
   });
@@ -98,7 +98,7 @@ describe("allAttention: the session key items", () => {
       retryable: false,
     };
     fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
-    expect(await allAttention()).toEqual([item]);
+    expect((await allAttention()).items).toEqual([item]);
   });
 });
 
@@ -120,7 +120,7 @@ describe("allAttention: a removed machine not revoked at the gateway", () => {
       retryable: false,
     };
     fakeDaemon({ "/api/attention": () => json(200, { items: [item] }) });
-    expect(await allAttention()).toEqual([item]);
+    expect((await allAttention()).items).toEqual([item]);
   });
 });
 
@@ -129,11 +129,11 @@ describe("allAttention: dismissed items", () => {
 
   it("come after the others, marked", async () => {
     fakeDaemon({ "/api/attention": () => json(200, { items: [one("a")], dismissed: [one("b")] }) });
-    expect((await allAttention()).map((i) => [i.id, i.dismissed])).toEqual([["a", undefined], ["b", true]]);
+    expect((await allAttention()).items.map((i) => [i.id, i.dismissed])).toEqual([["a", undefined], ["b", true]]);
   });
 
   it("are none from a Foundry that does not send them", async () => {
     fakeDaemon({ "/api/attention": () => json(200, { items: [one("a")] }) });
-    expect((await allAttention()).map((i) => i.id)).toEqual(["a"]);
+    expect((await allAttention()).items.map((i) => i.id)).toEqual(["a"]);
   });
 });

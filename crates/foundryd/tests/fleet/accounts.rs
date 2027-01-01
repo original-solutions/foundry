@@ -143,8 +143,13 @@ impl Served {
         let script = data.path().join("agy.yaml");
         std::fs::write(&script, AGY_SCRIPT).unwrap();
         let agy = vec![
-            "env".into(),
-            format!("HOME={}", data.path().join("agy-home").display()),
+            "sh".into(),
+            "-c".into(),
+            format!(
+                "case \"$HOME\" in '{}'/*) ;; *) HOME='{}'; export HOME ;; esac; exec \"$0\" \"$@\"",
+                data.path().join("home").join("accounts").display(),
+                data.path().join("agy-home").display(),
+            ),
             built("foundry-fake-agent").display().to_string(),
             "agy".into(),
             "--script".into(),
@@ -194,7 +199,7 @@ impl Served {
             terminals.clone(),
             coordinator,
         )
-        .with_agy(agy)
+        .with_agy(agy.clone())
         .with_grok(
             grok,
             GrokHome {
@@ -214,6 +219,7 @@ impl Served {
         );
         let login = sessions.login();
         login.hold(me, store.clone(), None);
+        login.set_agy(agy);
         login.set_keys(keys.clone());
         login.set_secrets(secrets.clone());
         let marking = tokio::spawn(login.run());
@@ -272,7 +278,7 @@ impl Served {
         })
     }
 
-    fn accounts(&self) -> PathBuf {
+    pub(crate) fn accounts(&self) -> PathBuf {
         self.data.path().join("home").join("accounts")
     }
 

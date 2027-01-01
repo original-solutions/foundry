@@ -232,7 +232,7 @@ New calls live in `web/src/scheduleApi.ts`, following P3's rule of one API file 
 
 On success the dialog stays open and shows `Scheduled. Next run Tue 1 Dec, 09:00.` with a Close button. On an error it shows the API's message. With Don't repeat, the dialog works as it does today.
 
-Settings gains a Schedules category after Projects. Its nav summary is counted from `state.settings.schedules`: `2 schedules`, `2 schedules · 1 paused`, or `None`. `SettingsSchedules.tsx` fetches `GET /api/schedules`, and fetches again whenever `state.settings.seq` changes. Each row shows:
+Settings gains a Schedules category after Projects. Its nav summary is counted from `state.settings.schedules` by repeat and names the next run: `2 daily · 1 weekly · next 09:00 tomorrow`, or `None`. Paused ones are a badge, `1 paused`. `SettingsSchedules.tsx` fetches `GET /api/schedules`, and fetches again whenever `state.settings.seq` changes. Each row shows:
 
 - the prompt's first line;
 - the project, or "project removed";

@@ -6,6 +6,13 @@ import type { OnLimit } from "./generated/wire";
 
 export type ListedSchedule = Schedule & { next: number | null };
 
+export const schedulesKey = ["schedules"];
+
+export interface NextRun {
+  at: number;
+  zone: string;
+}
+
 export type NewSchedule = ScheduleAsk;
 
 export async function listSchedules(): Promise<ListedSchedule[]> {
@@ -110,19 +117,38 @@ export function scheduleStem(name: string): string {
 export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 function parts(ms: number, zone: string | undefined) {
-  const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const format = new Intl.DateTimeFormat("en-US", { timeZone: zone, weekday: "short", year: "numeric", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   return Object.fromEntries(format.formatToParts(ms).map((p) => [p.type, p.value]));
+}
+
+function partsOr(ms: number, zone: string) {
+  try {
+    return parts(ms, zone);
+  } catch {
+    return parts(ms, undefined);
+  }
+}
+
+const DAY = 86_400_000;
+
+export function nextRunText({ at, zone }: NextRun, now: number): string {
+  const run = partsOr(at, zone);
+  const today = partsOr(now, zone);
+  const dayOf = (p: Record<string, string>) => Date.parse(`${p.day} ${p.month} ${p.year} UTC`);
+  const away = (dayOf(run) - dayOf(today)) / DAY;
+  const day = away === 0 ? "today" : away === 1 ? "tomorrow" : run.weekday;
+  return `next ${run.hour}:${run.minute} ${day}`;
+}
+
+export function nextOf(listed: ListedSchedule[] | undefined): NextRun | undefined {
+  const waiting = (listed ?? []).flatMap((s) => (s.paused || s.next === null ? [] : [{ at: s.next, zone: s.zone }]));
+  return waiting.sort((a, b) => a.at - b.at)[0];
 }
 
 export const endWords: Record<SlotEnd, string> = { not_started: "not started", place_failed: "placement failed", running: "still running", ended: "ended", archived: "archived" };
 
 export function slotText(ms: number, zone: string): string {
-  let p: Record<string, string>;
-  try {
-    p = parts(ms, zone);
-  } catch {
-    p = parts(ms, undefined);
-  }
+  const p = partsOr(ms, zone);
   return `${p.weekday} ${p.day} ${p.month}, ${p.hour}:${p.minute}`;
 }
 

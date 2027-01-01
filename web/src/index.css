@@ -247,6 +247,7 @@ body {
   --set-rail: color-mix(in oklab, var(--set-accent-text) 70%, var(--set-card));
   --set-on-accent: var(--flow-on-accent);
   --set-scrim: #00000070;
+  --set-backdrop: #00000099;
   --set-shadow: var(--flow-shadow);
   --set-menu: #14171C;
   --set-menu-text: #F5F7FA;
@@ -255,8 +256,12 @@ body {
   --set-intelligence: #C5ACFF;
   --set-review-gates: #FFC376;
   --set-integrations: #6FE0BF;
+  --set-codex: #5B8DEF;
+  --set-antigravity: #B98AF2;
+  --set-grok: #E5A64B;
   --set-personal: #FFA9CB;
   --set-menu-wash: 13.33%;
+  --set-menu-new: 13.33%;
   --set-menu-line: 38.43%;
 }
 
@@ -281,6 +286,7 @@ body {
   --set-rail: color-mix(in oklab, var(--set-accent-text) 70%, var(--set-card));
   --set-on-accent: #0E0F11;
   --set-scrim: #0E0F1129;
+  --set-backdrop: #0E0F1166;
   --set-shadow: #0E0F1126;
   --set-menu: #FFFFFF;
   --set-menu-text: #151B23;
@@ -289,8 +295,12 @@ body {
   --set-intelligence: #6543A1;
   --set-review-gates: #905013;
   --set-integrations: #006955;
+  --set-codex: #2D64CF;
+  --set-antigravity: #7A4FC4;
+  --set-grok: #B5771A;
   --set-personal: #914066;
   --set-menu-wash: 9.8%;
+  --set-menu-new: 14.9%;
   --set-menu-line: 38.43%;
 }
 [data-radix-popper-content-wrapper]:has(> [data-page-anchored]) {

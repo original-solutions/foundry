@@ -381,7 +381,7 @@ export function Composer({
           )}
           <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-neutral-800 px-3 py-2.5 text-xs text-neutral-400">
             {projects.length > 0 && (
-              <div role="radiogroup" aria-label="Project" className="flex flex-wrap gap-1">
+              <div role="radiogroup" aria-label="Project" className="flex min-w-0 flex-wrap gap-1 *:max-w-full">
                 {projects.map((p) => {
                   const on = p.id === project?.id;
                   return (
@@ -393,7 +393,9 @@ export function Composer({
                     >
                       <input type="radio" name="project" value={p.id} checked={on} onChange={() => change({ projectId: p.id })} className="sr-only" />
                       <ProjectFace project={p.name} />
-                      {p.name}
+                      <span className="min-w-0 truncate" title={p.name}>
+                        {p.name}
+                      </span>
                     </label>
                   );
                 })}
