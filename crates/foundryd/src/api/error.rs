@@ -208,6 +208,9 @@ impl ApiError {
             Self::Workspace(WorkspaceError::Git {
                 command: "fetch", ..
             }) => (Some("git_fetch".to_owned()), None),
+            Self::Workspace(WorkspaceError::GitWithStoredToken {
+                command: "fetch", ..
+            }) => (Some("git_fetch_token".to_owned()), None),
             Self::Session(SessionError::Account { reason, .. }) => {
                 (Some((*reason).to_owned()), None)
             }
@@ -382,6 +385,20 @@ mod typed_refusal {
                     stderr: "denied".into(),
                 }),
                 said("git fetch failed: denied", Some("git_fetch"), None),
+            ),
+            (
+                ApiError::Workspace(WorkspaceError::GitWithStoredToken {
+                    command: "fetch",
+                    stderr: "denied".into(),
+                }),
+                said("git fetch failed: denied", Some("git_fetch_token"), None),
+            ),
+            (
+                ApiError::Workspace(WorkspaceError::GitWithStoredToken {
+                    command: "merge",
+                    stderr: "denied".into(),
+                }),
+                said("git merge failed: denied", None, None),
             ),
             (
                 ApiError::Session(SessionError::Account {

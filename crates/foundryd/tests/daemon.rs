@@ -4006,6 +4006,109 @@ mod project_login {
     }
 }
 
+mod host_tokens {
+    use super::*;
+
+    const TOKEN: &str = "glpat-daemon-private-0123456789";
+    const REPO: &str = "https://gitlab.com/acme/private";
+
+    fn fixture() -> Fixture {
+        let mut fixture = Fixture::new();
+        let remote = fixture.project().repo;
+        let hub = fixture.user.path().join("hub");
+        fs::create_dir_all(hub.join("acme")).unwrap();
+        fs::rename(remote, hub.join("acme/private")).unwrap();
+        let bin = fixture.user.path().join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+            .map(|folder| folder.join("git"))
+            .find(|path| path.is_file())
+            .unwrap();
+        let git = bin.join("git");
+        fs::write(
+            &git,
+            format!(
+                "#!/bin/sh\n\
+                 case \" $* \" in *' clone '*{REPO}' '*|*' fetch '*{REPO}' '*|*' fetch '*' origin '*)\n\
+                 if [ -n \"$GIT_ASKPASS\" ]; then\n\
+                 user=$(\"$GIT_ASKPASS\" \"Username for 'https://gitlab.com': \")\n\
+                 word=$(\"$GIT_ASKPASS\" \"Password for 'https://$user@gitlab.com': \")\n\
+                 echo \"$user $word\" >> {user}/fetches\n\
+                 else echo 'no askpass' >> {user}/fetches; fi ;; esac\n\
+                 GIT_ALLOW_PROTOCOL=file\nexport GIT_ALLOW_PROTOCOL\n\
+                 exec {} -c url.{}/.insteadOf=https://gitlab.com/ \"$@\"\n",
+                real.display(),
+                hub.display(),
+                user = fixture.user.path().display(),
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&git, fs::Permissions::from_mode(0o755)).unwrap();
+        fixture.path_first = Some(bin);
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS", "FOUNDRY_GIT_TOKEN"] {
+            fixture.env.push((name, String::new()));
+        }
+        fixture
+    }
+
+    fn fetched_by_a_new_workspace(stored: bool) -> Vec<String> {
+        let mut fixture = fixture();
+        fixture.start();
+        if stored {
+            let (_, machine) = fixture.call("GET", "/api/machine", None);
+            let (status, body) = fixture.call(
+                "POST",
+                &format!("/api/machines/{}/secrets", id_of(&machine)),
+                Some(serde_json::json!({"name": "gitlab:alice", "value": TOKEN})),
+            );
+            assert_eq!(status, 204, "{body}; {}", fixture.log());
+        }
+        let id = ProjectId::random();
+        let (status, body) = fixture.call(
+            "POST",
+            "/api/projects",
+            Some(serde_json::json!({"id": id, "name": "private", "repo": REPO})),
+        );
+        assert_eq!(status, 201, "{body}");
+        let (status, body) = fixture.call(
+            "POST",
+            "/api/workspaces",
+            Some(serde_json::json!({"project": id, "base": "main", "name": "w"})),
+        );
+        assert_eq!(status, 201, "{body}; {}", fixture.log());
+        let (_, state) = fixture.call("GET", "/api/state", None);
+        assert!(!state.contains(TOKEN), "the token is in a record");
+        assert!(!fixture.log().contains(TOKEN), "the token reached the log");
+        fs::read_to_string(fixture.user.path().join("fetches"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn a_workspace_of_a_gitlab_project_is_fetched_with_the_token_stored_through_the_route() {
+        let fetched = fetched_by_a_new_workspace(true);
+        assert!(!fetched.is_empty());
+        assert!(
+            fetched
+                .iter()
+                .all(|line| *line == format!("oauth2 {TOKEN}")),
+            "{fetched:?}"
+        );
+    }
+
+    #[test]
+    fn a_workspace_of_a_gitlab_project_is_fetched_with_no_askpass_when_no_token_is_stored() {
+        let fetched = fetched_by_a_new_workspace(false);
+        assert!(!fetched.is_empty());
+        assert!(
+            fetched.iter().all(|line| line == "no askpass"),
+            "{fetched:?}"
+        );
+    }
+}
+
 mod review_personas {
     use serde_json::{Value, json};
 

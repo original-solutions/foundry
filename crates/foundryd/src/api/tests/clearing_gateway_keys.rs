@@ -129,3 +129,23 @@ async fn a_body_it_cannot_read_is_told_the_three_names() {
         r#"the body must be exactly {"name": "<gateway, gateway-management or gateway-url>"}"#
     );
 }
+
+#[tokio::test]
+async fn a_body_it_cannot_read_that_may_name_a_git_host_is_told_those_names_too() {
+    let daemon = Daemon::new(TURN).await;
+    for body in [
+        r#"{"name":"gitlab:alice","extra":1}"#,
+        r#"{"name":"GitLab:alice","extra":1}"#,
+        r#"{"token":"gitlab:alice"}"#,
+        "not json",
+    ] {
+        let reply = daemon
+            .settings(&daemon.store_path("secrets/clear"), body, false)
+            .await;
+        assert_eq!(reply.status, 400, "{}", reply.body);
+        assert_eq!(
+            reply.json()["error"],
+            r#"the body must be exactly {"name": "<gateway, gateway-management, gateway-url, gitlab:<login>, bitbucket:<account> or service:<hostname>>"}"#
+        );
+    }
+}
