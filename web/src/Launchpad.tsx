@@ -1,15 +1,16 @@
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { accountsRead, noClaudeAccount, recordsHoldNoClaude, usesGateway } from "./accounts";
 import { AddClaudeAccount } from "./AddAccount";
 import type { MachineHeld, Project, SharedSettings } from "./api";
 import { Composer, type Launch } from "./Composer";
-import { useComposerDrafts } from "./composerDraft";
+import { useComposerDrafts, type ComposerDrafts } from "./composerDraft";
 import { FirstRepo } from "./FirstRepo";
 import type { WorkspaceView } from "./fleet";
 import { FleetViewContext } from "./FleetView";
 import { useAllAttention } from "./flow/attention";
 import { repoConfig, repoKey, repoUrl, type ListedRepo } from "./githubRepos";
+import { githubRepo } from "./integrations";
 import type { Glyph } from "./labels";
 import { Mark } from "./Mark";
 import { button, primaryButton } from "./Modal";
@@ -51,6 +52,28 @@ interface Pick {
 }
 
 type Picked = { empty: true } | { empty: false; id: string; task: string };
+
+function untouched(drafts: ComposerDrafts) {
+  const { projectId, task } = drafts.read(TASK);
+  return projectId === undefined && task.trim() === "";
+}
+
+function useSetupTask(machine: string | undefined, project: Project | undefined) {
+  const drafts = useComposerDrafts();
+  const of = project && githubRepo(project.repo);
+  const { data: config } = useQuery({
+    queryKey: ["setup-task", machine, project?.login, project?.repo],
+    queryFn: () => repoConfig(machine!, { login: project!.login!, owner: of!.owner, name: of!.repo }),
+    enabled: () => machine !== undefined && project?.login !== undefined && of !== undefined && untouched(drafts),
+    retry: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
+  const id = project?.id;
+  useEffect(() => {
+    if (id !== undefined && config?.state === "absent" && untouched(drafts)) drafts.change(TASK, { projectId: id, task: config.setup_task });
+  }, [drafts, id, config]);
+}
 
 async function addPicked({ machine, repo, id }: Pick): Promise<Picked> {
   const config = await repoConfig(machine, repo);
@@ -129,6 +152,7 @@ export function Launchpad({
     return arriving || byAddress || done.github ? "repo" : "github";
   };
   const open = signing ?? firstNotDone();
+  useSetupTask(machine?.id, open === "task" && added === undefined ? repo : undefined);
   const at = (name: StepName) => (name === open ? "now" : done[name] ? "done" : "next");
   const addressLink = (
     <button

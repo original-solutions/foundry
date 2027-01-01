@@ -23,7 +23,7 @@ async function reposPage(machine: string, login: string, page: number, signal: A
   return { repos: Array.isArray(json.repos) ? (json.repos as GithubRepo[]) : [], next: typeof json.next === "number" ? json.next : null };
 }
 
-export async function repoConfig(machine: string, { login, owner, name }: ListedRepo): Promise<RepoConfig> {
+export async function repoConfig(machine: string, { login, owner, name }: Pick<ListedRepo, "login" | "owner" | "name">): Promise<RepoConfig> {
   const { status, json } = await post(github(machine, "repo-config"), { login, owner, name });
   if (status !== 200) throw refused(status, json);
   return json as unknown as RepoConfig;

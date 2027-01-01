@@ -243,4 +243,50 @@ describe("the four first-run steps", () => {
     expect(within(steps()[2]).getByText("https://github.com/acme/shop")).toBeDefined();
     expect(await task()).toBe(document.activeElement);
   });
+
+  const shopProject: Project = { id: "p1", name: "shop", repo: "https://github.com/acme/shop", login: "octo" };
+
+  it("offers the setup task again after a reload, and only once", async () => {
+    const { sent, arrive } = await show({ logins: ["octo"], projects: [shopProject] });
+    const box = await task();
+    await waitFor(() => expect(box.value).toBe(SETUP));
+    expect(sent("/repo-config").map((c) => c.body)).toEqual([{ login: "octo", owner: "acme", name: "shop" }]);
+    fireEvent.change(box, { target: { value: "" } });
+    arrive();
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(box.value).toBe("");
+    expect(sent("/repo-config")).toHaveLength(1);
+  });
+
+  it.each([
+    ["present", () => json(200, { state: "present", default_branch: "main" })],
+    ["unknown", () => json(200, { state: "unknown" })],
+    ["unreadable", () => json(502, { error: "GitHub did not answer" })],
+  ])("leaves the task empty after a reload when the config is %s", async (_, answer) => {
+    const { sent } = await show({ logins: ["octo"], projects: [shopProject], routes: { "POST /api/machines/:id/github/repo-config": answer } });
+    const box = await task();
+    await waitFor(() => expect(sent("/repo-config")).toHaveLength(1));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(box.value).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks nothing after a reload for a project with no login", async () => {
+    const { fake, sent } = await show({ logins: ["octo"], projects: [{ ...shopProject, login: undefined }] });
+    const box = await task();
+    await attentionRead(fake);
+    expect(sent("/repo-config")).toEqual([]);
+    expect(box.value).toBe("");
+  });
+
+  it("keeps a task typed after a reload while the setup task is on its way", async () => {
+    let answer: (answer: Response) => void = () => {};
+    const { sent } = await show({ logins: ["octo"], projects: [shopProject], routes: { "POST /api/machines/:id/github/repo-config": () => new Promise<Response>((resolve) => (answer = resolve)) } });
+    const box = await task();
+    await waitFor(() => expect(sent("/repo-config")).toHaveLength(1));
+    fireEvent.change(box, { target: { value: "My own words" } });
+    await act(async () => answer(json(200, { state: "absent", default_branch: "main", setup_task: SETUP })));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+    expect(box.value).toBe("My own words");
+  });
 });
