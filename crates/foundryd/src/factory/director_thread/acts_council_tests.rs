@@ -228,9 +228,78 @@ fn a_decision_gives_one_turn_that_acts_on_what_the_question_named() {
     let (held, results) = me.held();
     assert_eq!(next_turn(&held, &results), None);
     me.settle();
-    assert_eq!(me.presses().len(), 1);
+    assert!(me.presses()[0].0.ends_with("/retry"));
     let (held, results) = me.held();
     assert_eq!(next_turn(&held, &results), None);
+}
+
+fn told(me: &Machine) -> Vec<(String, Value)> {
+    me.presses()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with("/issues/7/director-comment"))
+        .map(|(path, body)| (path, body.unwrap()))
+        .collect()
+}
+
+#[test]
+fn what_the_council_decided_is_said_on_the_issue_the_action_changes() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION)]));
+    let place = me.council_ends(DirectorActionState::Done, Some(1));
+    me.carries_out(
+        &json!([{ "do": "retry", "run": run(7) }, { "do": "label", "repo": REPO, "issue": 7, "label": "factory:ready" }]),
+        place,
+    );
+    me.settle();
+    let told = told(&me);
+    assert_eq!(told.len(), 2);
+    assert_eq!(told[0], told[1]);
+    assert_eq!(
+        told[0].1["key"],
+        json!(format!(
+            "{}-{}-{}-council",
+            place.reply.seq, place.reply.by, place.index
+        ))
+    );
+    assert_eq!(
+        told[0].1["text"],
+        json!(
+            "The council decided this. It was asked: Retry it or close it?\n\nEvery member chose 1: Retry the run\n\nAn instructor's comment on this issue changes it."
+        )
+    );
+    assert_eq!(me.records()[1].result, None);
+}
+
+#[test]
+fn an_action_no_council_decided_says_nothing_of_one_on_the_issue() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([{ "do": "retry", "run": run(7) }]));
+    me.settle();
+    assert_eq!(me.presses().len(), 1);
+}
+
+#[test]
+fn a_decision_github_does_not_take_is_named_beside_the_action_it_gave() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION)]));
+    let place = me.council_ends(DirectorActionState::Done, Some(1));
+    me.carries_out(&json!([{ "do": "retry", "run": run(7) }]), place);
+    *me.cards.says_of_comments.lock().unwrap() = Some(Pressed::Answered {
+        status: 200,
+        body: json!({ "cannot_post": "GitHub is down." }),
+    });
+    me.settle();
+    let held = me
+        .records()
+        .into_iter()
+        .find(|held| matches!(held.act, DirectorAct::Retry { .. }))
+        .unwrap();
+    assert_eq!(told(&me).len(), 1);
+    assert_eq!(held.state, DirectorActionState::Done);
+    assert_eq!(
+        held.result.as_deref(),
+        Some("The council's decision was not posted on #7: GitHub is down.")
+    );
 }
 
 #[test]

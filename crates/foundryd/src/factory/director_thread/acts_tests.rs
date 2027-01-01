@@ -50,6 +50,7 @@ type Effect = Box<dyn Fn() + Send + Sync>;
 struct Buttons {
     presses: Mutex<Vec<(String, Option<Value>)>>,
     says: Mutex<Pressed>,
+    says_of_comments: Mutex<Option<Pressed>>,
     github: GitHub,
     effect: Option<Effect>,
     dies: bool,
@@ -65,6 +66,10 @@ impl Cards for Buttons {
             effect();
         }
         assert!(!self.dies, "the coordinator stopped");
+        let comments = self.says_of_comments.lock().unwrap().clone();
+        if let Some(says) = comments.filter(|_| path.ends_with("/director-comment")) {
+            return says;
+        }
         self.says.lock().unwrap().clone()
     }
 
@@ -127,6 +132,7 @@ impl Machine {
         let cards = Arc::new(Buttons {
             presses: Mutex::default(),
             says: Mutex::new(says),
+            says_of_comments: Mutex::new(None),
             github: github.clone(),
             effect: effect(store.clone()),
             dies,
