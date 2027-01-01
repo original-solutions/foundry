@@ -200,7 +200,7 @@ async fn replaced_on_a_new_port(
 ) -> (Keyed, tokio::net::TcpListener) {
     f.server.abort();
     let _ = (&mut f.server).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = listening();
     let port = listener.local_addr().unwrap().port();
     let config = Config {
         hook_port: port,
@@ -1635,5 +1635,18 @@ mod a_session_resumed_by_hand {
             keyed.issuer.revoked_for(),
             [old.to_string(), issued[1].clone()]
         );
+    }
+}
+
+mod a_new_port {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_fixture_moved_to_a_new_port_listens_below_every_ephemeral_range() {
+        let mut f = Fixture::new(HELPED).await;
+        let first = f.port;
+        adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+        assert_ne!(f.port, first);
+        assert!(f.port < 32768, "{}", f.port);
     }
 }

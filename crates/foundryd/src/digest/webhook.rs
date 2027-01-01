@@ -2023,10 +2023,10 @@ mod webhook {
     #[tokio::test(start_paused = true)]
     async fn the_webhook_url_reaches_no_log_line_record_or_item() {
         let logged = Logged::everywhere();
-        let refused = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://{}/{SECRET}", listener.local_addr().unwrap())
-        };
+        let refused = format!(
+            "http://127.0.0.1:{}/{SECRET}",
+            crate::test_ports::free_port()
+        );
         let never = Stub::always(Reply::Never).await;
         let wrong = Stub::always(Reply::Status(500)).await;
         let no_host = format!("http://{SECRET}.invalid/{SECRET}");

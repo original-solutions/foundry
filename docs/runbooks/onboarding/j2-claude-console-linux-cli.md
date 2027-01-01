@@ -142,7 +142,7 @@ Every step here runs on the VPS, as the service user, except filing the issue.
    gh issue create --repo <owner>/<repo> --title '<title>' --body '<body>' --label factory:ready
    ```
 
-   The guide does not say who makes the `factory:` labels on a repo that has none. If `gh` says the test repo has no `factory:ready` label, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>` and run the command again.
+   The factory makes the `factory:` labels a repo lacks, as [An issue's labels](../../guide/factory.md#an-issues-labels) says, once it is on and its config loads. If `gh` says the test repo has no `factory:ready` label, wait two minutes and run the command again. If it still says so, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>` and run the command again.
 
 8. **Watch the run.** `gh issue view <n> --repo <owner>/<repo> --json labels` shows the label move to `factory:building`, and `gh pr list --repo <owner>/<repo>` shows the pull request once it opens. Once the gate passes the label reads `factory:pr-open`. [The factory](../../guide/factory.md) says what each step means. Note the time the pull request opens.
 

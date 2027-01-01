@@ -126,7 +126,7 @@ Record: seconds from **Start** to **Ready** on each machine, and any state the t
 5. **Turn the factory on**, as [Turn a project's factory on](../../install.md#turn-a-projects-factory-on) says. Click **Projects** in the task box, then the project's **Factory off** switch, which then reads **Factory on**. Leave the logins blank: the project takes the acting coordinator's default login from step 2.
 6. **Give it an issue.** On GitHub, file an issue on the test repo that asks for one small change the test command can check, and label it `factory:ready`.
 
-   The guide does not say who makes the `factory:` labels on a repo that has none. If the test repo has no `factory:ready` label, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>`.
+   The factory makes the `factory:` labels a repo lacks, as [An issue's labels](../../guide/factory.md#an-issues-labels) says, once it is on and its config loads. If the test repo still has no `factory:ready` label after two minutes, record that as a dead end, then make it with `gh label create factory:ready --repo <owner>/<repo>`.
 7. **Watch the run.** On the Flow board the run's card moves through the columns and names the machine it runs on. On GitHub the issue's label moves to `factory:building`, a pull request opens from the factory's branch, and once the gate passes the label reads `factory:pr-open`. [The factory](../../guide/factory.md) says what each step means. Note the time the pull request opens.
 
 Passes when: `foundryd factory init --login <login> --gate '<test command>'` output passes `factory check`; a `factory:ready` issue becomes a pull request with a green gate
