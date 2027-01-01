@@ -22,7 +22,7 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 ## How to get to it (user POV)
 
 - URL `/settings/integrations/vims`, which `/settings/integrations` and `/settings/vims` open too.
-- Link `Settings` in the top bar (role `banner`), then `Vims` under `Integrations` in the settings list. On a narrow screen the categories are a row above the page with no group names; use link `Vims` in it, or button `All settings` at the row's end, then link `Vims` in dialog `All settings` (it reads the Vims summary and closes on the pick).
+- Link `Settings` in the top bar (role `banner`), then `Vims` under `Integrations` in the settings list. On a narrow screen, use the back link `‹ Settings` above the page (button `All settings`), then link `Vims` in dialog `All settings` (it reads the Vims summary and closes on the pick).
 - Button `Jump to`, then type `vcpu`: option `vCPU limit` under section `Settings`, reading `Vims` and the limit, opens `/settings/integrations/vims#vcpu_limit` with that field focused. `Login` and `Relay` open `#login` and `#relay` the same way.
 
 ## Driving it
@@ -34,18 +34,18 @@ Preconditions:
 The steps were driven in headless Chromium on the build of the branch for #2800, after doctor showed the served path was that checkout. #2865 then took out the Plugins page, and its changes to Other addresses, Phone, Nav entry, Summary elsewhere and Unknown integration were not driven: `web/src/SettingsPage.test.tsx` and `web/src/SettingsIntegrations.test.tsx` cover them.
 
 - **Other addresses.** Open `/settings/integrations`. Heading `Vims` shows, and `Vims` is the entry marked open. Open `/settings/vims`. Heading `Vims` shows, and `Vims` is the entry marked open.
-- **Phone.** At 390 wide, button `All settings` opens a dialog with the groups `Operations`, `Intelligence`, `Integrations` and `Personal`. Click `Vims` in it: the dialog closes on Vims's page.
+- **Phone.** At 390 wide, the back link `‹ Settings` (button `All settings`) opens a dialog with the groups `Operations`, `Intelligence`, `Integrations` and `Personal`. Click `Vims` in it: the dialog closes on Vims's page.
 - **Nav entry.** In navigation `Settings`, the entry after `Credentials` is the link `Vims 8 vCPU`. Click it. The URL is `/settings/integrations/vims`.
 - **Vims page.** Region `Vims` with heading `Vims` shows. Textbox `Login` is empty, spinbutton `vCPU limit` reads `8`, checkbox `Relay` is unchecked, and no region `Unsaved changes` shows.
 - **Review bar.** Fill `Login` with `fm-integrations-bot`, fill `vCPU limit` with `12`, check `Relay`. Region `Unsaved changes` reads `3 changes` with `Vims login empty → fm-integrations-bot`, `Vims vCPU limit 8 → 12` and `Vims relay off → on`, and buttons `Discard` and `Save 3 changes`. Set `vCPU limit` back to `8`: the bar reads `2 changes`. Click `Discard`: the bar goes and the fields return to their saved values.
 - **vCPU check.** Fill `vCPU limit` with `0`, click `Save 1 change`. An alert `The vCPU limit must be a whole number, 1 or more` shows beside the row (and again in the bar's `Vims vCPU limit` entry); nothing is saved. Click `Discard`: the alert goes and `vCPU limit` reads `8`.
 - **Leave guard.** Fill `Login` with `fm-integrations-guard`, then click link `Machines` in navigation `Foundry` and dismiss the native confirm (`You have unsaved changes. Leave and lose them?`). The URL stays `/settings/integrations/vims` and the bar stays. Click `Discard`.
 - **Save.** Fill `Login` with `fm-integrations-bot`, `vCPU limit` with `12`, check `Relay`, click `Save 3 changes`. The bar goes and the fields keep `fm-integrations-bot`, `12`, checked.
-- **Summary elsewhere.** Link `Vims` in navigation `Settings` reads `fm-integrations-bot · 12 vCPU · relay`.
+- **Summary elsewhere.** Link `Vims` in navigation `Settings` reads `12 vCPU · relay`.
 - **Unknown integration.** Open `/settings/integrations/fm-integrations-nope`. Region and heading `fm-integrations-nope`, text `No integration fm-integrations-nope`, and link `Settings → Vims`; click it and the URL is `/settings/integrations/vims`.
 - **Token link.** In list `Vims token on each machine`, click link `fm-machine`. The URL is `/settings/machines/<id>#vims` and the field labelled `New Vims token` under `Kept on this machine` has focus. Go back.
 - **Persistence.** Reload `/settings/integrations/vims`. The fields still read the saved values and the navigation's summary is unchanged.
-- **Cleanup.** Fill `vCPU limit` with `8`, uncheck `Relay`, click `Save 2 changes`. Link `Vims` in the navigation reads `fm-integrations-bot · 8 vCPU`. Reload `/settings/integrations/vims`: `vCPU limit` `8`, `Relay` unchecked. The login `fm-integrations-bot` stays until `stop.sh`.
+- **Cleanup.** Fill `vCPU limit` with `8`, uncheck `Relay`, click `Save 2 changes`. Link `Vims` in the navigation reads `8 vCPU`. Reload `/settings/integrations/vims`: `vCPU limit` `8`, `Relay` unchecked. The login `fm-integrations-bot` stays until `stop.sh`.
 
 ## Gotchas
 

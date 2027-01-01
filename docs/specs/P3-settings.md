@@ -66,29 +66,26 @@ The nav:
 
 ```
 OPERATIONS
-  Factory          opus · high · 3 runs · 2 gates
-  Projects         3 projects · factory on 2
-  Schedules        2 schedules · 1 paused
-  Machines         3 machines · 1 offline
-    personal-mac   coordinator
-    studio-mini    update ready
-    build-box      offline
+  Factory    2 to do       opus · high · 3 runs · 2 gates
+  Projects   1             3 projects · 1 stopped
+  Schedules  1 paused      2 daily · 1 weekly · next 09:00 tomorrow
+  Machines   1 offline     3 machines · Vims
 INTELLIGENCE
-  AI accounts      Claude · 2 accounts
-  Skills           12 skills
-  Director         needs info: off · retry: off · disputed: off · 1 answer per issue
-  Council          Factory's model
+  AI accounts  1 at limit  Claude · Codex
+  Skills     2 new         12 skills
+  Director                 running
+  Council                  Factory's model
 INTEGRATIONS
-  Credentials      Services and tokens
-  Vims             8 vCPU
+  Credentials              Services and tokens
+  Vims                     8 vCPU
 PERSONAL
-  This browser     notifications · dark · keys
-  Labs             Experimental features
+  This browser  no webhook  notifications · dark · keys
+  Labs                     Experimental features
 ```
 
-Factory's summary is today's `settingsLine`. A machine's chip is the first that applies of: offline, update ready, coordinator. Each chip is a word as well as a colour. A "← Board" link at the top of the nav goes back to `/`.
+The middle column is the entry's badge, drawn beside its name, and the last is the caption under it. The menu and its look are the `Settings Nav` layer of [settings-design.md](settings-design.md)'s frames. Factory's caption is `settingsLine`. A badge appears only while it has something to say: Factory's `N to do`, the count of stopped projects, paused schedules, machines offline, paused or with an update ready, accounts at their limit, new lessons, and `no webhook` while no machine holds one once When nobody is watching is set up. Each badge is a word or a count as well as a colour, and where it shows only a count its accessible name and its tooltip hold the words. With more than one kind on Machines, each badge shows its count. The menu lists no machines: the Machines page does.
 
-Below 720px the nav becomes a row of categories that scrolls sideways above the page. Summaries and machine entries are hidden there, and the Machines page lists the machines instead. An "All settings" button stays at the row's right end and opens the whole nav in a dialog: every group with its name, every summary and each machine with its chip, the open page marked and focused. Picking an entry opens its page and closes the dialog.
+Below 720px the nav is hidden and a page has a back link above it, `‹ Settings`. It opens the whole nav in a dialog named "All settings": every group with its name, and every entry with its badges and caption, the open page marked and focused. Picking an entry opens its page and closes the dialog. A machine's page, an open project, its Workflow page and When nobody is watching go back to their parent instead: `‹ All machines`, `‹ All projects`, the project's name and `‹ This browser`. There a sliders icon named "All settings" at the right end opens the same dialog, so every category is at most two presses away.
 
 Browser settings belong to the address the page was opened from. Opening the UI from another machine's address can show different ones.
 

@@ -4,7 +4,7 @@ Status: accepted, 2026-12-01
 
 ## Context
 
-On a phone the settings categories are one row that scrolls sideways and cuts off the last entries. The open one could be out of sight.
+The settings menu scrolls on its own when the window is shorter than it. The open entry could be out of sight. Below 720px the menu is hidden, and the list the back link opens focuses the open entry ([0116](0116-every-settings-page-shares-one-frame.md)).
 
 ## Decision
 

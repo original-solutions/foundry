@@ -34,7 +34,7 @@ Source: web/src/SettingsProjects.tsx, web/src/ProjectForms.tsx, web/src/ProjectF
 
 - URL `/settings/projects`, or `/settings/projects#project:<id>` for one project. Browser Back returns from a project to the list.
 - URL `/settings/projects/<id>/workflow` for a project's Workflow page.
-- Link `Settings` in the top bar, then link `Projects` in navigation `Settings` (its name carries `<n> projects · factory on <n>`).
+- Link `Settings` in the top bar, then link `Projects` in navigation `Settings` (its name carries `<n> projects`, with `· <n> stopped` after it and the count as a badge when a project is stopped). On a narrow screen an open project has the back link `‹ All projects`, and its Workflow page one with the project's name.
 - `⌘,` / `Ctrl ,` with nothing focused, then `Projects`.
 - Button `Jump to`, type `Settings: Projects`.
 - Button `Projects` in dialog `New task` opens the dialog, not the page.

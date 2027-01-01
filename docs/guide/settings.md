@@ -30,13 +30,34 @@ Each group has its own icon and colour, and the category you have open is marked
 
 A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, and **This browser** reads `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** lists each seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Credentials** always reads `Services and tokens`, and **Labs** always reads `Experimental features`.
+Under each category, a line shows its current values, so you can check a setting without opening its page:
 
-Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
+- **Factory**: the model, the effort and the limits, such as `opus · high · 3 runs · 2 gates`.
+- **Projects**: `3 projects`, or `3 projects · 1 stopped` while the factory is stopped on one.
+- **Schedules**: how many repeat each way and the next run, such as `2 daily · 1 weekly · next 09:00 tomorrow`, or `None`.
+- **Machines**: `3 machines`, adding `· Vims` while a Vims login is set.
+- **AI accounts**: the providers in use, such as `Claude · Codex`, or `None`.
+- **Skills**: `12 skills`, or `None`.
+- **Director**: `running`, or `off` while it is paused.
+- **Council**: each seat's own model in list order, such as `opus · Factory's · sonnet`, or `Factory's model` when no seat has one.
+- **Credentials**: always `Services and tokens`.
+- **Vims**: its limit, such as `8 vCPU`, adding `· relay` while the relay is on.
+- **This browser**: `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off.
+- **Labs**: always `Experimental features`.
+
+A badge beside a category's name says something there wants a look:
+
+- **Factory**: a count such as `2 to do`, while its [Status](factory.md#what-each-project-shows) has something for you to do.
+- **Projects**: how many are stopped.
+- **Schedules**: how many are `paused`.
+- **Machines**: how many are `offline`, `paused` or have an `update ready`. With more than one kind, each badge shows only its count. Hold the pointer over it to read which it is.
+- **AI accounts**: how many are `at limit`.
+- **Skills**: how many new lessons wait, such as `2 new`.
+- **This browser**: `no webhook`, when you have set up **When nobody is watching** and no machine holds a webhook.
 
 Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the group names, the lines of values or the entries under Machines. Reach a machine's page from **Machines** there. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, with the group names, each category with its line of values and every machine with its mark, and one tap opens any of them.
+On a narrow screen the list is not beside the page. Tap **‹ Settings** above the page: a dialog shows the whole list as on a wide screen, and one tap opens any category. A machine's page, an open project, its Workflow page and **When nobody is watching** go back to the page they belong to, such as **‹ All machines**. There, tap the sliders icon at the right to see the whole list.
 
 ## Save your changes
 

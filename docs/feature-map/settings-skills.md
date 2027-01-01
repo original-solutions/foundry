@@ -16,12 +16,12 @@ Source: web/src/SettingsSkills.tsx, web/src/SkillFinder.tsx, web/src/findSkills.
 - **Lessons list**: button `Lessons` (accessible name `Show lessons for <name>`) opens list `New lessons`, each lesson with its project and date; `Show all` / `Show less` expands one longer than three lines.
 - **Discard lesson**: button `Discard` asks first; `Discard lesson` confirms, `Cancel` backs out.
 - **Locked by an older coordinator**: below `LESSONS_SINCE`, `Discard` is disabled with `A lesson can be edited …`.
-- **Nav summary**: the `Skills` entry in the settings list reads `None` when no machine has a hub, `<n> skills`, or `<n> skills · <m> new lessons`.
+- **Nav summary**: the `Skills` entry in the settings list reads `None` when no machine has a hub, or `<n> skills`. New lessons show as a badge, `<m> new`, and the link's accessible name says `<m> new lessons`.
 
 ## How to get to it (user POV)
 
 - URL `/settings/skills`.
-- Link `Settings` in the top bar (role `banner`), then `Skills` in the settings list (group `Intelligence`). On a narrow screen the categories are a row above the page.
+- Link `Settings` in the top bar (role `banner`), then `Skills` in the settings list (group `Intelligence`). On a narrow screen, use the back link `‹ Settings` above the page (button `All settings`), then `Skills` in dialog `All settings`.
 - Button `Jump to`, then the settings row for Skills if listed.
 
 ## Driving it

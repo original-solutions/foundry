@@ -178,7 +178,7 @@ Two machines with the switch on can each append the same lesson to different sou
 - **Skills.** One row per name across every machine's `hub`, with the description from the first machine that has one and the machines that have it, for example `Mac, VPS` or `Mac only`. `Find a skill` stays as built. The row's copy button copies `/<name>`. Under the list, `<machine> has no skills hub.` for each such machine.
 - **Skipped.** When any machine reports `skipped`, a line per machine: `<machine> skips <names>: a skill name is lowercase letters, digits and hyphens.`
 
-`Add skills`, Review, Import, Remove, `Duplicate name`, the `/foundry:` command, `written, waiting for upload` and every Write and Download button go. The settings list entry (`settingsNav.ts`, fed by `SettingsPage.tsx`, which now passes the machines' `held`) reads `<n> skills`, the count of distinct hub skill names, or `<n> skills · <m> new lessons`, or `None` when no machine has a hub.
+`Add skills`, Review, Import, Remove, `Duplicate name`, the `/foundry:` command, `written, waiting for upload` and every Write and Download button go. The settings list entry (`settingsNav.ts`, fed by `SettingsPage.tsx`, which now passes the machines' `held`) reads `<n> skills`, the count of distinct hub skill names, or `None` when no machine has a hub, with new lessons as a badge, `<m> new`.
 
 **MS15. The composer and schedules.** Built in issue A, with the change that drops the `foundry` plugin, so nothing runs in between with the old form:
 
