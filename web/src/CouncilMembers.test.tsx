@@ -1,4 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
@@ -35,10 +36,16 @@ async function show(council: CouncilSettings, routes: Record<string, Reply> = {}
     },
     ...routes,
   });
-  const state = { ...emptyState, synced: true, accounts, held, settings: settings({ council }), ...more };
-  const view = await renderApp(<SettingsCouncil {...pageProps({ state, machines })} />);
+  const first = { ...emptyState, synced: true, accounts, held, settings: settings({ council }), ...more };
+  let hear: (state: FleetState) => void = () => undefined;
+  const Page = () => {
+    const [state, setState] = useState<FleetState>(first);
+    hear = setState;
+    return <SettingsCouncil {...pageProps({ state, machines })} />;
+  };
+  const view = await renderApp(<Page />);
   await screen.findByRole("heading", { name: "Council" });
-  return { ...daemon, view, posts: () => daemon.reads.filter((c) => c.method === "POST").map((c) => c.body) };
+  return { ...daemon, view, savedElsewhere: (next: CouncilSettings) => act(async () => hear({ ...first, settings: settings({ seq: 2, council: next }) })), posts: () => daemon.reads.filter((c) => c.method === "POST").map((c) => c.body) };
 }
 
 const roster = () => screen.getByRole("list", { name: "Voting members", hidden: true });
@@ -181,6 +188,16 @@ describe("the council's members", () => {
     expect(posts()).toEqual([{ members: [{ account: "", codex: { model: "gpt-5.4", effort: "high" } }] }]);
   });
 
+  it("asks for an effort again when the new model does not offer the one it had", async () => {
+    const two = { [ME]: { agents: [{ provider: "codex", models: [{ model: "gpt-5.4", efforts: ["medium", "high"] }, { model: "gpt-6-mini", efforts: ["low"] }] }] } } as unknown as FleetState["held"];
+    const { posts } = await show({ members: [codex] }, {}, { held: two });
+    await choose(pick(member(1), "Model"), "gpt-6-mini");
+    expect(pick(member(1), "Effort").value).toBe("");
+    expect(posts()).toEqual([]);
+    await choose(pick(member(1), "Effort"), "low");
+    expect(posts()).toEqual([{ members: [{ account: "x-work", codex: { model: "gpt-6-mini", effort: "low" } }] }]);
+  });
+
   it("gives a Claude member a model of its own, and the factory's again", async () => {
     const { posts } = await show({ members: [claude] });
     await click(member(1).getByLabelText("Model"));
@@ -199,6 +216,15 @@ describe("the council's members", () => {
     expect(posts()[1]).toEqual({ members: [{ account: "c-work", effort: "low" }] });
     expect(members()).toHaveLength(1);
     expect(example()).not.toBeNull();
+  });
+
+  it("keeps an unfinished edit with its member when one above it is removed", async () => {
+    await show({ members: [claude, codex, { model: "sonnet" }] });
+    await choose(pick(member(2), "Agent & account"), "grok|");
+    await click(member(1).getByRole("button", { name: "Remove Claude · work@example.com" }));
+    expect(members()).toHaveLength(2);
+    expect(pick(member(1), "Agent & account").value).toBe("grok|");
+    expect(pick(member(2), "Agent & account").value).toBe("claude|");
   });
 
   it("shows a refused edit under its row", async () => {
@@ -247,6 +273,19 @@ describe("the council's members", () => {
       await click(screen.getByRole("button", { name: "Remove member" }));
       expect(posts()[1]).toEqual({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] });
       expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("refuses to save over a member that changed elsewhere while its dialog was open", async () => {
+      narrow();
+      const { posts, savedElsewhere } = await show({ members: [claude, codex] });
+      await click(screen.getByRole("button", { name: /^Edit Claude/ }));
+      await savedElsewhere({ members: [codex, claude] });
+      const dialog = within(screen.getByRole("dialog", { name: "Edit member" }));
+      for (const name of ["Save member", "Remove member"]) {
+        await click(dialog.getByRole("button", { name }));
+        expect(dialog.getByRole("alert").textContent).toBe("This member changed elsewhere. Close this and open it again.");
+      }
+      expect(posts()).toEqual([]);
     });
   });
 });
