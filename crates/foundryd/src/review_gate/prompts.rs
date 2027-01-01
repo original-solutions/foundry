@@ -90,6 +90,20 @@ impl Prompts {
         Ok(self)
     }
 
+    pub fn known_here(&self) -> Result<(), String> {
+        if let Some(unknown) = self
+            .personas
+            .iter()
+            .find(|one| one.on && !PERSONAS.iter().any(|persona| persona.id == one.id))
+        {
+            return Err(format!(
+                "this machine does not know the persona {:?}, which is on",
+                unknown.id
+            ));
+        }
+        self.ask_for_answers()
+    }
+
     pub fn for_repo(&self, review_md: Option<&str>) -> Result<Vec<Persona>, String> {
         let mut personas = self.personas.clone();
         if let Some(text) = review_md.filter(|_| !self.chosen) {

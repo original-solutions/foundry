@@ -10,34 +10,27 @@ use axum::Json;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::Response;
-use foundry_proto::factory::Provider;
-use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::ids::WorkspaceId;
 use futures::FutureExt as _;
-use futures::future::BoxFuture;
 use tokio::sync::oneshot;
 
 use super::error::Body;
+use super::live_review::LiveReview;
 use super::session_job::Failed;
-use super::{Api, ApiError, created, live_seat, parse_id};
+use super::{Api, ApiError, created, parse_id};
 use crate::lock::lock;
 use crate::review_gate::finding::known;
 use crate::review_gate::material::Words;
 use crate::review_gate::patch::Heads;
 use crate::review_gate::prompts::Prompts;
-use crate::review_gate::run::{Asked, ReviewHost, Reviewed, STOPPED, Times, review};
+use crate::review_gate::run::{Asked, Reviewed, STOPPED, Times, review};
 use crate::review_gate::tried::{TryAsked, TryState};
-use crate::seats::{FailedTurn, Look, Refused, SeatHost, Unsent};
 use crate::secrets::redact;
 use crate::sessions::Sessions;
-use crate::sessions::factory::GateStart;
-use crate::sessions::message::Message;
 use crate::workspaces::Workspaces;
 
 const COPIES: &str = "review-tries";
-const MODEL: &str = "opus";
-const EFFORT: &str = "high";
 const KEPT_FOR: Duration = Duration::from_secs(60 * 60);
-const NAME_CHARS: usize = 60;
 const LEFT: &str = "the caller left before the review began, so it was not started";
 const BROKE_OFF: &str = "the review broke off inside the daemon; its log says where";
 
@@ -158,6 +151,7 @@ impl Tries {
             workspaces: self.workspaces.clone(),
             sessions: self.sessions.clone(),
             project: asked.project,
+            of: None,
         };
         let copies = self.copies.join(workspace.to_string());
         self.jobs.begin(workspace, |stopped| async move {
@@ -222,66 +216,6 @@ fn prompts(asked: &TryAsked) -> Result<Prompts, ApiError> {
         return Ok(built_in);
     }
     built_in.only(&asked.personas).map_err(bad)
-}
-
-struct LiveReview {
-    workspaces: Arc<Workspaces>,
-    sessions: Arc<Sessions>,
-    project: ProjectId,
-}
-
-impl SeatHost for LiveReview {
-    type Start = String;
-
-    fn start_seat(
-        &self,
-        workspace: WorkspaceId,
-        name: String,
-        first: Message,
-    ) -> BoxFuture<'static, Result<SessionId, Refused>> {
-        let workspaces = self.workspaces.clone();
-        let sessions = self.sessions.clone();
-        let start = GateStart {
-            project: self.project,
-            model: MODEL.to_owned(),
-            effort: EFFORT.to_owned(),
-            run: None,
-        };
-        let name: String = name.chars().take(NAME_CHARS).collect();
-        Box::pin(async move {
-            live_seat::start(&workspaces, workspace, move |worktree| async move {
-                sessions
-                    .start_seat(workspace, &worktree, Provider::Claude, &name, start, first)
-                    .await
-            })
-            .await
-            .map_err(|failed| failed.refused(Provider::Claude, STOPPED))
-        })
-    }
-
-    fn end_seat(&self, session: SessionId) -> BoxFuture<'static, ()> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move {
-            live_seat::end(&sessions, session, "a review session was not ended").await;
-        })
-    }
-}
-
-impl ReviewHost for LiveReview {
-    fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move { live_seat::look(&sessions, session, turn).await })
-    }
-
-    fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move { live_seat::send(&sessions, session, message).await })
-    }
-
-    fn idle(&self, session: SessionId) -> BoxFuture<'static, bool> {
-        let sessions = self.sessions.clone();
-        Box::pin(async move { sessions.seat_idle(session).await })
-    }
 }
 
 pub(super) async fn begin(

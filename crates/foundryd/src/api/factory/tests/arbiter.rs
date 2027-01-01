@@ -429,6 +429,15 @@ impl crate::api::review_round::RoundHost for Waits {
         Box::pin(futures::future::pending())
     }
 
+    fn personas(
+        &self,
+        _: crate::api::review_round::Panel,
+        _: Arc<std::sync::atomic::AtomicBool>,
+    ) -> futures::future::BoxFuture<'static, Result<crate::review_gate::run::Reviewed, String>>
+    {
+        Box::pin(futures::future::pending())
+    }
+
     fn program(&self) -> std::path::PathBuf {
         "foundryd".into()
     }

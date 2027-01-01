@@ -122,6 +122,7 @@ use crate::capacity::terminal::{self, Terminal, Turn};
 use crate::clock::Clock;
 use crate::git_auth::NoToken;
 use crate::lock::lock;
+use crate::review_gate::prompts::Prompts;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
@@ -656,6 +657,15 @@ pub struct ReviewSettle {
 
 pub const SETTLED_BY: &str = "foundry-director";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltInReview {
+    pub prompts: Prompts,
+    pub pull_request: String,
+    pub issue: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<String>,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewSetup {
@@ -674,6 +684,8 @@ pub struct ReviewSetup {
     pub token: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settles: Vec<ReviewSettle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<BuiltInReview>,
 }
 
 impl fmt::Debug for ReviewSetup {
@@ -689,6 +701,7 @@ impl fmt::Debug for ReviewSetup {
             .field("head", &self.head)
             .field("poster", &self.poster)
             .field("settles", &self.settles)
+            .field("built_in", &self.built_in.is_some())
             .finish_non_exhaustive()
     }
 }

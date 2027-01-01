@@ -7,6 +7,7 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use crate::capacity::Place;
+use crate::review_gate::prompts::Prompts;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,
@@ -382,12 +383,16 @@ impl Inner {
         let link = self.review_link.clone();
         let folder = folder.to_path_buf();
         tokio::task::spawn_blocking(move || {
-            let checkout = link
-                .as_deref()
-                .and_then(super::review_checkout)
-                .ok_or_else(|| {
-                    WorkspaceError::ReviewNotReady("it has no review-gate checkout".into())
-                })?;
+            let checkout = match &review.built_in {
+                Some(_) => None,
+                None => Some(
+                    link.as_deref()
+                        .and_then(super::review_checkout)
+                        .ok_or_else(|| {
+                            WorkspaceError::ReviewNotReady("it has no review-gate checkout".into())
+                        })?,
+                ),
+            };
             write_request(&folder, &review, checkout)
         })
         .await?
@@ -700,16 +705,19 @@ struct ReviewRequest<'a> {
     title: &'a str,
     body: &'a str,
     login: &'a str,
-    checkout: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    checkout: Option<PathBuf>,
     out: &'a str,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     settles: &'a [ReviewSettle],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    built_in: Option<&'a Prompts>,
 }
 
 fn write_request(
     folder: &Path,
     review: &ReviewSetup,
-    checkout: PathBuf,
+    checkout: Option<PathBuf>,
 ) -> Result<(), WorkspaceError> {
     let scratch = folder.join(super::REVIEW_SCRATCH);
     match std::fs::symlink_metadata(&scratch) {
@@ -740,6 +748,7 @@ fn write_request(
         checkout,
         out: super::REVIEW_OUT,
         settles: &review.settles,
+        built_in: review.built_in.as_ref().map(|built_in| &built_in.prompts),
     };
     let json = serde_json::to_vec(&request).map_err(io::Error::other)?;
     std::fs::OpenOptions::new()
