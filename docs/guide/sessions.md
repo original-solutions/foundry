@@ -48,7 +48,10 @@ Press **+**, then choose:
 
 On a machine other than the one serving the page, an added Claude account that is disabled, signed out or failed does not count. A Claude login that does not say whose it is does not count there either, so pick **Claude** by hand there.
 
-An agent you pick stays picked, and so does the account it was picked with, while the machine has that account and it is not disabled. When a Codex account you picked with is later signed out or failed, Foundry refuses the start and does not move to another account by itself. In **New task**, click **Codex** again to use an account there that is not signed out or failed. In **New session**, pick one under **Account**.
+An agent you pick stays picked, and so does the account it was picked with, while the machine has that account and it is not disabled. When a Codex account you picked with is later signed out or failed, Foundry refuses the start and does not move to another account by itself. In **New session**, pick another one under **Account**. **New task** has no **Account** menu, so what to do there depends on the agent the form started on before you picked:
+
+- When it started on another agent than Claude, click **Codex** again. The form then uses an account there that is not signed out or failed, when there is one.
+- When it started on Claude, the form names no Codex account, and the machine uses the first one in the **Codex** list that is not disabled and is on that machine. Clicking **Codex** again changes nothing. Start from **New session** and pick one under **Account**, or move or disable the account that does not work under [Settings → AI accounts](settings.md#ai-accounts).
 
 ### What a Claude session does without asking
 
