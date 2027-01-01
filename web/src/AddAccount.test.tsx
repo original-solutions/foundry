@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import type { MachineSample } from "./api";
@@ -38,7 +38,9 @@ let now: (machines: MachineView[]) => void = () => undefined;
 
 function Accounts() {
   const [machines, setMachines] = useState(fleet);
-  now = setMachines;
+  useEffect(() => {
+    now = setMachines;
+  }, []);
   const state = { ...emptyState, synced: true, accounts: [], records: [], settings: settings({}) };
   return <SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />;
 }
