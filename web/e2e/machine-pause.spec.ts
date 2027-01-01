@@ -127,6 +127,7 @@ test("a machine page's save bar stays in the window while its limits scroll past
   await page.clock.setFixedTime(fixture.now);
   await page.setViewportSize({ width: 390, height: 700 });
   await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/machines/${W2}`);
+  await page.getByRole("button", { name: /^Max sessions/ }).click();
   await page.getByRole("spinbutton", { name: "Max sessions", exact: true }).fill("5");
   await page.evaluate(() => window.scrollTo(0, 0));
   await expect(page.getByRole("button", { name: "Save 1 change", exact: true })).toBeInViewport({ ratio: 1 });
