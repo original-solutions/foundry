@@ -46,7 +46,7 @@ Press **+**, then choose:
 
 **New task** and **New session** start on Claude. When the machine the session runs on has no Claude account and no gateway, they start on another agent. That agent is the first of Codex, Antigravity and Grok that is installed on that machine and can start. Codex and Grok need an account there that is not disabled, signed out or failed. Antigravity needs its own sign-in. Codex and Antigravity also need models Foundry could read. When none of them can start, the form stays on Claude.
 
-On a machine other than the one serving the page, a Claude login that does not say whose it is counts as no Claude account, so pick **Claude** by hand there.
+On a machine other than the one serving the page, an added Claude account that is disabled, signed out or failed does not count. A Claude login that does not say whose it is does not count there either, so pick **Claude** by hand there.
 
 An agent you pick stays picked, and so does the account it was picked with, while the machine has that account and it is not disabled. When a Codex account you picked with is later signed out or failed, Foundry refuses the start and does not move to another account by itself. In **New task**, click **Codex** again to use an account there that is not signed out or failed. In **New session**, pick one under **Account**.
 
