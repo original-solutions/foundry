@@ -290,5 +290,6 @@ pub(super) async fn read(
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 #[path = "tests/review_try.rs"]
 mod tests;

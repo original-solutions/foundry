@@ -3988,7 +3988,7 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
             .find(|line| line.trim_start().starts_with("From: "))
             .expect(&text);
         assert!(
-            from.contains("bug-analyst") && from.contains("security"),
+            from.contains("Bug analyst") && from.contains("Security"),
             "{text}"
         );
         assert!(text.contains(score), "{text}");
