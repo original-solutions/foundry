@@ -73,15 +73,16 @@ When a test needs you, it prints its sentence and waits for Enter. Then it shows
 | `"<number>"` | A number |
 | `"<session_id 1>"` | The first `session_id` that the run printed, as a string or a number. `prompt_id`, `tool_use_id` and `subagent_id` have their own numbers. The same id always has the same number, in both spellings of the field |
 | `"<field 1>"` | The first field name in that object that is not 1 to 40 letters and `_`, or that starts with `eyJ` as a token does |
-| `<address>`, `<removed>` | An email address and a token in the rest of the output, such as the end of the screen and what `grok --version` and `grok models` print. `~` there is your home folder |
+| `<address>`, `<removed>` | An email address and a token in the rest of the output, such as the end of the screen and what `grok --version` and `grok models` print. `~` there is your home folder, also where it came percent-encoded, as in `%2Fhome%2Fjane` |
+| `<folder>` | A folder or file name in a list of changed files. The test hides the name of each folder in `sessions/`, and each name that holds `%2F`, because Grok names a folder after the path it ran in |
 
 Id numbers compare only within one run of `cargo test`: `<session_id 1>` in the output of another run can be another session.
 
 A word of at most 40 letters, `_` and `-` that does not look like a token prints as it came in these fields: `hook_event_name`, `reason`, `error`, `notification_type`, `tool_name`, `permission_mode`, `source` and `subagent_type` at the top of a payload, and `type` and `status` below `background_tasks` or `session_crons`. A field name of letters and `_` prints as it came too. The test cannot tell whether such a word is private, so read the output before you paste it here.
 
-The end of the screen, what `grok --version` and `grok models` print, and the message of a failed test are plain text. The test replaces only three things in them: your home folder, email addresses, and words that look like a token. A word looks like a token when a part of it starts as a key does and is at least 12 characters long, or when it has a run of 40 or more characters with capitals, small letters and digits. A key starts with `sk-`, `xai-`, `eyJ`, `AIza`, `ya29.`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`. Everything else prints as it came: an account, team or session id, a name, a password, a short secret. Take those out yourself before you paste any of it.
+The end of the screen, what `grok --version` and `grok models` print, and the message of a failed test are plain text. The test replaces only three things in them: your home folder (as it is and percent-encoded), email addresses, and words that look like a token. A word looks like a token when a part of it starts as a key does and is at least 12 characters long, or when it has a run of 40 or more characters with capitals, small letters and digits. A key starts with `sk-`, `xai-`, `eyJ`, `AIza`, `ya29.`, `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` or `github_pat_`. Everything else prints as it came: an account, team or session id, a name, a password, a short secret. Take those out yourself before you paste any of it.
 
-**What a test leaves alone.** Each test compares `~/.grok` before and after, by the names, sizes and times of its files. It never reads the content of an `auth.json`. A test that changed a file there fails and names the file.
+**What a test leaves alone.** Each test compares `~/.grok` before and after, by the names, sizes and times of its files. It never reads the content of an `auth.json`. A test that changed a file there fails and names the file, with `<folder>` for a name that can hold a path.
 
 ### The council seat
 

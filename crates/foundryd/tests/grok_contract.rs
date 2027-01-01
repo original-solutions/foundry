@@ -28,7 +28,8 @@ use tempfile::TempDir;
 mod contract_support;
 
 use contract_support::{
-    git, on_path, plain, printable, printable_word, send_all, terminal_replies, write,
+    git, on_path, plain, printable, printable_word, send_all, terminal_replies, without_encoded,
+    write,
 };
 
 const SWITCH: &str = "FOUNDRY_GROK_CONTRACT";
@@ -1138,6 +1139,31 @@ fn contract() -> bool {
     wanted
 }
 
+fn names_to_show(files: &[PathBuf]) -> BTreeSet<String> {
+    let hidden = |parts: &[&str], at: usize| {
+        let of_a_folder = at == 1 && parts[0] == "sessions" && parts.len() > 2;
+        of_a_folder || parts[at].to_lowercase().contains("%2f")
+    };
+    let shown = |file: &PathBuf| {
+        let file = file.display().to_string();
+        let parts: Vec<_> = file.split('/').collect();
+        let shown = (0..parts.len()).map(|at| {
+            if hidden(&parts, at) {
+                "<folder>"
+            } else {
+                parts[at]
+            }
+        });
+        shown.collect::<Vec<_>>().join("/")
+    };
+    files.iter().map(shown).collect()
+}
+
+fn persons_files_to_show(files: &[PathBuf]) -> String {
+    let names = names_to_show(files);
+    format!("the run changed these files in ~/.grok: {names:?}")
+}
+
 fn by_hand(run: impl FnOnce()) {
     if !contract() {
         return;
@@ -1156,9 +1182,7 @@ fn by_hand(run: impl FnOnce()) {
     }));
     let changed = changed(&before, &listing(&persons));
     if !changed.is_empty() {
-        show(&format!(
-            "the run changed these files in ~/.grok: {changed:?}"
-        ));
+        show(&persons_files_to_show(&changed));
     }
     if let Err(panic) = ran {
         std::panic::resume_unwind(panic);
@@ -2305,6 +2329,31 @@ mod rig {
         let expected = "grok 1.0.116 (a1b2c3d) in ~/.grok, <address>: \
                         account_id 7, <removed>";
         assert_eq!(printable(&said, &[]), expected);
+    }
+
+    #[test]
+    fn a_shown_text_has_no_percent_encoded_home() {
+        let home = std::env::var("HOME").unwrap();
+        for encoded in ["%2F", "%2f"].map(|slash| home.replace('/', slash)) {
+            assert_eq!(
+                printable(&format!("answer: '/a/{encoded}%2Fwork/b.log' %2F"), &[]),
+                "answer: '/a/~%2Fwork/b.log' %2F"
+            );
+        }
+    }
+
+    #[test]
+    fn a_home_with_a_space_or_an_accent_is_found_in_every_encoding() {
+        let home = "/home/jané doe";
+        for (text, expected) in [
+            ("a/%2Fhome%2Fjan%C3%A9%20doe%2Fwork", "a/~%2Fwork"),
+            ("%2fhome%2fjan%c3%a9%20doe", "~"),
+            ("%2Fhome%2Fjané doe/b", "~/b"),
+            ("%2Fhome%2Fjan%C3", "%2Fhome%2Fjan%C3"),
+            ("100% %2Fhome%2Fann é%", "100% %2Fhome%2Fann é%"),
+        ] {
+            assert_eq!(without_encoded(text, home), expected);
+        }
     }
 
     #[test]
@@ -4436,26 +4485,6 @@ mod build {
         assert!(answer.contains(COBALT), "the conversation was not resumed");
     }
 
-    fn names_to_show(files: &[PathBuf]) -> BTreeSet<String> {
-        let hidden = |parts: &[&str], at: usize| {
-            let of_a_folder = at == 1 && parts[0] == "sessions" && parts.len() > 2;
-            of_a_folder || parts[at].to_lowercase().contains("%2f")
-        };
-        let shown = |file: &PathBuf| {
-            let file = file.display().to_string();
-            let parts: Vec<_> = file.split('/').collect();
-            let shown = (0..parts.len()).map(|at| {
-                if hidden(&parts, at) {
-                    "<folder>"
-                } else {
-                    parts[at]
-                }
-            });
-            shown.collect::<Vec<_>>().join("/")
-        };
-        files.iter().map(shown).collect()
-    }
-
     fn token_refresh() {
         let proxy = Proxy::letting_through(&REQUIRED_HOSTS);
         let account = Account::signed_in();
@@ -4888,7 +4917,9 @@ mod build {
         let token = format!("xai-{}", "aB3dE6gH9".repeat(5));
         let address = "person@example.com";
         let (_kept, shells) = shells();
-        let command = format!("true {token} {address} {home}/notes KEY={token}");
+        let encoded = home.replace('/', "%2F");
+        let output = format!("/a/sessions/{encoded}%2Fwork/0190/output.log");
+        let command = format!("true {token} {address} {home}/notes {output} KEY={token}");
         let shim = shells.folder.join("bash");
         started(&shells, &shim, &["-c", &command]);
         let proxy = Proxy::letting_through(&[]);
@@ -4908,7 +4939,7 @@ mod build {
         );
         assert!(of_the_shim.contains("~/notes"), "{of_the_shim}");
         assert!(of_the_proxy.contains("proxy: plain.example:80 refused"));
-        let encoded = home.replace('/', "%2F");
+        assert!(of_the_shim.contains("/a/sessions/~%2Fwork/0190/output.log"));
         let files = [
             format!("sessions/{encoded}%2Fwork/0190/chat.jsonl"),
             format!("sessions/{}/0190/chat.jsonl", home.replace('/', "-")),
@@ -4916,7 +4947,8 @@ mod build {
             "sessions/index.json".into(),
             "auth.json".into(),
         ];
-        let names = names_to_show(&files.map(PathBuf::from));
+        let files = files.map(PathBuf::from);
+        let names = names_to_show(&files);
         let expected = [
             "auth.json",
             "other/<folder>",
@@ -4924,7 +4956,15 @@ mod build {
             "sessions/index.json",
         ];
         assert_eq!(names, expected.map(String::from).into());
-        for shown in [of_the_shim, of_the_proxy, format!("{names:?}")] {
+        let of_the_person = persons_files_to_show(&files);
+        assert!(of_the_person.contains("sessions/<folder>/0190/chat.jsonl"));
+        assert!(!of_the_person.contains(&home.replace('/', "-")));
+        for shown in [
+            of_the_shim,
+            of_the_proxy,
+            of_the_person,
+            format!("{names:?}"),
+        ] {
             let shown = shown.to_lowercase();
             let (home, encoded) = (home.to_lowercase(), encoded.to_lowercase());
             for private in [&token.to_lowercase(), address, &home, &encoded] {
