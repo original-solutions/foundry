@@ -1,0 +1,182 @@
+{
+  "now": 1794457080000,
+  "personal": {
+    "account": "codex-personal",
+    "codex": {
+      "model": "gpt-5.4",
+      "effort": "high"
+    }
+  },
+  "snapshot": {
+    "type": "state",
+    "protocol": 95,
+    "records": [],
+    "settings": {
+      "seq": 7,
+      "machines": [
+        {
+          "id": "34203e7e-117d-5a87-a912-766ff319f5b6",
+          "name": "foundry-w4",
+          "address": "100.64.0.20",
+          "key": "31b3cb72a4085779affec788c076459631b3cb72a4085779affec788c0764596"
+        }
+      ],
+      "priority": [
+        "34203e7e-117d-5a87-a912-766ff319f5b6"
+      ],
+      "projects": [
+        {
+          "id": "a25c26ea-1811-5562-97c2-aa8a948769b8",
+          "name": "acme-web",
+          "repo": "https://github.com/example/acme-web"
+        }
+      ],
+      "limits": {},
+      "stamps": {},
+      "seen": {},
+      "overwritten": {},
+      "numbered": {},
+      "accounts": {
+        "defaults": {
+          "provider": "claude",
+          "model": "opus",
+          "effort": "high"
+        }
+      },
+      "council": {
+        "members": [
+          {
+            "account": "claude-work"
+          },
+          {
+            "account": "codex-work",
+            "codex": {
+              "model": "gpt-5.4",
+              "effort": "high"
+            }
+          },
+          {
+            "account": "claude-team"
+          }
+        ]
+      }
+    },
+    "online": [
+      "34203e7e-117d-5a87-a912-766ff319f5b6"
+    ],
+    "held": {
+      "34203e7e-117d-5a87-a912-766ff319f5b6": {
+        "logins": [
+          "alex"
+        ],
+        "skill": true,
+        "default": "alex",
+        "gateway": null,
+        "vims": null,
+        "agents": [
+          {
+            "provider": "codex",
+            "version": "0.179.0",
+            "models": [
+              {
+                "model": "gpt-5.4",
+                "efforts": [
+                  "medium",
+                  "high"
+                ]
+              },
+              {
+                "model": "gpt-5.4-mini",
+                "efforts": [
+                  "medium"
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "status": {
+      "34203e7e-117d-5a87-a912-766ff319f5b6": "online"
+    },
+    "accounts": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "claude",
+        "identity": "claude-work",
+        "email": "Work",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/claude-work",
+        "status": "ready"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000002",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "codex",
+        "identity": "codex-work",
+        "email": "Work",
+        "plan": {
+          "api_key": true
+        },
+        "directory": "/home/alex/.foundry/accounts/codex-work",
+        "status": "ready"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "claude",
+        "identity": "claude-team",
+        "email": "Team",
+        "plan": {
+          "subscription": "max"
+        },
+        "directory": "/home/alex/.foundry/accounts/claude-team",
+        "status": "ready"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000004",
+        "owner": "34203e7e-117d-5a87-a912-766ff319f5b6",
+        "provider": "codex",
+        "identity": "codex-personal",
+        "email": "Personal",
+        "plan": {
+          "api_key": true
+        },
+        "directory": "/home/alex/.foundry/accounts/codex-personal",
+        "status": "ready"
+      }
+    ]
+  },
+  "api": {
+    "GET /api/machine": {
+      "id": "34203e7e-117d-5a87-a912-766ff319f5b6"
+    },
+    "GET /api/attention": {
+      "items": []
+    },
+    "GET /api/briefs": {},
+    "GET /api/factory": {
+      "settings": {
+        "paused": false,
+        "poll_seconds": 60,
+        "feedback_seconds": 300,
+        "max_runs": 20,
+        "max_gates": 5,
+        "model": "opus",
+        "effort": "high"
+      },
+      "projects": []
+    },
+    "GET /api/placements": {
+      "requests": []
+    },
+    "GET /api/machines": {
+      "me": "34203e7e-117d-5a87-a912-766ff319f5b6",
+      "machines": []
+    },
+    "GET /api/council/members": {}
+  }
+}

@@ -1,0 +1,167 @@
+/// <reference lib="dom" />
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { appUrl, diff, fromApi, lines, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
+
+interface Fixture {
+  now: number;
+  personal: unknown;
+  snapshot: { settings: { council: { members: unknown[] } } & Record<string, unknown> } & Record<string, unknown>;
+  api: Api;
+}
+
+type Theme = "dark" | "light";
+type Board = "council" | "four-members" | "add-member";
+type Within = (page: Page) => Locator;
+
+interface Part {
+  name: string;
+  board: Board;
+  layer: string;
+  app: Within;
+  anyOrder?: boolean;
+  leftOut?: { layer: string; app: Within; text: string };
+}
+
+interface Shot {
+  png: Buffer;
+  text: string[];
+}
+
+const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/council.json"), "utf8")) as Fixture;
+const references = path.resolve(import.meta.dirname, "../../docs/specs/council-decisions");
+const renders = path.resolve(import.meta.dirname, "../test-results/council-visual");
+const WIDTH = 1464;
+const CONTENT = 1100;
+const MAX_DIFF_PIXELS = 100;
+const WAITING = "Members saved. Foundry cannot ask them yet.";
+
+const { settings } = fixture.snapshot;
+const fourMembers = { ...fixture.snapshot, settings: { ...settings, council: { members: [...settings.council.members, fixture.personal] } } };
+
+const council: Within = (page) => page.getByRole("region", { name: "Council", exact: true });
+const roster: Within = (page) => page.getByTestId("voting-roster");
+const dialog: Within = (page) => page.getByTestId("member-dialog");
+const readiness: Within = (page) => page.getByRole("region", { name: WAITING });
+const codexEffort = { layer: "Factory (high)", text: "high" };
+const codexRows: Within = (page) => roster(page).getByRole("listitem").filter({ has: page.locator("option:checked", { hasText: /^Codex/ }) });
+
+const HEADER: Part = { name: "page-header", board: "council", layer: "Page Head", app: (page) => council(page).locator("header").first() };
+const READY: Part = { name: "readiness", board: "council", layer: "Council readiness", app: readiness, leftOut: { layer: "Ready for questions", app: (page) => readiness(page).getByRole("heading"), text: WAITING } };
+const ROSTER: Part = { name: "members", board: "council", layer: "Voting roster", app: roster, leftOut: { ...codexEffort, app: (page) => codexRows(page).getByRole("combobox", { name: "Effort" }) } };
+const FOUR: Part = { ...ROSTER, name: "four-members", board: "four-members" };
+const EXAMPLE: Part = { name: "example-vote", board: "council", layer: "Example decision", app: (page) => page.getByTestId("example-vote") };
+const DIALOG: Part = { name: "add-member", board: "add-member", layer: "Add member dialog", app: dialog, anyOrder: true, leftOut: { ...codexEffort, app: (page) => dialog(page).getByRole("combobox", { name: "Effort" }) } };
+
+function served(snapshot: unknown): Served {
+  return { pages: themedPages(references, ["council", "four-members", "add-member"]), answer: fromApi(fixture.api), events: [snapshot] };
+}
+
+const test = base.extend<{ snapshot: unknown; guard: Guard }>({
+  snapshot: [fixture.snapshot, { option: true }],
+  guard: async ({ page, snapshot }, provide) => {
+    const guard = await own(page, served(snapshot));
+    await provide(guard);
+    guard.check();
+  },
+});
+
+test.use({ viewport: { width: WIDTH, height: 1260 }, deviceScaleFactor: 1, timezoneId: "Australia/Brisbane", locale: "en-AU" });
+
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(fixture.now);
+});
+
+async function referenceShot(page: Page, guard: Guard, theme: Theme, { board, layer, leftOut }: Part): Promise<Shot> {
+  await page.goto(`${REFERENCE}/${board}-${theme}.html`);
+  await page.addStyleTag({ content: TEST_CSS });
+  await settle(page, guard);
+  const element = page.locator(`[data-pencil-name="${layer}"]`);
+  await expect(element, `the ${theme} ${board} reference's ${layer} layer`).toHaveCount(1);
+  if (leftOut) {
+    const codex = element.locator('[data-pencil-name^="Member "]').filter({ has: page.locator('[data-pencil-name^="Codex"]') });
+    const within = (await codex.count()) > 0 ? codex : element;
+    const labels = within.locator(`[data-pencil-name="${leftOut.layer}"]`);
+    expect(await labels.count(), `the ${leftOut.layer} labels to leave out`).toBeGreaterThan(0);
+    for (const label of await labels.all()) await label.evaluate((node) => (node.textContent = ""));
+  }
+  return { png: await element.screenshot(SHOT), text: await lines(element) };
+}
+
+async function openCouncil(page: Page, guard: Guard, theme: Theme) {
+  await page.goto(`${appUrl()}/settings/appearance`);
+  await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+  await page.goto(`${appUrl()}/settings/council`);
+  await expect(readiness(page)).toBeVisible();
+  await page.addStyleTag({ content: TEST_CSS });
+  await settle(page, guard);
+  expect((await council(page).boundingBox())?.width, "the width of the page's content").toBe(CONTENT);
+}
+
+async function openDialog(page: Page, guard: Guard, theme: Theme) {
+  await openCouncil(page, guard, theme);
+  await page.getByRole("button", { name: "Add member", exact: true }).click();
+  await dialog(page).getByRole("combobox", { name: "Agent & connected account" }).selectOption({ label: "Codex · Personal" });
+  await dialog(page).getByRole("combobox", { name: "Model on Codex · Personal" }).selectOption("gpt-5.4");
+  await dialog(page).getByRole("combobox", { name: "Effort" }).selectOption("high");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await settle(page, guard);
+}
+
+async function appShot(page: Page, { name, app, leftOut }: Part): Promise<Shot> {
+  const element = app(page);
+  await expect(element, `the app's ${name}`).toHaveCount(1);
+  const text = await lines(element);
+  if (!leftOut) return { png: await element.screenshot(SHOT), text };
+  const labels = await leftOut.app(page).all();
+  expect(labels.length, `the app's ${leftOut.text} labels to leave out`).toBeGreaterThan(0);
+  for (const label of labels) await label.evaluate((node) => ((node as HTMLElement).style.color = "transparent"));
+  return { png: await element.screenshot(SHOT), text: text.filter((line) => line !== leftOut.text) };
+}
+
+async function compare(page: Page, theme: Theme, part: Part, reference: Shot) {
+  const stem = `council-${theme}-${part.name}`;
+  const file = snapshotOf(renders, `${stem}.png`, reference.png);
+  const app = await appShot(page, part);
+  await writeRenders(page, renders, stem, app.png, reference.png);
+  expect(size(app.png), `the ${theme} ${part.name} size against its picture`).toBe(size(reference.png));
+  await expect.soft(part.app(page), `the app's ${theme} ${part.name} against its picture`).toHaveScreenshot(file, { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS });
+  const read = (text: string[]) => (part.anyOrder ? text.toSorted() : text);
+  expect(read(app.text), `the ${theme} ${part.name} text, line by line`).toEqual(read(reference.text));
+}
+
+for (const theme of ["dark", "light"] as const) {
+  test(`${theme}: the page header, the members table and the example vote match the pictures`, async ({ page, guard }) => {
+    const parts = [HEADER, READY, ROSTER, EXAMPLE];
+    const shots: Shot[] = [];
+    for (const part of parts) shots.push(await referenceShot(page, guard, theme, part));
+    await openCouncil(page, guard, theme);
+    for (const [at, part] of parts.entries()) await compare(page, theme, part, shots[at]);
+  });
+
+  test(`${theme}: the Add member dialog matches the picture`, async ({ page, guard }) => {
+    const shot = await referenceShot(page, guard, theme, DIALOG);
+    await openDialog(page, guard, theme);
+    await compare(page, theme, DIALOG, shot);
+  });
+
+  test.describe("with four members", () => {
+    test.use({ snapshot: fourMembers });
+
+    test(`${theme}: the members table matches the picture`, async ({ page, guard }) => {
+      const shot = await referenceShot(page, guard, theme, FOUR);
+      await openCouncil(page, guard, theme);
+      await compare(page, theme, FOUR, shot);
+    });
+  });
+}
+
+test("an 8px shift of one selector is past the pixel limit", async ({ page, guard }) => {
+  await openCouncil(page, guard, "dark");
+  const before = await roster(page).screenshot(SHOT);
+  await roster(page).getByRole("combobox", { name: "Model" }).evaluate((select) => ((select.parentElement as HTMLElement).style.transform = "translateX(8px)"));
+  const after = await roster(page).screenshot(SHOT);
+  expect((await diff(page, after, before)).count).toBeGreaterThan(MAX_DIFF_PIXELS);
+});
