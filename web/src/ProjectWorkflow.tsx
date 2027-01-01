@@ -3,6 +3,7 @@ import { useId, type ComponentType, type ReactNode } from "react";
 import type { Project } from "./api";
 import type { FactoryConfig, ReviewMode } from "./generated/rest";
 import type { DirectorSettings, DisputedFindingMode, NeedsInfoMode, ProjectFactory, StuckRetryMode } from "./generated/wire";
+import { directorDefaults } from "./directorApi";
 import { githubRepo } from "./integrations";
 import { projectSpot } from "./landing";
 import { problemLine, useFactoryConfig } from "./ProjectFactoryConfig";
@@ -55,10 +56,10 @@ function directorDoes({ needs_info, stuck_retry, disputed_finding }: DirectorSet
   return [...stops, RULING_WORDS[disputed_finding ?? "off"]].filter(Boolean).join(" ");
 }
 
-function recovery(director: DirectorSettings | undefined): { words: Words; hash: string } {
+function recovery(director: DirectorSettings): { words: Words; hash: string } {
   const waits = "A run that stops waits for a person.";
-  if (director?.paused) return { words: { value: "The Director is paused", help: waits }, hash: "paused" };
-  const does = director && directorDoes(director);
+  if (director.paused) return { words: { value: "The Director is paused", help: waits }, hash: "paused" };
+  const does = directorDoes(director);
   if (!does) return { words: { value: "The Director is set to do nothing", help: waits }, hash: "needs_info" };
   return { words: { value: "Director", help: `${does} A person can always step in.` }, hash: "paused" };
 }
@@ -275,7 +276,7 @@ function Workflow({ project, state }: { project: Project; state: PageProps["stat
   const council: Place = { category: "council", hash: `${seat.id}_agent`, name: "Open Council", text: "Open" };
   const gate = read.data?.gate;
   const reviewers = read.data?.review && reviewersOf[read.data.review];
-  const recover = recovery(state.settings.director);
+  const recover = recovery({ ...(state.settings.director ?? directorDefaults), ...own?.director_responses });
   const known = !read.isError && gate !== undefined && reviewers !== undefined;
   const refusal = !repo ? ["The repository is not on GitHub."] : read.isError ? [read.error.message] : read.data?.errors.length ? read.data.errors.map(problemLine) : ["This daemon does not say what the gate and the review run."];
   const problems = read.data !== undefined && !read.isError && read.data.errors.length > 0;
