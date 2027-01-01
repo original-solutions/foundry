@@ -44,10 +44,10 @@ pub(super) fn env(
     git: impl Fn() -> Command,
     worktree: &Path,
 ) -> Vec<(String, String)> {
-    let held = auth.session_env();
     let mut config = vec![
         (credential_key("helper"), String::new()),
         (credential_key("username"), "x-access-token".to_owned()),
+        (credential_key("useHttpPath"), "false".to_owned()),
     ];
     let missing = |name: &str| {
         let args = [
@@ -60,7 +60,7 @@ pub(super) fn env(
     };
     let (no_name, no_email) = (missing("user.name"), missing("user.email"));
     if no_name || no_email {
-        let identity = identities.of(auth.login(), &held[0].1);
+        let identity = identities.of(auth.login(), auth.token());
         if no_name {
             config.push(("user.name".into(), identity.name));
         }
@@ -71,7 +71,7 @@ pub(super) fn env(
     let first: usize = inherited_count
         .and_then(|count| count.trim().parse().ok())
         .unwrap_or(0);
-    let mut env = Vec::from(held);
+    let mut env = Vec::from(auth.session_env());
     env.push((COUNT_VAR.into(), (first + config.len()).to_string()));
     for (at, (key, value)) in (first..).zip(config) {
         env.push((format!("GIT_CONFIG_KEY_{at}"), key));

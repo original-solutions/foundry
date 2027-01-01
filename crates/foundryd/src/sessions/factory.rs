@@ -1116,25 +1116,12 @@ fn factory_env(
     let auth = GitAuth::for_login(secrets, login, data)?;
     let mut git = Command::new("git");
     auth.apply(&mut git);
-    // `git` holds the token: it is read from, and never formatted.
-    let get = |name: &str| {
-        git.get_envs()
-            .find(|(key, _)| *key == name)
-            .and_then(|(_, value)| value)
-            .map(|value| value.to_string_lossy().into_owned())
-    };
-    let (Some(askpass), Some(token), Some(protocols)) = (
-        get("GIT_ASKPASS"),
-        get(git_auth::TOKEN_VAR),
-        git_auth::allowed_protocols(&git),
-    ) else {
+    let Some(protocols) = git_auth::allowed_protocols(&git) else {
         return Err(SessionError::NoAskpass);
     };
-    let Identity { name, email } = identities.of(login, &token);
-    let mut env = vec![
-        (git_auth::GH_TOKEN_VAR.to_owned(), token.clone()),
-        ("GIT_ASKPASS".into(), askpass),
-        (git_auth::TOKEN_VAR.into(), token),
+    let Identity { name, email } = identities.of(login, auth.token());
+    let mut env = Vec::from(auth.session_env());
+    env.extend([
         ("GIT_CONFIG_COUNT".into(), "3".into()),
         ("GIT_CONFIG_KEY_0".into(), "credential.helper".into()),
         ("GIT_CONFIG_VALUE_0".into(), String::new()),
@@ -1144,7 +1131,7 @@ fn factory_env(
         ("GIT_CONFIG_VALUE_2".into(), email),
         ("GIT_CONFIG_PARAMETERS".into(), OWNER_CONFIG_OFF.into()),
         protocols,
-    ];
+    ]);
     env.extend(
         git_auth::helpers_off_env()
             .into_iter()

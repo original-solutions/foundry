@@ -209,6 +209,10 @@ impl GitAuth {
         &self.login
     }
 
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+
     pub fn session_env(&self) -> [(String, String); 3] {
         [
             (GH_TOKEN_VAR.into(), self.token.clone()),
