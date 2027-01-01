@@ -1,4 +1,4 @@
-# 210. A ChatGPT plan pays for factory work
+# 211. A ChatGPT plan pays for factory work
 
 Status: accepted, 2027-01-01
 
