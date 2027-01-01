@@ -1,12 +1,11 @@
 import { Link } from "@tanstack/react-router";
-import { type FC, type ReactNode, useContext, useId, useMemo, useRef } from "react";
+import { type FC, type ReactNode, useContext, useId, useRef } from "react";
 import type { Project } from "./api";
 import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments } from "./experiments";
 import { issueShown } from "./factory";
 import { lookAtColumn } from "./flow/columnInView";
 import { filterBoard, useFlowFilter } from "./flow/filter";
-import { unlockedBy } from "./flow/mergeFacts";
-import { upNextOrder } from "./flow/UpNext";
+import { firstNamed, useShownGroups } from "./flow/UpNext";
 import { FlowBoardContext } from "./flow/useFlowBoard";
 import { ArrowRightIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
 import { useLanding } from "./landing";
@@ -109,11 +108,8 @@ function UnlocksOn({ projects }: { projects: Project[] }) {
   const all = useContext(FlowBoardContext);
   const filter = useFlowFilter();
   const phone = !useMediaQuery(MD, true);
-  const blocker = useMemo(() => {
-    const next = all ? filterBoard(all, filter).columns.next : [];
-    const rows = upNextOrder(next, { phone, open: false, shown: { postponed: false, waiting: false } });
-    return rows.find((card) => unlockedBy(card, next, projects).some((one) => one.card.project === card.project))?.issue;
-  }, [all, filter, phone, projects]);
+  const shown = useShownGroups();
+  const blocker = all ? firstNamed(filterBoard(all, filter).columns.next, projects, { phone, open: false, shown })?.issue : undefined;
   return <>{blocker === undefined ? "Open Up next to see the issue names below each blocker." : `Open Up next to see the issues under ${issueShown(blocker)}.`}</>;
 }
 

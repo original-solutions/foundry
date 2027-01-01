@@ -205,6 +205,18 @@ describe("the Labs page", () => {
       says(ANY);
     });
 
+    it("passes over a blocker that only a wide screen shows, on a phone", async () => {
+      const queue = [...Array.from({ length: 10 }, (_, at) => entry(at + 1)), entry(40, [8])];
+      const { unmount } = await showWith(queue);
+      says(under(8));
+      unmount();
+      localStorage.clear();
+      forgetExperiments();
+      vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener: () => {}, removeEventListener: () => {} }));
+      await showWith(queue);
+      says(ANY);
+    });
+
     it("passes over a blocker that Flow's filter hides", async () => {
       setFlowFilter({ project: "p2" });
       await showWith([entry(7), entry(8, [7]), entry(9, [], {}, "p2"), entry(10, [9], {}, "p2")]);
