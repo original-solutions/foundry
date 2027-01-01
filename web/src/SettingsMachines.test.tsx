@@ -476,6 +476,17 @@ describe("the ways out of the Machines page", () => {
   });
 });
 
+describe("a machine's AI providers in its row", () => {
+  const counts = (machine: string) => [...new Set(within(entry(machine)).getAllByText(/^\d \/ \d$/).map((e) => e.textContent?.match(/^\d \/ \d/)?.[0]))];
+
+  it("counts the ones signed in there out of all it can hold", async () => {
+    const accounts = [{ id: "a1", owner: ME, provider: "claude", identity: "org/ann@acme.dev", email: "ann@acme.dev", directory: "/h/a1", status: "ready" } as const];
+    await renderApp(<SettingsMachines {...pageProps({ state: { ...emptyState, synced: true, settings: laptopFirst, accounts }, machines: fleet(records, laptopFirst), here: ME })} />);
+    expect(counts("studio")).toEqual(["1 / 4"]);
+    expect(counts("laptop")).toEqual(["0 / 4"]);
+  });
+});
+
 describe("the Machines page on a phone", () => {
   const phone = () => vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
   const given = () => settings({ ...laptopFirst, fleet_limits: { max_sessions: 2, max_load_per_core: 2, min_free_disk: 50e9 }, limits: { [OTHER]: { max_sessions: 3, max_load_per_core: NO_MAX_LOAD_PER_CORE, min_free_disk: 0 } } });
