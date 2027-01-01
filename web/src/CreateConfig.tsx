@@ -1,5 +1,6 @@
 import { useMutation } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { focusRing, outlined } from "./AccountDialog";
 import type { Shown } from "./factoryReadout";
 import type { FleetState, MachineView } from "./fleet";
 import { holds, targetsOf } from "./githubAccounts";
@@ -55,7 +56,16 @@ function said({ answer, repo }: { answer: Answer; repo: string }): string | unde
   return answer.state === "empty" ? `${repo} has no commits yet.` : undefined;
 }
 
-export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
+const LOOK = {
+  block: { label: "Create the config", box: "mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-3.5 text-[0.8125rem]", button: compactButton },
+  row: {
+    label: "Add config",
+    box: "text-xs [&>p]:px-5 [&>p]:pb-3",
+    button: `absolute top-[31px] right-(--add-right) h-[26px] rounded-md px-[9px] text-xs font-semibold whitespace-nowrap text-(--set-text) hover:bg-(--set-raised) disabled:opacity-50 ${outlined} ${focusRing}`,
+  },
+};
+
+export function CreateConfig({ shown, fleet, place = "block" }: { shown: Shown; fleet: Fleet; place?: keyof typeof LOOK }) {
   const { entry, factory } = shown;
   const actions = useTerminalActions();
   const asking = useRef<AbortController>(undefined);
@@ -77,11 +87,11 @@ export function CreateConfig({ shown, fleet }: { shown: Shown; fleet: Fleet }) {
     look.mutate(asking.current.signal);
   };
 
-  const label = look.isError ? "Try again" : "Create the config";
+  const label = look.isError ? "Try again" : LOOK[place].label;
   const words = look.data && said(look.data);
   return (
-    <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 pl-3.5 text-[0.8125rem]">
-      <button ref={pressed} type="button" disabled={look.isPending} className={compactButton} onClick={ask}>
+    <div className={LOOK[place].box}>
+      <button ref={pressed} type="button" disabled={look.isPending} className={LOOK[place].button} onClick={ask}>
         {look.isPending ? "Checking…" : label}
       </button>
       {look.isError && (
