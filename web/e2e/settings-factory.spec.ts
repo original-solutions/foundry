@@ -51,7 +51,7 @@ test.describe("Settings → Factory on a phone", () => {
     const content = page.getByTestId("settings-content");
     const title = content.getByRole("heading", { name: "Factory", exact: true }).first();
     const regions = ["Runs", "When the model pool is spent", "Timing", "Related settings", "Build agent", "Status"].map((name) => content.getByRole("region", { name, exact: true }));
-    const parts = [title, content.locator('[data-land="paused"]'), ...regions, content.getByRole("complementary", { name: "Right now" })];
+    const parts = [title, content.locator('[data-land="paused"]'), ...regions, content.getByRole("complementary", { name: "Right now" }), content.getByText("The exception is a new model or effort"), content.getByText("How every machine runs work.")];
     const tops = await Promise.all(parts.map(async (part) => (await part.boundingBox())!.y));
     expect(tops).toEqual([...tops].sort((a, b) => a - b));
     expect(await content.evaluate((pane) => pane.scrollWidth - pane.clientWidth)).toBe(0);

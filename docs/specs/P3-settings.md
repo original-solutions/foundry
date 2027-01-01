@@ -109,7 +109,7 @@ The Composer's draft (the task, base, model, machine and workspace name) and its
 
 ## Pages
 
-Factory: "How every machine runs work. Shared by the whole fleet, so a change here applies everywhere." The page looks as the `factory` and `factory-off` frames of [settings-design.md](settings-design.md) draw it. It fills the width of the settings pane, with a "Right now" panel beside the heading on a wide screen and after everything else in a narrower window.
+Factory: "How every machine runs work. Shared by the whole fleet, so a change here applies everywhere." The page looks as the `factory` and `factory-off` frames of [settings-design.md](settings-design.md) draw it. It fills the width of the settings pane, with a "Right now" panel beside the heading on a wide screen and after everything else in a narrower window. On a phone that sentence moves from under the heading to below the panel and its notes.
 
 At the top, a banner, "Claiming new issues", says whether the fleet claims them: green, with a switch that reads On and "Active runs finish if turned off" beside it, or a plain card, with a switch that reads Off and "Active runs will finish." beside it. Under the title it reads "<n> of <max> runs going · <n> of <max> gates checking", and while claiming is on "· looks for issues every <s> s". On a phone it counts the slots busy and the runs building and in review instead. The switch is the fleet's Claim new issues, and goes through the review bar like the rest.
 
