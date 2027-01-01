@@ -107,9 +107,9 @@
 //!
 //! An error is `{"error": "..."}` with a status that says what kind it was, a request axum
 //! refuses (a body that is not the JSON wanted, an unknown route or method, a socket path asked
-//! for without an upgrade) included. A repo git cannot fetch adds `"reason": "git_fetch"`, so a
-//! client can point at the project's address without reading the text. A carried call that names
-//! a route the owner does not carry is `400` with `"reason": "not_carried"`.
+//! for without an upgrade) included. A repo git cannot fetch adds `"reason": "git_fetch"`, or
+//! `"git_fetch_token"` when the fetch used a stored host token, so a client can say what to fix.
+//! A carried call to a route the owner does not carry is `400` with `"reason": "not_carried"`.
 //!
 //! The server is bound by [`bind`], which refuses any address but loopback and Tailscale's.
 //! A browser can still be made to call it from any page it has open, so every request must

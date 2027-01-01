@@ -2449,6 +2449,9 @@ pub struct MachineHeld {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub notify_webhook: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub service_tokens: Option<Vec<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",

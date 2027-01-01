@@ -32,7 +32,7 @@ interface Shot {
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/council.json"), "utf8")) as Fixture;
 const references = path.resolve(import.meta.dirname, "../../docs/specs/council-decisions");
 const renders = path.resolve(import.meta.dirname, "../test-results/council-visual");
-const WIDTH = 1464;
+const WIDTH = 1440;
 const CONTENT = 1100;
 const MAX_DIFF_PIXELS = 100;
 const QUESTIONS = "Ready for questions";

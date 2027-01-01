@@ -17,6 +17,7 @@ MADE_HOME=0
 DATA=""
 DAEMON_PID=""
 UI_PID=""
+GITHUB_PID=""
 cleanup() {
   [ "$READY" = 1 ] && return
   [ -n "$UI_PID" ] && { kill "$UI_PID" 2>/dev/null || true; }
@@ -24,6 +25,7 @@ cleanup() {
     kill "$DAEMON_PID" 2>/dev/null || true
     for _ in $(seq 100); do kill -0 "$DAEMON_PID" 2>/dev/null || break; sleep 0.1; done
   fi
+  [ -n "$GITHUB_PID" ] && { kill "$GITHUB_PID" 2>/dev/null || true; }
   [ -n "$DATA" ] && rm -rf "$DATA"
   [ "$MADE_HOME" = 1 ] && rm -rf "$HOMEDIR" "$RUN/state"
   echo "launch.sh: failed; stopped what it started and deleted the data dir" >&2
@@ -54,6 +56,7 @@ API_PORT=$API_PORT
 UI_PORT=$UI_PORT
 DAEMON_PID=$DAEMON_PID
 UI_PID=$UI_PID
+GITHUB_PID=$GITHUB_PID
 DATA=$DATA
 STATE
 }
@@ -74,8 +77,9 @@ session_steps() {
 - hook: {event: SessionStart}
 - print: "fake agent ready"
 - wait_prompt
-- hook: {event: Stop}
 YAML
+  [ "$FRESH" != 1 ] || echo "- sleep_ms: 5000"
+  echo "- hook: {event: Stop}"
   for _ in $(seq 50); do echo "- wait_input"; done
 }
 if [ "$FRESH" = 1 ]; then
@@ -123,7 +127,12 @@ API_PORT="$(free_port)"
 UI_PORT="$(free_port)"
 
 if [ "$FRESH" = 1 ]; then
-  GATEWAY=(-u FOUNDRY_GATEWAY_URL)
+  GITHUB_PORT="$(free_port)"
+  GATEWAY=(-u FOUNDRY_GATEWAY_URL FOUNDRY_GITHUB_API="http://127.0.0.1:$GITHUB_PORT")
+  node "$ROOT/web/e2e/github-stand-in.mjs" "$HOMEDIR" "$GITHUB_PORT" > /dev/null 2> "$RUN/github.log" < /dev/null &
+  GITHUB_PID=$!
+  github_answers() { [ "$(curl -sS -o /dev/null -w '%{http_code}' "http://127.0.0.1:$GITHUB_PORT/user" 2>/dev/null)" = 401 ]; }
+  wait_for "the GitHub stand-in to answer" "$RUN/github.log" "$GITHUB_PID" github_answers
 else
   GATEWAY=(FOUNDRY_GATEWAY_URL="http://gateway.invalid:8317")
 fi

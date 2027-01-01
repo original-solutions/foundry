@@ -109,10 +109,11 @@ describe("grokRefusal", () => {
 describe("accountsSummary with Grok", () => {
   const records = [account("1", "Work"), account("1", "Work", { owner: "m2" }), account("3", "Gone", { removed: true })];
 
-  it("counts each machine's account", () => {
-    expect(accountsSummary(records, undefined)).toBe("Grok · 2 accounts");
-    expect(accountsSummary([...records, account("5", "a", { provider: "claude" })], undefined)).toBe("Claude and Grok · 3 accounts");
-    expect(accountsSummary([...records, account("5", "a", { provider: "claude" }), account("6", "b", { provider: "codex" })], undefined)).toBe("Claude, Codex and Grok · 4 accounts");
+  it("names Grok after the providers before it", () => {
+    expect(accountsSummary(records, undefined)).toBe("Grok");
+    expect(accountsSummary([...records, account("5", "a", { provider: "claude" })], undefined)).toBe("Claude · Grok");
+    expect(accountsSummary([...records, account("5", "a", { provider: "claude" }), account("6", "b", { provider: "codex" })], undefined)).toBe("Claude · Codex · Grok");
+    expect(accountsSummary(records, undefined, true)).toBe("Antigravity · Grok");
   });
 });
 

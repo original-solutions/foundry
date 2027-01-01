@@ -158,6 +158,13 @@ describe("a project idle for want of a factory config", () => {
     expect(within(card).queryByRole("alert")).toBeNull();
   });
 
+  it("says the config could not be checked when a missing config comes without its setup task", async () => {
+    const { card, onNewTask } = await show({ answers: { [ME]: says("absent") } });
+    press(card);
+    expect((await within(card).findByRole("alert")).textContent).toBe(UNCHECKED);
+    expect(onNewTask).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["no machine holds a login", { held: { [ME]: holding("stranger") } }],
     ["the machine that holds one is offline", { held: { [OTHER]: holding("bot") }, machines: [machine(ME, 1), machine(OTHER, 2, "offline")] }],

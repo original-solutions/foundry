@@ -1123,6 +1123,7 @@ async fn ending_one_seat_leaves_the_gate_session_and_the_other_seat_running() {
                 project,
                 model: MODEL.into(),
                 effort: EFFORT.into(),
+                run: None,
             },
             f.line(),
         )
@@ -1170,6 +1171,7 @@ async fn a_begin_looks_among_the_sessions_but_the_seats() {
                 project,
                 model: MODEL.into(),
                 effort: EFFORT.into(),
+                run: None,
             },
             f.line(),
         )

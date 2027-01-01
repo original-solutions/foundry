@@ -30,13 +30,34 @@ Each group has its own icon and colour, and the category you have open is marked
 
 A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, and **This browser** reads `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** reads how many voting members it has, such as `2 voting members`. With none, it lists each review seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Credentials** always reads `Services and tokens`, and **Labs** always reads `Experimental features`.
+Under each category, a line shows its current values, so you can check a setting without opening its page:
 
-Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
+- **Factory**: the model, the effort and the limits, such as `opus · high · 3 runs · 2 gates`.
+- **Projects**: `3 projects`, or `3 projects · 1 stopped` while the factory is stopped on one.
+- **Schedules**: how many repeat each way and the next run, such as `2 daily · 1 weekly · next 09:00 tomorrow`, or `None`.
+- **Machines**: `3 machines`, adding `· Vims` while a Vims login is set.
+- **AI accounts**: the providers in use, such as `Claude · Codex`, or `None`.
+- **Skills**: `12 skills`, or `None`.
+- **Director**: `running`, or `off` while it is paused.
+- **Council**: how many voting members it has, such as `2 voting members`. With none, it reads each review seat's own model in list order, such as `opus · Factory's · sonnet`, or `Factory's model` when no seat has one.
+- **Credentials**: always `Services and tokens`.
+- **Vims**: its limit, such as `8 vCPU`, adding `· relay` while the relay is on.
+- **This browser**: `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off.
+- **Labs**: always `Experimental features`.
+
+A badge beside a category's name says something there wants a look:
+
+- **Factory**: a count such as `2 to do`, while its [Status](factory.md#what-each-project-shows) has something for you to do.
+- **Projects**: how many are stopped.
+- **Schedules**: how many are `paused`.
+- **Machines**: how many are `offline`, `paused` or have an `update ready`. With more than one kind, each badge shows only its count. Hold the pointer over it to read which it is.
+- **AI accounts**: how many are `at limit`.
+- **Skills**: how many new lessons wait, such as `2 new`.
+- **This browser**: `no webhook`, when you have set up **When nobody is watching** and no machine holds a webhook.
 
 Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the group names, the lines of values or the entries under Machines. Reach a machine's page from **Machines** there. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, with the group names, each category with its line of values and every machine with its mark, and one tap opens any of them.
+On a narrow screen the list is not beside the page. Tap **‹ Settings** above the page: a dialog shows the whole list as on a wide screen, and one tap opens any category. A machine's page, an open project, its Workflow page and **When nobody is watching** go back to the page they belong to, such as **‹ All machines**. There, tap the sliders icon at the right to see the whole list.
 
 ## Save your changes
 
@@ -50,7 +71,7 @@ Each field on **Director** and each review seat's field on **Council** ends its 
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
-This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog) and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
 ## Factory
 
@@ -102,7 +123,9 @@ The list starts empty. Click **Add member** and choose:
 - **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**, whatever the account. For Codex or Grok, the models your machines report. Once you name an account, only the ones its own machines report are listed. An agent with no reported models takes a name you type.
 - **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on an OpenAI API key or an endpoint, never on a ChatGPT plan.
 
-Each member is a row you can change in place, and the trash can at the end of the row removes it. On a phone, tap a member to change or remove it. Each change saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+Each member is a row you can change in place, and the trash can at the end of the row removes it. A change made in the row saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+
+On a phone, tap a member to open **Edit member**. What you change there is saved only when you press **Save member**; **Cancel**, or closing the dialog, drops it. **Remove member** removes the member at once.
 
 The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
 
@@ -269,13 +292,13 @@ Pause, Resume, Edit and Remove are sent at once, not through the bar. If Foundry
 
 **Settings → Skills** lists the skills in each machine's skills hub, `.claude/skills` in the home of the user `foundryd` runs as. A session on a machine reads that machine's hub as it is at that moment, so a prompt names a skill there as `/<name>`. Foundry keeps no copy of a hub skill. A factory start on a machine whose hub has no `factory-build` is refused. When the coordinator starts, it changes each schedule whose task begins `/foundry:<name>` to begin with the name of the matching skill in a machine's hub. A factory run on [Vims](factory.md#runs-on-vims) gets the hub of the machine that placed it. Skills uploaded to the fleet before are gone: each machine deletes its copy when it starts.
 
-The page adds nothing. Each skill shows once, however many machines hold it: its name, the first line of its description, the machines that have it, such as `Mac, VPS` or `Mac only`, and its command `/<name>` with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Find a skill**, above the list, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back.
+The page adds nothing. Each skill shows once, however many machines hold it: its name, the first line of its description, the machines that have it, such as `Mac, VPS` or `Mac only`, and its command `/<name>` with a copy button. When the browser does not allow copying, the button selects the command for you to copy. **Find a skill**, beside the heading, or above the list on a narrow screen, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back.
 
 Under the list, `VPS has no skills hub.` names each machine without one. A folder in a hub whose name is not a skill name is left out, and a line names it: `Mac skips Bad_Name: a skill name is lowercase letters, digits and hyphens.`
 
 ### Lessons
 
-A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows `1 new lesson`, and a band above the list counts them and says which machine writes them, for example `2 new lessons in 2 skills. Mac writes them to its skills folders.`
+A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows how many, such as `1 new`, and the skill with the most comes first. A band above the list counts them and says which machine writes them, for example `2 new lessons in 2 skills. Mac writes them to its skills folders.`
 
 - **Lessons** opens a skill's lessons. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date.
 - **Discard** asks first. Click **Discard lesson** to confirm, or **Cancel**.
@@ -346,7 +369,7 @@ With nothing waiting, **Release** says whether every machine runs the same relea
 
 ### Update agent CLIs
 
-A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the machine's entry in the Settings list reads `update ready`, or `paused` if the machine is paused.
+A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the **Machines** entry in the Settings list has a badge such as `1 update ready`, or `1 paused` if the machine is paused.
 
 **Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. If a second try fails exactly as the first did and the page heard nothing of it, the row stays on **Updating…**: reload the page to see the failure and send it again. An offline machine's row reads `Offline` and cannot be ticked.
 
@@ -400,7 +423,7 @@ Pause a machine when runs placed on it keep failing, for example because its ser
 
 When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
-The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet, and its entry under **Machines** in Settings shows a `paused` chip.
+The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet, and the **Machines** entry in the Settings list has a badge such as `1 paused`.
 
 To resume, turn the switch on. It reads **Taking work**.
 

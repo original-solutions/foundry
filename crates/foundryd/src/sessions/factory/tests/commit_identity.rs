@@ -435,6 +435,7 @@ async fn a_gate_session_and_a_persons_session_get_no_user_name_and_read_no_accou
         project: ProjectId::random(),
         model: MODEL.into(),
         effort: EFFORT.into(),
+        run: None,
     };
 
     let gated = sessions

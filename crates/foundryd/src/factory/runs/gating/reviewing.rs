@@ -39,6 +39,25 @@ use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::review_result::ReviewExit;
 use crate::workspaces::{ReviewSettle, ReviewSetup};
 
+fn last_verdict(text: &str) -> &str {
+    if text.starts_with("commit: ") {
+        return text;
+    }
+    text.rfind("\ncommit: ").map_or("", |at| &text[at + 1..])
+}
+
+pub(super) fn ended_open(log: &Log, req: &Req, text: &str) -> bool {
+    let open = |saved: &Saved| saved.status == "open" && saved.head.eq_ignore_ascii_case(&req.sha);
+    if let Some(round) = log.saved.iter().find(|round| round.k == req.k) {
+        return open(&round.saved);
+    }
+    let Some((code, _)) = &req.ended else {
+        return false;
+    };
+    review::parse(last_verdict(text).as_bytes())
+        .is_some_and(|file| file.exit == i64::from(*code) && file.last.as_ref().is_some_and(open))
+}
+
 pub(in crate::factory::runs) struct CouncilOf {
     pub run: String,
     pub review: u64,
@@ -1064,7 +1083,7 @@ impl Gate<'_, '_> {
                         && req.ended.is_some()
                 })
                 .filter(|req| req.sha.eq_ignore_ascii_case(sha))
-            && self.ended_open(log, req)?
+            && ended_open(log, req, &self.ended_text(req)?)
         {
             return self.settle_review(req.clone(), turn).map(Some);
         }
@@ -1076,19 +1095,11 @@ impl Gate<'_, '_> {
         Ok(None)
     }
 
-    fn ended_open(&self, log: &Log, req: &Req) -> Result<bool, RunError> {
-        let open =
-            |saved: &Saved| saved.status == "open" && saved.head.eq_ignore_ascii_case(&req.sha);
-        if let Some(round) = log.saved.iter().find(|round| round.k == req.k) {
-            return Ok(open(&round.saved));
+    fn ended_text(&self, req: &Req) -> Result<String, RunError> {
+        match &req.ended {
+            Some((_, tail)) => self.hidden(tail, REVIEW_VERDICT),
+            None => Ok(String::new()),
         }
-        let Some((code, tail)) = &req.ended else {
-            return Ok(false);
-        };
-        let file = review::parse(self.review_text(tail)?.as_bytes());
-        Ok(file.is_some_and(|file| {
-            file.exit == i64::from(*code) && file.last.as_ref().is_some_and(open)
-        }))
     }
 
     pub(super) fn settle_council(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
@@ -1966,12 +1977,7 @@ impl Gate<'_, '_> {
 
     pub(super) fn review_text(&self, tail: &str) -> Result<String, RunError> {
         let hidden = self.hidden(tail, REVIEW_VERDICT)?;
-        let start = if hidden.starts_with("commit: ") {
-            Some(0)
-        } else {
-            hidden.rfind("\ncommit: ").map(|at| at + 1)
-        };
-        Ok(start.map_or_else(String::new, |at| hidden[at..].to_owned()))
+        Ok(last_verdict(&hidden).to_owned())
     }
 
     pub(super) fn review_found(

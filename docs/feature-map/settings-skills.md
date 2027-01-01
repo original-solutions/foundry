@@ -8,20 +8,20 @@ Source: web/src/SettingsSkills.tsx, web/src/SkillFinder.tsx, web/src/findSkills.
 
 - **No hub**: each machine with no skills hub is named under the list as `<machine> has no skills hub.`; with no hub anywhere the page shows only its intro and that line.
 - **Library**: list `Library` has one row per skill name, however many machines hold it: its name, the machines that hold it (`fm-machine only` for one, `Mac, VPS` for more), the first line of its description, and its command `/<name>`.
-- **Find a skill**: searchbox `Find a skill` above `Library` keeps the rows whose name or description holds every typed word (any case), marks the words, shows each kept row's whole description, and status `Skills shown` reads `1 of 2 skills` (`2 skills` while empty); none kept reads `No skill matches "<words>".`; Esc or button `Clear the find` empties it.
-- **Copy command**: button `Copy /<name>` copies the command and reads `Copied` for two seconds, or selects it and says `Selected: press Ctrl+C or ⌘C to copy it.`
+- **Find a skill**: searchbox `Find a skill`, beside the page's heading on a wide page and above `Library` on a narrow one, stays in view while the page scrolls. It keeps the rows whose name or description holds every typed word (any case), marks the words, shows each kept row's whole description, and status `Skills shown` reads `1 of 2 skills` (`2 skills` while empty); none kept reads `No skill matches "<words>".`; Esc or button `Clear the find` empties it.
+- **Copy command**: icon button `Copy /<name>`, inside the command's chip, copies the command and shows a tick and `Copied` for two seconds, or selects it and says `Selected: press Ctrl+C or ⌘C to copy it.`
 - **Skipped**: list `Skipped` names each hub folder whose name is not a skill name: `fm-machine skips Bad_Name: a skill name is lowercase letters, digits and hyphens.`
 - **Lessons band**: region `Lessons` reads `2 new lessons in 2 skills.` followed by the writer line: `<machine> writes them to its skills folders.`, `No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.`, `Mac and VPS both write lessons. Turn it off on one.` or `Mac, VPS and Pi all write lessons. Leave it on for one.`
-- **Lesson chips**: a skill row shows `1 new lesson`; rows with new lessons sort first. A lesson whose skill no hub holds still gets a row with no machines.
-- **Lessons list**: button `Lessons` (accessible name `Show lessons for <name>`) opens list `New lessons`, each lesson with its project and date; `Show all` / `Show less` expands one longer than three lines.
+- **Lesson chips**: a skill row with lessons shows `3 new` on a wide page and `3 new lessons` on a narrow one, where a row with none reads `No new lessons` once the lessons are read. The row with the most new lessons comes first, and rows with equally many sort by name. A lesson whose skill no hub holds still gets a row with no machines.
+- **Lessons list**: button `Lessons` (accessible name `Show lessons for <name>`, then `Hide lessons` and `Hide lessons for <name>`) opens list `New lessons`, each lesson with its project and date; `Show all` / `Show less` expands one longer than three lines.
 - **Discard lesson**: button `Discard` asks first; `Discard lesson` confirms, `Cancel` backs out.
 - **Locked by an older coordinator**: below `LESSONS_SINCE`, `Discard` is disabled with `A lesson can be edited …`.
-- **Nav summary**: the `Skills` entry in the settings list reads `None` when no machine has a hub, `<n> skills`, or `<n> skills · <m> new lessons`.
+- **Nav summary**: the `Skills` entry in the settings list reads `None` when no machine has a hub, or `<n> skills`. New lessons show as a badge, `<m> new`, and the link's accessible name says `<m> new lessons`.
 
 ## How to get to it (user POV)
 
 - URL `/settings/skills`.
-- Link `Settings` in the top bar (role `banner`), then `Skills` in the settings list (group `Intelligence`). On a narrow screen the categories are a row above the page.
+- Link `Settings` in the top bar (role `banner`), then `Skills` in the settings list (group `Intelligence`). On a narrow screen, use the back link `‹ Settings` above the page (button `All settings`), then `Skills` in dialog `All settings`.
 - Button `Jump to`, then the settings row for Skills if listed.
 
 ## Driving it
@@ -36,7 +36,8 @@ Preconditions:
   `H=$RUN/home/.claude/skills; mkdir -p $H/fm-settings-skills-library $H/fm-settings-skills-deps $H/Bad_Name`, then write `$H/fm-settings-skills-library/SKILL.md` with frontmatter `name: fm-settings-skills-library` and `description: Lists the library for the feature map.`, `$H/fm-settings-skills-deps/SKILL.md` with `name: deps` and `description: Updates the dependencies.`, and `$H/Bad_Name/SKILL.md` with any frontmatter. Wait, then reload. The nav entry reads `2 skills`. List `Library` has rows `fm-settings-skills-deps` then `fm-settings-skills-library`, each with `fm-machine only`, its description and its command (`/fm-settings-skills-deps`, named by the folder, not the frontmatter `deps`).
 - **Skipped.** Below the list: `fm-machine skips Bad_Name: a skill name is lowercase letters, digits and hyphens.`
 - **Find a skill.** Status `Skills shown` reads `2 skills`. Type `dependencies` into searchbox `Find a skill`: only `fm-settings-skills-deps` stays, `dependencies` is marked, and the status reads `1 of 2 skills`. Type `nothing-here`: `No skill matches "nothing-here".` shows. Press Esc: the field empties and the status reads `2 skills`.
-- **Copy command.** Click button `Copy /fm-settings-skills-library` (with clipboard permission granted). It reads `Copied` (accessible name `Copied /fm-settings-skills-library`), the clipboard holds `/fm-settings-skills-library`, and 2.5 seconds later it reads `Copy` again.
+- **Copy command.** Click button `Copy /fm-settings-skills-library` (with clipboard permission granted). It shows `Copied` (accessible name `Copied /fm-settings-skills-library`), the clipboard holds `/fm-settings-skills-library`, and 2.5 seconds later the button is the bare icon named `Copy /fm-settings-skills-library` again.
+- **Narrow page.** Resize to 390 wide. Heading `Library` shows beside the search field, each row reads `No new lessons` and `fm-machine only`, and the page does not scroll sideways. Resize back to desktop width.
 - **A skill leaves the hub.** `rm -r $H/fm-settings-skills-deps`, wait, reload. The nav entry reads `1 skill` and only `fm-settings-skills-library` is listed.
 - **Cleanup.** `rm -r $RUN/home/.claude/skills`, or `stop.sh`, which deletes the run.
 

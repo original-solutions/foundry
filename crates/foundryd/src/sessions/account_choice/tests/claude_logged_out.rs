@@ -278,7 +278,9 @@ mod stored_gateway_url {
 
     #[tokio::test]
     async fn a_store_that_cannot_be_read_and_last_held_a_url_or_was_never_read_asks_nothing() {
-        for (last, unnamed) in [(Some(Some(STORED)), Some(false)), (None, None)] {
+        for (last, unnamed, pending) in
+            [(Some(Some(STORED)), Some(false), false), (None, None, true)]
+        {
             let fake = Fake::new(LOGGED_OUT);
             let login = fake.login(None);
             login.set_secrets(Arc::new(UrlFails(last)));
@@ -287,6 +289,7 @@ mod stored_gateway_url {
             assert_eq!(fake.asked(), 0, "auth status was asked");
             assert_eq!(login.logged_out(), None);
             assert_eq!(login.signed_in_unnamed(), unnamed);
+            assert_eq!(login.check_pending(), pending, "last held: {last:?}");
         }
     }
 
@@ -297,12 +300,14 @@ mod stored_gateway_url {
             let login = fake.login(None);
             login.round().await;
             assert_eq!(login.signed_in_unnamed(), Some(said));
+            assert!(!login.check_pending(), "the check answered");
 
             login.set_secrets(Arc::new(UrlFails(None)));
             login.round().await;
             assert_eq!(fake.asked(), 1, "auth status was asked");
             assert_eq!(login.signed_in_unnamed(), Some(said));
             assert_eq!(login.logged_out(), None);
+            assert!(login.check_pending(), "nothing was checked");
         }
     }
 }

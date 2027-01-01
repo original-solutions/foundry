@@ -10,9 +10,40 @@ A fleet with no workspaces opens on the first-run screen, unless a project's fac
 
 ## The first-run screen
 
-The first-run screen asks one question: **What should Claude work on?**
+The first-run screen takes you to your first session in four steps, under **Four steps to Claude at work**. A step that is done has a tick, with its account, GitHub login or repo beside it, and the first step that is not done is open. Leave the page part way through and it opens again on that step.
 
-![The first-run screen: one question, a task box with project, base branch and model, and the three states below](images/getting-started-first-run.png)
+![The first-run screen on a new install: step 1, Sign in to Claude, is open with its button, and the three steps after it wait](images/getting-started-first-run.png)
+
+1. **Sign in to Claude.** Press **Sign in to Claude**, then **Open terminal**, and finish the sign-in in your browser. The dialog closes by itself once you are signed in. A machine with a [model gateway](settings.md#ai-accounts) counts as signed in, so this step is already ticked there.
+2. **Sign in to GitHub.** Press **Sign in with GitHub**. GitHub's own sign-in runs in a terminal on the machine, and there is no token to make. This dialog closes by itself too. To do without it, press **Use a repo address instead**.
+3. **Pick a repo.** See [With no project yet](#with-no-project-yet).
+4. **Start your first task.** The task box described in [The task box](#the-task-box).
+
+If a sign-in fails, its dialog stays open and says why.
+
+![Step 2, Sign in to GitHub, open under a ticked step 1, with Sign in with GitHub and the link Use a repo address instead](images/getting-started-github.png)
+
+Once the fleet has a project, step 3 is ticked and the task box opens whether or not you have signed in to GitHub. You can do that later in [Settings](settings.md#what-a-machine-keeps). Claude is different: while this machine has no Claude account and no gateway, step 1 stays open, unless Codex, Antigravity or Grok can start here. Then the task box opens on that agent, and step 1 says you can sign in later. Until Foundry has read this machine's Claude sign-in, the task box is open and step 1 reads `Checking the Claude sign-in on this machine…`. If the sign-in could not be checked and this machine holds no Claude account that can start a session, step 1 stays unticked and says why. To start a task on another machine meanwhile, press **New task** in the top bar.
+
+### With no project yet
+
+**Pick a repo** lists the repos your GitHub logins on this machine can push to, the last pushed first. Type in **Search by owner or name** to narrow it, and pick one with the mouse, or with the arrow keys and `Enter`. `Escape` closes the list. With two or more logins, each row names the login it came from. A repo that is missing may belong to an organisation that has not approved GitHub CLI.
+
+![Step 3, Pick a repo, with the list open: a search field over three repos, the first marked Private, and the link Use a repo address instead under it](images/getting-started-repo.png)
+
+Picking a repo adds it as a project that uses that login, and opens the task step. Foundry downloads the repo while you write the task: step 3 reads **Downloading shop…** until it is done. If the download fails, step 3 says why and offers **Try again**, and the project stays. A repo with no commits is not added: push one, then pick it again. If the list cannot be read, its reason shows with **Try again**.
+
+When the repo has no [`.dw/config.yml`](../install.md#check-a-dwconfigyml-before-it-merges) with a `factory` block, the task box already holds a task that asks Claude to write one and open a pull request with it. Edit it, or replace it with a task of your own. Nothing starts until you press **Start**.
+
+**Use a repo address instead** shows an address field. It needs no GitHub sign-in. Paste the repo's address, such as `https://github.com/you/shop`. For a repo on GitHub, `you/shop` or the address of any page inside the repo works too: Foundry saves it as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. Foundry first checks that this machine can read the repo, the way a task will: with the token this machine stores for the repo's host when it has one (see [Projects](#projects)), with the default GitHub login's token alone for a GitHub repo while the **Factory** default is **Enabled**, or else with git's own login. If it cannot, a red line says so and the button reads **Add anyway**: fix the address, or press it to add the repo as it is, such as a private one that only another machine can read. If the daemon refuses, a red line says why and what you typed stays. For a private repo read with git's own login, git on the machine needs one that can read it, such as the one `gh auth login` makes for the user `foundryd` runs as. Once the project arrives, the task step opens with the task box empty. **Choose from my repos**, or **Sign in to GitHub instead** when you are not signed in, goes back.
+
+To add more projects later, use **Projects** in the task box.
+
+### The task box
+
+Step 4 asks **What should Claude work on?**
+
+![Step 4, Start your first task: the three steps above it ticked, and the task box filled with the task that sets the repo up, with its project, base branch, model and effort under it](images/getting-started-task.png)
 
 Type the task in the box. Write it the way you would tell a colleague. As you type, Foundry names the workspace and its branch from your words, and shows the branch under the box. "Fix the login redirect" becomes the workspace `fix the login redirect` on the branch `fix-the-login-redirect`. A link to a GitHub pull request or issue becomes `pr` or `issue` and its number, other links are left out, and a slash command loses its slash: "/review-loop https://github.com/o/people-hub/pull/1181" becomes `review-loop pr 1181`, numbered `review-loop pr 1181 2` when the repo already has the branch `review-loop-pr-1181`.
 
@@ -34,17 +65,6 @@ The **Workspace** field under the box holds the name. Leave it empty to use the 
 The task is optional. With a name and no task, Foundry makes the workspace and starts the agent with nothing to do yet.
 
 Below the box, the screen explains the three states every session shows: **Working**, **Needs you** and **Ready**. The Flow board, the jump palette, the tab icon and every notification use them. [Session states](sessions.md#session-states) says what each one means and what to do.
-
-### With no project yet
-
-A new fleet has no projects, so the first-run screen starts one step earlier: **Two steps to Claude at work**.
-
-![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name it suggests, shop, greyed in the named field; step 2 waits](images/getting-started-no-project.png)
-
-1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. For a repo on GitHub, `you/shop` or the address of any page inside the repo works too: Foundry saves it as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. Foundry first checks that this machine can read the repo, the way a task will: with git's own login, or, for a GitHub repo while the **Factory** default is **Enabled**, with the default GitHub login's token alone. If it cannot, a red line says so and the button reads **Add anyway**: fix the address, or press it to add the repo as it is, such as a private one that only another machine can read. If the daemon refuses, a red line says why and what you typed stays. For a private repo read with git's own login, git on the machine needs one that can read it, such as the one `gh auth login` makes for the user `foundryd` runs as.
-2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
-
-To add more projects later, use **Projects** in the task box.
 
 ## After you press Start
 
@@ -173,11 +193,12 @@ Write the tasks as a list of two or more items, one per line, each starting with
 
 A project is a repo and a name, shared by every machine in the fleet. A machine clones the repo the first time it hosts a workspace for that project, or when `POST /api/projects/{id}/download` asks it to, whichever is first.
 
-Which GitHub login a machine uses to clone and fetch the repo depends on the project:
+Which credential a machine uses to clone and fetch the repo depends on the project:
 
 - While the project's factory is on, one of its factory logins.
+- Otherwise, when the repo is on another host at an `https://` address with no port and no password in it, and the machine stores a token for that host, that token. Store one with `foundryd secret set gitlab:<login>` for gitlab.com, `foundryd secret set bitbucket:<account>` for bitbucket.org, or `foundryd secret set service:<hostname>` for any other host, such as `service:git.example.com`. The next fetch uses it with no restart. With several GitLab or Bitbucket accounts stored, a user name in the repo URL, as in `https://alice@gitlab.com/acme/private`, picks that account, and the first in name order is used otherwise. If the host refuses the token, Foundry does not try the machine's own credentials: the error ends `Foundry used the stored token <name>.`, and `foundryd secret clear <name>` removes the token. A fetch with a stored token reads neither your git config nor the system's. When the host needs a private certificate authority or a proxy, set `GIT_SSL_CAINFO` or `HTTPS_PROXY` in the environment of the `foundryd` service. `foundryd install` does not copy them from your shell. On Linux, set them in a systemd drop-in, which a later install keeps: `sudo systemctl edit foundryd`, then restart the service. On macOS, add them under `EnvironmentVariables` in `~/Library/LaunchAgents/io.github.original-solutions.foundryd.plist`, then load the file again. Run `launchctl bootout gui/$(id -u)/io.github.original-solutions.foundryd`. The service can take some seconds to stop, so wait until `launchctl print gui/$(id -u)/io.github.original-solutions.foundryd` fails. Then run `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.github.original-solutions.foundryd.plist`. If it reports an error, such as `Bootstrap failed: 5: Input/output error`, the service is not loaded: run it again after a few seconds. `launchctl kickstart -k` is not enough: it restarts the service with the variables it already had. `foundryd install` writes that file again, so do this after each install. Only Foundry's own clones and fetches use it, so `git push` in a terminal still uses the machine's own credentials.
 - Otherwise, when the project names a GitHub login and the machine holds that login's token, that login. A Claude Code session you start in the project can then run `git push` and `gh pr create` as that login too. Your own git settings still apply, and your commits carry your own `user.name` and `user.email` when you have set them. In that session git does not ask your credential helper about github.com. A setting of yours that signs in to github.com without asking for a password still makes `git push` go out as your own account. Examples are a git config that rewrites `https://github.com/` to ssh, a `.netrc` entry for github.com, and an `http.extraHeader` that carries your own token. `gh` uses the project's login even then. If GitHub refuses the token, the error says `GitHub refused the login <login> on <machine>. Sign in with GitHub again.`
-- Otherwise, the git credentials the machine already has. Every project added from the Projects dialog works this way, as projects always have.
+- Otherwise, the git credentials the machine already has. A project added from the Projects dialog works this way unless the machine stores a token for its host.
 
 [Settings → Projects](settings.md#projects) is the main place to manage projects. **Projects** in the task box opens the same list as a dialog, a shortcut that keeps you at the task box.
 
@@ -187,7 +208,7 @@ Which GitHub login a machine uses to clone and fetch the repo depends on the pro
 - **Remove a project.** Press **Remove** beside it, then **Remove from every machine** to confirm. **Cancel** backs out. Foundry refuses while a live workspace made from the project exists, and says so beside the project.
 - **Close** leaves the dialog and clears anything half typed.
 
-With no projects at all, the first-run screen asks for a repo first (see [With no project yet](#with-no-project-yet)), and the New task dialog says "No projects yet" and offers **Add a project**.
+With no projects at all, the first-run screen asks for a repo before the task (see [With no project yet](#with-no-project-yet)), and the New task dialog says "No projects yet" and offers **Add a project**.
 
 Each project row also has the factory controls: a switch and the GitHub logins it acts as. They are covered in [Turn a project's factory on](factory.md#turn-a-projects-factory-on).
 

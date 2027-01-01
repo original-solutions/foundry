@@ -471,14 +471,18 @@ fn resumed_request(session: SessionId, run: &foundry_proto::factory::RunId) -> R
 }
 
 fn gate_start_request(workspace: WorkspaceId, start: &GateStart, first: &Message) -> Request {
+    let mut body = serde_json::json!({
+        "project": start.project,
+        "model": start.model,
+        "effort": start.effort,
+        "message": message_json(first),
+    });
+    if let Some(run) = &start.run {
+        body["run"] = run.to_string().into();
+    }
     Request {
         path: format!("/api/workspaces/{workspace}/factory/session"),
-        body: Some(serde_json::json!({
-            "project": start.project,
-            "model": start.model,
-            "effort": start.effort,
-            "message": message_json(first),
-        })),
+        body: Some(body),
     }
 }
 
@@ -2212,6 +2216,7 @@ mod tests {
                     project: foundry_proto::ids::ProjectId(id),
                     model: "opus".into(),
                     effort: "high".into(),
+                    run: None,
                 },
                 &message,
             );
@@ -2223,6 +2228,26 @@ mod tests {
             let mut keys: Vec<&String> = body.as_object().unwrap().keys().collect();
             keys.sort();
             assert_eq!(keys, ["effort", "message", "model", "project"]);
+        }
+
+        #[test]
+        fn a_gate_start_names_the_run_it_checks() {
+            let id = uuid::Uuid::from_u128(0x55);
+            let message = Message {
+                line: "/gate".into(),
+                body: None,
+            };
+            let start = GateStart {
+                project: foundry_proto::ids::ProjectId(id),
+                model: "opus".into(),
+                effort: "high".into(),
+                run: Some("owner__repo__7__1".parse().unwrap()),
+            };
+            let body = gate_start_request(WorkspaceId(id), &start, &message)
+                .body
+                .unwrap();
+            assert_eq!(body["run"], "owner__repo__7__1");
+            assert!(body.get("login").is_none(), "{body}");
         }
     }
 

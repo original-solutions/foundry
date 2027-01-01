@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use super::answer::{Again, Checked, Drop, Keep, New, Status, lowers};
+use super::answer::{Again, Checked, Drop, Keep, New, Quote, Status, lowers};
 use super::finding::{Earlier, Finding, State, add_all};
 use super::quote::{Takes, Texts, path_of};
 
@@ -18,6 +18,28 @@ pub struct Did {
     pub id: String,
     pub finding: Finding,
     pub did: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub left: Option<Left>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    Fixed,
+    Dropped,
+    Lowered,
+    Joined,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Left {
+    pub how: How,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub into: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quotes: Vec<Quote>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
@@ -68,6 +90,7 @@ struct Fresh {
     place: usize,
     finding: Finding,
     from: Vec<(New, Option<String>)>,
+    lowered: Option<Left>,
 }
 
 struct Ruling<'a> {
@@ -87,11 +110,12 @@ impl Ruling<'_> {
             .collect()
     }
 
-    fn did(&mut self, id: &str, finding: &Finding, did: String) {
+    fn did(&mut self, id: &str, finding: &Finding, did: String, left: Option<Left>) {
         self.outcome.did.push(Did {
             id: id.to_owned(),
             finding: finding.clone(),
             did,
+            left,
         });
     }
 
@@ -130,12 +154,29 @@ impl Ruling<'_> {
             (Err(None), State::Open) => format!("still open{}", because(&again.why)),
             (Err(None), _) => format!("open again{}", because(&again.why)),
         };
-        self.did(&id, &first.finding, said);
+        let left = fixed.is_ok().then(|| Left {
+            how: How::Fixed,
+            into: String::new(),
+            why: again.why.trim().to_owned(),
+            quotes: again.quotes.clone(),
+        });
+        self.did(&id, &first.finding, said, left);
         for other in others {
-            self.did(&other.id, &other.finding, format!("joined to {id}"));
+            let left = Left {
+                how: How::Joined,
+                into: id.clone(),
+                why: String::new(),
+                quotes: Vec::new(),
+            };
+            self.did(
+                &other.id,
+                &other.finding,
+                format!("joined to {id}"),
+                Some(left),
+            );
         }
         for one in &new {
-            self.did(&one.id, &one.finding, format!("joined to {id}"));
+            self.did(&one.id, &one.finding, format!("joined to {id}"), None);
         }
         let held = Held { id, finding };
         if fixed.is_ok() {
@@ -192,6 +233,7 @@ impl Ruling<'_> {
         add_all(&mut finding.sites, &keep.finding.sites);
         let (had, said) = (finding.severity, keep.finding.severity);
         let mut note = None;
+        let mut lowered = None;
         if said > had {
             finding.severity = said;
             note = Some(format!("raised to {}", said.word()));
@@ -204,6 +246,12 @@ impl Ruling<'_> {
             note = Some(match allowed {
                 Ok(()) => {
                     finding.severity = said;
+                    lowered = Some(Left {
+                        how: How::Lowered,
+                        into: String::new(),
+                        why: format!("lowered from {} to {}", had.word(), said.word()),
+                        quotes: vec![quoted(&keep.quote, &keep.at)],
+                    });
                     format!("lowered to {}, quoting {}", said.word(), keep.at.trim())
                 }
                 Err(why) => format!(
@@ -216,6 +264,7 @@ impl Ruling<'_> {
         self.fresh(
             finding,
             from.into_iter().map(|one| (one, note.clone())).collect(),
+            lowered,
         );
     }
 
@@ -225,17 +274,31 @@ impl Ruling<'_> {
         };
         let (finding, id) = (&new.finding, &new.id);
         let settled = self.as_settled(drop, finding);
-        let quoted = self.texts.finds(&drop.quote, &drop.at, Takes::CodeOrIssue);
-        match (settled, quoted) {
+        let found = self.texts.finds(&drop.quote, &drop.at, Takes::CodeOrIssue);
+        let dropped = |why: String| {
+            Some(Left {
+                how: How::Dropped,
+                into: String::new(),
+                why,
+                quotes: if found.is_ok() {
+                    vec![quoted(&drop.quote, &drop.at)]
+                } else {
+                    Vec::new()
+                },
+            })
+        };
+        match (settled, found.clone()) {
             (Some(Ok(())), _) => self.did(
                 id,
                 finding,
                 format!("dropped: it is settled as {}", drop.settled.trim()),
+                dropped(format!("it is settled as {}", drop.settled.trim())),
             ),
             (_, Ok(())) => self.did(
                 id,
                 finding,
                 format!("dropped{}, quoting {}", because(&drop.why), drop.at.trim()),
+                dropped(drop.why.trim().to_owned()),
             ),
             (settled, Err(unquoted)) => {
                 let why = settled.and_then(Result::err).unwrap_or(unquoted);
@@ -245,6 +308,7 @@ impl Ruling<'_> {
                         new.clone(),
                         Some(format!("the checker dropped it, but {why}")),
                     )],
+                    None,
                 );
             }
         }
@@ -273,7 +337,7 @@ impl Ruling<'_> {
         })
     }
 
-    fn fresh(&mut self, finding: Finding, from: Vec<(New, Option<String>)>) {
+    fn fresh(&mut self, finding: Finding, from: Vec<(New, Option<String>)>, lowered: Option<Left>) {
         let place = from
             .iter()
             .filter_map(|(one, _)| self.new.iter().position(|new| new.id == one.id))
@@ -283,6 +347,7 @@ impl Ruling<'_> {
             place,
             finding,
             from,
+            lowered,
         });
     }
 
@@ -294,7 +359,7 @@ impl Ruling<'_> {
             .max()
             .unwrap_or(0);
         self.fresh.sort_by_key(|fresh| fresh.place);
-        for fresh in std::mem::take(&mut self.fresh) {
+        for mut fresh in std::mem::take(&mut self.fresh) {
             next += 1;
             let id = format!("f{next}");
             let joined = fresh.from.len() > 1;
@@ -304,7 +369,11 @@ impl Ruling<'_> {
                     .as_ref()
                     .map(|note| format!(", {note}"))
                     .unwrap_or_default();
-                self.did(&one.id, &one.finding, format!("{how} {id}{note}"));
+                let left = fresh.lowered.take().map(|left| Left {
+                    into: id.clone(),
+                    ..left
+                });
+                self.did(&one.id, &one.finding, format!("{how} {id}{note}"), left);
             }
             self.outcome.open.push(Held {
                 id,
@@ -322,6 +391,14 @@ impl Ruling<'_> {
         };
         self.outcome.did.sort_by_key(|did| order(&did.id));
         self.outcome
+    }
+}
+
+fn quoted(quote: &str, at: &str) -> Quote {
+    Quote {
+        quote: quote.trim().to_owned(),
+        at: at.trim().to_owned(),
+        removed: false,
     }
 }
 

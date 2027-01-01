@@ -6819,10 +6819,14 @@ mod widened_archive;
 
 mod fetch_ahead;
 
+mod compile_queue;
 mod download;
+mod host_tokens;
 mod placement_login;
 mod project_login;
 mod repo_reading;
+#[cfg(target_os = "linux")]
+mod waiting_commands;
 
 mod perf_workspace_create;
 

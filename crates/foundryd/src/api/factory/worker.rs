@@ -303,6 +303,7 @@ impl Start {
                 project: self.project,
                 model: self.model,
                 effort: self.effort,
+                run: self.run,
             }),
         };
         Ok((first, begin))

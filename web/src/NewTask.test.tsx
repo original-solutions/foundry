@@ -395,6 +395,22 @@ describe("NewTask", () => {
     expect(alert.textContent).toContain("If the repo is private, git on this machine also needs a login that can read it, such as the one gh auth login makes.");
   });
 
+  it("says to replace or clear the stored token when a fetch with one fails, not to log git in", async () => {
+    mockFetch(json(500, { error: "git fetch failed: remote: HTTP Basic: Access denied\nFoundry used the stored token gitlab:alice.", reason: "git_fetch_token" }));
+    await renderApp(<Harness />);
+
+    const dialog = await show();
+    fireEvent.change(taskBox(dialog), { target: { value: "x" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Start" }));
+
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.textContent).toContain("Foundry used the stored token gitlab:alice.");
+    expect(alert.textContent).toContain("If the host refused the stored token named above, store a new one on this machine with foundryd secret set <name>, or remove it with foundryd secret clear <name>.");
+    expect(alert.textContent).not.toContain("gh auth login");
+    fireEvent.click(within(alert).getByRole("button", { name: "Projects" }));
+    expect(await screen.findByRole("dialog", { name: "Projects" })).toBeDefined();
+  });
+
   it("points at the repo only when the daemon names the failure as a fetch, not when its words merely read like one", async () => {
     mockFetch(json(500, { error: "git fetch failed: fatal: '/nope.git' does not appear to be a git repository" }));
     await renderApp(<Harness />);
