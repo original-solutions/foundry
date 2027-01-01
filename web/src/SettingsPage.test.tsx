@@ -58,6 +58,7 @@ describe("SettingsPage integrations", () => {
   it.each([
     ["/settings/director", "Director"],
     ["/settings/council", "Council"],
+    ["/settings/review-gate", "Review Gate"],
     ["/settings/vims", "Vims"],
     ["/settings/integrations/vims", "Vims"],
     ["/settings/integrations/vims#vcpu_limit", "Vims"],
@@ -74,7 +75,7 @@ describe("SettingsPage integrations", () => {
   it("keeps each entry's own address in the menu", async () => {
     await at("/settings/factory");
     expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
-      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "credentials", "integrations/vims", "browser", "labs"].map((at) => `/settings/${at}`),
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "review-gate", "credentials", "integrations/vims", "browser", "labs"].map((at) => `/settings/${at}`),
     );
   });
 });
@@ -93,7 +94,7 @@ describe("SettingsPage's way back on a phone", () => {
     expect(within(row).queryByRole("link")).toBeNull();
     expect(nav().className.split(" ")).toContain("max-[719px]:hidden");
     fireEvent.click(within(row).getByRole("button", { name: "All settings" }));
-    expect(within(await screen.findByRole("dialog", { name: "All settings" })).getAllByRole("link")).toHaveLength(12);
+    expect(within(await screen.findByRole("dialog", { name: "All settings" })).getAllByRole("link")).toHaveLength(13);
   });
 
   it.each([

@@ -1,0 +1,263 @@
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { Project, ProjectFactory } from "./api";
+import { emptyState, type MachineView } from "./fleet";
+import { BUILT_IN_NOT_YET, REVIEW_PERSONAS_SINCE } from "./generated/limits";
+import { gateView } from "./review-gate-fixtures";
+import { questionOf } from "./reviewGateApi";
+import { SettingsReviewGate } from "./SettingsReviewGate";
+import { settings } from "./test-fixtures";
+import { fakeDaemon, json, pageProps, renderApp, type Reply } from "./test-utils";
+
+afterEach(() => vi.unstubAllGlobals());
+
+const WARNING = "Every review depends on this text. An edit can let bad changes merge or stop reviews from finishing. If it breaks, reset it.";
+
+const bar = () => screen.queryByRole("region", { name: "Unsaved changes" });
+const change = (label: string) => within(bar()!).getByRole("listitem", { name: label }).textContent;
+const save = () => act(async () => fireEvent.click(within(bar()!).getByRole("button", { name: /^Save/ })));
+const row = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`) });
+const item = (name: string) => row(name).closest("[data-row]") as HTMLElement;
+const open = (name: string) => fireEvent.click(row(name));
+const box = (name: string) => screen.getByRole<HTMLTextAreaElement>("textbox", { name: `${name} prompt` });
+const type = (name: string, value: string) => fireEvent.change(box(name), { target: { value } });
+const personaSwitch = (name: string) => screen.getByRole<HTMLInputElement>("switch", { name });
+const posted = (sent: { method: string; body: unknown }[]) => sent.filter((c) => c.method === "POST").map((c) => c.body);
+const reset = (name: string) => within(item(name)).getByRole<HTMLButtonElement>("button", { name: "Reset to default" });
+
+interface Shown {
+  view?: ReturnType<typeof gateView>;
+  read?: Reply;
+  save?: Reply;
+  projects?: Project[];
+  factories?: Record<string, ProjectFactory>;
+  configs?: Record<string, Reply>;
+  machines?: MachineView[];
+  protocols?: Record<string, number>;
+}
+
+async function show({ view = gateView(), read = () => json(200, view), save = () => json(200, view), projects = [], factories = {}, configs = {}, machines = [], protocols }: Shown = {}) {
+  const daemon = fakeDaemon({
+    "GET /api/review-gate/settings": read,
+    "POST /api/review-gate/settings": save,
+    ...Object.fromEntries(Object.entries(configs).map(([id, reply]) => [`GET /api/projects/${id}/factory-config`, reply])),
+  });
+  const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: factories }) }, ...(protocols && { protocols, protocol: REVIEW_PERSONAS_SINCE }) };
+  await renderApp(<SettingsReviewGate {...pageProps({ state, machines, here: "me" })} />);
+  await screen.findByRole("heading", { name: "Review Gate" });
+  return daemon;
+}
+
+async function ready(shown: Shown = {}) {
+  const daemon = await show(shown);
+  await screen.findByRole("heading", { name: "Personas" });
+  return daemon;
+}
+
+describe("the Review Gate page", () => {
+  it("has the header, the built-in switch, the personas in order and the two shared texts folded at the foot", async () => {
+    await ready();
+    expect(screen.getByText("Each persona reads every pull request with its own question. All of them run at the same time.")).toBeDefined();
+    expect(screen.getByText("Foundry reviews pull requests itself. Off uses the review-gate checkout on each machine.")).toBeDefined();
+    expect(screen.getByText("10 of 11 on")).toBeDefined();
+    expect(within(screen.getByRole("list", { name: "Personas" })).getAllByRole("switch").map((one) => one.getAttribute("aria-label"))).toEqual(gateView().personas.map((one) => one.name));
+    expect(personaSwitch("Test integrity").checked).toBe(false);
+    expect(personaSwitch("Security").checked).toBe(true);
+    for (const name of ["Shared rules", "Checker"]) expect(row(name).getAttribute("aria-expanded")).toBe("false");
+    expect(row("Security").compareDocumentPosition(row("Shared rules")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByText("Every persona gets these after its own prompt.")).toBeDefined();
+    expect(screen.getByText("Joins duplicate findings and drops the ones it can show are wrong.")).toBeDefined();
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(bar()).toBeNull();
+  });
+
+  it("warns over the shared rules and over the checker, and not over a persona", async () => {
+    await ready();
+    open("Security");
+    expect(screen.queryByText(WARNING)).toBeNull();
+    for (const name of ["Shared rules", "Checker"]) {
+      open(name);
+      const warning = within(item(name)).getByText(WARNING);
+      expect(warning.compareDocumentPosition(box(name)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(box(name).getAttribute("aria-describedby")?.split(" ")).toContain(warning.id);
+    }
+  });
+
+  it("shows a persona's question and marks only an edited prompt", async () => {
+    await ready({ view: gateView({ edited: { security: "Look twice.\n**Who gets in?**" } }) });
+    expect(within(item("Security")).getByText("Who gets in?")).toBeDefined();
+    expect(within(item("Security")).getByText("Edited")).toBeDefined();
+    expect(screen.getAllByText("Edited")).toHaveLength(1);
+  });
+
+  it("opens a row to its prompt, and closes it again", async () => {
+    await ready();
+    open("Security");
+    expect(row("Security").getAttribute("aria-expanded")).toBe("true");
+    const text = box("Security");
+    expect(text.value).toBe(gateView().personas.find((one) => one.id === "security")!.prompt);
+    expect(document.getElementById(row("Security").getAttribute("aria-controls")!)!.contains(text)).toBe(true);
+    expect(reset("Security").disabled).toBe(true);
+    open("Security");
+    expect(screen.queryByRole("textbox")).toBeNull();
+  });
+
+  it("sends switches and edits from the review bar, and only what changed", async () => {
+    const after = gateView({ off: ["security"], edited: { security: "**New?**", shared: "Be kind." } });
+    const daemon = await ready({ save: () => json(200, after) });
+    fireEvent.click(personaSwitch("Security"));
+    fireEvent.click(personaSwitch("Test integrity"));
+    open("Security");
+    type("Security", "**New?**");
+    open("Shared rules");
+    type("Shared rules", "Be kind.");
+    expect(change("Security")).toMatch(/on.*off/);
+    expect(change("Security prompt")).toMatch(/default.*edited, 8 characters/);
+    expect(change("Shared rules")).toMatch(/default.*edited, 8 characters/);
+    expect(within(item("Security")).getByText("New?")).toBeDefined();
+    await save();
+    expect(posted(daemon.reads)).toEqual([{ personas: { security: { on: false, prompt: "**New?**" }, "test-integrity": { on: true } }, shared: "Be kind." }]);
+    await waitFor(() => expect(bar()).toBeNull());
+    expect(box("Security").value).toBe("**New?**");
+    expect(personaSwitch("Security").checked).toBe(false);
+    expect(screen.getAllByText("Edited")).toHaveLength(2);
+  });
+
+  it("resets a prompt to its default by sending null, and hands the keyboard to the box", async () => {
+    const daemon = await ready({ view: gateView({ edited: { security: "Mine", checker: "Mine too" } }), save: () => json(200, gateView()) });
+    open("Security");
+    fireEvent.click(reset("Security"));
+    expect(document.activeElement).toBe(box("Security"));
+    expect(box("Security").value).toBe(gateView().personas.find((one) => one.id === "security")!.default_prompt);
+    open("Checker");
+    fireEvent.click(reset("Checker"));
+    expect(screen.queryByText("Edited")).toBeNull();
+    await save();
+    expect(posted(daemon.reads)).toEqual([{ personas: { security: { prompt: null } }, checker: null }]);
+  });
+
+  it("keeps a space typed at the end of a prompt without calling it a change", async () => {
+    await ready();
+    open("Security");
+    const typed = `${box("Security").value} `;
+    type("Security", typed);
+    expect(box("Security").value).toBe(typed);
+    expect(bar()).toBeNull();
+    expect(screen.queryByText("Edited")).toBeNull();
+  });
+
+  it.each([
+    ["an empty prompt", "Security", "personas.security.prompt", "", "This needs a prompt."],
+    ["a prompt over 16 KB", "Security", "personas.security.prompt", "x".repeat(17_000), "A prompt can be 16 KB at most."],
+    ["empty shared rules", "Shared rules", "shared", " ", "This needs a prompt."],
+    ["a checker over 16 KB", "Checker", "checker", "y".repeat(17_000), "A prompt can be 16 KB at most."],
+  ])("shows the refusal of %s on its row and keeps the text", async (_, name, field, text, error) => {
+    await ready({ save: () => json(422, { error, field }) });
+    open(name);
+    type(name, text);
+    open(name);
+    await save();
+    expect(box(name).value).toBe(text);
+    expect(within(item(name)).getByText(error)).toBeDefined();
+    expect(box(name).getAttribute("aria-invalid")).toBe("true");
+    expect(within(bar()!).getByRole("alert").textContent).toContain(error);
+    type(name, "Better.");
+    expect(within(item(name)).queryByText(error)).toBeNull();
+  });
+
+  it("shows the refusal to switch the last persona off", async () => {
+    const others = gateView().personas.map((one) => one.id);
+    await ready({ view: gateView({ off: others.filter((id) => id !== "security") }), save: () => json(422, { error: "Keep at least one persona on.", field: "personas.security.on" }) });
+    fireEvent.click(personaSwitch("Security"));
+    await save();
+    expect(within(item("Security")).getByText("Keep at least one persona on.")).toBeDefined();
+    expect(personaSwitch("Security").checked).toBe(false);
+  });
+
+  it("locks the built-in switch with its reason while the daemon refuses to turn it on", async () => {
+    await ready();
+    const built = personaSwitch("Built-in review");
+    expect(built.disabled).toBe(true);
+    expect(built.checked).toBe(false);
+    expect(screen.getByText(BUILT_IN_NOT_YET)).toBeDefined();
+  });
+
+  it("lets a person turn the built-in review off where it is on", async () => {
+    const daemon = await ready({ view: gateView({ built_in: true }), save: () => json(200, gateView()) });
+    expect(screen.queryByText(BUILT_IN_NOT_YET)).toBeNull();
+    fireEvent.click(personaSwitch("Built-in review"));
+    await save();
+    expect(posted(daemon.reads)).toEqual([{ built_in: false }]);
+  });
+});
+
+describe("the projects the council replaced it for", () => {
+  const project = (id: string): Project => ({ id, name: `name-${id}`, repo: `https://github.com/o/${id}` });
+  const factory = (extra: Partial<ProjectFactory> = {}): ProjectFactory => ({ on: true, logins: [], paused: false, priority: "normal", ...extra }) as ProjectFactory;
+  const config = (review: string) => () => json(200, { text: "", head: "h", branch: "main", errors: [], review });
+  const panel = () => screen.queryByRole("region", { name: "Replaced by Council" });
+
+  it("names each one, from its gate in effect", async () => {
+    await ready({
+      projects: ["a", "b", "c"].map(project),
+      factories: { a: factory(), b: factory({ council_gate: "decides" }), c: factory() },
+      configs: { a: config("council"), b: config("review-gate"), c: config("shadow") },
+    });
+    await waitFor(() => expect(panel()).not.toBeNull());
+    expect(within(panel()!).getAllByRole("link").map((one) => one.textContent)).toEqual(["name-a"]);
+  });
+
+  it("has no panel when the council decides nowhere", async () => {
+    const daemon = await ready({ projects: [project("a")], factories: { a: factory() }, configs: { a: config("review-gate") } });
+    await waitFor(() => expect(daemon.reads.some(({ url }) => url.includes("factory-config"))).toBe(true));
+    await act(async () => {});
+    expect(panel()).toBeNull();
+    expect(screen.queryByText(/Could not check/)).toBeNull();
+  });
+
+  it("uses the stored answer when a project's config cannot be read, and says so when there is none", async () => {
+    const fails = () => json(409, { error: "no" });
+    await ready({ projects: [project("a"), project("b")], factories: { a: factory({ council_gate: "decides" }), b: factory() }, configs: { a: fails, b: fails } });
+    await waitFor(() => expect(panel()).not.toBeNull());
+    expect(within(panel()!).getAllByRole("link").map((one) => one.textContent)).toEqual(["name-a"]);
+    expect(await screen.findByText("Could not check which review decides for name-b.")).toBeDefined();
+  });
+});
+
+describe("when it cannot be edited or read", () => {
+  it("says it is loading until the daemon answers", async () => {
+    await show({ read: () => new Promise<Response>(() => {}) });
+    expect(screen.getByRole("status").textContent).toBe("Loading the personas…");
+    expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("shows why the read failed, and reads again on demand", async () => {
+    let fail = true;
+    await show({ read: () => (fail ? json(500, { error: "disk is gone" }) : json(200, gateView())) });
+    expect((await screen.findByRole("alert")).textContent).toContain("disk is gone");
+    fail = false;
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("heading", { name: "Personas" })).toBeDefined();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("locks every control with the reason while the coordinator is too old, and still opens the prompts", async () => {
+    const acting = { id: "peer", name: "peer", listed: true, status: "online", acting: true, sample: {} } as unknown as MachineView;
+    await ready({ view: gateView({ built_in: true, edited: { security: "Mine" } }), machines: [acting], protocols: { peer: REVIEW_PERSONAS_SINCE - 1 } });
+    expect(screen.getByText(`A review gate setting can be edited once the acting coordinator speaks protocol ${REVIEW_PERSONAS_SINCE}`)).toBeDefined();
+    for (const one of screen.getAllByRole<HTMLInputElement>("switch")) expect(one.disabled).toBe(true);
+    open("Security");
+    expect(box("Security").readOnly).toBe(true);
+    expect(reset("Security").disabled).toBe(true);
+  });
+});
+
+describe("questionOf", () => {
+  it.each([
+    ["**First?**\nmore", "First?"],
+    ["# Security\n\n**Who gets in?**\n**Second?**", "Who gets in?"],
+    ["\n  Plain first line \nmore", "Plain first line"],
+    ["A **bold** word\nmore", "A **bold** word"],
+    ["", ""],
+  ])("reads %j as %j", (prompt, question) => expect(questionOf(prompt)).toBe(question));
+});

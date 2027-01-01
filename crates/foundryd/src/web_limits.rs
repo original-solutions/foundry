@@ -247,6 +247,13 @@ fn the_skill_upload_caps_name_pattern_and_ustar_lengths_leave_the_web() {
 }
 
 #[test]
+fn the_built_in_reviews_refusal_reaches_the_web_as_the_daemon_words_it() {
+    let text = build();
+    let line = "export const BUILT_IN_NOT_YET = \"The built-in review cannot be turned on in this version yet.\";";
+    assert!(text.lines().any(|l| l == line), "{line} in {text}");
+}
+
+#[test]
 fn the_run_slot_wait_reason_reaches_the_web_as_the_pass_words_it() {
     let text = build();
     let line = format!(
