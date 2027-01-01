@@ -401,6 +401,36 @@ async fn a_sign_in_again_that_is_cancelled_or_late_says_what_became_of_the_login
 }
 
 #[tokio::test]
+async fn a_sign_in_again_whose_files_cannot_be_looked_at_says_it_was_not_checked() {
+    for end in ["cancel", "deadline", "exit"] {
+        let rig = Rig::timed(Timing {
+            deadline: Duration::from_millis(if end == "deadline" { 600 } else { 60_000 }),
+            ..Timing::DAEMON
+        });
+        let record = rig.has(Provider::Antigravity, AccountStatus::SignedOut);
+        let home = Path::new(&record.directory);
+        signed_in_at(home, SECRET);
+        rig.agy.write("code", "0");
+        let (id, terminal) = rig.begins().await;
+        let folder = home.join(".gemini/antigravity-cli");
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, "not a folder").unwrap();
+        match end {
+            "cancel" => assert_eq!(rig.sign_ins.cancel(id).await, Cancelled::Ended),
+            "exit" => rig.desk.types_exit(terminal).await,
+            _ => {}
+        }
+
+        assert_eq!(
+            rig.outcome(id).await,
+            failed(ANTIGRAVITY_AGAIN_NOT_CHECKED),
+            "{end}"
+        );
+        assert_eq!(rig.records(), [record]);
+    }
+}
+
+#[tokio::test]
 async fn a_new_login_antigravity_does_not_confirm_is_not_called_unchanged() {
     for code in ["1", "2"] {
         let rig = Rig::new();
@@ -511,31 +541,43 @@ async fn a_sign_in_again_makes_a_missing_folder_again_for_its_person_alone() {
 
 #[tokio::test]
 async fn remove_keeps_the_folder_and_the_label_comes_back_with_it() {
-    let rig = Rig::new();
-    let record = rig.has(Provider::Antigravity, AccountStatus::Ready);
-    signed_in_at(Path::new(&record.directory), SECRET);
+    for status in [
+        AccountStatus::Ready,
+        AccountStatus::Failed,
+        AccountStatus::AtLimit,
+    ] {
+        let rig = Rig::new();
+        let record = rig.has(Provider::Antigravity, status);
+        signed_in_at(Path::new(&record.directory), SECRET);
 
-    assert_eq!(
-        rig.sign_ins.remove_grok(record.id).await.unwrap(),
-        GrokRemoval::Removed
-    );
+        assert_eq!(
+            rig.sign_ins.remove_grok(record.id).await.unwrap(),
+            GrokRemoval::Removed
+        );
 
-    assert_eq!(
-        rig.records(),
-        [AccountRecord {
-            removed: true,
-            ..record.clone()
-        }]
-    );
-    let token = Path::new(&record.directory)
-        .join(".gemini/antigravity-cli")
-        .join(TOKEN);
-    assert_eq!(std::fs::read_to_string(token).unwrap(), SECRET);
+        assert_eq!(
+            rig.records(),
+            [AccountRecord {
+                removed: true,
+                ..record.clone()
+            }]
+        );
+        let token = Path::new(&record.directory)
+            .join(".gemini/antigravity-cli")
+            .join(TOKEN);
+        assert_eq!(std::fs::read_to_string(token).unwrap(), SECRET);
 
-    let begun = rig.begins().await;
-    assert_eq!(rig.env("env")["HOME"], record.directory);
-    assert_eq!(rig.exits(begun).await, added());
-    assert_eq!(rig.records(), [record]);
+        let begun = rig.begins().await;
+        assert_eq!(rig.env("env")["HOME"], record.directory);
+        assert_eq!(rig.exits(begun).await, added(), "{status:?}");
+        assert_eq!(
+            rig.records(),
+            [AccountRecord {
+                status: AccountStatus::Ready,
+                ..record
+            }]
+        );
+    }
 }
 
 #[tokio::test]
