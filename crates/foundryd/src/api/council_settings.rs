@@ -750,10 +750,14 @@ mod tests {
         }
 
         async fn post(&self, body: &Value) -> (u16, Value) {
-            let body = body.to_string();
+            self.ask("POST /api/council/settings", body.to_string())
+                .await
+        }
+
+        async fn ask(&self, call: &str, body: String) -> (u16, Value) {
             let mut stream = tokio::net::TcpStream::connect(self.addr).await.unwrap();
             let request = format!(
-                "POST /api/council/settings HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+                "{call} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
                  Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
                 self.addr,
                 body.len()
