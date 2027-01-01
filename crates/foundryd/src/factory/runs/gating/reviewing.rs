@@ -9,7 +9,8 @@ use std::time::Duration;
 use foundry_proto::factory::{IssueKey, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{
-    COUNCIL_REOPENS_SINCE, COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE,
+    BUILT_IN_REVIEW_SINCE, COUNCIL_REOPENS_SINCE, COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE,
+    REVIEW_SETTLES_SINCE,
 };
 use foundry_proto::settings::SharedSettings;
 
@@ -35,9 +36,10 @@ use crate::factory::worker::{
     CouncilDone, CouncilFindingGiven, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone,
     CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
+use crate::review_gate::prompts::Prompts;
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::review_result::ReviewExit;
-use crate::workspaces::{ReviewSettle, ReviewSetup};
+use crate::workspaces::{BuiltInReview, ReviewSettle, ReviewSetup};
 
 fn last_verdict(text: &str) -> &str {
     if text.starts_with("commit: ") {
@@ -1355,7 +1357,13 @@ impl Gate<'_, '_> {
         let Some(settles) = self.settles(req, log)? else {
             return self.read_waits(req, "the protocol of the review's machine is not known");
         };
-        let review = match self.review_setup(req, settles) {
+        let prompts = self.review_prompts(req, log);
+        if prompts.is_some()
+            && let Some(reason) = self.below_built_in_review(req)
+        {
+            return self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None);
+        }
+        let review = match self.review_setup(req, settles, prompts) {
             Ok(Ok(review)) => review,
             Ok(Err(why)) => {
                 return self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &why, None);
@@ -1368,6 +1376,10 @@ impl Gate<'_, '_> {
             Err(error) => return self.request_waits(req, &error),
         };
         self.settles_sent(req, log, &review.settles)?;
+        let built_in = review.built_in.is_some();
+        if let Some(sent) = &review.built_in {
+            self.prompts_sent(req, log, &sent.prompts)?;
+        }
         let review = ReviewSetup { base_sha, ..review };
         let start = ReviewStart {
             project: ctx.project.id,
@@ -1385,14 +1397,11 @@ impl Gate<'_, '_> {
                 Ok(GateStep::Running)
             }
             Err(WorkerError::Unreachable(_)) => self.session_machine_gone(req, log),
-            Err(_) => self.could_not_run_as(
-                ReqKind::Review,
-                log,
-                req.attempt,
-                req.k,
-                "the review session could not be started",
-                None,
-            ),
+            Err(error) => {
+                let said = built_in.then(|| ctx.hide(&error.into_reason()));
+                let reason = saying("the review session could not be started", said.as_deref());
+                self.could_not_run_as(ReqKind::Review, log, req.attempt, req.k, &reason, None)
+            }
         }
     }
 
@@ -1465,7 +1474,10 @@ impl Gate<'_, '_> {
                 "the review's end is not on record".into(),
             ));
         };
-        self.settle_review(ended, turn)
+        let why = (code == i32::from(u8::from(ReviewExit::Incomplete)))
+            .then(|| done.why.as_deref().map(|why| ctx.hide(why)))
+            .flatten();
+        self.settle_review_saying(ended, turn, why.as_deref())
     }
 
     pub(super) fn drop_reviews(
@@ -1581,6 +1593,7 @@ impl Gate<'_, '_> {
         &self,
         req: &Req,
         settles: Vec<ReviewSettle>,
+        prompts: Option<Prompts>,
     ) -> Result<Result<ReviewSetup, String>, RunError> {
         let ctx = self.ctx;
         let tracker = ctx.tracker()?;
@@ -1594,6 +1607,17 @@ impl Gate<'_, '_> {
             Err(NoPoster::Never(why) | NoPoster::Missing(why)) => {
                 return Ok(Err(format!("no login can post the review: {why}")));
             }
+        };
+        let built_in = match prompts {
+            Some(prompts) => Some(BuiltInReview {
+                prompts,
+                pull_request: format!("{title}\n\n{body}"),
+                issue: issue.body.clone(),
+                comments: messages::instructor_comments_listed(
+                    &ctx.instructor_comments(self.issue)?,
+                ),
+            }),
+            None => None,
         };
         Ok(Ok(ReviewSetup {
             repo: repo.to_owned(),
@@ -1609,8 +1633,52 @@ impl Gate<'_, '_> {
             poster: poster.login,
             token: poster.token,
             settles,
-            built_in: None,
+            built_in,
         }))
+    }
+
+    fn below_built_in_review(&self, req: &Req) -> Option<String> {
+        self.speaks_below(req, BUILT_IN_REVIEW_SINCE).map(|speaks| {
+            format!("the gate's machine speaks protocol {speaks}, below BUILT_IN_REVIEW_SINCE")
+        })
+    }
+
+    fn review_prompts(&self, req: &Req, log: &Log) -> Option<Prompts> {
+        if let Some(sent) = log.review_prompts.get(&req.k) {
+            return Some(sent.clone());
+        }
+        let no_checkout = log.placed_for_built_in(req) && !self.holds_the_checkout(req);
+        let settings = &self.shared.review_gate;
+        let started = log
+            .retry_of(req)
+            .map(|first| log.review_prompts.get(&first.k));
+        match started {
+            Some(Some(sent)) => Some(sent.clone()),
+            Some(None) if !no_checkout => None,
+            None if !settings.built_in && !no_checkout => None,
+            _ => Some(Prompts::of(settings)),
+        }
+    }
+
+    fn holds_the_checkout(&self, req: &Req) -> bool {
+        req.machine_id()
+            .and_then(|machine| self.ctx.view.held(Target::Machine(machine)))
+            .is_some_and(|held| held.review)
+    }
+
+    fn prompts_sent(&self, req: &Req, log: &Log, prompts: &Prompts) -> Result<(), RunError> {
+        if log.review_prompts.contains_key(&req.k) {
+            return Ok(());
+        }
+        self.write(
+            &Step::ReviewPrompts {
+                k: req.k,
+                prompts: Box::new(prompts.clone()),
+            },
+            "review-prompts",
+            Some(req.attempt),
+        )?;
+        Ok(())
     }
 
     fn review_protocol(&self, req: &Req) -> Option<u16> {
@@ -1723,6 +1791,15 @@ impl Gate<'_, '_> {
     }
 
     pub(super) fn settle_review(&self, req: Req, turn: Option<u64>) -> Result<GateStep, RunError> {
+        self.settle_review_saying(req, turn, None)
+    }
+
+    fn settle_review_saying(
+        &self,
+        req: Req,
+        turn: Option<u64>,
+        why: Option<&str>,
+    ) -> Result<GateStep, RunError> {
         let Some((code, tail)) = req.ended.clone() else {
             return Err(RunError::Invalid("the review has no verdict".into()));
         };
@@ -1842,11 +1919,11 @@ impl Gate<'_, '_> {
                 {
                     self.save_round(&log, &req, &saved)?;
                 }
-                let reason = exit_reason(code);
+                let reason = saying(&exit_reason(code), why);
                 self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(Outcome::HeadMoved { .. }) | None => {
-                let reason = exit_reason(code);
+                let reason = saying(&exit_reason(code), why);
                 self.could_not_run_as(ReqKind::Review, &log, req.attempt, req.k, &reason, None)
             }
             Some(outcome) => {

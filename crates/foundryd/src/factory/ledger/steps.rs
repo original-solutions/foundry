@@ -14,6 +14,7 @@ use crate::factory::council::{Risk, Win};
 use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
 use crate::factory::worker::CouncilSeatStart;
+use crate::review_gate::prompts::Prompts;
 use crate::secrets::is_login;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
@@ -685,6 +686,10 @@ pub enum Step {
         k: u32,
         ids: Vec<String>,
     },
+    ReviewPrompts {
+        k: u32,
+        prompts: Box<Prompts>,
+    },
     ReviewCouldNotRun {
         attempt: u32,
         k: u32,
@@ -793,6 +798,9 @@ pub enum Step {
     GateSessionReviewer {
         k: u32,
         council: bool,
+    },
+    GateSessionBuiltIn {
+        k: u32,
     },
     CouncilShadow {
         k: u32,
@@ -1858,6 +1866,13 @@ fn parse_gate(text: &str) -> Option<Step> {
                 ids,
             })
         }
+        ("review-prompts", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::ReviewPrompts {
+                k: canonical(k)?,
+                prompts: serde_json::from_str(json).ok()?,
+            })
+        }
         ("review-could-not-run", Some(rest)) => {
             let mut part = rest.splitn(5, ' ');
             Some(Step::ReviewCouldNotRun {
@@ -2168,6 +2183,9 @@ fn parse_gate(text: &str) -> Option<Step> {
                 },
             })
         }
+        ("gate-session-built-in", Some(rest)) => Some(Step::GateSessionBuiltIn {
+            k: canonical(rest)?,
+        }),
         ("council-shadow", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
             let [k, head, outcome, comment] = part[..] else {
@@ -2662,6 +2680,10 @@ impl fmt::Display for Step {
             Step::ReviewSettlesSent { k, ids } => {
                 write!(f, "review-settles-sent {k} {}", ids.join(","))
             }
+            Step::ReviewPrompts { k, prompts } => {
+                let json = serde_json::to_string(prompts).map_err(|_| fmt::Error)?;
+                write!(f, "review-prompts {k} {json}")
+            }
             Step::ReviewCouldNotRun {
                 attempt,
                 k,
@@ -2985,6 +3007,7 @@ impl fmt::Display for Step {
                 };
                 write!(f, "gate-session-reviewer {k} {reviewer}")
             }
+            Step::GateSessionBuiltIn { k } => write!(f, "gate-session-built-in {k}"),
             Step::CouncilShadow {
                 k,
                 head,
@@ -3155,6 +3178,7 @@ mod tests {
         };
         use crate::factory::council::Win;
         use crate::factory::receipt::NeedsPerson;
+        use crate::review_gate::prompts::Prompts;
         use foundry_proto::factory::Provider;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;
@@ -3198,6 +3222,7 @@ mod tests {
                 Step::ReviewSessionRequested { .. } => "ReviewSessionRequested",
                 Step::ReviewSessionStarted { .. } => "ReviewSessionStarted",
                 Step::ReviewSettlesSent { .. } => "ReviewSettlesSent",
+                Step::ReviewPrompts { .. } => "ReviewPrompts",
                 Step::ReviewCouldNotRun { .. } => "ReviewCouldNotRun",
                 Step::ReviewWaiting { .. } => "ReviewWaiting",
                 Step::ReviewSaved { .. } => "ReviewSaved",
@@ -3310,6 +3335,7 @@ mod tests {
                 Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
                 Step::CouncilShadowWhy { .. } => "CouncilShadowWhy",
                 Step::GateSessionReviewer { .. } => "GateSessionReviewer",
+                Step::GateSessionBuiltIn { .. } => "GateSessionBuiltIn",
                 Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::MergeWaiting { .. } => "MergeWaiting",
                 Step::MergeUnknown { .. } => "MergeUnknown",
@@ -3340,7 +3366,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 143);
+            assert_eq!(distinct.len(), 145);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3941,6 +3967,11 @@ mod tests {
                     ids: vec!["F2".into(), "F1".into()],
                 },
                 Step::ReviewSettlesSent { k: 4, ids: vec![] },
+                Step::ReviewPrompts {
+                    k: 4,
+                    prompts: Box::new(Prompts::built_in()),
+                },
+                Step::GateSessionBuiltIn { k: 4 },
                 Step::ReviewCouldNotRun {
                     attempt: 1,
                     k: 3,
@@ -4077,7 +4108,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 143);
+            assert_eq!(named.len(), 145);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -5401,6 +5432,11 @@ pub(crate) mod gate_forms {
         ("ReviewSettlesSent", "review-settles-sent 4 F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F2,F1"),
         (
+            "ReviewPrompts",
+            r#"review-prompts 4 {"personas":[{"id":"security","name":"Security","prompt":"Look.\n","on":true}],"shared":"s","checker":"c","chosen":false}"#,
+        ),
+        ("GateSessionBuiltIn", "gate-session-built-in 4"),
+        (
             "ReviewCouldNotRun",
             "review-could-not-run 1 3 2 2 no machine can review now: vps: no review-gate",
         ),
@@ -5513,6 +5549,15 @@ pub(crate) mod gate_forms {
         ("ReviewSettlesSent", "review-settles-sent 04 F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F1,F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F1 F2"),
+        ("ReviewPrompts", "review-prompts 4"),
+        (
+            "ReviewPrompts",
+            r#"review-prompts 04 {"personas":[],"shared":"s","checker":"c"}"#,
+        ),
+        ("ReviewPrompts", r#"review-prompts 4 {"personas":[]}"#),
+        ("GateSessionBuiltIn", "gate-session-built-in"),
+        ("GateSessionBuiltIn", "gate-session-built-in 04"),
+        ("GateSessionBuiltIn", "gate-session-built-in 4 more"),
         ("ReviewCouldNotRun", "review-could-not-run 1 3 1 1"),
         ("ReviewCouldNotRun", "review-could-not-run x 3 1 1 why"),
         ("ReviewWaiting", "review-waiting"),
