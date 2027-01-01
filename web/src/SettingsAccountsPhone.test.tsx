@@ -1,0 +1,117 @@
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { closeMenu, menuWords, openRowMenu, problemLines } from "./account-test-utils";
+import type { SharedSettings } from "./api";
+import { emptyState, type MachineView } from "./fleet";
+import { ACCOUNTS_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
+import type { AccountRecord } from "./generated/wire";
+import { SettingsAccountAccess } from "./SettingsAccountAccess";
+import { SettingsAccounts } from "./SettingsAccounts";
+import { settings } from "./test-fixtures";
+import { endTest, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet } from "./test-utils";
+
+beforeEach(() => {
+  FakeSocket.install();
+  vi.stubGlobal("matchMedia", (media: string) => ({ matches: false, media, addEventListener: () => {}, removeEventListener: () => {} }));
+});
+afterEach(endTest);
+
+const machine = (id: string): MachineView => ({ id, name: `name-${id}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [] });
+const record = (provider: "claude" | "codex" | "grok", owner: string, email: string, extra: Partial<AccountRecord> = {}): AccountRecord => ({
+  id: `${provider}/${owner}/${email}`,
+  owner,
+  provider,
+  kind: "subscription",
+  identity: `org/${email}`,
+  email,
+  directory: `/h/${email}`,
+  status: "ready",
+  ...extra,
+});
+const order = (emails: string[], disabled: string[] = []) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`), disabled: disabled.map((e) => `org/${e}`) } } } });
+
+const page = (Shown: typeof SettingsAccounts, accounts: AccountRecord[], shared?: Partial<SharedSettings>, w5 = INSTALL_CLI_SINCE) =>
+  renderApp(
+    withFleet(<Shown {...pageProps({ state: { ...emptyState, synced: true, accounts, records: [], settings: settings(shared), protocols: { w5 }, protocol: INSTALL_CLI_SINCE }, machines: [machine("w4"), { ...machine("w5"), acting: true }], here: "w4" })} />),
+    Shown === SettingsAccounts ? "/settings/accounts" : "/settings/accounts/access",
+  );
+const list = (name: string) => screen.getByRole("list", { name });
+const rows = (name: string) => within(list(name)).getAllByRole("listitem");
+const names = (name: string) => within(list(name)).getAllByTestId("account-email").map((e) => e.textContent);
+const sent = (calls: ReturnType<typeof mockFetch>) => calls.filter((call) => call.method !== "GET");
+const openLine = (row: HTMLElement) => fireEvent.keyDown(within(row).getByTestId("account-email").closest("button")!, { key: "Enter" });
+
+describe("AI accounts on a phone", () => {
+  it("lists each provider's accounts in order with their place, their first choice and their machines, and no table", async () => {
+    await page(SettingsAccounts, [record("claude", "w4", "home"), record("claude", "w4", "work"), record("claude", "w5", "work"), record("codex", "w4", "team"), record("claude", "w4", "off")], order(["work", "home", "off"], ["off"]));
+    expect(screen.queryAllByTestId("machine-column")).toEqual([]);
+    expect(names("Claude accounts")).toEqual(["work", "home"]);
+    expect(rows("Claude accounts").map((li) => li.textContent)).toEqual(["01workFirst choice2 machines", "02home1 machine"]);
+    expect(rows("Codex accounts").map((li) => li.textContent)).toEqual(["01teamFirst choice1 machine"]);
+    expect(screen.getByRole("link", { name: "1 disabled" }).getAttribute("href")).toBe("/settings/accounts/access");
+    expect(screen.getByRole("link", { name: "Grok and provider access" }).getAttribute("href")).toBe("/settings/accounts/access");
+    expect(screen.getByRole("link", { name: "Machine sign-ins" }).getAttribute("href")).toBe("/settings/machines");
+  });
+
+  it("keeps a phone's margins and lets a long account name shorten", async () => {
+    const long = `${"a".repeat(50)}@acme.dev`;
+    await page(SettingsAccounts, [record("claude", "w4", long)]);
+    expect(screen.getByTestId("settings-main").className).toContain("max-md:px-4");
+    const email = within(rows("Claude accounts")[0]).getByTestId("account-email");
+    expect(email.className).toContain("truncate");
+    expect(email.title).toBe(long);
+  });
+
+  it("says each machine's state in the account's menu, with the actions of the table's cells and row", async () => {
+    await page(SettingsAccounts, [record("claude", "w4", "work", { status: "signed_out" })]);
+    openLine(rows("Claude accounts")[0]);
+    const menu = screen.getByRole("menu");
+    expect(menu.textContent).toContain("name-w4: Signed out");
+    expect(menu.textContent).toContain("name-w5: Sign in");
+    expect(menuWords()).toEqual(["Sign in again on name-w4", "Sign in on name-w5", "Disable", "Remove"]);
+    closeMenu();
+    expect(problemLines()).toHaveLength(1);
+    expect(document.body.textContent).not.toMatch(/backup|fallback/i);
+  });
+
+  it("moves an account with the arrow keys and sends the order once", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page(SettingsAccounts, [record("claude", "w4", "work"), record("claude", "w4", "home")], order(["work", "home"]));
+    fireEvent.keyDown(within(rows("Claude accounts")[0]).getByRole("button", { name: "Drag to reorder" }), { key: "ArrowDown" });
+    await waitFor(() => expect(names("Claude accounts")).toEqual(["home", "work"]));
+    expect(sent(reads)).toHaveLength(1);
+  });
+
+  it("locks Disable and the order while a coordinator is older, and says why", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page(SettingsAccounts, [record("claude", "w4", "work"), record("claude", "w4", "home")], order(["work", "home"]), ACCOUNTS_SINCE - 1);
+    fireEvent.keyDown(within(rows("Claude accounts")[0]).getByRole("button", { name: "Drag to reorder" }), { key: "ArrowDown" });
+    expect(names("Claude accounts")).toEqual(["work", "home"]);
+    openLine(rows("Claude accounts")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Disable" }));
+    expect(sent(reads)).toEqual([]);
+    expect(screen.getAllByText(`An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Account access on a phone", () => {
+  it("groups Grok, Antigravity, then Claude and Codex, with a switch and a menu on each account", async () => {
+    await page(SettingsAccountAccess, [record("claude", "w4", "work"), record("claude", "w4", "off"), record("grok", "w5", "gk")], order(["work", "off"], ["off"]));
+    expect(screen.getByTestId("settings-main").className).toContain("max-md:px-4");
+    expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["Grok", "Antigravity", "Claude and Codex"]);
+    expect(screen.getAllByRole<HTMLInputElement>("switch").map((s) => s.checked)).toEqual([true, false]);
+    openRowMenu(rows("Claude and Codex accounts")[0]);
+    expect(menuWords()).toEqual(["Sign in elsewhere", "Remove"]);
+    closeMenu();
+    openRowMenu(rows("Claude and Codex accounts")[1]);
+    expect(menuWords()).toEqual(["Remove"]);
+  });
+
+  it("turns an account off, and shows a refused edit's reason", async () => {
+    mockFetch(json(409, { error: "the coordinator is away" }));
+    await page(SettingsAccountAccess, [record("claude", "w4", "work")]);
+    fireEvent.click(screen.getByRole("switch", { name: "Use Claude work" }));
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("the coordinator is away"));
+    expect(screen.getByRole<HTMLInputElement>("switch").checked).toBe(true);
+  });
+});

@@ -203,6 +203,18 @@ describe("SettingsPage AI accounts", () => {
   });
 });
 
+describe("SettingsPage Account access", () => {
+  it("shows the page at /settings/accounts/access with AI accounts marked in the nav, and goes back to AI accounts", async () => {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview));
+    const state = { ...emptyState, synced: true, settings: settings() };
+    await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/accounts/access");
+    expect(within(screen.getByTestId("settings-content")).getByRole("heading", { level: 2 }).textContent).toBe("Account access");
+    expect(within(nav()).getByRole("link", { name: /^AI accounts/ }).getAttribute("aria-current")).toBe("page");
+    const back = within(screen.getByTestId("settings-back")).getByRole("link", { name: "AI accounts" });
+    expect(back.getAttribute("href")).toBe("/settings/accounts");
+  });
+});
+
 describe("SettingsPage AI accounts nav palette", () => {
   it("draws every nav entry in the Settings palette, not the neutral one", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
