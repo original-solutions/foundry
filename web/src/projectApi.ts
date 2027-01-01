@@ -1,11 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { useState } from "react";
-import { post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
+import { post, refused, refusedField, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
 import type { FollowsAsk } from "./generated/rest";
 import type { MergeQueue } from "./generated/wire";
+import { repoAddress } from "./repoAddress";
 
-export async function addProject({ name, repo, id }: { name: string; repo: string; id: string }): Promise<string> {
-  const { status, json } = await post("/api/projects", { name, repo, id });
+export const repoUnread = (error: unknown): boolean => refusedField(error, ["repo"]) !== undefined;
+
+export async function addProject({ name, repo, id, anyway, signal }: { name: string; repo: string; id: string; anyway: boolean; signal?: AbortSignal }): Promise<string> {
+  const { status, json } = await post("/api/projects", { name, repo: repoAddress(repo), id, ...(!anyway && { check: true }) }, { signal });
   if (status !== 201) throw refused(status, json);
   return String(json.id);
 }

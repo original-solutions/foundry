@@ -7887,3 +7887,58 @@ mod director_conversation {
         );
     }
 }
+
+mod first_run_setup {
+    use super::*;
+
+    #[test]
+    #[ignore = "starts Claude Code, with no model call: run with FOUNDRY_CONTRACT=1 and --ignored"]
+    fn a_config_folder_claude_code_never_ran_in_opens_once_only_mark_trusted_has_written_it() {
+        if !optional_gateway::contract() {
+            return;
+        }
+        let version = Command::new("claude")
+            .arg("--version")
+            .output()
+            .expect("`claude` is on PATH");
+        eprintln!(
+            "claude --version: {}",
+            String::from_utf8_lossy(&version.stdout).trim()
+        );
+        let home = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let data = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let folder = folder.path().canonicalize().unwrap();
+
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let token = uuid::Uuid::new_v4().simple().to_string();
+        let posted = Posted::default();
+        let port = runtime.block_on(posted.serve(token.clone()));
+        let curl = data.path().join("contract.curl");
+        let settings = data.path().join("contract.json");
+        let url = format!("http://127.0.0.1:{port}/hooks/contract");
+        claude::write_curl_config(&curl, &url, &token).unwrap();
+        claude::write_settings(&settings, &claude::settings_json(&curl)).unwrap();
+
+        claude::mark_trusted(&config.path().join(".claude.json"), &folder).unwrap();
+
+        let vars = [
+            ("HOME", home.path().display().to_string()),
+            ("CLAUDE_CONFIG_DIR", config.path().display().to_string()),
+            ("ANTHROPIC_BASE_URL", "http://127.0.0.1:9".to_owned()),
+            ("ANTHROPIC_AUTH_TOKEN", "no-such-token".to_owned()),
+        ]
+        .map(|(name, value)| (name.to_owned(), value));
+        let session = Session::start_without(&folder, &settings, &vars, &["ANTHROPIC_API_KEY"]);
+        let run = Run {
+            posted: &posted,
+            session: &session,
+        };
+        assert!(
+            run.within(0, "SessionStart", STARTUP).is_some(),
+            "no SessionStart within {STARTUP:?}:\n{}",
+            session.tail()
+        );
+    }
+}
