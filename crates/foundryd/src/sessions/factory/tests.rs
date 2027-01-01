@@ -5900,6 +5900,9 @@ mod skills_hub;
 
 mod sandboxed;
 
+#[cfg(target_os = "linux")]
+mod two_terminals;
+
 mod factory_resume {
     use foundry_proto::factory::{
         AccountKind, AccountRecord, AccountStatus, FactoryBody, IdentityKey, Plan, Provider, RunId,
