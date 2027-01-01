@@ -189,6 +189,7 @@ fn a_conflict_whose_head_then_moved_is_taken_off_the_count_once() {
         let (rig, run, _hub) = built();
         rig.step(&run, "gate-failing 1 command");
         rig.step(&run, "gate-failing 2 conflict");
+        assert_eq!(spent(&rig, &run, 2), 1, "{moved}");
         rig.step(&run, &format!("{moved} 2 {MOVED}"));
         assert_eq!(spent(&rig, &run, 3), 1, "{moved}");
     }
