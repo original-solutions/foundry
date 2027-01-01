@@ -1,4 +1,4 @@
-# 210. A review persona is a seat, and the gate's own code holds the checker
+# 212. A review persona is a seat, and the gate's own code holds the checker
 
 Status: accepted, 2027-01-01
 
@@ -25,6 +25,7 @@ Council seats already are read-only sessions that the daemon starts, confines, w
 - A review is as strict as `rules.rs` is, whatever a prompt says. A prompt can still make a review find nothing.
 - The repo's `.review.md` is in the workspace like any other file, so the blind reader is not given it but could open it there.
 - The daemon keeps a tried review in memory. A restart forgets a running one, and its workspace stays until a person archives it.
+- A caller that leaves before the review's workspace is ready gets no review: the daemon archives the workspace and spends no model call. A caller that leaves later does not stop the review.
 
 ## Code
 

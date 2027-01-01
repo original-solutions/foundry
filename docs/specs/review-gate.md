@@ -60,7 +60,7 @@ A review runs in a workspace at the pull request's pushed head, on any machine t
 
 Every piece of text from the pull request, the issue or the repo sits between tags that end in a random mark, drawn for each review. It is too long to guess, and another is drawn when the material holds it.
 
-**Which personas.** A review uses the engine, personas and prompts as they were when it started, retries included. A machine that cannot run them refuses the review, and never falls back to other ones. A machine that does not know a persona that is on refuses too. Personas in `.review.md` run beside them, whatever Settings says, and its `## Test integrity` section turns test integrity on for that repo. Such a persona is a section headed `## Persona: <name>`, and the text of the section is its prompt ([ADR 210](../adr/0210-a-review-persona-is-a-seat-and-the-gate-holds-its-checker.md)). An earlier finding is checked again even when its persona is now off.
+**Which personas.** A review uses the engine, personas and prompts as they were when it started, retries included. A machine that cannot run them refuses the review, and never falls back to other ones. A machine that does not know a persona that is on refuses too. Personas in `.review.md` run beside them, whatever Settings says, and its `## Test integrity` section turns test integrity on for that repo. Such a persona is a section headed `## Persona: <name>`, and the text of the section is its prompt ([ADR 212](../adr/0212-a-review-persona-is-a-seat-and-the-gate-holds-its-checker.md)). An earlier finding is checked again even when its persona is now off.
 
 **What the checker may do.** Foundry holds it to these rules in code:
 
