@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::factory::director_thread::body::can_do;
+use crate::factory::director_thread::sessions::FakeThreads;
 use crate::factory::director_thread::{Acted, DirectorThread};
 use crate::factory::ledger::testing::{T0, hiding, open_store, shown, ticking};
 
@@ -1549,9 +1550,13 @@ mod comments_and_closes {
     }
 
     fn begun(item: Value) -> (Machine, Machine) {
+        begun_of(&json!([item]))
+    }
+
+    fn begun_of(items: &Value) -> (Machine, Machine) {
         let labels = github(&[]);
         let mut first = Machine::with(ME, &labels, no(), shown(), |_| None, true);
-        first.asked_to(&json!([item]));
+        first.asked_to(items);
         assert!(catch_unwind(AssertUnwindSafe(|| first.acting.turn())).is_err());
         let next = Machine::new(OTHER, &labels);
         first.hand_over(&next);
@@ -1630,6 +1635,57 @@ mod comments_and_closes {
             ))]
         );
         assert_eq!(next.presses().len(), WAITS as usize + 1);
+    }
+
+    #[test]
+    fn a_coordinator_that_takes_the_role_again_waits_from_the_start() {
+        let (_first, mut next) = begun(close());
+        *next.cards.says.lock().unwrap() = no_lease();
+        for _ in 0..WAITS {
+            next.acting.turn().unwrap();
+        }
+        next.acting.stop(&FakeThreads::default());
+        next.acting.turn().unwrap();
+        assert_eq!(next.states(), [DirectorActionState::Asked]);
+    }
+
+    #[test]
+    fn an_action_that_waits_for_the_lease_holds_back_only_its_own_projects() {
+        let elsewhere =
+            json!({ "do": "label", "repo": "acme/other", "issue": 6, "label": "factory:ready" });
+        let (_first, mut next) =
+            begun_of(&json!([close(), elsewhere, comment("Use the old name.")]));
+        *next.cards.says.lock().unwrap() = no_lease();
+        for _ in 0..3 {
+            next.acting.turn().unwrap();
+        }
+        assert_eq!(
+            next.states(),
+            [
+                DirectorActionState::Asked,
+                refusal("No project works acme/other.")
+            ]
+        );
+        assert!(
+            next.presses()
+                .iter()
+                .all(|(path, _)| path.ends_with("/director-close")),
+            "{:?}",
+            next.presses()
+        );
+
+        *next.cards.says.lock().unwrap() = no();
+        next.settle();
+        let states = next.states();
+        assert_eq!(states[0], DirectorActionState::Done);
+        assert_eq!(states[2], DirectorActionState::Done);
+        assert!(
+            next.presses()
+                .last()
+                .unwrap()
+                .0
+                .ends_with("/director-comment")
+        );
     }
 
     #[test]

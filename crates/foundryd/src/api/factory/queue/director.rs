@@ -407,3 +407,26 @@ fn releases(tracker: &Hiding, repo: &str, issue: IssueKey) -> Result<Vec<String>
         .map(|(of, issue)| issue.in_repo(&of))
         .collect())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_error_after_the_comment_says_the_comment_was_posted() {
+        let failed = StoreError::TooLarge {
+            what: "run",
+            value: 1,
+        };
+        let Unclosed::Answered(ApiError::Rejected(status, said)) = after_the_comment(failed.into())
+        else {
+            panic!("the store error hides that the comment was posted");
+        };
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(said.starts_with("store: run 1 is larger"), "{said}");
+        assert!(
+            said.ends_with("the reason was posted as a comment, but the issue was not closed"),
+            "{said}"
+        );
+    }
+}

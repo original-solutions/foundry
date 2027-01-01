@@ -345,6 +345,8 @@ async fn a_call_already_carried_or_with_no_holder_is_409() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("lease"), "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["reason"], "no_lease");
     assert_eq!(first.hub.calls(), []);
     assert_eq!(
         second.hub.labels(REPO, ISSUE),

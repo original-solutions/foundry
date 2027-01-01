@@ -68,10 +68,16 @@ fn stuck_after_a_pull_request(rig: &Rig, issue: u64) -> RunId {
 }
 
 fn stuck_after_a_pull_request_with(rig: &Rig, issue: u64, extra: Vec<Event>) -> RunId {
+    let cause = Cause::new(CauseStep::Start, "test");
+    let extra = extra.into_iter().map(|event| (event, cause.clone()));
+    stuck_after_a_pull_request_caused(rig, issue, extra.collect())
+}
+
+fn stuck_after_a_pull_request_caused(rig: &Rig, issue: u64, extra: Vec<(Event, Cause)>) -> RunId {
     rig.hub.issue(issue, &["factory:stuck"]);
     let run = rig.run_in(issue, 1, State::Building);
     let cause = Cause::new(CauseStep::Start, "test");
-    for event in [
+    for (event, caused) in [
         Event::SessionLaunched {
             thread_id: build_session().to_string(),
             worktree: Some(WorkspaceId(uuid::Uuid::from_u128(WORKSPACE)).to_string()),
@@ -88,13 +94,17 @@ fn stuck_after_a_pull_request_with(rig: &Rig, issue: u64, extra: Vec<Event>) -> 
             url: format!("https://github.com/{REPO}/pull/12"),
         },
     ]
+    .map(|event| (event, cause.clone()))
     .into_iter()
     .chain(extra)
-    .chain([Event::StateChanged {
-        from: State::Building,
-        to: State::Stuck,
-    }]) {
-        rig.ledger.write(&run, &event, &cause).unwrap();
+    .chain([(
+        Event::StateChanged {
+            from: State::Building,
+            to: State::Stuck,
+        },
+        cause.clone(),
+    )]) {
+        rig.ledger.write(&run, &event, &caused).unwrap();
     }
     rig.ledger
         .finish(&run, Outcome::Stuck, None, None, &cause, None)
@@ -316,6 +326,35 @@ mod feedback_a_stuck_run_left {
             let after = read_progress(&resumed_round(launched().into()));
             assert_eq!(after.feedback_left, Vec::<String>::new());
             assert!(after.forwarded.contains(SAID), "{:?}", after.forwarded);
+        }
+
+        fn resumed_after_a_launch_message(started: bool) -> std::collections::BTreeSet<String> {
+            let mut rig = Rig::new();
+            let given = (
+                Event::CommentForwarded {
+                    comment_id: SAID.into(),
+                },
+                Cause::new(CauseStep::Start, "comment-forwarded"),
+            );
+            let since = launched()
+                .into_iter()
+                .filter(|_| started)
+                .map(|event| (event, Cause::new(CauseStep::Start, "test")));
+            let extra = [given].into_iter().chain(since).collect();
+            let run = stuck_after_a_pull_request_caused(&rig, 7, extra);
+            read_progress(&resume(&mut rig, &run)).forwarded
+        }
+
+        #[test]
+        fn is_not_taken_as_had_from_a_launch_message_no_session_started_with() {
+            let forwarded = resumed_after_a_launch_message(false);
+            assert!(!forwarded.contains(SAID), "{forwarded:?}");
+        }
+
+        #[test]
+        fn is_taken_as_had_from_the_launch_message_of_a_session_that_started() {
+            let forwarded = resumed_after_a_launch_message(true);
+            assert!(forwarded.contains(SAID), "{forwarded:?}");
         }
     }
 

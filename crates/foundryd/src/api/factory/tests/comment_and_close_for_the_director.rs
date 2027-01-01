@@ -561,3 +561,59 @@ async fn a_close_refused_after_its_comment_says_the_comment_was_posted() {
     );
     assert!(!closed(&fleet[0]));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pull_request_opened_during_a_close_stops_it() {
+    for (op, comments) in [(Op::Snapshot, 0), (Op::CreateIssueComment, 1)] {
+        let fleet = one().await;
+        fleet[0].hub.before(op, |hub| {
+            let mut pull = FakePull::new(41, "b", "c");
+            pull.closes = vec![ISSUE];
+            hub.put_pull(REPO, pull);
+        });
+        let (status, answer) = closes(&fleet[0], duplicate()).await;
+        assert_eq!(status, 409, "{answer}");
+        assert!(
+            error_of(&answer).starts_with("pull request 41 of the issue is open"),
+            "{answer}"
+        );
+        assert_eq!(
+            error_of(&answer).ends_with("The reason was already posted as a comment."),
+            comments == 1,
+            "{answer}"
+        );
+        assert_eq!(said(&fleet[0]).len(), comments);
+        assert!(!closed(&fleet[0]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_check_github_fails_after_the_comment_says_the_comment_was_posted() {
+    for op in [Op::IssueLabels, Op::OpenPullRequestsClosing] {
+        let fleet = one().await;
+        fleet[0]
+            .hub
+            .before(Op::CreateIssueComment, move |hub| hub.fail(op, 1));
+        let (status, answer) = closes(&fleet[0], duplicate()).await;
+        assert!(status >= 400, "{answer}");
+        assert!(
+            error_of(&answer)
+                .contains("the reason was posted as a comment, but the issue was not closed"),
+            "{answer}"
+        );
+        assert_eq!(said(&fleet[0]).len(), 1);
+        assert!(!closed(&fleet[0]));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machine_whose_lease_went_after_its_status_answers_no_lease() {
+    let fleet = fleet(1, &format!("https://github.com/{REPO}"), on()).await;
+    put(&fleet[0], ISSUE, &["factory:stuck"], "");
+    fleet[0].write_status(holding(1, 1));
+    let (status, answer) = closes(&fleet[0], duplicate()).await;
+    assert_eq!(status, 409, "{answer}");
+    assert_eq!(answer["reason"], "no_lease");
+    assert!(error_of(&answer).contains("no longer does"), "{answer}");
+    assert_eq!(fleet[0].hub.calls(), []);
+}
