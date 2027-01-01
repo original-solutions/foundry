@@ -108,6 +108,16 @@ export interface Parent {
 
 const backLook = "flex h-full min-w-0 items-start gap-[3px] pt-[14px] pr-3 pl-[13px] font-flow text-[14px] leading-[17px] font-semibold text-(--set-accent-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
 
+const besideLook = "flex h-full shrink-0 items-start pt-[15px] pr-[22px] pl-4 text-(--set-muted) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
+
+function SlidersIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="size-[18px] shrink-0 fill-none stroke-current stroke-2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3" />
+    </svg>
+  );
+}
+
 function BackTo({ children }: { children: string }) {
   return (
     <>
@@ -151,8 +161,8 @@ function AllSettings({ groups, where, beside }: { groups: NavGroup[]; where: Whe
       description="Every category with what it holds now. Pick one to open it."
       onOpenAutoFocus={toHere}
       trigger={
-        <button type="button" aria-label="All settings" title="All settings" className={beside ? `${backLook} shrink-0 pl-3` : backLook}>
-          {beside ? <span className="mt-px">All</span> : <BackTo>Settings</BackTo>}
+        <button type="button" aria-label="All settings" title="All settings" className={beside ? besideLook : backLook}>
+          {beside ? <SlidersIcon /> : <BackTo>Settings</BackTo>}
         </button>
       }
     >
