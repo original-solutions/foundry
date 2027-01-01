@@ -45,7 +45,7 @@ async function show(council: CouncilSettings, routes: Record<string, Reply> = {}
   };
   const view = await renderApp(<Page />);
   await screen.findByRole("heading", { name: "Council" });
-  return { ...daemon, view, savedElsewhere: (next: CouncilSettings) => act(async () => hear({ ...first, settings: settings({ seq: 2, council: next }) })), posts: () => daemon.reads.filter((c) => c.method === "POST").map((c) => c.body) };
+  return { ...daemon, view, hearState: (now: Partial<FleetState>) => act(async () => hear({ ...first, ...now })), savedElsewhere: (next: CouncilSettings) => act(async () => hear({ ...first, settings: settings({ seq: 2, council: next }) })), posts: () => daemon.reads.filter((c) => c.method === "POST").map((c) => c.body) };
 }
 
 const roster = () => screen.getByRole("list", { name: "Voting members", hidden: true });
@@ -354,11 +354,34 @@ describe("the council's members", () => {
     expect(dialog.getByRole("alert").textContent).toBe("The coordinator did not answer.");
     await savedElsewhere({ members: [codex, { account: "" }] });
     await click(dialog.getByRole("button", { name: "Add member" }));
-    expect(dialog.getByRole("alert").textContent).toBe("The members changed since you opened this. Close it and check the list before you add one.");
+    expect(dialog.getByRole("alert").textContent).toBe("The members changed since you opened this. Close it and check the list.");
     expect(posts()).toHaveLength(1);
     await click(dialog.getByRole("button", { name: "Cancel" }));
     await click((await openAdd()).getByRole("button", { name: "Add member" }));
     expect(posts()[1]).toEqual({ members: [codex, { account: "" }, { account: "" }] });
+  });
+
+  it("does not put a failed removal under the member that took the removed one's row", async () => {
+    const { savedElsewhere } = await show({ members: [claude, codex, { model: "sonnet" }] }, { "POST /api/council/settings": () => json(504, { error: "The coordinator did not answer." }) });
+    await click(member(2).getByRole("button", { name: "Remove Codex · codex@example.com" }));
+    expect(member(2).getByRole("alert").textContent).toBe("The coordinator did not answer.");
+    await savedElsewhere({ members: [claude, { model: "sonnet" }] });
+    expect(pick(member(2), "Agent & account").value).toBe("claude|");
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("asks again what is missing when an agent can no longer run, and not for a fact it does not read", async () => {
+    const { reads, hearState } = await show({ members: [claude, codex] });
+    await screen.findByRole("heading", { name: WAITING });
+    const asked = () => reads.filter((c) => c.url === "/api/council/members").length;
+    const before = asked();
+    const on = held[ME]!;
+    await hearState({ held: { ...held, [ME]: { ...on, cli_updates: [], hub: [], skipped: ["x"] } } });
+    expect(asked()).toBe(before);
+    await hearState({ held: { ...held, [ME]: { ...on, agents: [{ ...on.agents![0]!, seat: { can: false, why: "Codex is too old." } }] } } });
+    await waitFor(() => expect(asked()).toBe(before + 1));
+    await hearState({ accounts: [] });
+    await waitFor(() => expect(asked()).toBe(before + 2));
   });
 
   it("says when a stored effort is not one the agent has", async () => {
@@ -414,6 +437,17 @@ describe("the council's members", () => {
       await click(screen.getByRole("button", { name: "Remove member" }));
       expect(posts()[1]).toEqual({ members: [{ account: "x-work", codex: { model: "gpt-5.4", effort: "medium" } }] });
       expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("does not remove a second copy of a member when a removal nobody answered was stored", async () => {
+      narrow();
+      const { posts, savedElsewhere } = await show({ members: [claude, claude] }, { "POST /api/council/settings": () => json(504, { error: "The coordinator did not answer." }) });
+      await click(screen.getAllByRole("button", { name: /^Edit Claude/ })[0]!);
+      await click(screen.getByRole("button", { name: "Remove member" }));
+      await savedElsewhere({ members: [claude] });
+      await click(screen.getByRole("button", { name: "Remove member" }));
+      expect(screen.getByRole("alert").textContent).toBe("The members changed since you opened this. Close it and check the list.");
+      expect(posts()).toHaveLength(1);
     });
 
     it("refuses to save over a member that changed elsewhere while its dialog was open", async () => {

@@ -2,29 +2,30 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Dialog, Popover } from "radix-ui";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { PlusIcon } from "./accountIcons";
+import { CheckCircleIcon, CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
 import { get } from "./api";
-import { ArrowUpRightIcon, ArrowUpRightSmallIcon, ChevronRightIcon, NoteIcon, SavedIcon, ShieldIcon, TrashIcon, VoteIcon, YesIcon } from "./councilIcons";
+import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
 import { saveCouncil } from "./councilSave";
 import type { CouncilMembers as Checked } from "./generated/rest";
 import type { CouncilGate, CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
-import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, withAgent, withModel, type MemberTexts } from "./memberFields";
+import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, readinessFacts, withAgent, withModel, type MemberTexts } from "./memberFields";
 import { useReturnFocus } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
 import type { Access } from "./settingAccess";
 import { SettingEffort, SettingInput, SettingPick, SettingSelect, type MemberLook } from "./SettingSelect";
 import { CHOOSE_MODEL, LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
+import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
 const WAITING = "Members saved. Foundry cannot ask them yet.";
 const QUESTION = "Should the demo seed keep the original bill amounts?";
 const DECISION = "Keep the bill amounts";
 const REASON = "Raise the seeded funding to cover them.";
 const MEMBER_MOVED = "This member changed elsewhere. Close this and open it again.";
-const LIST_MOVED = "The members changed since you opened this. Close it and check the list before you add one.";
+const LIST_MOVED = "The members changed since you opened this. Close it and check the list.";
 const GATES = { off: "is off", advises: "advises", decides: "decides" } as const;
 const SEATS = "Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.";
 const NARROW = 700;
@@ -136,7 +137,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
   const accounts = (
     <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? `mr-[5px] -mt-px flex items-center gap-2.5 rounded-sm text-[12px] font-semibold text-(--set-accent-text) ${focusRing}` : `mt-8 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card} ${focusRing}`}>
       {roomy ? <span className="min-w-[71px]">AI accounts</span> : "Manage AI accounts"}
-      {roomy ? <ArrowUpRightSmallIcon className="-mt-px" /> : <ChevronRightIcon className="text-(--set-muted)" />}
+      {roomy ? <ArrowUpRightIcon className="-mt-px" /> : <ChevronRightIcon className="text-(--set-muted)" />}
     </Link>
   );
   return (
@@ -173,7 +174,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
                 <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:ml-0.5 max-md:text-[14px] max-md:leading-[19px] max-md:font-normal`}>
                   {listed && (
                     <>
-                      <NoteIcon className="relative top-px shrink-0 max-md:hidden" />
+                      <InfoIcon size={16} className="relative top-px shrink-0 max-md:hidden" />
                       Only models available on this account are listed.
                     </>
                   )}
@@ -266,7 +267,7 @@ function Example() {
           {[0, 1, 2].map((at) => (
             <li key={at} className="flex h-10 w-[166px] min-w-0 items-center gap-[7px] rounded-[7px] bg-(--set-raised) px-3">
               <span className={`flex-1 truncate ${small}`}>Member {ordinal(at)}</span>
-              <YesIcon className="shrink-0 text-(--set-accent-text)" />
+              <CheckIcon size={16} className="shrink-0 text-(--set-accent-text)" />
               <span className="-mt-0.5 min-w-6 text-[13px] leading-4 font-semibold text-(--set-accent-text)">Yes</span>
             </li>
           ))}
@@ -315,7 +316,7 @@ function NarrowExample() {
 function Notice({ name, className }: { name: string; className: string }) {
   return (
     <div role="status" data-testid="member-saved" className={`flex min-h-[74px] items-center gap-[15px] rounded-[10px] px-[22px] py-4 ${card} ${className}`}>
-      <SavedIcon className="shrink-0 text-(--set-ok)" />
+      <CheckCircleIcon size={19} className="shrink-0 text-(--set-ok)" />
       <p className="min-w-0 text-[14px] font-medium break-words text-(--set-text)">{name} is saved.</p>
     </div>
   );
@@ -328,7 +329,7 @@ interface Draft {
 
 interface Open {
   at?: number;
-  base: string;
+  members: CouncilSeat[];
 }
 
 export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fleet: Fleet; saved: CouncilSettings; access: Access; onSaved: (settings: CouncilSettings) => void; children: ReactNode }) {
@@ -339,14 +340,15 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   const [open, setOpen] = useState<Open>();
   const [pending, setPending] = useState(false);
   const [notice, setNotice] = useState<string>();
-  const [problem, setProblem] = useState<{ at?: number; message: string }>();
+  const [problem, setProblem] = useState<{ at?: number; list: string; message: string }>();
   const [drafts, setDrafts] = useState<Record<number, Draft | undefined>>({});
   const checked = useQuery({
-    queryKey: ["council-members", state.settings.seq, members, state.accounts, state.held],
+    queryKey: ["council-members", state.settings.seq, members, readinessFacts(state)],
     queryFn: async () => (await get("/api/council/members")) as Checked,
     retry: false,
     placeholderData: (previous) => previous,
   });
+  const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
   const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? WAITING) : "Checking the members…";
   const providers = [...new Set(members.map((m) => memberTexts(m).provider))];
@@ -365,7 +367,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
       onSaved(await saveCouncil({ members: next }));
       return true;
     } catch (error) {
-      setProblem({ at, message: reason(error) });
+      setProblem({ at, list, message: reason(error) });
       return false;
     } finally {
       setPending(false);
@@ -403,9 +405,12 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   };
 
   const opened = open?.at;
-  const moved = JSON.stringify(opened === undefined ? members : members[opened]) !== open?.base;
+  const editing = opened === undefined ? undefined : open?.members[opened];
   const inDialog = async (act: () => Promise<boolean>) => {
-    if (moved) return setProblem({ at: opened, message: opened === undefined ? LIST_MOVED : MEMBER_MOVED });
+    if (JSON.stringify(open?.members) !== list) {
+      const mine = opened === undefined || JSON.stringify(members[opened]) === JSON.stringify(editing);
+      return setProblem({ at: opened, list, message: mine ? LIST_MOVED : MEMBER_MOVED });
+    }
     if (await act()) show(undefined);
   };
 
@@ -434,7 +439,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         </div>
         <Link {...accountsLink} className={`mt-[17px] flex shrink-0 items-center gap-3.5 leading-4 ${accentLink}`}>
           <span className="min-w-[138px]">Connected accounts</span>
-          <ArrowUpRightIcon />
+          <ArrowUpRightIcon size={16} />
         </Link>
       </section>
       <h2 className={`mt-[39px] ${heading}`}>Voting members</h2>
@@ -455,7 +460,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
               texts={texts}
               disabled={locked}
               note={memberMissing(texts)}
-              problem={!open && problem?.at === at ? problem.message : undefined}
+              problem={!open && problem?.at === at && problem.list === list ? problem.message : undefined}
               onChange={(next) => edit(at, next)}
               onRemove={() => void remove(at)}
             />
@@ -505,12 +510,12 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
       <div data-testid="voting-roster" className={`mt-[13px] overflow-hidden rounded-xl ${card}`}>
         <ul aria-label="Voting members">
           {held.map((texts, at) => (
-            <NarrowRow key={at} at={at} fleet={fleet} texts={texts} disabled={locked} onOpen={() => show({ at, base: JSON.stringify(members[at]) })} />
+            <NarrowRow key={at} at={at} fleet={fleet} texts={texts} disabled={locked} onOpen={() => show({ at, members })} />
           ))}
         </ul>
         {members.length === 0 && empty}
       </div>
-      <button type="button" disabled={locked} onClick={() => show({ base: JSON.stringify(members) })} className="mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
+      <button type="button" disabled={locked} onClick={() => show({ members })} className="mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
         <PlusIcon />
         Add member
       </button>
@@ -539,7 +544,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         intro={narrow ? undefined : "Members vote independently on each question sent to Council. The decision goes back to whoever asked."}
         action={
           narrow ? undefined : (
-            <button type="button" disabled={locked} onClick={() => show({ base: JSON.stringify(members) })} className={`${pageAction} pt-px`}>
+            <button type="button" disabled={locked} onClick={() => show({ members })} className={`${pageAction} pt-px`}>
               <PlusIcon />
               Add member
             </button>
@@ -561,7 +566,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         <MemberDialog
           key={opened ?? "new"}
           fleet={fleet}
-          member={opened === undefined ? undefined : (JSON.parse(open.base) as CouncilSeat)}
+          member={editing}
           pending={pending}
           problem={problem?.message}
           onEdit={() => setProblem(undefined)}

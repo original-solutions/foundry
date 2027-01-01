@@ -62,6 +62,11 @@ export function offeredModels({ provider, account }: Pick<MemberTexts, "provider
   return reportedModels(provider, held, machines);
 }
 
+export const readinessFacts = ({ held, accounts }: FleetState) => [
+  Object.entries(held).map(([id, { sandbox, sandbox_reason, claude, claude_unnamed, gateway, session_keys, agents }]) => [id, sandbox, sandbox_reason, claude, claude_unnamed, gateway, session_keys, agents?.map(({ provider, seat }) => [provider, seat])]),
+  accounts?.map(({ owner, provider, kind, identity, email, status, removed }) => [owner, provider, kind, identity, email, status, removed]),
+];
+
 export const offeredEfforts = (texts: MemberTexts, offered: Offered): readonly string[] => (texts.provider === "claude" ? EFFORTS : codexEfforts(offered, texts.model));
 
 export function withAgent(texts: MemberTexts, value: string, offers: (on: Pick<MemberTexts, "provider" | "account">) => Offered): MemberTexts {

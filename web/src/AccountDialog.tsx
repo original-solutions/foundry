@@ -1,7 +1,6 @@
 import { Dialog, DropdownMenu } from "radix-ui";
 import { createContext, useContext, useId, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, LineChevronIcon } from "./accountIcons";
-import { CloseIcon } from "./councilIcons";
+import { CheckIcon, LineChevronIcon, XIcon } from "./accountIcons";
 import { MD, useMediaQuery } from "./media";
 
 export const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
@@ -51,7 +50,7 @@ const looks = {
     title: "text-[26px] leading-8 font-normal md:text-[22px] md:leading-[27px] md:font-semibold",
     words: "mt-3.5 ml-0.5 max-w-[352px] text-[14px] leading-[19px] md:mt-3 md:ml-0 md:max-w-none md:text-[13px] md:leading-4 md:font-medium",
     close: "top-7 right-[29px] text-(--set-muted)",
-    mark: <CloseIcon />,
+    mark: <XIcon size={19} />,
     foot: "mt-[34px] gap-[13px] pt-[21px] pb-[21px] max-md:mt-3 max-md:gap-2.5 max-md:p-0 md:px-[26px]",
   },
 };
