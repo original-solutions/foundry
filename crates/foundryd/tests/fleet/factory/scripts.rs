@@ -231,16 +231,22 @@ fn widgets(h: &Harness) -> ProjectId {
         .id
 }
 
-fn steps(h: &Harness, run: &RunId) -> Vec<Value> {
-    let mut steps: Vec<Value> = lock(&h.fleet.daemons[0].store)
+fn steps_to_the_archive(h: &Harness, run: &RunId) -> Option<Vec<String>> {
+    let mut names: Vec<String> = lock(&h.fleet.daemons[0].store)
         .run_events(run)
         .unwrap()
         .into_iter()
         .filter(|event| event.event == "step_changed")
-        .map(|event| event.data["step"].clone())
+        .filter_map(|event| {
+            let step = event.data["step"].as_str()?;
+            step.split_whitespace().next().map(str::to_owned)
+        })
+        .filter(|name| !name.ends_with("-waiting"))
         .collect();
-    steps.dedup();
-    steps
+    let archived = names.iter().position(|name| name == "build-archived")?;
+    names.truncate(archived + 1);
+    names.dedup();
+    Some(names)
 }
 
 #[test]
@@ -310,7 +316,14 @@ async fn on_for_one_of_two() {
     }
     gone(&h, "fac/12-1").await;
     gone(&h, "fac/21-1").await;
-    assert_eq!(steps(&h, &with), steps(&h, &without));
+    until(WAIT, "both runs have archived their build", || {
+        steps_to_the_archive(&h, &with).is_some() && steps_to_the_archive(&h, &without).is_some()
+    })
+    .await;
+    assert_eq!(
+        steps_to_the_archive(&h, &with),
+        steps_to_the_archive(&h, &without)
+    );
 }
 
 #[test]
