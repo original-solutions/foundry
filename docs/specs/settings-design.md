@@ -69,7 +69,7 @@ The frames replace the page and the Add account dialog that [ai-accounts.md](ai-
 | State | Looks | When | Pressing it |
 |---|---|---|---|
 | First choice | as drawn | Ready, and the first enabled account in the order that was added on the machine | opens its menu |
-| Backup | as drawn | Ready, and below the first choice | opens its menu |
+| Not in use | the drawn Backup cell | Ready, and below the first choice | opens its menu |
 | Sign in | as drawn | never added on the machine | opens the dialog with the provider, account and machine filled in |
 | Signed out | the drawn Sign in cell, in the warning colour | added, and signed out | the same |
 | At limit | the drawn round cell with a clock, in the warning colour | at its limit | opens its menu, with `Try again` while today's page offers it |
@@ -77,7 +77,7 @@ The frames replace the page and the Add account dialog that [ai-accounts.md](ai-
 | Not known yet | the drawn round cell, empty and dimmed | no status yet | nothing |
 | Not installed | as drawn | the CLI is not on the machine and Foundry cannot install it | nothing |
 
-- **A machine never moves past a problem.** The first enabled account that was added on a machine is the one a start uses there, also when it is signed out, at its limit or failed, and the start is then refused (A6). So no account below it is shown as the first choice. The drawn line `Each machine uses the first signed-in account in the list.` says otherwise, and reads here `Each machine uses the first account in the list that was added there.`
+- **A machine never moves past a problem.** The first enabled account that was added on a machine is the one a start uses there, also when it is signed out, at its limit or failed, and the start is then refused (A6). So no account below it is shown as the first choice. Foundry never switches account because one hit its limit: the vendors prohibit getting around a limit that way ([ai-accounts.md](ai-accounts.md), "Terms this rests on"). The drawn word `Backup` suggests that it does, so the legend and the cells say `Not in use`, and no text on the page calls an account a backup or a fallback. The drawn line `Each machine uses the first signed-in account in the list.` says otherwise, and reads here `Each machine uses the first account in the list that was added there.`
 - **Problems are said in words too.** Under the table, one line for each account that is signed out, at its limit or failed on a machine, with the words and the action of today's row. With no problem there is no line.
 - **The legend** shows the drawn states that exist here, and adds Signed out, At limit and Failed while one is on the page.
 - **A row's `…` menu** holds Disable, Remove and `Sign in on another machine`, as they work today.
