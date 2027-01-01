@@ -122,3 +122,35 @@ async fn a_checkout_that_cannot_be_read_is_named_with_the_reason() {
         }
     }
 }
+
+#[tokio::test]
+async fn a_checkout_that_lost_part_of_a_commit_is_named_and_the_commit_is_not_called_unknown() {
+    let setup = Setup::new();
+    let remote = setup.project(&[("README.md", "hello\n")]);
+    let (_dir, repo, base) = checkout_of(&setup, &remote);
+    let head = commit_in(&repo, "only here\n");
+    let blob = Command::new("git")
+        .current_dir(&repo)
+        .args(["rev-parse", "HEAD:NEW.md"])
+        .output()
+        .unwrap();
+    let blob = String::from_utf8(blob.stdout).unwrap();
+    let (folder, file) = blob.trim().split_at(2);
+    std::fs::remove_file(repo.join(".git/objects").join(folder).join(file)).unwrap();
+    git(&repo, &["cat-file", "-e", &format!("{head}^{{commit}}")]);
+
+    let error = setup
+        .workspaces
+        .create_held(remote.project, "try", &head, vec![base], &repo)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(
+            &error,
+            WorkspaceError::CheckoutUnread { sha, checkout, .. }
+                if *sha == head && *checkout == repo
+        ),
+        "{error}"
+    );
+}

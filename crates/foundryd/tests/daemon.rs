@@ -4143,6 +4143,10 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         }
 
         fn trying(&mut self, more: &[&str]) -> Command {
+            self.trying_from("HEAD~1", more)
+        }
+
+        fn trying_from(&mut self, base: &str, more: &[&str]) -> Command {
             self.fixture.start();
             let repo = self.src.to_str().unwrap().to_owned();
             let mut args = vec![
@@ -4153,7 +4157,7 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
                 "--repo",
                 &repo,
                 "--base",
-                "HEAD~1",
+                base,
                 "--head",
                 "HEAD",
             ];
@@ -4304,5 +4308,110 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         let hooks = repo.saw("Blind reader.out");
         assert!(hooks.contains(&format!("{other} is outside")), "{hooks}");
         assert!(!hooks.contains(&format!("{own} is outside")), "{hooks}");
+    }
+
+    fn block<'a>(message: &'a str, name: &str) -> Vec<&'a str> {
+        let mark = message
+            .split_once("tags that end in `-")
+            .and_then(|(_, rest)| rest.split_once('`'))
+            .expect(message)
+            .0;
+        let (open, close) = (format!("<{name}-{mark}>"), format!("</{name}-{mark}>"));
+        message
+            .split(&open)
+            .skip(1)
+            .map(|rest| rest.split_once(&close).expect(message).0)
+            .collect()
+    }
+
+    #[test]
+    fn each_thing_given_to_the_command_reaches_a_persona_in_its_own_block() {
+        let mut repo = Repo::new("action");
+        fs::write(repo.src.join("LATEST"), "xylophone\n").unwrap();
+        git(&repo.src, &["add", "LATEST"]);
+        git(&repo.src, &["commit", "-q", "-m", "third"]);
+        let folder = repo.fixture.user.path().to_owned();
+        let saved = |name: &str, text: &str| {
+            let file = folder.join(name);
+            fs::write(&file, text).unwrap();
+            file.to_str().unwrap().to_owned()
+        };
+        let earlier = |id: &str, state: &str, title: &str, changed: &[&str]| {
+            let mut one = raised(title, "action");
+            one["id"] = json!(id);
+            one["state"] = json!(state);
+            one["changed"] = json!(changed);
+            one
+        };
+        let findings = json!([
+            earlier("f1", "open", "walrus", &[]),
+            earlier("f2", "settled", "pelican", &[]),
+            earlier("f3", "settled", "ocelot", &["README:2"]),
+        ]);
+        let text = saved("text.md", "zanzibar\n");
+        let issue = saved("issue.md", "marzipan\n");
+        let first = saved("first.md", "trombone\n");
+        let second = saved("second.md", "bassoon\n");
+        let findings = saved("findings.json", &findings.to_string());
+        let mut kept = raised("The total is never rounded", "action");
+        kept["from"] = json!(["n1"]);
+        repo.answers(
+            "The checker",
+            &json!({"keep": [kept], "drop": [], "open": [
+                {"id": "f1", "status": "open", "also": [], "sites": ["README:2"], "why": "", "quotes": []},
+            ]}),
+        );
+        let out = repo
+            .trying_from(
+                "HEAD~2",
+                &[
+                    "--persona",
+                    "security",
+                    "--text",
+                    &text,
+                    "--issue",
+                    &issue,
+                    "--comments",
+                    &first,
+                    &second,
+                    "--findings",
+                    &findings,
+                    "--since",
+                    "HEAD~1",
+                ],
+            )
+            .output()
+            .unwrap();
+        let said = printed(&out, &repo);
+        assert!(said.contains("Open findings: 2\n"), "{said}");
+
+        let message = repo.saw("Security.md");
+        for (name, words) in [
+            ("pull-request", &["zanzibar"][..]),
+            ("issue", &["marzipan"]),
+            ("issue-comment", &["trombone", "bassoon"]),
+            ("open-findings", &["walrus"]),
+            ("settled-findings", &["pelican"]),
+            ("settled-on-changed-lines", &["ocelot"]),
+            ("new", &["xylophone"]),
+        ] {
+            let blocks = block(&message, name);
+            assert_eq!(blocks.len(), words.len(), "{name}: {message}");
+            for (held, word) in blocks.iter().zip(words) {
+                assert!(held.contains(word), "{name}: {held}");
+            }
+        }
+        for word in [
+            "zanzibar", "marzipan", "trombone", "bassoon", "walrus", "pelican", "ocelot",
+        ] {
+            assert_eq!(message.matches(word).count(), 1, "{word}: {message}");
+        }
+        let patch = block(&message, "patch").concat();
+        assert!(
+            patch.contains("+the total is never rounded") && patch.contains("+xylophone"),
+            "{patch}"
+        );
+        let new = block(&message, "new").concat();
+        assert!(!new.contains("never rounded"), "{new}");
     }
 }
