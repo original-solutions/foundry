@@ -3,6 +3,7 @@ mod queue;
 mod report;
 mod request;
 mod rules;
+pub(crate) mod terminal;
 mod turn;
 mod wrapper;
 
@@ -11,6 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 pub use report::Waiting;
+pub(crate) use rules::Place;
 
 pub fn held_command(mut arguments: impl Iterator<Item = OsString>) -> Option<Vec<OsString>> {
     let program = arguments.next()?;

@@ -22,6 +22,14 @@ impl Place {
             _ => Self::Other,
         }
     }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Person => "person",
+            Self::Gate => "gate",
+            Self::Other => "other",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

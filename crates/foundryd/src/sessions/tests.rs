@@ -2015,6 +2015,8 @@ async fn a_hook_is_noted_and_applied_while_the_secret_store_is_stalled() {
 
 mod codex_hooks;
 
+mod compile_queue;
+
 mod optional_gateway;
 
 mod claude_logged_out {

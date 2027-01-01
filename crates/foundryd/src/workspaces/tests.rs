@@ -6819,6 +6819,7 @@ mod widened_archive;
 
 mod fetch_ahead;
 
+mod compile_queue;
 mod download;
 mod placement_login;
 mod project_login;

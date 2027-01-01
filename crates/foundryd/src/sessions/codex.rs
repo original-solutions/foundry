@@ -1919,6 +1919,7 @@ pub(crate) mod tests {
                 folder.clone(),
                 stage.clone(),
                 data.join("git-askpass"),
+                data.join("bin"),
                 machinery.program.clone(),
             ] {
                 assert_eq!(at(read.clone()), Some("read"), "{}", read.display());

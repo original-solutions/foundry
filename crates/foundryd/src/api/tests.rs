@@ -6403,6 +6403,8 @@ mod account_sign_in_cancel {
 
 mod account_sign_in_routes;
 
+mod compile_queue;
+
 mod github_sign_in_routes;
 
 mod review_session;

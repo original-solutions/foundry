@@ -2435,6 +2435,18 @@ impl Inner {
         Ok((terminal, floor))
     }
 
+    async fn in_the_queue(
+        &self,
+        workspace: WorkspaceId,
+        folder: &Path,
+        provider: Provider,
+        parts: Parts<'_>,
+        env: Vec<(String, String)>,
+    ) -> Result<Vec<(String, String)>, SessionError> {
+        let _ = (workspace, folder, provider, parts.gate);
+        Ok(env)
+    }
+
     fn hub_home(&self) -> Option<std::ffi::OsString> {
         self.git_home()
             .map(Into::into)
