@@ -295,7 +295,18 @@ pub fn github_token(secrets: &dyn Secrets, login: &str) -> Result<Option<String>
     if !is_login(login) {
         return Ok(None);
     }
-    secrets.get(&format!("{GITHUB_PREFIX}{login}"))
+    if let Some(token) = secrets.get(&format!("{GITHUB_PREFIX}{login}"))? {
+        return Ok(Some(token));
+    }
+    let held = match github_logins(secrets) {
+        Ok(held) => held,
+        Err(SecretsError::CannotList) => return Ok(None),
+        Err(cause) => return Err(cause),
+    };
+    match held.iter().find(|held| held.eq_ignore_ascii_case(login)) {
+        Some(held) => secrets.get(&format!("{GITHUB_PREFIX}{held}")),
+        None => Ok(None),
+    }
 }
 
 /// A GitHub App this machine holds for one owner: its ID and its PKCS#1 private key, PEM, as
