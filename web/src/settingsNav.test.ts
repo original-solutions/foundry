@@ -134,10 +134,10 @@ describe("navEntries", () => {
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
       ["Operations", ["factory", "projects", "schedules", "machines"]],
       ["Intelligence", ["accounts", "skills", "director", "council"]],
-      ["Integrations", ["credentials", "plugins", "vims"]],
+      ["Integrations", ["credentials", "vims"]],
       ["Personal", ["browser", "labs"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Credentials", "Plugins", "Vims", "This browser", "Labs"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Credentials", "Vims", "This browser", "Labs"]);
   });
 
   it("says Labs holds experimental features", () => {
@@ -212,19 +212,18 @@ describe("navEntries", () => {
     expect(categoryOf("credentials")).toBe("credentials");
   });
 
-  it("lists Vims as an entry of its own with its summary built from host:vims, and nothing under Plugins", () => {
+  it("lists Vims as an entry of its own with its summary built from host:vims", () => {
     expect(entry("vims", { host: { vims: { kind: "vims", login: "bot", vcpu_limit: 4 } } })).toEqual({ category: "vims", label: "Vims", summary: "bot · 4 vCPU" });
     expect(entry("vims").summary).toBe("8 vCPU");
-    expect(entry("plugins")).toEqual({ category: "plugins", label: "Plugins" });
   });
 
   it("lists every category once, in the order the pages of Jump to have", () => {
     expect(entries().map((e) => ({ category: e.category, label: e.label }))).toEqual(categories);
   });
 
-  it("opens the Plugins page at the address the Integrations page had", () => {
-    expect(categoryOf("integrations")).toBe("plugins");
-    expect(categoryOf("plugins")).toBe("plugins");
+  it("opens the Vims page at the address the Integrations page had, and Factory at one there is no page for", () => {
+    expect(categoryOf("integrations")).toBe("vims");
+    expect(categoryOf("plugins")).toBe("factory");
     expect(categoryOf("nowhere")).toBe("factory");
   });
 

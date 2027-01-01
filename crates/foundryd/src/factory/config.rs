@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
-use foundry_proto::factory::CouncilRole;
 use foundry_proto::settings::CouncilGate;
 use serde_yaml_ng::{Mapping, Value};
 
@@ -106,16 +105,6 @@ pub enum Review {
     ReviewGate,
     Council,
     Shadow,
-}
-
-impl Review {
-    pub fn council_role(self) -> Option<CouncilRole> {
-        match self {
-            Review::Off | Review::ReviewGate => None,
-            Review::Shadow => Some(CouncilRole::Advises),
-            Review::Council => Some(CouncilRole::Decides),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -673,12 +662,36 @@ pub fn read_at<G: CodeHost + ?Sized>(
     branch: &str,
     head: &str,
 ) -> Result<Result<ProjectConfig, String>, TrackerError> {
+    Ok(read_for_pass(tracker, repo, branch, head)?.map_err(|unread| unread.why))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unread {
+    pub why: String,
+    pub missing: bool,
+}
+
+pub fn read_for_pass<G: CodeHost + ?Sized>(
+    tracker: &G,
+    repo: &str,
+    branch: &str,
+    head: &str,
+) -> Result<Result<ProjectConfig, Unread>, TrackerError> {
     match tracker.file_at(repo, PATH, head) {
-        Ok(text) => Ok(parse(&text)
-            .map_err(|errors| format!("the {PATH} on {branch} does not load: {errors}"))),
-        Err(TrackerError::NotFound { .. }) => Ok(Err(format!("the {PATH} on {branch} is missing"))),
+        Ok(text) => Ok(parse(&text).map_err(|errors| Unread {
+            why: format!("the {PATH} on {branch} does not load: {errors}"),
+            missing: has_no_factory_key(&text),
+        })),
+        Err(TrackerError::NotFound { .. }) => Ok(Err(Unread {
+            why: format!("the {PATH} on {branch} is missing"),
+            missing: true,
+        })),
         Err(error) => Err(error),
     }
+}
+
+fn has_no_factory_key(text: &str) -> bool {
+    serde_yaml_ng::from_str::<Value>(text).is_ok_and(|config| config.get("factory").is_none())
 }
 
 /// The instructors in `repo`'s config at the tip of its default branch, the config the
@@ -3805,13 +3818,8 @@ factory:
                     }
                 }
             }
-            for schema in std::fs::read_dir(root.join("docs/guide/contracts")).unwrap() {
-                let name = schema.unwrap().file_name().into_string().unwrap();
-                read.insert(format!("docs/guide/contracts/{name}"));
-            }
             read.retain(|path| !path.starts_with("crates/"));
             for known in [
-                "docs/guide/contracts/script-input.schema.json",
                 "docs/install.md",
                 "docs/codex-contract.md",
                 "web/src/branch_cases.json",

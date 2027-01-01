@@ -60,7 +60,7 @@ fn a_pass_that_holds_the_lease_carries_on_what_its_host_owes_once_and_one_that_d
     rig.hub.fail("git/ref/heads/main", 1);
     rig.pass();
     assert_eq!(tidies(&rig), 3);
-    rig.lease = LeaseState::Unknown { reason: "x".into() };
+    rig.lease = LeaseState::Unknown { reason: "x" };
     rig.guard = Box::new(Lost);
     rig.pass();
     assert_eq!(tidies(&rig), 3);
@@ -109,7 +109,7 @@ fn the_status_lists_the_workspaces_its_host_still_has_to_remove() {
     rig.pass();
     assert!(rig.status().idle.is_some());
     assert_eq!(rig.status().to_remove, vec![left]);
-    rig.lease = LeaseState::Unknown { reason: "x".into() };
+    rig.lease = LeaseState::Unknown { reason: "x" };
     rig.guard = Box::new(Lost);
     rig.pass();
     assert!(rig.status().to_remove.is_empty());
@@ -130,7 +130,7 @@ fn every_status_a_pass_writes_names_the_credential_it_acted_with() {
         rig.credential = Some(credential.clone());
         rig.pass();
         assert_eq!(rig.status().credential, Some(credential.clone()));
-        rig.lease = LeaseState::Unknown { reason: "x".into() };
+        rig.lease = LeaseState::Unknown { reason: "x" };
         rig.guard = Box::new(Lost);
         rig.pass();
         assert_eq!(rig.status().credential, Some(credential));
@@ -155,75 +155,8 @@ fn every_status_a_pass_writes_names_the_app_to_install() {
     assert_eq!(rig.status().app_to_install, rig.app_to_install);
 }
 
-mod the_council_a_project_uses {
+mod a_failed_pass {
     use super::*;
-    use foundry_proto::factory::CouncilRole;
-
-    fn status_with(review: &str) -> FactoryStatus {
-        let mut rig = Rig::new();
-        rig.hub.lock().config = format!("{CONFIG}{review}");
-        rig.pass();
-        rig.status()
-    }
-
-    #[test]
-    fn a_status_names_what_the_council_does_in_the_projects_config() {
-        for (review, council) in [
-            ("", None),
-            ("  review: \"off\"\n", None),
-            ("  review: review-gate\n", None),
-            ("  review: shadow\n", Some(CouncilRole::Advises)),
-            ("  review: council\n", Some(CouncilRole::Decides)),
-        ] {
-            let status = status_with(review);
-            assert_eq!(status.idle, None, "{review}");
-            assert_eq!(status.council, council, "{review}");
-        }
-    }
-
-    #[test]
-    fn a_status_that_holds_no_lease_or_read_no_config_names_no_council() {
-        assert_eq!(
-            status_with("  review: shadow\n  autonomy: nonsense\n").council,
-            None
-        );
-        let mut rig = Rig::new();
-        rig.hub.lock().config = format!("{CONFIG}  review: council\n");
-        rig.guard = Box::new(Lost);
-        rig.lease = LeaseState::Unknown { reason: "x".into() };
-        rig.pass();
-        assert_eq!(rig.status().council, None);
-    }
-
-    #[test]
-    fn a_status_says_when_no_pass_has_read_the_projects_config() {
-        let refused = status_with("  review: shadow\n  autonomy: nonsense\n");
-        assert!(refused.config_unread);
-
-        let mut rig = Rig::new();
-        rig.hub.fail("git/ref/heads/main", 1);
-        rig.pass();
-        let failed = rig.status();
-        assert!(failed.holds);
-        assert_eq!(failed.idle, None);
-        assert!(failed.config_unread);
-
-        rig.pass();
-        assert!(!rig.status().config_unread);
-    }
-
-    #[test]
-    fn an_idle_status_that_repeats_a_read_config_does_not_say_it_was_unread() {
-        let mut rig = Rig::new();
-        rig.pass();
-        assert!(!rig.status().config_unread);
-        rig.hub.fail("git/ref/heads/main", 3);
-        for _ in 0..3 {
-            rig.pass();
-        }
-        assert!(rig.status().idle.is_some());
-        assert!(!rig.status().config_unread);
-    }
 
     #[test]
     fn a_first_pass_that_fails_after_it_read_the_config_says_what_the_config_says() {
@@ -233,8 +166,6 @@ mod the_council_a_project_uses {
         assert!(rig.pass().failed.is_some());
         let status = rig.status();
         assert!(status.holds);
-        assert!(!status.config_unread);
-        assert_eq!(status.council, Some(CouncilRole::Decides));
         assert!(status.owner_ignored);
     }
 
@@ -243,7 +174,6 @@ mod the_council_a_project_uses {
         let mut rig = Rig::new();
         rig.hub.lock().config = format!("{CONFIG}  autonomy: nonsense\n");
         rig.pass();
-        assert!(rig.status().config_unread);
         assert!(rig.status().idle.is_some());
         {
             let mut hub = rig.hub.lock();
@@ -259,9 +189,8 @@ mod the_council_a_project_uses {
             "{failed:?}"
         );
         let status = rig.status();
-        assert!(!status.config_unread);
+        assert!(status.holds);
         assert_eq!(status.idle, None);
-        assert_eq!(status.council, Some(CouncilRole::Advises));
     }
 
     #[test]
@@ -275,8 +204,6 @@ mod the_council_a_project_uses {
         assert!(rig.pass().failed.is_some());
         let status = rig.status();
         assert_eq!(status.idle, refusal);
-        assert!(status.config_unread);
-        assert_eq!(status.council, None);
     }
 
     #[test]
@@ -327,7 +254,6 @@ mod a_status_that_lists_no_runs_yet {
             hub.head = "b".repeat(40);
         }
         rig.pass();
-        assert!(rig.status().config_unread);
         assert!(rig.status().runs_unlisted);
         {
             let mut hub = rig.hub.lock();
@@ -335,7 +261,6 @@ mod a_status_that_lists_no_runs_yet {
             hub.head = "c".repeat(40);
         }
         let failed = passes(&mut rig, "factory:ready");
-        assert!(!failed.config_unread);
         assert!(failed.runs_unlisted);
         rig.pass();
         assert!(!rig.status().runs_unlisted);
@@ -470,7 +395,7 @@ mod a_status_that_lists_no_runs_yet {
 fn a_lease_with_no_known_holder_is_not_holding_with_the_reason_as_idle() {
     let mut rig = Rig::new();
     rig.lease = LeaseState::Unknown {
-        reason: "the lease ref could not be read".into(),
+        reason: "the lease ref could not be read",
     };
     rig.guard = Box::new(Lost);
     rig.pass();
@@ -554,40 +479,6 @@ fn a_guard_that_fails_in_the_middle_of_a_pass_stops_every_further_change() {
                 "after {checks} checks"
             );
             assert!(!rig.status().holds, "after {checks} checks");
-        }
-    }
-}
-
-mod the_council_gate {
-    use super::*;
-    use foundry_proto::factory::CouncilRole;
-    use foundry_proto::settings::CouncilGate;
-
-    fn status_at(gate: CouncilGate, fails: bool) -> FactoryStatus {
-        let mut rig = Rig::new();
-        rig.hub.lock().config = format!("{CONFIG}  review_gate: true\n");
-        rig.project_settings(|factory| factory.council_gate = Some(gate));
-        if fails {
-            rig.hub.fail("factory:ready", 1);
-        }
-        assert_eq!(rig.pass().failed.is_some(), fails);
-        rig.status()
-    }
-
-    #[test]
-    fn a_status_names_what_the_projects_gate_gives_the_council() {
-        for fails in [false, true] {
-            for (gate, council) in [
-                (CouncilGate::Off, None),
-                (CouncilGate::Advises, Some(CouncilRole::Advises)),
-                (CouncilGate::Decides, Some(CouncilRole::Decides)),
-            ] {
-                assert_eq!(
-                    status_at(gate, fails).council,
-                    council,
-                    "{gate:?}, the pass fails: {fails}"
-                );
-            }
         }
     }
 }

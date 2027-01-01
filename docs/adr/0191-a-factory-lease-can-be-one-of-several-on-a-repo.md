@@ -1,6 +1,6 @@
 # 191. A factory lease can be one of several on a repo, and one ref says where its issues come from
 
-Status: accepted, 2026-12-31
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
@@ -23,9 +23,3 @@ The spec says what each side waits for. It leaves open how a machine knows that 
 - A removal is refused while a lease under `refs/factory/leases/` is fresh, and names each. An `IssuesRef` that has not seen a lease before counts it as fresh, so its first call on a repo with any lease is refused, and the caller keeps the `IssuesRef` between calls for the wait to run out. A lease that is renewed between the listing and the delete does not stop the removal. No two sides act then either: the tracker's project finds the ref gone after its push, and the GitHub project waits for that lease.
 - What stops a project is an `Unknown` state, which a pass shows as its idle reason, and each reason names the ref it is about. A tracker's lease adds its ref to the reasons ADR 0113 fixes, and the reasons for `refs/factory/lease` are unchanged. A push a repo's rules refuse is reported as a push of that ref that could not be made, as before.
 - A Foundry from before this change reads neither ref. Moving a repo to a tracker means turning its factory off in every such Foundry.
-
-## Code
-
-- `crates/foundryd/src/factory/lease.rs`: `REF`, `LEASES`, `ISSUES_REF`, `TAKE_OVER_AFTER`, `LeaseRef`, `Others`, `Bar`, `fn on_tracker`, `fn observe`, `fn may_hold`
-- `crates/foundryd/src/factory/lease/issues.rs`: `TrackerIssues`, `IssuesRef`, `Joined`, `Removed`, `fn join`, `fn remove`
-- `crates/foundryd/src/factory/lease/repo.rs`: `Repo`, `Listing`, `Pushed`

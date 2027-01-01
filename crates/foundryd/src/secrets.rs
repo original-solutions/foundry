@@ -21,7 +21,6 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 
 use foundry_proto::factory::HostKind;
-use foundry_proto::ids::ProjectId;
 use nix::errno::Errno;
 use nix::fcntl::{Flock, FlockArg};
 
@@ -221,70 +220,7 @@ fn storable(name: &str) -> bool {
         || name == GATEWAY_URL
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
-        || tracker_project(name).is_some()
         || name.strip_prefix(GITHUB_PREFIX).is_some_and(is_login)
-        || name
-            .strip_prefix(PLUGIN_PREFIX)
-            .is_some_and(is_plugin_secret)
-}
-
-pub const PLUGIN_PREFIX: &str = "plugin:";
-
-pub fn plugin_prefix(plugin: &str) -> String {
-    format!("{PLUGIN_PREFIX}{plugin}:")
-}
-
-pub fn plugin_secret(plugin: &str, secret: &str) -> String {
-    plugin_prefix(plugin) + secret
-}
-
-fn is_plugin_secret(rest: &str) -> bool {
-    rest.split_once(':')
-        .is_some_and(|(plugin, secret)| is_plugin_name(plugin) && is_plugin_secret_name(secret))
-}
-
-const PLUGIN_NAME_MAX: usize = 40;
-const PLUGIN_SECRET_NAME_MAX: usize = 64;
-const PLUGIN_NAMES_TAKEN: [&str; 2] = ["review-gate", "council"];
-
-pub fn is_plugin_name(name: &str) -> bool {
-    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
-    name.len() <= PLUGIN_NAME_MAX
-        && name.bytes().next().is_some_and(plain)
-        && name.bytes().all(|byte| plain(byte) || byte == b'-')
-        && !PLUGIN_NAMES_TAKEN.contains(&name)
-}
-
-pub fn is_plugin_secret_name(name: &str) -> bool {
-    name.len() <= PLUGIN_SECRET_NAME_MAX
-        && name
-            .bytes()
-            .next()
-            .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
-}
-
-pub const TRACKER_PREFIX: &str = "tracker:";
-
-pub fn tracker_secret(project: ProjectId) -> String {
-    format!("{TRACKER_PREFIX}{project}")
-}
-
-pub fn tracker_project(name: &str) -> Option<ProjectId> {
-    let given = name.strip_prefix(TRACKER_PREFIX)?;
-    let project = ProjectId(given.parse().ok()?);
-    (project.to_string() == given).then_some(project)
-}
-
-pub fn tracker_projects(names: &[String]) -> Vec<ProjectId> {
-    let mut projects: Vec<ProjectId> = names
-        .iter()
-        .filter_map(|name| tracker_project(name))
-        .collect();
-    projects.sort_unstable();
-    projects
 }
 
 /// The prefix of the secret a GitHub token is held under: `github:<login>`.
@@ -560,24 +496,7 @@ impl Hider {
         if text.len() < self.min_bytes {
             return redact(text);
         }
-        redact(&hide_with_patterns(
-            text,
-            false,
-            &self.whole,
-            &self.split,
-            &mut 0,
-        ))
-    }
-
-    pub(crate) fn hide_cut(&self, text: &str) -> String {
-        let text = &text[..before_a_cut_escape(text)];
-        redact(&hide_with_patterns(
-            text,
-            true,
-            &self.whole,
-            &self.split,
-            &mut 0,
-        ))
+        redact(&hide_with_patterns(text, &self.whole, &self.split, &mut 0))
     }
 }
 
@@ -629,13 +548,7 @@ const GAP_MAX: usize = 32;
 /// looked for whole. One of at least [`SPLIT_MIN`] characters is looked for also as its
 /// characters that are no gap, with gaps between them ([`Split`]). Spans that overlap are hidden
 /// as one. `work` counts the characters read and the matchers' steps, so a test can bound them.
-fn hide_with_patterns(
-    text: &str,
-    cut: bool,
-    whole: &Patterns,
-    split: &Patterns,
-    work: &mut usize,
-) -> String {
+fn hide_with_patterns(text: &str, whole: &Patterns, split: &Patterns, work: &mut usize) -> String {
     let mut matched = vec![0; whole.all.len()];
     let mut matching: Vec<usize> = Vec::new();
     let mut splits: Vec<Option<Split<'_>>> = split.all.iter().map(|_| None).collect();
@@ -684,13 +597,6 @@ fn hide_with_patterns(
                 !split.is_idle()
             })
         });
-    }
-    if cut {
-        let parts = matching
-            .iter()
-            .map(|&i| text.len() - whole.all[i].bytes_of_first(matched[i]))
-            .chain(splits.iter().flatten().filter_map(Split::unfinished_from));
-        spans.extend(parts.map(|start| (start, text.len())));
     }
     spans.sort_unstable();
     let mut hidden = String::with_capacity(text.len());
@@ -757,15 +663,6 @@ impl<'a> Split<'a> {
 
     fn is_idle(&self) -> bool {
         self.waiting.is_empty() && matches!(&self.states[..], [state] if state.kept.is_empty())
-    }
-
-    fn unfinished_from(&self) -> Option<usize> {
-        let waiting = self.waiting.iter().map(|(_, state)| state);
-        self.states
-            .iter()
-            .chain(waiting)
-            .filter_map(|state| state.kept.front().copied())
-            .min()
     }
 
     fn wake(&mut self, at: usize, escape_end: usize) {
@@ -884,20 +781,6 @@ fn is_gap(c: char) -> bool {
     )
 }
 
-fn before_a_cut_escape(text: &str) -> usize {
-    text.char_indices()
-        .rev()
-        .take(GAP_MAX)
-        .filter(|(at, c)| {
-            matches!(
-                c,
-                '\u{1b}' | '\u{90}' | '\u{98}' | '\u{9b}' | '\u{9d}'..='\u{9f}'
-            ) && escape(&text[*at..], &mut 0).is_none()
-        })
-        .last()
-        .map_or(text.len(), |(at, _)| at)
-}
-
 /// The length, in bytes and in characters, of the whole ECMA-48 escape sequence `rest` starts
 /// with: a control sequence (`ESC [` or CSI), a control string (`ESC ]`, `P`, `X`, `^`, `_`
 /// or their C1 forms, ended by BEL, ST or `ESC \`), or an escape with its intermediates.
@@ -980,10 +863,6 @@ impl Pattern {
         }
     }
 
-    fn bytes_of_first(&self, matched: usize) -> usize {
-        self.value[..matched].iter().map(|c| c.len_utf8()).sum()
-    }
-
     /// How many of the value's first characters a stream ends with, when it ended with
     /// `matched` of them (the whole value, at most) and then `c`. `work` counts the steps.
     fn next(&self, mut matched: usize, c: char, work: &mut usize) -> usize {
@@ -1025,12 +904,13 @@ fn is_hidden_name(name: &str) -> bool {
         || name == GATEWAY_MANAGEMENT
         || name == NOTIFY_WEBHOOK
         || host_token(name).is_some()
-        || name.starts_with(TRACKER_PREFIX)
         || name.starts_with(GITHUB_PREFIX)
         || name.starts_with(GITHUB_APP_PREFIX)
         || name.starts_with(PROVIDER_KEY_PREFIX)
-        || name.starts_with(PLUGIN_PREFIX)
+        || RETIRED_PREFIXES.iter().any(|old| name.starts_with(old))
 }
+
+const RETIRED_PREFIXES: [&str; 2] = ["tracker:", "plugin:"];
 
 /// The forms of `value`, held as the secret `name`, that [`hide_known`] hides: the value
 /// itself, and for a GitHub App the forms of its private key [`app_key_values`] gives.
@@ -1393,9 +1273,8 @@ fn move_secrets(old: &dyn OldStore, new: &FileSecrets) -> Result<(), SecretsErro
 pub enum SetError {
     #[error(
         "the name is not a secret to set here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
-         {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too, and \
-         {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {LOGIN_RULE}, and {GITHUB_APP_PREFIX}<owner>, where the owner is a login too"
     )]
     // No field: the refused name may be a token pasted in place of a login, so it is never quoted.
     UnknownName,
@@ -1427,8 +1306,8 @@ pub enum StoreError {
     /// The name is none of those that can be stored.
     #[error(
         "the name is not a secret to store here; the names are {GATEWAY}, {GATEWAY_MANAGEMENT}, \
-         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS}, {TRACKER_PREFIX}<project> and \
-         {GITHUB_PREFIX}<login>, where a login is {LOGIN_RULE}, and {PLUGIN_PREFIX}<name>:<SECRET>, for a secret a check names"
+         {GATEWAY_URL}, {NOTIFY_WEBHOOK}, {VIMS} and {GITHUB_PREFIX}<login>, where a login is \
+         {LOGIN_RULE}"
     )]
     UnknownName,
     /// The value is empty or only white space.
@@ -2086,7 +1965,7 @@ mod tests {
 
     fn hide_values(text: &str, values: &[String], work: &mut usize) -> String {
         let hider = Hider::from_values(values);
-        hide_with_patterns(text, false, &hider.whole, &hider.split, work)
+        hide_with_patterns(text, &hider.whole, &hider.split, work)
     }
 
     fn file() -> (tempfile::TempDir, FileSecrets) {
@@ -2958,12 +2837,7 @@ mod tests {
     fn the_refusal_of_an_unknown_name_names_vims() {
         let (_dir, secrets) = file();
         let error = set_from(&secrets, "other", "x\n".as_bytes()).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains(", vims, tracker:<project> and github:"),
-            "{error}"
-        );
+        assert!(error.to_string().contains(", vims and github:"), "{error}");
     }
 
     #[test]
@@ -5001,10 +4875,6 @@ mod login_underscore_tests;
 mod notify_webhook;
 
 #[cfg(test)]
-#[path = "secrets/plugin_secrets_tests.rs"]
-mod plugin_secrets;
-
-#[cfg(test)]
 #[path = "secrets/provider_keys_tests.rs"]
 mod provider_keys;
 
@@ -5013,5 +4883,5 @@ mod provider_keys;
 mod hider_index_equivalence;
 
 #[cfg(test)]
-#[path = "secrets/tracker_tokens_tests.rs"]
-mod tracker_tokens;
+#[path = "secrets/retired_names_tests.rs"]
+mod retired_names;

@@ -447,9 +447,8 @@ fn holding(generation: u64, pass: u64) -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
-        council: None,
-        config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -2093,8 +2092,6 @@ mod the_merge_queue_setting;
 
 mod the_project_builder;
 
-mod the_tracker_setting;
-
 mod the_director_login;
 
 fn fleet_body(change: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Value {
@@ -2883,10 +2880,6 @@ async fn a_project_host_turn_on_answers_the_login_the_coordinator_wrote_from_a_m
                         skipped: Vec::new(),
                         unheard: Vec::new(),
                         cli_updates: Vec::new(),
-                        trackers: None,
-                        checks: Vec::new(),
-                        checks_unable: None,
-                        scripts: Vec::new(),
                         notify_webhook: None,
                     }),
                 },

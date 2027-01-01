@@ -448,9 +448,8 @@ pub(crate) fn status() -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
-        council: None,
-        config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -689,11 +688,7 @@ pub(crate) fn held() -> MachineHeld {
         hub: None,
         skipped: Vec::new(),
         unheard: Vec::new(),
-        trackers: None,
         cli_updates: Vec::new(),
-        checks: Vec::new(),
-        checks_unable: None,
-        scripts: Vec::new(),
     }
 }
 
@@ -1511,11 +1506,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             hub: None,
             skipped: Vec::new(),
             unheard: Vec::new(),
-            trackers: None,
             cli_updates: Vec::new(),
-            checks: Vec::new(),
-            checks_unable: None,
-            scripts: Vec::new(),
         }
     );
 }
@@ -1855,139 +1846,93 @@ mod held_cli_updates {
     }
 }
 
-mod held_scripts {
+mod held_record_of_a_build_with_plugins {
     use super::*;
-    use crate::script::{HeldScript, ScriptControl, ScriptManifest};
+
+    const STORED: &str = r#"{
+  "logins": [
+    "octo"
+  ],
+  "skill": true,
+  "default": null,
+  "gateway": null,
+  "vims": null,
+  "trackers": [
+    "00000000-0000-0000-0000-000000000007"
+  ],
+  "checks": [
+    {
+      "name": "licence",
+      "version": "1.2.0",
+      "digest": "abab",
+      "minutes": 10,
+      "network": true,
+      "secrets": [
+        {
+          "name": "API_KEY",
+          "set": true
+        },
+        {
+          "name": "OTHER"
+        }
+      ]
+    }
+  ],
+  "checks_unable": "bwrap cannot start",
+  "scripts": [
+    {
+      "digest": "cdcd",
+      "manifest": {
+        "kind": "script",
+        "contract": 1,
+        "name": "preview",
+        "version": "1.2.0",
+        "run": [
+          "python3",
+          "main.py"
+        ],
+        "minutes": 2,
+        "events": [
+          "build.pull_request"
+        ],
+        "settings": [
+          {
+            "id": "days",
+            "label": "Days",
+            "type": "number",
+            "min": 1,
+            "max": 9,
+            "default": 7
+          }
+        ],
+        "secrets": [
+          "KEY"
+        ]
+      },
+      "secrets": [
+        {
+          "name": "KEY",
+          "set": true
+        }
+      ]
+    }
+  ]
+}"#;
 
     #[test]
-    fn a_held_record_from_before_scripts_parses_and_is_written_as_it_was() {
-        let json = r#"{"logins":[],"skill":true}"#;
-        let held: MachineHeld = serde_json::from_str(json).unwrap();
-        assert!(held.scripts.is_empty());
+    fn it_parses_without_its_checks_scripts_and_trackers() {
+        let held: MachineHeld = serde_json::from_str(STORED).unwrap();
         let written = serde_json::to_value(&held).unwrap();
-        assert!(written.get("scripts").is_none(), "{written}");
-    }
-
-    #[test]
-    fn a_script_a_machine_holds_round_trips_with_its_manifest_and_secrets() {
-        let manifest: ScriptManifest = serde_json::from_value(serde_json::json!({
-            "kind": "script", "contract": 1, "name": "preview", "version": "1.2.0",
-            "run": ["python3", "main.py"], "minutes": 2, "events": ["build.pull_request"],
-            "settings": [{"id": "days", "label": "Days", "type": "number", "min": 1, "max": 9, "default": 7}],
-            "secrets": ["KEY"]
-        }))
-        .unwrap();
-        let held = MachineHeld {
-            scripts: vec![HeldScript {
-                digest: "ab".repeat(32),
-                manifest,
-                secrets: vec![CheckSecret {
-                    name: "KEY".into(),
-                    set: true,
-                }],
-            }],
-            ..MachineHeld::default()
-        };
-        assert_round_trip(&held);
-        let json = serde_json::to_value(&held).unwrap();
-        assert_eq!(json["scripts"][0]["manifest"]["settings"][0]["default"], 7);
         assert_eq!(
-            json["scripts"][0]["secrets"],
-            serde_json::json!([{"name": "KEY", "set": true}])
-        );
-    }
-
-    #[test]
-    fn a_setting_of_a_later_kind_leaves_the_rest_of_the_record_as_it_was() {
-        let script = |name: &str, settings: serde_json::Value| {
+            written,
             serde_json::json!({
-                "digest": "ab".repeat(32),
-                "manifest": {
-                    "kind": "script", "contract": 1, "name": name, "version": "1",
-                    "run": ["./main"], "settings": settings
-                }
+                "logins": ["octo"],
+                "skill": true,
+                "default": null,
+                "gateway": null,
+                "vims": null
             })
-        };
-        let held: MachineHeld = serde_json::from_value(serde_json::json!({
-            "logins": ["octo"],
-            "skill": true,
-            "scripts": [
-                script("later", serde_json::json!([
-                    {"id": "c", "label": "C", "type": "color", "default": "red", "shade": 1},
-                    {"id": "on", "label": "On", "type": "switch", "default": true}
-                ])),
-                script("other", serde_json::json!([]))
-            ]
-        }))
-        .unwrap();
-        assert!(held.skill);
-        assert_eq!(held.logins.len(), 1);
-        let names: Vec<&str> = held
-            .scripts
-            .iter()
-            .map(|script| script.manifest.name.as_str())
-            .collect();
-        assert_eq!(names, ["later", "other"]);
-        let settings = &held.scripts[0].manifest.settings;
-        assert_eq!((&*settings[0].id, &*settings[0].label), ("c", "C"));
-        assert_eq!(settings[0].control, ScriptControl::Unknown);
-        assert_eq!(settings[1].control, ScriptControl::Switch { default: true });
-    }
-}
-
-mod held_checks {
-    use super::*;
-
-    #[test]
-    fn a_held_record_from_before_checks_parses_and_is_written_as_it_was() {
-        let json = r#"{"logins":[],"skill":true}"#;
-        let held: MachineHeld = serde_json::from_str(json).unwrap();
-        assert!(held.checks.is_empty());
-        assert_eq!(held.checks_unable, None);
-        let written = serde_json::to_value(&held).unwrap();
-        assert!(written.get("checks").is_none(), "{written}");
-        assert!(written.get("checks_unable").is_none(), "{written}");
-    }
-
-    #[test]
-    fn a_check_and_why_it_cannot_run_round_trip() {
-        let held = MachineHeld {
-            checks: vec![HeldCheck {
-                name: "licence".into(),
-                version: "1.2.0".into(),
-                digest: "ab".repeat(32),
-                minutes: 10,
-                network: true,
-                secrets: vec![
-                    CheckSecret {
-                        name: "API_KEY".into(),
-                        set: true,
-                    },
-                    CheckSecret {
-                        name: "OTHER".into(),
-                        set: false,
-                    },
-                ],
-            }],
-            checks_unable: Some("bwrap cannot start".into()),
-            ..MachineHeld::default()
-        };
-        assert_round_trip(&held);
-        let json = serde_json::to_value(&held).unwrap();
-        assert_eq!(
-            json["checks"][0]["secrets"],
-            serde_json::json!([{"name": "API_KEY", "set": true}, {"name": "OTHER"}])
         );
-        assert_eq!(json["checks_unable"], "bwrap cannot start");
-    }
-
-    #[test]
-    fn a_check_with_no_network_and_no_secrets_leaves_them_out() {
-        let json = r#"{"name":"licence","version":"1","digest":"ab","minutes":10}"#;
-        let check: HeldCheck = serde_json::from_str(json).unwrap();
-        assert!(!check.network);
-        assert!(check.secrets.is_empty());
-        assert_eq!(serde_json::to_string(&check).unwrap(), json);
     }
 }
 
@@ -2229,9 +2174,8 @@ fn a_factory_record_reads_from_its_wire_form() {
                     gate_infra_detail: vec![],
                     director_token_missing: vec![],
                     app_to_install: None,
-                    council: None,
-                    config_unread: false,
                     runs_unlisted: false,
+                    config_missing: false,
                     queue: None,
                 }),
             },
@@ -2692,7 +2636,6 @@ fn a_project_setting_marked_for_its_legacy_login_equals_the_same_setting_unmarke
         builder: String::new(),
         plain: false,
         follows: Follows::default(),
-        tracker: None,
         council_gate: None,
         director_responses: DirectorResponses::default(),
     };
@@ -2718,7 +2661,6 @@ fn a_project_setting_differing_in_any_field_but_the_legacy_login_mark_is_unequal
         builder: String::new(),
         plain: false,
         follows: Follows::default(),
-        tracker: None,
         council_gate: None,
         director_responses: DirectorResponses::default(),
     };
@@ -4316,7 +4258,7 @@ mod app_to_install {
     }
 }
 
-mod council_role {
+mod runs_unlisted {
     use super::*;
 
     const BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":null}"#;
@@ -4326,44 +4268,22 @@ mod council_role {
     }
 
     #[test]
-    fn a_status_written_before_the_field_has_no_council_and_none_writes_no_key() {
-        assert_eq!(before().council, None);
+    fn a_status_written_before_the_field_is_written_back_as_it_was() {
         assert_eq!(serde_json::to_string(&before()).unwrap(), BEFORE);
     }
 
     #[test]
-    fn each_role_round_trips_under_its_name() {
-        for (role, name) in [
-            (CouncilRole::Advises, "advises"),
-            (CouncilRole::Decides, "decides"),
-        ] {
-            let status = FactoryStatus {
-                council: Some(role),
-                ..before()
-            };
-            assert_round_trip(&status);
-            assert_eq!(serde_json::to_value(&status).unwrap()["council"], name);
-        }
-    }
-
-    #[test]
-    fn a_role_from_a_later_build_reads_as_unknown() {
-        let mut json = serde_json::to_value(before()).unwrap();
-        json["council"] = "chairs".into();
-        let read: FactoryStatus = serde_json::from_value(json).unwrap();
-        assert_eq!(read.council, Some(CouncilRole::Unknown));
-    }
-
-    #[test]
-    fn an_unread_config_round_trips_and_a_status_written_before_the_field_has_none() {
-        assert!(!before().config_unread);
+    fn a_missing_config_round_trips_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().config_missing);
+        let written = serde_json::to_value(before()).unwrap();
+        assert!(written.get("config_missing").is_none());
         let status = FactoryStatus {
-            config_unread: true,
+            config_missing: true,
             ..before()
         };
         assert_round_trip(&status);
         assert_eq!(
-            serde_json::to_value(&status).unwrap()["config_unread"],
+            serde_json::to_value(&status).unwrap()["config_missing"],
             true
         );
     }

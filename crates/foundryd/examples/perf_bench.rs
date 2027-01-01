@@ -218,9 +218,8 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         gate_infra_detail: vec![],
         director_token_missing: vec![],
         app_to_install: None,
-        council: None,
-        config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -353,7 +352,6 @@ fn build_heavy_fleet(
                     legacy_login: false,
                     merge_queue: MergeQueue::Off,
                     release_manager: true,
-                    tracker: None,
                     model: String::new(),
                     effort: String::new(),
                     builder: String::new(),
@@ -1369,7 +1367,6 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             legacy_login: false,
             merge_queue: MergeQueue::Off,
             release_manager: true,
-            tracker: None,
             model: String::new(),
             effort: String::new(),
             builder: String::new(),

@@ -1,6 +1,6 @@
 # 196. A check is kept by the digest of its folder
 
-Status: accepted, 2026-12-31
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
@@ -27,11 +27,3 @@ Changing a kept copy by hand stops the machine reporting it, with one warning in
 Secrets belong to the check's name and not to one digest, so a new version finds them set.
 
 A file whose bytes change while its stamp stays the same is not noticed until the daemon restarts. What runs a check has to work out the digest itself before it starts one.
-
-## Code
-
-- `crates/foundryd/src/checks/package.rs`: `Package`
-- `crates/foundryd/src/checks/folder.rs`: `digest`, `copy`, `leaves`
-- `crates/foundryd/src/checks/kept.rs`: `kept`, `add`, `remove`, `verified`, `Passing`
-- `crates/foundryd/src/checks/watch.rs`: `CheckWatch`, `NOT_READ`
-- `crates/foundryd/src/secrets.rs`: `plugin_secret`

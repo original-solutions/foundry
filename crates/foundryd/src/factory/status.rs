@@ -14,8 +14,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    CouncilRole, FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp, HostWorkspace,
-    LiveRun, NotHolding, QueueLine, RunId, Waiting,
+    FactoryStatus, FinishedRun, ForeignClaim, GateInfraDetail, HeldUp, HostWorkspace, LiveRun,
+    NotHolding, QueueLine, RunId, Waiting,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{Project, SharedSettings};
@@ -118,9 +118,9 @@ pub struct PassResults {
     pub gate_infra_detail: Vec<GateInfraDetail>,
     pub director_token_missing: Vec<RunId>,
     pub queue: Option<QueueLine>,
-    pub council: Option<CouncilRole>,
-    pub config_unread: bool,
+    pub config_refused: bool,
     pub runs_unlisted: bool,
+    pub config_missing: bool,
 }
 
 impl PassResults {
@@ -147,9 +147,9 @@ impl PassResults {
             gate_infra_detail: Vec::new(),
             director_token_missing: Vec::new(),
             queue: None,
-            council: None,
-            config_unread: false,
+            config_refused: false,
             runs_unlisted: false,
+            config_missing: false,
         }
     }
 }
@@ -179,9 +179,9 @@ pub fn build(results: PassResults) -> FactoryStatus {
         gate_infra_detail,
         director_token_missing,
         queue,
-        council,
-        config_unread,
+        config_refused: _,
         runs_unlisted,
+        config_missing,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -210,9 +210,8 @@ pub fn build(results: PassResults) -> FactoryStatus {
         gate_infra_detail,
         director_token_missing,
         queue,
-        council,
-        config_unread,
         runs_unlisted,
+        config_missing,
     }
 }
 
@@ -251,9 +250,8 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         gate_infra_detail: Vec::new(),
         director_token_missing: Vec::new(),
         app_to_install: None,
-        council: None,
-        config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -848,9 +846,9 @@ mod tests {
             generation: 3,
             idle: Some("gh failed three passes running".into()),
             owner_ignored: true,
-            council: None,
-            config_unread: false,
+            config_refused: false,
             runs_unlisted: false,
+            config_missing: false,
             ready: ready.clone(),
             feedback_waiting: feedback_waiting.clone(),
             runs: runs.clone(),
@@ -895,9 +893,8 @@ mod tests {
                 gate_infra_detail: vec![detail(9)],
                 director_token_missing: vec![run(12)],
                 app_to_install: None,
-                council: None,
-                config_unread: false,
                 runs_unlisted: false,
+                config_missing: false,
                 queue: None,
             }
         );
@@ -993,9 +990,8 @@ mod tests {
                 gate_infra_detail: vec![],
                 director_token_missing: vec![],
                 app_to_install: None,
-                council: None,
-                config_unread: false,
                 runs_unlisted: false,
+                config_missing: false,
                 queue: None,
             }
         );

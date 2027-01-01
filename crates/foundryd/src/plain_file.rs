@@ -205,15 +205,6 @@ pub(crate) fn open_plain_after(
     Ok(file)
 }
 
-pub(crate) fn open_no_link(path: &Path) -> io::Result<(File, Metadata)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let opened = file.metadata()?;
-    Ok((file, opened))
-}
-
 fn must_be_plain(metadata: &Metadata) -> io::Result<()> {
     if metadata.is_file() && metadata.nlink() == 1 {
         return Ok(());
@@ -263,21 +254,6 @@ mod tests {
         std::fs::create_dir_all(tree.path().join(RESULT)).unwrap();
         let error = plain_file(tree.path(), RESULT, WHOLE).unwrap_err();
         assert!(!is_missing_or_a_link(&error), "{error}");
-    }
-
-    #[test]
-    fn a_file_with_two_names_is_opened_and_a_link_to_it_is_not() {
-        let tree = tempfile::tempdir().unwrap();
-        let file = tree.path().join("file");
-        std::fs::write(&file, "text").unwrap();
-        std::fs::hard_link(&file, tree.path().join("second")).unwrap();
-        symlink("file", tree.path().join("link")).unwrap();
-
-        let (_, opened) = open_no_link(&file).unwrap();
-        assert!(opened.is_file());
-
-        let error = open_no_link(&tree.path().join("link")).unwrap_err();
-        assert!(is_missing_or_a_link(&error), "{error}");
     }
 
     #[test]
