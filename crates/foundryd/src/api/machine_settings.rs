@@ -45,7 +45,7 @@ use super::{Api, carry, error, parse_id};
 use crate::gateway;
 use crate::secrets::{
     GATEWAY_MANAGEMENT, GATEWAY_URL, GITHUB_DEFAULT, GITHUB_PREFIX, LOGIN_RULE, Secrets,
-    StoreError, clear_value, is_login, store_value,
+    StoreError, clear_value, is_cleared_gateway_secret, is_login, store_value,
 };
 
 /// What the routes act on: this machine's id, its secret store and its gateway reader.
@@ -163,12 +163,26 @@ async fn store(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Byte
     }
 }
 
+fn clear_body(given: &[u8]) -> &'static str {
+    #[derive(Deserialize)]
+    struct Named {
+        name: String,
+    }
+    let for_the_gateway = serde_json::from_slice::<Named>(given)
+        .is_ok_and(|given| is_cleared_gateway_secret(&given.name));
+    if for_the_gateway {
+        r#"{"name": "<gateway, gateway-management or gateway-url>"}"#
+    } else {
+        r#"{"name": "<gateway, gateway-management, gateway-url, gitlab:<login>, bitbucket:<account> or service:<hostname>>"}"#
+    }
+}
+
 async fn clear(State(held): State<Arc<Held>>, Path(id): Path<String>, body: Bytes) -> Response {
     if let Some(answer) = refused(&held, &id, &body) {
         return answer;
     }
     let Ok(Clear { name }) = serde_json::from_slice(&body) else {
-        return unreadable(r#"{"name": "<gateway, gateway-management or gateway-url>"}"#);
+        return unreadable(clear_body(&body));
     };
     if name == GATEWAY_URL && held.reader.install_set() {
         return error(

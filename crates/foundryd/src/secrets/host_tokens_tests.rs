@@ -96,7 +96,7 @@ fn any_other_name_is_refused_and_neither_it_nor_the_value_is_said() {
         let (_dir, secrets) = file();
         let stored = store_value(&secrets, &name, MARKER).unwrap_err();
         let set = set_from(&secrets, &name, format!("{MARKER}\n").as_bytes()).unwrap_err();
-        if has_service_prefix(&name) {
+        if is_meant_for_a_git_host(&name) {
             assert_eq!(stored.to_string(), NAMING, "{name}");
             assert_eq!(set.to_string(), NAMING, "{name}");
         } else {
@@ -110,6 +110,51 @@ fn any_other_name_is_refused_and_neither_it_nor_the_value_is_said() {
             }
         }
         assert_eq!(secrets.names().unwrap(), Vec::<String>::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_name_that_only_looks_meant_for_a_git_host_is_told_the_rule_by_every_door() {
+    for name in [
+        "GitLab:alice",
+        "GITLAB:alice",
+        "Bitbucket:acme",
+        "Service:git.example.com",
+        "gitlab",
+        "bitbucket",
+        "service",
+        "git.example.com",
+        "Git.Example.com",
+    ] {
+        let (_dir, secrets) = file();
+        let stored = store_value(&secrets, name, MARKER).unwrap_err();
+        let set = set_from(&secrets, name, format!("{MARKER}\n").as_bytes()).unwrap_err();
+        let cleared = clear_value(&secrets, name).unwrap_err();
+        for said in [stored.to_string(), set.to_string(), cleared.to_string()] {
+            assert_eq!(said, NAMING, "{name}");
+        }
+        assert_eq!(secrets.names().unwrap(), Vec::<String>::new(), "{name}");
+    }
+}
+
+#[test]
+fn a_name_not_meant_for_a_git_host_is_refused_as_it_was() {
+    for name in [
+        "",
+        ".",
+        "nope",
+        "forge:alice",
+        "services",
+        "a b.test",
+        "github.com",
+    ] {
+        let (_dir, secrets) = file();
+        let stored = store_value(&secrets, name, MARKER).unwrap_err();
+        let set = set_from(&secrets, name, format!("{MARKER}\n").as_bytes()).unwrap_err();
+        let cleared = clear_value(&secrets, name).unwrap_err();
+        assert!(matches!(stored, StoreError::UnknownName), "{name}");
+        assert!(matches!(set, SetError::UnknownName), "{name}");
+        assert!(matches!(cleared, StoreError::NotClearable), "{name}");
     }
 }
 
@@ -131,7 +176,7 @@ fn a_clear_of_any_other_name_is_refused_and_one_for_a_git_host_is_told_the_rule(
     secrets.set("github:octocat", MARKER).unwrap();
     for name in bad().into_iter().chain(["github:octocat".to_owned()]) {
         let refused = clear_value(&secrets, &name).unwrap_err();
-        if has_service_prefix(&name) {
+        if is_meant_for_a_git_host(&name) {
             assert_eq!(refused.to_string(), NAMING, "{name}");
         } else {
             assert!(matches!(refused, StoreError::NotClearable), "{name}");

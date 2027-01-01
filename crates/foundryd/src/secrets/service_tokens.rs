@@ -54,6 +54,14 @@ pub(crate) fn has_service_prefix(name: &str) -> bool {
     PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
+pub(crate) fn is_meant_for_a_git_host(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let names_a_kind = PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix) || name == prefix.trim_end_matches(':'));
+    names_a_kind || (name.contains('.') && name != GITHUB_HOST && is_hostname(&name))
+}
+
 pub(crate) fn service_tokens(secrets: &dyn Secrets) -> Result<Vec<String>, SecretsError> {
     let mut names = secrets.names()?;
     names.retain(|name| is_service_token(name));

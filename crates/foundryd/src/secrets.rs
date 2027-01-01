@@ -30,7 +30,9 @@ use crate::lock::lock;
 pub(crate) mod service_tokens;
 
 use service_tokens::{BITBUCKET_PREFIX, GITLAB_PREFIX, SERVICE_PREFIX};
-pub(crate) use service_tokens::{has_service_prefix, is_service_token, service_tokens};
+pub(crate) use service_tokens::{
+    has_service_prefix, is_meant_for_a_git_host, is_service_token, service_tokens,
+};
 
 /// How long a set or an update waits on the secrets lock with no other change getting through
 /// before it gives up with [`SecretsError::Locked`]. A waiter behind holders that keep finishing
@@ -216,7 +218,11 @@ pub fn host_token(name: &str) -> Option<HostKind> {
 }
 
 fn clearable(name: &str) -> bool {
-    [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name) || is_service_token(name)
+    is_cleared_gateway_secret(name) || is_service_token(name)
+}
+
+pub(crate) fn is_cleared_gateway_secret(name: &str) -> bool {
+    [GATEWAY, GATEWAY_MANAGEMENT, GATEWAY_URL].contains(&name)
 }
 
 fn storable(name: &str) -> bool {
@@ -1426,7 +1432,7 @@ fn held_name(secrets: &dyn Secrets, name: &str) -> Result<String, StoreError> {
 }
 
 fn refused_name(name: &str, other: StoreError) -> StoreError {
-    if has_service_prefix(name) {
+    if is_meant_for_a_git_host(name) {
         StoreError::NotHostToken
     } else {
         other
@@ -1574,7 +1580,7 @@ pub fn set_from(
     if name.starts_with(GITHUB_APP_PREFIX) {
         return set_app_from(secrets, name, input).map(|()| name.to_owned());
     }
-    if has_service_prefix(name) && !is_service_token(name) {
+    if is_meant_for_a_git_host(name) && !is_service_token(name) {
         return Err(StoreError::NotHostToken.into());
     }
     if !storable(name) {
