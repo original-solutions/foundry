@@ -27,7 +27,7 @@ The build agent can be Antigravity or Grok. It stays one setting for the whole f
 
 ## The bound: two ways compared
 
-**(a) A sandbox Foundry starts.** `bwrap` on Linux, as the removed `checks/cage.rs` did for a check, and Seatbelt on macOS. The same for any agent. Foundry no longer has checks ([ADR 0210](../adr/0210-foundry-has-no-plugins-in-v1.md)). This spec takes its sandbox, relay and proxy from their code as it was at commit `d1eb778c8`, in `crates/foundryd/src/checks/`.
+**(a) A sandbox Foundry starts.** `bwrap` on Linux, as the removed `checks/cage.rs` did for a check, and Seatbelt on macOS. The same for any agent. Foundry no longer has checks ([ADR 0211](../adr/0211-foundry-has-no-plugins-in-v1.md)). This spec takes its sandbox, relay and proxy from their code as it was at commit `d1eb778c8`, in `crates/foundryd/src/checks/`.
 
 **(b) Each agent's own sandbox and its `PreToolUse` hook**, as Codex builds do.
 

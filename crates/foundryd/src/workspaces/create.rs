@@ -68,7 +68,7 @@ impl Inner {
         } else {
             Vec::new()
         };
-        let (repo, logins) = self.source_of(project, login).await?;
+        let (repo, credential) = self.source_of(project, login).await?;
         let id = WorkspaceId::random();
         let folder = self.id_folder(project, id);
         let lock = self.lock(project);
@@ -78,10 +78,7 @@ impl Inner {
         {
             return self.retry_setup(made, due, env).await;
         }
-        let auth = match logins {
-            Some(logins) => Some(self.auth(logins).await?),
-            None => None,
-        };
+        let auth = self.access(credential).await?;
         let clone = self.clone_for(project, &repo).await?;
         let recent = factory
             .is_none()

@@ -1,6 +1,6 @@
 # 197. A check runs in a sandbox of its own
 
-Status: superseded by [ADR 0210](0210-foundry-has-no-plugins-in-v1.md)
+Status: superseded by [ADR 0211](0211-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 

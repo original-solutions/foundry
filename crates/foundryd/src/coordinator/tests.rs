@@ -65,6 +65,7 @@ fn project(n: u128, name: &str) -> Project {
         id: ProjectId(uuid::Uuid::from_u128(n)),
         name: name.into(),
         repo: format!("https://example.invalid/{name}.git"),
+        login: None,
     }
 }
 
@@ -2182,6 +2183,7 @@ fn portal() -> Project {
         id: project(1, "").id,
         name: "portal".into(),
         repo: "https://github.com/Trilogy-Care/portal".into(),
+        login: None,
     }
 }
 
@@ -3875,6 +3877,8 @@ mod allowed_machines;
 
 mod project_model;
 
+mod project_login;
+
 mod project_builder;
 
 mod a_copy_with_a_tracker;
@@ -3919,6 +3923,7 @@ mod relay_listing {
             id: ProjectId(uuid::Uuid::from_u128(0x90)),
             name: "portal".into(),
             repo: format!("https://github.com/{REPO}"),
+            login: None,
         });
         held.host.insert(
             HostKind::Vims,

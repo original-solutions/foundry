@@ -268,7 +268,7 @@ describe("Sign in with GitHub", () => {
     await show();
     fireEvent.click(signIn());
     const dialog = await screen.findByTestId("signed-in-modal");
-    expect(dialog.className).toContain("max-h-[calc(100dvh-max(16px,calc(50vh-220px))-16px)]");
+    expect(dialog.className).toContain("md:max-h-[calc(100dvh-32px)]");
     const body = within(dialog).getByRole("list").closest(".overflow-y-auto");
     expect(body?.className).toMatch(/\bmin-h-0\b/);
     expect(body?.className).not.toMatch(/\bshrink-0\b/);

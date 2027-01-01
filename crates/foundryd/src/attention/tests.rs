@@ -646,6 +646,7 @@ fn overwrite_project(world: &mut World) -> (SettingKey, Project) {
         id: ProjectId::random(),
         name: "foundry".into(),
         repo: "https://tom:hunter2@github.com/o/foundry.git".into(),
+        login: None,
     };
     let key = SettingKey::Project(project.id);
     world.settings.overwritten.insert(
@@ -928,6 +929,7 @@ fn an_overwritten_merge_queue_shows_what_was_kept_and_what_was_replaced() {
         id: ProjectId::random(),
         name: "foundry".into(),
         repo: "https://github.com/o/foundry.git".into(),
+        login: None,
     };
     world.settings.projects.push(project.clone());
     let key = SettingKey::ProjectQueue(project.id);
@@ -978,6 +980,7 @@ fn an_overwritten_factory_setting_reads_plainly() {
         id: ProjectId::random(),
         name: "foundry".into(),
         repo: "https://github.com/o/foundry.git".into(),
+        login: None,
     };
     world.settings.projects.push(project.clone());
     world.settings.overwritten.insert(
@@ -1070,6 +1073,7 @@ fn an_overwritten_host_setting_reads_plainly() {
         id: ProjectId::random(),
         name: "portal".into(),
         repo: "https://github.com/o/portal.git".into(),
+        login: None,
     };
     world.settings.projects.push(project.clone());
     world.settings.overwritten.insert(
@@ -4094,6 +4098,7 @@ fn with_overwritten(me: MachineId, settings: &mut SharedSettings) {
         id: ProjectId::random(),
         name: "secret-name".into(),
         repo: "https://tom:hunter2@github.com/o/foundry.git".into(),
+        login: None,
     };
     settings.overwritten.insert(
         SettingKey::Project(project.id),
@@ -4131,6 +4136,7 @@ fn with_factory_on(me: MachineId, settings: &mut SharedSettings) -> ProjectId {
         id: ProjectId::random(),
         name: "foundry".into(),
         repo: "https://github.com/o/foundry.git".into(),
+        login: None,
     };
     let id = project.id;
     settings.projects.push(project);
@@ -5237,6 +5243,7 @@ async fn a_retry_writes_as_the_login_of_the_project_whose_factory_is_on_not_anot
                 id: ProjectId::random(),
                 name: "foundry-old".into(),
                 repo: "https://github.com/o/foundry".into(),
+                login: None,
             };
             settings.project_factory.insert(
                 off.id,

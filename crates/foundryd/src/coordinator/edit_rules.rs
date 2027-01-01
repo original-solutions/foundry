@@ -11,8 +11,9 @@ use foundry_proto::messages::{
     CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_GATE_SINCE, COUNCIL_LIST_SINCE,
     COUNCIL_MEMBERS_SINCE, DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE,
     GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE,
-    OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
-    RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE,
+    OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE,
+    QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE, SCHEDULE_CHANGES_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory,
@@ -831,6 +832,7 @@ pub(super) struct Held<'a> {
     pub schedule_effort: Option<&'a str>,
     pub codex: Option<HeldCodex<'a>>,
     pub council: Option<&'a CouncilSettings>,
+    pub project_login: Option<&'a str>,
 }
 
 impl<'a> Held<'a> {
@@ -870,8 +872,28 @@ impl<'a> Held<'a> {
             schedule_effort,
             codex: HeldCodex::of(settings, edit),
             council: Some(&settings.council),
+            project_login: held_project_login(settings, edit),
         }
     }
+}
+
+fn held_project_login<'a>(settings: &'a SharedSettings, edit: &Edit) -> Option<&'a str> {
+    let Edit::SetProject { project } = edit else {
+        return None;
+    };
+    settings
+        .project(project.id)
+        .filter(|held| held.repo == project.repo)
+        .and_then(|held| held.login.as_deref())
+}
+
+pub(super) fn changes_project_login(edit: &Edit, held: Held) -> bool {
+    matches!(edit, Edit::SetProject { project }
+        if project.login.is_some() && project.login.as_deref() != held.project_login)
+}
+
+pub(super) fn held_back_for_project_login(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_project_login(edit, held) && speaks < PROJECT_LOGIN_SINCE
 }
 
 pub(super) fn held_back_for_codex(speaks: u16, held: Held) -> bool {
@@ -1133,6 +1155,11 @@ pub(super) fn keep_unnamed(
     }
     if let Edit::SetReviewGate { change, settings } = edit {
         *settings = review_personas::folded(&held.review_gate, change);
+        return Ok(());
+    }
+    let held_login = held_project_login(held, edit).map(str::to_owned);
+    if let Edit::SetProject { project } = edit {
+        project.login = project.login.take().or(held_login);
         return Ok(());
     }
     let Edit::SetProjectFactory {
@@ -1510,6 +1537,13 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass a schedule's time limit on to {acting}, the acting coordinator, which \
              speaks protocol {speaks}: a schedule's time limit needs protocol {AWAY_SINCE}"
+        );
+    }
+    if held_back_for_project_login(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's GitHub login on to {acting}, the acting coordinator, which \
+             speaks protocol {speaks}: a project's GitHub login needs protocol \
+             {PROJECT_LOGIN_SINCE}"
         );
     }
     if held_back_for_relay(edit, speaks) {

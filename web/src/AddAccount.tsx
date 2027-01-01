@@ -1,15 +1,18 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog } from "radix-ui";
-import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { about, BackTo, body, cancelButton, codeButton, Field, focusRing, Foot, note, outlined, primaryButton, Select, shadow, Shell, usePhone, whole, type Option } from "./AccountDialog";
 import { AlertCircleIcon, CheckCircleIcon, XIcon } from "./accountIcons";
 import { ApiError } from "./api";
 import { Unconfirmed } from "./machineSecrets";
-import { fieldLook, useReturnFocus } from "./Modal";
+import { useReturnFocus } from "./Modal";
 import { rove } from "./roving";
 import { addKey, cancelSignIn, codexOn, GROK_HELP, grokOn, installsClis, installsGrok, olderForGrok, planName, providerLabel, signInOutcome, startSignIn, type AgentFleet, type SignInOutcome, type SignInRequest, type SignInStarted } from "./accounts";
 import type { MachineView } from "./fleet";
 import { newId } from "./projectApi";
 import { TerminalPane } from "./TerminalPane";
+
+export { outlined, shadow };
 
 export type AddProvider = "claude" | "codex";
 export type SignInProvider = AddProvider | "grok";
@@ -24,10 +27,7 @@ export interface AddAccountOpen {
   email?: string;
 }
 
-export const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
 export const scrim = "absolute inset-0 z-50 bg-(--set-scrim)";
-export const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
-const card = `absolute top-[max(16px,calc(50vh-220px))] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 flex-col items-start overflow-hidden rounded-[10px] bg-(--set-card) font-flow leading-[normal] ${shadow} ${outlined}`;
 export const buttonText = "text-[12px] font-semibold whitespace-nowrap";
 export const accentButton = `flex h-[30px] shrink-0 items-center rounded-md bg-(--set-accent) px-3 text-(--set-on-accent) disabled:opacity-50 ${buttonText}`;
 export const plainButton = `flex h-[30px] shrink-0 items-center rounded-md px-3 text-(--set-text) ${outlined} ${buttonText}`;
@@ -45,16 +45,8 @@ export function DialogHead({ title, className = "", closable = true }: { title: 
   );
 }
 
-const pinnedFooter = "sticky bottom-0 flex-wrap rounded-b-[10px] border-x border-b border-x-transparent border-b-transparent bg-(--set-card) bg-clip-padding";
-
-function Footer({ pinned = false, children }: { pinned?: boolean; children: ReactNode }) {
-  return <div className={`flex w-full shrink-0 items-center justify-end gap-2 border-t border-t-(--set-border) px-5 py-3 ${pinned ? pinnedFooter : ""}`}>{children}</div>;
-}
-
 function Done() {
-  return (
-    <Dialog.Close className={accentButton}>Done</Dialog.Close>
-  );
+  return <Dialog.Close className={primaryButton}>Done</Dialog.Close>;
 }
 
 interface CliOn {
@@ -62,63 +54,15 @@ interface CliOn {
   usable: boolean;
 }
 
-function Status({ online, held, cli }: { online: boolean; held: boolean; cli: CliOn }) {
-  const words = !online ? "Offline" : held ? "signed in" : cli.words;
-  return (
-    <span className="flex shrink-0 items-center gap-1.5">
-      <span aria-hidden="true" className={`size-1.5 rounded-[3px] ${online && (held || cli.usable) ? "bg-(--set-ok)" : "bg-(--set-dim)"}`} />
-      <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{words}</span>
-    </span>
-  );
-}
-
-function MachineRow({ machine, checked, stop, held, cli, last, onPick }: { machine: MachineView; checked: boolean; stop: boolean; held: boolean; cli: CliOn; last: boolean; onPick: () => void }) {
+function machineOption(machine: MachineView, held: boolean, cli: CliOn): Option<string> {
   const online = machine.status === "online";
-  const shape = last ? "w-full" : "w-full border-b border-(--set-border)";
-  return (
-    <button
-      type="button"
-      role="radio"
-      aria-checked={checked}
-      aria-label={machine.name}
-      tabIndex={stop ? 0 : -1}
-      disabled={!online || held || !cli.usable}
-      onClick={onPick}
-      className={`flex shrink-0 items-center gap-2.5 px-3 py-[11px] text-left disabled:cursor-not-allowed disabled:opacity-50 ${shape} ${checked ? "bg-(--set-raised)" : ""}`}
-    >
-      <span
-        aria-hidden="true"
-        className={`size-3.5 shrink-0 rounded-[7px] outline-solid ${checked ? "outline-4 outline-offset-[-2px] outline-(--set-accent)" : "outline-1 outline-offset-[-0.5px] outline-(--set-dim)"}`}
-      />
-      <span className="flex-1 font-flow-mono text-[13px] text-(--set-text)">{machine.name}</span>
-      <Status online={online} held={held} cli={cli} />
-    </button>
-  );
+  const words = !online ? "Offline" : held ? "signed in" : cli.words;
+  return { value: machine.id, label: machine.name, status: { words, ok: online && (held || cli.usable) }, disabled: !online || held || !cli.usable };
 }
 
 const most = 64;
 const labelled = (label: string) => label !== "" && [...label].length <= most;
 const labelRule = `Type a label of 1 to ${most} characters`;
-
-const muted = "w-full text-[12px] leading-[17px] text-(--set-muted)";
-
-function Field({ label, value, onChange, type = "text", readOnly, placeholder }: { label: string; value: string; onChange: (value: string) => void; type?: "text" | "url" | "password"; readOnly?: boolean; placeholder?: string }) {
-  return (
-    <label className="flex w-full shrink-0 flex-col gap-1.5 text-[12px] font-medium text-(--set-text)">
-      {label}
-      <input
-        type={type}
-        value={value}
-        readOnly={readOnly}
-        placeholder={placeholder}
-        autoComplete={type === "password" ? "new-password" : "off"}
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        className={`h-8 w-full rounded-md px-2.5 text-[13px] font-normal read-only:opacity-60 ${fieldLook}`}
-      />
-    </label>
-  );
-}
 
 const signInWords: Record<SignInProvider, string> = {
   claude: "Pick the machine to sign in on. A terminal opens there running claude auth login. Finish the sign-in in your browser, in Anthropic's own flow. Foundry never sees your token.",
@@ -149,15 +93,20 @@ function cliOn(provider: SignInProvider, fleet: AgentFleet | undefined, here: st
   return installs(fleet, here, machine) ? { words: `online, installs ${name}`, usable: true } : { words: `${name} not installed`, usable: false };
 }
 
-type OnStarted = (machine: string, started: SignInStarted) => void;
+type OnStarted = (machine: string, started: SignInStarted, title: string) => void;
 
 interface Starts {
   onStarted: OnStarted;
   onLate: OnStarted;
 }
 
-function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStarted, onLate }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; pinned?: boolean } & Starts) {
+const cliCommand: Record<SignInProvider, string> = { claude: "claude auth login", codex: "codex login", grok: "grok login" };
+
+const noteGap: Record<SignInProvider, string> = { claude: "md:mt-[34px]", codex: "md:mt-[45px]", grok: "md:mt-[55px]" };
+
+function SignInForm({ provider, open, machines: all, fleet, here, title, onStarted, onLate }: { provider: SignInProvider; open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string; title: string } & Starts) {
   const machines = provider === "grok" && open.email !== undefined && open.selected !== undefined ? all.filter((m) => m.id === open.selected) : all;
+  const phone = usePhone();
   const held = new Set(open.held ?? []);
   const cliAt = (id: string) => cliOn(provider, fleet, here, id);
   const older = provider === "grok" ? machines.filter((m) => m.status === "online" && grokOn(fleet, here, m.id) === "older") : [];
@@ -166,7 +115,6 @@ function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStar
   const only = held.size === 0 && online.length === 1 && choosable(online[0].id) ? online[0].id : undefined;
   const [selected, setSelected] = useState(() => (choosable(open.selected) ? open.selected : only));
   const [typed, setTyped] = useState("");
-  const stop = choosable(selected) ? selected : machines.find((m) => choosable(m.id))?.id;
   const label = open.email ?? typed.trim();
   const shows = useRef(false);
   useEffect(() => {
@@ -177,69 +125,92 @@ function SignInForm({ provider, open, machines: all, fleet, here, pinned, onStar
   }, []);
   const start = useMutation({
     mutationFn: ({ machine, request }: { machine: string; request: SignInRequest }) => startSignIn(machine, request),
-    onSuccess: (started, { machine }) => (shows.current ? onStarted : onLate)(machine, started),
+    onSuccess: (started, { machine }) => (shows.current ? onStarted : onLate)(machine, started, title),
   });
   const missing = provider !== "claude" && !labelled(label) ? labelRule : choosable(selected) ? undefined : "Pick a machine to sign in on";
   const go = (device: boolean) => {
     if (selected === undefined || missing !== undefined) return;
     start.mutate({ machine: selected, request: provider === "claude" ? { provider } : { provider, label, ...(device ? { device_auth: true } : {}) } });
   };
+  const options = machines.map((m) => machineOption(m, held.has(m.id), cliAt(m.id)));
+  const chosen = all.find((m) => m.id === selected)?.name;
+  const where = choosable(selected) ? chosen : undefined;
+  const lost = where === undefined ? options.find((o) => o.value === selected)?.status?.words : undefined;
+  const named = provider !== "claude" && open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} placeholder="Work" />;
+  const machine = (
+    <Select
+      label="Machine"
+      shown={lost === undefined ? chosen : `${chosen} · ${lost}`}
+      empty="Pick a machine"
+      options={options}
+      picked={selected === undefined ? [] : [selected]}
+      half={provider === "grok" && open.email === undefined}
+      onPick={setSelected}
+    />
+  );
+  const machineFirst = provider === "grok" && !phone;
   return (
     <>
-      <div className="flex w-full shrink-0 flex-col items-start gap-4 px-5 pt-2.5 pb-5">
-        {provider !== "claude" && open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} placeholder="Work" />}
+      {machineFirst && machine}
+      {named}
+      {!machineFirst && machine}
+      {provider !== "claude" && (
+        <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(true)} className={`${codeButton} ${provider === "codex" ? "md:mt-[45px]" : "md:mt-6"}`}>
+          Sign in with a device code
+        </button>
+      )}
+      {start.error && (
+        <p role="alert" className={`${whole} mt-4 text-[13px] text-(--set-err)`}>
+          {start.error.message}
+        </p>
+      )}
+      <div role="note" aria-label="About this sign-in" className={about}>
         {provider === "codex" && (
           <>
-            <p className={muted}>Use the same name on each machine for the same ChatGPT account.</p>
-            <p className={muted}>A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.</p>
+            <p>Use the same name on each machine for the same ChatGPT account.</p>
+            <p>A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.</p>
           </>
         )}
-        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">{signInWords[provider]}</p>
-        <div role="radiogroup" aria-label="Machine" onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
-          {machines.map((m, at) => (
-            <MachineRow key={m.id} machine={m} checked={m.id === selected} stop={m.id === stop} held={held.has(m.id)} cli={cliAt(m.id)} last={at === machines.length - 1} onPick={() => setSelected(m.id)} />
-          ))}
-        </div>
+        <p>{signInWords[provider]}</p>
         {older.map((m) => (
-          <p key={m.id} className={muted}>
-            {olderForGrok(m.name)}
-          </p>
+          <p key={m.id}>{olderForGrok(m.name)}</p>
         ))}
-        {start.error && (
-          <p role="alert" className="text-[12px] text-(--set-err)">
-            {start.error.message}
-          </p>
-        )}
       </div>
-      <Footer pinned={pinned}>
-        <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-        {provider !== "claude" && (
-          <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(true)} className={`${plainButton} disabled:opacity-50`}>
-            Sign in with a device code
-          </button>
-        )}
-        <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(false)} className={accentButton}>
-          Open sign-in terminal
+      {!(phone && provider === "grok") && (
+        <p className={`${whole} ${note} mt-2.5 ${noteGap[provider]}`}>{provider === "grok" ? "Return here after signing in to check the connection." : `The terminal runs ${cliCommand[provider]} on ${where ?? "the machine you pick"}.`}</p>
+      )}
+      <Foot>
+        <Dialog.Close className={cancelButton}>Cancel</Dialog.Close>
+        <button type="button" disabled={missing !== undefined || start.isPending} title={missing} onClick={() => go(false)} className={primaryButton}>
+          {provider === "grok" ? "Sign in" : "Open terminal"}
         </button>
-      </Footer>
+      </Foot>
     </>
   );
 }
 
 function chooseFirst(event: Event) {
-  const first = event.currentTarget instanceof HTMLElement ? event.currentTarget.querySelector<HTMLElement>('[role=radio][tabindex="0"], input:not(:disabled)') : null;
+  const first = event.currentTarget instanceof HTMLElement ? event.currentTarget.querySelector<HTMLElement>('[aria-haspopup=menu]:not(:disabled), input:not(:disabled)') : null;
   if (!first) return;
   event.preventDefault();
   first.focus();
 }
 
+function subtitle(provider: SignInProvider, method: AddMethod, phone: boolean, again = false) {
+  if (provider !== "grok" && method !== "sign_in") return phone || again ? undefined : "Connect Claude, Codex or Grok. Antigravity uses the machine’s Google login.";
+  if (phone) return "Finish signing in with the provider. Foundry never sees the token.";
+  return provider === "grok" ? "Connect an account on the machine where sessions will run." : "Complete sign-in with the provider. Foundry never sees the token.";
+}
+
 function Pick({ open, title, machines, ...starts }: { open: AddAccountOpen; title: string; machines: MachineView[] } & Starts) {
   const focus = useReturnFocus();
+  const phone = usePhone();
   return (
-    <Dialog.Content data-testid="add-claude-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} {...focus} onOpenAutoFocus={chooseFirst}>
-      <DialogHead title={title} />
-      <SignInForm provider="claude" open={open} machines={machines} {...starts} />
-    </Dialog.Content>
+    <Shell data-testid="add-claude-account-modal" title={title} words={subtitle("claude", "sign_in", phone)} {...focus} onOpenAutoFocus={chooseFirst}>
+      <div className={body}>
+        <SignInForm provider="claude" open={open} machines={machines} title={title} {...starts} />
+      </div>
+    </Shell>
   );
 }
 
@@ -271,26 +242,29 @@ const wentOffline = (machine: string) => `${machine} went offline before the key
 
 const firstUse = (machine: string) => `Before the factory can use this key on ${machine}, start one session there with it picked and choose Try again. Claude Code asks once whether to use the key. This costs one short model call.`;
 
-function KeyMachine({ machine, held, ticked, outcome, doubted, sending, last, endpoint, first, onTick }: { machine: MachineView; held: boolean; ticked: boolean; outcome: KeyOutcome | undefined; doubted: boolean; sending: boolean; last: boolean; endpoint: boolean; first: boolean; onTick: (ticked: boolean) => void }) {
-  const online = machine.status === "online";
-  const stored = outcome?.state === "stored";
-  const locked = !online || held;
+function KeyResult({ machine, outcome, doubted, endpoint, first }: { machine: MachineView; outcome: KeyOutcome; doubted: boolean; endpoint: boolean; first: boolean }) {
   return (
-    <li className={`flex w-full flex-col gap-1 px-3 py-[11px] ${last ? "" : "border-b border-(--set-border)"}`}>
-      <label className={`flex items-center gap-2.5 ${locked ? "opacity-50" : ""}`}>
-        <input type="checkbox" aria-label={machine.name} disabled={locked || stored || sending} checked={ticked} onChange={(event) => onTick(event.target.checked)} className="accent-(--set-accent)" />
-        <span className="flex-1 font-flow-mono text-[13px] text-(--set-text)">{machine.name}</span>
-        {locked && <span className="text-[12px] whitespace-nowrap text-(--set-muted)">{held ? "Already has it" : "Offline"}</span>}
-      </label>
-      {outcome && (
-        <p role={outcome.state === "refused" || outcome.state === "unconfirmed" ? "alert" : "status"} className={`pl-[23px] text-[12px] leading-[17px] ${outcomeTone[outcome.state]}`}>
-          {outcomeWords(outcome, machine.name, endpoint)}
-          {outcome.state === "refused" && doubted && <span className="block text-(--set-warn)">{mayAlreadyHold(machine.name)}</span>}
-        </p>
-      )}
-      {stored && first && <p className={`pl-[23px] ${muted}`}>{firstUse(machine.name)}</p>}
+    <li className="flex flex-col gap-1 border-b border-(--set-border) px-3 py-2.5 text-[13px] leading-[18px] last:border-b-0">
+      <span className="font-medium text-(--set-text)">{machine.name}</span>
+      <p role={outcome.state === "refused" || outcome.state === "unconfirmed" ? "alert" : "status"} className={`break-words ${outcomeTone[outcome.state]}`}>
+        {outcomeWords(outcome, machine.name, endpoint)}
+        {outcome.state === "refused" && doubted && <span className="block text-(--set-warn)">{mayAlreadyHold(machine.name)}</span>}
+      </p>
+      {outcome.state === "stored" && first && <p className="text-(--set-muted)">{firstUse(machine.name)}</p>}
     </li>
   );
+}
+
+function keyOption(machine: MachineView, held: boolean, stored: boolean, endpoint: boolean, ticked: boolean): Option<string> {
+  const online = machine.status === "online";
+  const words = held ? "Already has it" : stored ? (endpoint ? "Endpoint stored" : "Key stored") : online ? "online" : "Offline";
+  return { value: machine.id, label: machine.name, status: { words, ok: online || held || stored }, disabled: held || stored || (!online && !ticked) };
+}
+
+function keyNote(provider: AddProvider, bound: boolean) {
+  const keeps = "Each machine keeps its own credentials.";
+  if (bound) return keeps;
+  return provider === "codex" ? `Choose Sign-in, API key or Endpoint. ${keeps}` : `Choose Sign-in or API key. ${keeps}`;
 }
 
 function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { provider: AddProvider; endpoint: boolean; open: AddAccountOpen; machines: MachineView[]; sending: boolean; onSending: (sending: boolean) => void }) {
@@ -310,23 +284,30 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const targets = wanted.filter((m) => m.status === "online");
   const mayHaveIt = machines.some((m) => stored(m.id) || doubted[m.id]);
   const fixed = sending || mayHaveIt;
-  const missing = !labelled(label) ? labelRule : endpoint && url === "" ? "Type the endpoint's URL" : key === "" ? "Paste the key" : targets.length === 0 ? "Tick a machine" : undefined;
+  const missing = !labelled(label) ? labelRule : endpoint && url === "" ? "Type the endpoint's URL" : key === "" ? "Paste the key" : targets.length === 0 ? "Pick a machine" : undefined;
+  const phone = usePhone();
+  const chosen = machines.filter((m) => ticked[m.id]);
+  const offline = wanted.length - targets.length;
+  const count = chosen.length === 1 ? chosen[0].name : `${chosen.length} machines`;
+  const lost = offline === 0 ? "" : chosen.length === 1 ? " · Offline" : ` · ${offline} offline`;
+  const told = machines.filter((m) => outcomes[m.id]);
+  const keeps = keyNote(provider, open.email !== undefined);
   const send = async () => {
     onSending(true);
-    const sent = await Promise.all(
+    setSecret("");
+    await Promise.all(
       wanted.map(async ({ id: machine, name, status }) => {
         const settle = (outcome: KeyOutcome) => setOutcomes((now) => ({ ...now, [machine]: outcome }));
         const untick = () => setTicked((now) => ({ ...now, [machine]: false }));
         if (status !== "online") {
           if (doubted[machine]) untick();
           settle(doubted[machine] ? { state: "unconfirmed" } : { state: "refused", message: wentOffline(name) });
-          return false;
+          return;
         }
         settle({ state: "storing" });
         try {
           await addKey(machine, { provider, id, label, key, ...(endpoint ? { url } : {}) });
           settle({ state: "stored" });
-          return true;
         } catch (error) {
           const unsure = error instanceof Unconfirmed;
           if (unsure || doubted[machine]) untick();
@@ -334,80 +315,83 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
             settle({ state: "unconfirmed" });
             setDoubted((now) => ({ ...now, [machine]: true }));
           } else settle({ state: "refused", message: error instanceof Error ? error.message : String(error) });
-          return false;
         }
       }),
     );
-    if (sent.every(Boolean)) setSecret("");
     onSending(false);
   };
   return (
     <form
-      className="flex w-full shrink-0 flex-col"
+      className="contents"
       onSubmit={(event) => {
         event.preventDefault();
         if (missing === undefined && !sending) void send();
       }}
     >
-      <div className="flex w-full flex-col items-start gap-4 px-5 pt-2.5 pb-5">
-        {open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} readOnly={fixed} />}
-        {endpoint && (
-          <>
-            <Field label="Endpoint URL" type="url" value={address} onChange={setAddress} readOnly={fixed} placeholder="https://" />
-            <p className={muted}>Codex needs an endpoint that speaks OpenAI's Responses API.</p>
-            <p className={muted}>An endpoint is for upstreams you are permitted to call, and never for one that routes calls through a subscription. Foundry does not check what is behind it.</p>
-          </>
-        )}
-        <Field label="API key" type="password" value={secret} onChange={setSecret} readOnly={sending} />
-        <p className={muted}>Set a spending limit with the vendor. Factory builds in this fleet can reach this key.</p>
-        <p className={muted}>A new key is used after every sign-in, until you move it in Settings.</p>
-        <ul aria-label="Machines" className={`flex w-full shrink-0 flex-col items-start overflow-hidden rounded-lg ${outlined}`}>
-          {machines.map((m, at) => (
-            <KeyMachine
-              key={m.id}
-              machine={m}
-              held={held.has(m.id)}
-              ticked={ticked[m.id] ?? false}
-              outcome={outcomes[m.id]}
-              doubted={doubted[m.id] ?? false}
-              sending={sending}
-              last={at === machines.length - 1}
-              endpoint={endpoint}
-              first={provider === "claude"}
-              onTick={(next) => setTicked((now) => ({ ...now, [m.id]: next }))}
-            />
+      {open.email === undefined && <Field label="Label" value={typed} onChange={setTyped} readOnly={fixed} />}
+      {endpoint && <Field label="Endpoint URL" type="url" value={address} onChange={setAddress} readOnly={fixed} placeholder="https://" />}
+      <Field label="API key" type="password" value={secret} onChange={setSecret} readOnly={sending} half />
+      <Select
+        label="Machine"
+        shown={chosen.length === 0 ? undefined : `${count}${lost}`}
+        empty="Pick a machine"
+        options={machines.map((m) => keyOption(m, held.has(m.id), stored(m.id), endpoint, ticked[m.id] ?? false))}
+        picked={chosen.map((m) => m.id)}
+        many
+        disabled={sending}
+        half
+        onPick={(machine, on) => setTicked((now) => ({ ...now, [machine]: on }))}
+      />
+      {told.length > 0 && (
+        <ul aria-label="Results" className={`${whole} mt-6 shrink-0 rounded-md max-md:mt-4 max-md:rounded-[9px] ${outlined}`}>
+          {told.map((m) => (
+            <KeyResult key={m.id} machine={m} outcome={outcomes[m.id]} doubted={doubted[m.id] ?? false} endpoint={endpoint} first={provider === "claude"} />
           ))}
         </ul>
+      )}
+      <div role="note" aria-label="About this key" className={about}>
+        {endpoint && (
+          <>
+            <p>Codex needs an endpoint that speaks OpenAI's Responses API.</p>
+            <p>An endpoint is for upstreams you are permitted to call, and never for one that routes calls through a subscription. Foundry does not check what is behind it.</p>
+          </>
+        )}
+        <p>Set a spending limit with the vendor. Factory builds in this fleet can reach this key.</p>
+        <p>A new key is used after every sign-in, until you move it in Settings.</p>
       </div>
-      <Footer pinned>
-        <Dialog.Close disabled={sending} className={`${plainButton} disabled:opacity-50`}>
+      <p className={`${whole} ${note} mt-4 md:mt-[34px]`}>{!phone ? keeps : chosen.length > 1 ? "Each selected machine keeps this credential." : "The selected machine keeps this credential."}</p>
+      <Foot>
+        <Dialog.Close disabled={sending} className={cancelButton}>
           {mayHaveIt ? "Done" : "Cancel"}
         </Dialog.Close>
-        <button type="submit" disabled={missing !== undefined || sending} title={missing} className={accentButton}>
-          {endpoint ? "Add endpoint" : "Add key"}
+        <button type="submit" disabled={missing !== undefined || sending} title={missing} className={primaryButton}>
+          Add account
         </button>
-      </Footer>
+      </Foot>
     </form>
   );
 }
 
-function Choice<T extends string>({ label, options, value, onChoose, disabled }: { label: string; options: { value: T; label: string }[]; value: T; onChoose: (value: T) => void; disabled: boolean }) {
+function Segments<T extends string>({ label, options, value, onChoose, disabled }: { label: string; options: { value: T; label: string }[]; value: T; onChoose: (value: T) => void; disabled: boolean }) {
   return (
-    <div role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex shrink-0 items-center gap-0.5 rounded-md p-0.5 ${outlined}`}>
-      {options.map((option) => (
-        <button
-          key={option.value}
-          type="button"
-          role="radio"
-          aria-checked={option.value === value}
-          tabIndex={option.value === value ? 0 : -1}
-          disabled={disabled}
-          onClick={() => onChoose(option.value)}
-          className={`flex h-[26px] items-center rounded px-3 text-(--set-text) disabled:opacity-50 ${buttonText} ${option.value === value ? "bg-(--set-raised)" : ""}`}
-        >
-          {option.label}
-        </button>
-      ))}
+    <div className="mt-4 -mb-0.5 flex shrink-0 flex-col gap-[11px]">
+      <span className="px-0.5 text-[15px] font-semibold text-(--set-text)">{label}</span>
+      <div role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex h-[49px] rounded-[10px] bg-(--set-raised) p-1 ${outlined}`}>
+        {options.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={option.value === value}
+            tabIndex={option.value === value ? 0 : -1}
+            disabled={disabled}
+            onClick={() => onChoose(option.value)}
+            className={`flex flex-1 items-center justify-center rounded-[7px] text-[14px] font-semibold whitespace-nowrap disabled:opacity-50 ${focusRing} ${option.value === value ? "bg-(--set-accent) text-(--set-on-accent)" : "text-(--set-muted)"}`}
+          >
+            {option.label}
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -420,9 +404,7 @@ const methods: { value: AddMethod; label: string }[] = [
   { value: "endpoint", label: "Endpoint" },
 ];
 
-const tall: CSSProperties = { top: "max(16px, calc(50vh - 360px))", maxHeight: "calc(100dvh - max(16px, calc(50vh - 360px)) - 16px)" };
-
-function Choose({ open, title, machines, fleet, here, ...starts }: { open: AddAccountOpen; title: string; machines: MachineView[]; fleet?: AgentFleet; here?: string } & Starts) {
+function Choose({ open, machines, fleet, here, ...starts }: { open: AddAccountOpen; machines: MachineView[]; fleet?: AgentFleet; here?: string } & Starts) {
   const [provider, setProvider] = useState<SignInProvider>(open.provider ?? "claude");
   const [method, setMethod] = useState<AddMethod>(open.method ?? "sign_in");
   const [sending, setSending] = useState(false);
@@ -434,23 +416,32 @@ function Choose({ open, title, machines, fleet, here, ...starts }: { open: AddAc
   const stay = (event: Event) => {
     if (sending) event.preventDefault();
   };
+  const phone = usePhone();
+  const keyed = provider !== "grok" && method !== "sign_in";
+  const title = addTitle(open, provider, keyed);
+  const kinds = provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint");
+  const kind = { label: "Account type", options: kinds, disabled: sending };
   return (
-    <Dialog.Content data-testid="add-account-modal" aria-describedby={undefined} className={`${card} w-[500px]`} style={tall} {...focus} onOpenAutoFocus={chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
-      <DialogHead title={title} closable={!sending} />
-      <div className="flex min-h-0 w-full flex-col overflow-y-auto">
+    <Shell data-testid="add-account-modal" title={title} words={subtitle(provider, method, phone, open.email !== undefined)} closable={!sending} {...focus} onOpenAutoFocus={chooseFirst} onEscapeKeyDown={stay} onInteractOutside={stay}>
+      <div className={body}>
         {open.email === undefined && (
-          <div className="flex w-full shrink-0 flex-wrap items-center gap-3 px-5 pt-3 pb-1.5">
-            <Choice label="Provider" options={providers} value={provider} onChoose={pickProvider} disabled={sending} />
-            {provider !== "grok" && <Choice label="Account type" options={provider === "codex" ? methods : methods.filter((m) => m.value !== "endpoint")} value={method} onChoose={setMethod} disabled={sending} />}
-          </div>
+          <>
+            <Select label="Provider" shown={providerLabel(provider)} options={providers} picked={[provider]} disabled={sending} half onPick={pickProvider} />
+            {provider !== "grok" &&
+              (phone ? (
+                <Segments {...kind} value={method} onChoose={setMethod} />
+              ) : (
+                <Select {...kind} shown={kinds.find((m) => m.value === method)?.label} picked={[method]} half onPick={setMethod} />
+              ))}
+          </>
         )}
-        {method === "sign_in" || provider === "grok" ? (
-          <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} pinned {...starts} />
-        ) : (
+        {keyed ? (
           <KeyForm key={`${provider}-${method}`} provider={provider} endpoint={method === "endpoint"} open={open} machines={machines} sending={sending} onSending={setSending} />
+        ) : (
+          <SignInForm key={provider} provider={provider} open={open} machines={machines} fleet={fleet} here={here} title={title} {...starts} />
         )}
       </div>
-    </Dialog.Content>
+    </Shell>
   );
 }
 
@@ -463,16 +454,19 @@ export interface Running {
 export function Result({ testId, title, ok, children }: { testId: string; title: string; ok: boolean; children: ReactNode }) {
   const focus = useReturnFocus();
   return (
-    <Dialog.Content data-testid={testId} aria-describedby={undefined} className={`${card} max-h-[calc(100dvh-max(16px,calc(50vh-220px))-16px)] w-[420px]`} {...focus}>
-      <DialogHead title={title} />
-      <div className="flex min-h-0 w-full items-start gap-2.5 overflow-y-auto px-5 pt-3 pb-5">
-        {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
-        <div className="min-w-0 flex-1 text-[13px] leading-[19px] text-(--set-text)">{children}</div>
+    <Shell data-testid={testId} title={title} width="md:w-[480px]" {...focus}>
+      <div className="min-h-0 overflow-y-auto px-4 pt-6 md:px-[30px]">
+        <div className="flex items-start gap-2.5">
+          {ok ? <CheckCircleIcon className="text-(--set-ok)" /> : <AlertCircleIcon className="text-(--set-err)" />}
+          <div className="min-w-0 flex-1 text-[14px] leading-5 break-words text-(--set-text)">{children}</div>
+        </div>
       </div>
-      <Footer>
-        <Done />
-      </Footer>
-    </Dialog.Content>
+      <div className="shrink-0 px-4 max-md:pb-8 md:px-[30px]">
+        <Foot>
+          <Done />
+        </Foot>
+      </div>
+    </Shell>
   );
 }
 
@@ -556,24 +550,22 @@ export function Signing<O extends { state: string }>({ running, name, title, wor
     void outcome.refetch();
   };
   return (
-    <Dialog.Content
+    <Shell
       data-testid="sign-in-terminal-modal"
-      aria-describedby={undefined}
+      title={title}
+      words={<Words>{ended ? `Checking the sign-in on ${name}.` : (words ?? `Signing in on ${name}. Finish the sign-in in your browser.`)}</Words>}
+      closable={!ended || releasedAt === endedAt}
+      width="md:w-[720px]"
       onEscapeKeyDown={(event) => event.preventDefault()}
       onInteractOutside={(event) => event.preventDefault()}
-      className={`${card} w-[720px]`}
       {...focus}
     >
-      <DialogHead title={title} closable={!ended || releasedAt === endedAt} />
-      <div className="flex w-full shrink-0 flex-col items-start gap-3 px-5 pt-2.5 pb-5">
-        <p className="w-full text-[13px] leading-[19px] text-(--set-muted)">
-          <Words>{ended ? `Checking the sign-in on ${name}.` : (words ?? `Signing in on ${name}. Finish the sign-in in your browser.`)}</Words>
-        </p>
-        <div className={`h-[360px] w-full overflow-hidden rounded-lg bg-(--set-bg) ${outlined}`}>
+      <div className="flex min-h-0 flex-1 px-4 py-6 md:px-[30px]">
+        <div className={`w-full overflow-hidden rounded-md bg-(--set-bg) md:h-[360px] ${outlined}`}>
           <TerminalPane id={running.terminal} running active machine={running.machine} here={running.machine === here} statusLine={false} onEnded={ending} />
         </div>
       </div>
-    </Dialog.Content>
+    </Shell>
   );
 }
 
@@ -603,10 +595,11 @@ interface AddProps {
   machines: MachineView[];
   here?: string;
   fleet?: AgentFleet;
+  back?: string;
 }
 
-function SignInDialog({ open, onClose, onSignedIn, machines, here, title, children }: AddProps & { title: string; children: (open: AddAccountOpen, starts: Starts) => ReactNode }) {
-  const [running, setRunning] = useState<Running>();
+function SignInDialog({ open, onClose, onSignedIn, machines, here, back, children }: AddProps & { children: (open: AddAccountOpen, starts: Starts) => ReactNode }) {
+  const [running, setRunning] = useState<Running & { title: string }>();
   const { end, ended } = useSignInEnd(running);
   const close = () => {
     setRunning(undefined);
@@ -615,54 +608,46 @@ function SignInDialog({ open, onClose, onSignedIn, machines, here, title, childr
   const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
   return (
     <Dialog.Root open={open !== undefined} onOpenChange={(next) => !next && close()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className={scrim} />
-        {open !== undefined &&
-          (running ? (
-            <Signing
-              key={running.sign_in}
-              running={running}
-              name={nameOf(running.machine)}
-              title={title}
-              here={here}
-              queryKey={signInKey(running)}
-              ask={() => signInOutcome(running.machine, running.sign_in)}
-              show={(outcome) => outcomeShown(outcome, nameOf(running.machine), title)}
-              onSignedIn={onSignedIn}
-              onEnded={ended}
-            />
-          ) : (
-            children(open, {
-              onStarted: (machine, started) => setRunning({ machine, ...started }),
-              onLate: (machine, started) => end({ machine, ...started }),
-            })
-          ))}
-      </Dialog.Portal>
+      <BackTo value={back ?? "Back"}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={scrim} />
+          {open !== undefined &&
+            (running ? (
+              <Signing
+                key={running.sign_in}
+                running={running}
+                name={nameOf(running.machine)}
+                title={running.title}
+                here={here}
+                queryKey={signInKey(running)}
+                ask={() => signInOutcome(running.machine, running.sign_in)}
+                show={(outcome) => outcomeShown(outcome, nameOf(running.machine), running.title)}
+                onSignedIn={onSignedIn}
+                onEnded={ended}
+              />
+            ) : (
+              children(open, {
+                onStarted: (machine, started, title) => setRunning({ machine, title, ...started }),
+                onLate: (machine, started) => end({ machine, ...started }),
+              })
+            ))}
+        </Dialog.Portal>
+      </BackTo>
     </Dialog.Root>
   );
 }
 
-export function AddClaudeAccount(props: AddProps) {
-  const title = props.open?.email ? `Sign in as ${props.open.email}` : "Add Claude account";
-  return (
-    <SignInDialog {...props} title={title}>
-      {(open, starts) => <Pick open={open} title={title} machines={props.machines} {...starts} />}
-    </SignInDialog>
-  );
+function addTitle(open: AddAccountOpen, provider: SignInProvider, keyed: boolean) {
+  if (open.email !== undefined) return keyed ? `Add ${open.email} to another machine` : `Sign in as ${open.email}`;
+  return keyed ? "Add account" : `Sign in to ${providerLabel(provider)}`;
 }
 
-function addTitle(open: AddAccountOpen | undefined) {
-  if (open?.email === undefined) return "Add account";
-  return (open.method ?? "sign_in") === "sign_in" ? `Sign in as ${open.email}` : `Add ${open.email} to another machine`;
+export function AddClaudeAccount(props: AddProps) {
+  return <SignInDialog {...props}>{(open, starts) => <Pick open={open} title={addTitle(open, "claude", false)} machines={props.machines} {...starts} />}</SignInDialog>;
 }
 
 export function AddAccount(props: AddProps) {
-  const title = addTitle(props.open);
-  return (
-    <SignInDialog {...props} title={title}>
-      {(open, starts) => <Choose open={open} title={title} machines={props.machines} fleet={props.fleet} here={props.here} {...starts} />}
-    </SignInDialog>
-  );
+  return <SignInDialog {...props}>{(open, starts) => <Choose open={open} machines={props.machines} fleet={props.fleet} here={props.here} {...starts} />}</SignInDialog>;
 }
 
 const antigravityTitle = "Sign in to Antigravity";
@@ -671,25 +656,24 @@ const antigravityWords = "Sign in, finish the setup, then type `/exit`.";
 function Opening({ name, error }: { name: string; error: Error | null }) {
   const focus = useReturnFocus();
   return (
-    <Dialog.Content aria-describedby={undefined} className={`${card} w-[420px]`} {...focus}>
-      <DialogHead title={antigravityTitle} />
-      <div className="flex w-full shrink-0 flex-col items-start px-5 pt-2.5 pb-5">
+    <Shell title={antigravityTitle} width="md:w-[480px]" {...focus}>
+      <div className={body}>
         {error ? (
-          <p role="alert" className="text-[12px] text-(--set-err)">
+          <p role="alert" className={`${whole} mt-6 text-[14px] leading-5 text-(--set-err)`}>
             {error.message}
           </p>
         ) : (
-          <p role="status" className="w-full text-[13px] leading-[19px] text-(--set-muted)">{`Opening a terminal on ${name}.`}</p>
+          <p role="status" className={`${whole} mt-6 text-[14px] leading-5 text-(--set-muted)`}>{`Opening a terminal on ${name}.`}</p>
         )}
+        <Foot>
+          <Dialog.Close className={cancelButton}>Cancel</Dialog.Close>
+        </Foot>
       </div>
-      <Footer>
-        <Dialog.Close className={plainButton}>Cancel</Dialog.Close>
-      </Footer>
-    </Dialog.Content>
+    </Shell>
   );
 }
 
-export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSignedIn?: () => void }) {
+export function useAntigravitySignIn({ here, back, onSignedIn }: { here?: string; back?: string; onSignedIn?: () => void }) {
   const [machine, setMachine] = useState<{ id: string; name: string }>();
   const [running, setRunning] = useState<Running>();
   const attempt = useRef(0);
@@ -721,26 +705,28 @@ export function useAntigravitySignIn({ here, onSignedIn }: { here?: string; onSi
   };
   const dialog = (
     <Dialog.Root open={machine !== undefined} onOpenChange={(next) => !next && close()}>
-      <Dialog.Portal>
-        <Dialog.Overlay className={scrim} />
-        {machine &&
-          (running ? (
-            <Signing
-              key={running.sign_in}
-              running={running}
-              name={machine.name}
-              title={antigravityTitle}
-              words={antigravityWords}
-              here={here}
-              queryKey={signInKey(running)}
-              ask={() => signInOutcome(running.machine, running.sign_in)}
-              show={(outcome) => outcomeShown(outcome, machine.name, antigravityTitle)}
-              onSignedIn={onSignedIn}
-            />
-          ) : (
-            <Opening name={machine.name} error={start.error} />
-          ))}
-      </Dialog.Portal>
+      <BackTo value={back ?? "Back"}>
+        <Dialog.Portal>
+          <Dialog.Overlay className={scrim} />
+          {machine &&
+            (running ? (
+              <Signing
+                key={running.sign_in}
+                running={running}
+                name={machine.name}
+                title={antigravityTitle}
+                words={antigravityWords}
+                here={here}
+                queryKey={signInKey(running)}
+                ask={() => signInOutcome(running.machine, running.sign_in)}
+                show={(outcome) => outcomeShown(outcome, machine.name, antigravityTitle)}
+                onSignedIn={onSignedIn}
+              />
+            ) : (
+              <Opening name={machine.name} error={start.error} />
+            ))}
+        </Dialog.Portal>
+      </BackTo>
     </Dialog.Root>
   );
   return { signIn, dialog };

@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = COUNCIL_GATE_SINCE;
+pub const PROTOCOL: u16 = PROJECT_LOGIN_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -140,6 +140,7 @@ pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
 pub const COUNCIL_GATE_SINCE: u16 = 95;
+pub const PROJECT_LOGIN_SINCE: u16 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2551,8 +2552,19 @@ mod council_gate {
     use super::*;
 
     #[test]
-    fn the_councils_gate_is_the_newest_thing_this_build_speaks() {
+    fn the_councils_gate_follows_the_director_responses() {
         assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
-        assert_eq!(PROTOCOL, COUNCIL_GATE_SINCE);
+        const { assert!(PROTOCOL >= COUNCIL_GATE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod project_login {
+    use super::*;
+
+    #[test]
+    fn a_projects_github_login_follows_the_councils_gate() {
+        assert_eq!(PROJECT_LOGIN_SINCE, COUNCIL_GATE_SINCE + 1);
+        const { assert!(PROTOCOL >= PROJECT_LOGIN_SINCE) };
     }
 }

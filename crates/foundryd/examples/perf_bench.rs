@@ -318,6 +318,7 @@ fn build_heavy_fleet(
                 id: *id,
                 name: format!("project-{i}"),
                 repo: format!("https://github.com/acme/project-{i}.git"),
+                login: None,
             })
             .collect(),
         factory: Some(FactorySettings {
@@ -1335,6 +1336,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             id: pid,
             name: "demo".to_owned(),
             repo: remote.to_str().unwrap().to_owned(),
+            login: None,
         }],
         factory: Some(FactorySettings {
             project_defaults: None,
@@ -1478,6 +1480,7 @@ async fn bench_s4_session_skills_startup(scale: usize) -> BenchResult {
             id: pid,
             name: "demo".to_owned(),
             repo: "https://github.com/acme/demo.git".to_owned(),
+            login: None,
         }],
         ..SharedSettings::default()
     };

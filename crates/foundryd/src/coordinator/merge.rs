@@ -9,11 +9,11 @@ use foundry_proto::ids::{LessonId, MachineId, ProjectId, ScheduleId, SkillId};
 use foundry_proto::messages::{
     ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_MEMBERS_SINCE,
     DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
+    PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE, RE_ADDS_SINCE, SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CouncilSettings, DirectorSettings, Edit, EditId, EditValue, Family, KeptCouncil, Overwritten,
-    ProviderAccounts, Returned, ReviewGateSettings, Schedule, SettingKey, SettingValue,
+    Project, ProviderAccounts, Returned, ReviewGateSettings, Schedule, SettingKey, SettingValue,
     SharedSettings, Stamp, StampKey,
 };
 use serde::Serialize;
@@ -659,6 +659,9 @@ pub(super) fn with_copy_among(
     if speak < AWAY_SINCE {
         keep_schedule_limits(held, &mut copy);
     }
+    if speak < PROJECT_LOGIN_SINCE {
+        keep_logins(held, &mut copy);
+    }
     keep_keys(held, &mut copy);
     let mut merged = merge(held, &copy);
     if speak >= ALLOWED_MACHINES_SINCE {
@@ -869,6 +872,28 @@ fn keep_in_schedules(
             };
             if let (Some(SettingValue::Schedule(theirs)), Some(ours)) = (theirs, ours) {
                 keep(theirs, ours);
+            }
+        }
+    }
+}
+
+fn keep_logins(held: &SharedSettings, copy: &mut SharedSettings) {
+    for theirs in &mut copy.projects {
+        if let Some(ours) = held.project(theirs.id) {
+            fill_login(theirs, ours);
+        }
+    }
+    for (key, theirs) in &mut copy.overwritten {
+        let SettingKey::Project(id) = key else {
+            continue;
+        };
+        for (theirs, ours) in overwritten_sides(held, key, theirs) {
+            let ours = match ours {
+                Some(SettingValue::Project(ours)) => Some(ours),
+                _ => held.project(*id),
+            };
+            if let (Some(SettingValue::Project(theirs)), Some(ours)) = (theirs, ours) {
+                fill_login(theirs, ours);
             }
         }
     }
@@ -1277,6 +1302,17 @@ fn later_limit_first(kept: &mut Schedule, other: &mut Schedule) {
     }
 }
 
+fn share_login(one: &mut Project, other: &mut Project) {
+    fill_login(one, other);
+    fill_login(other, one);
+}
+
+fn fill_login(missing: &mut Project, from: &Project) {
+    if missing.login.is_none() && missing.id == from.id && missing.repo == from.repo {
+        missing.login.clone_from(&from.login);
+    }
+}
+
 fn later_responses_first(
     (kept, kept_at): (&mut ProjectFactory, Stamp),
     (other, other_at): (&mut ProjectFactory, Stamp),
@@ -1295,10 +1331,14 @@ fn settle_items(kept: &mut Overwritten, other: &mut Overwritten) {
         (&mut kept.kept, &mut other.kept),
         (&mut kept.lost, &mut other.lost),
     ] {
-        if let (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) =
-            (kept, other)
-        {
-            later_limit_first(kept, other);
+        match (kept, other) {
+            (Some(SettingValue::Schedule(kept)), Some(SettingValue::Schedule(other))) => {
+                later_limit_first(kept, other);
+            }
+            (Some(SettingValue::Project(kept)), Some(SettingValue::Project(other))) => {
+                share_login(kept, other);
+            }
+            _ => {}
         }
     }
 }
@@ -1341,7 +1381,14 @@ pub fn merge(first: &SharedSettings, second: &SharedSettings) -> SharedSettings 
     };
     for key in keys(a).union(&keys(b)) {
         let (sa, sb) = (stamp(a, key), stamp(b, key));
-        let (va, vb) = (get(a, key), get(b, key));
+        let (mut va, mut vb) = (get(a, key), get(b, key));
+        if let (
+            Some(Value::Setting(SettingValue::Project(one))),
+            Some(Value::Setting(SettingValue::Project(other))),
+        ) = (&mut va, &mut vb)
+        {
+            share_login(one, other);
+        }
         let (ra, rb) = match key {
             StampKey::Setting(SettingKey::Machine(id) | SettingKey::Paused(id)) => {
                 (a.is_removed(*id), b.is_removed(*id))
@@ -2285,6 +2332,7 @@ mod settings_comparison_tests {
                 id: ProjectId::random(),
                 name: "a".into(),
                 repo: "o/a".into(),
+                login: None,
             })
         }),
         ("limits", |s| {

@@ -218,7 +218,7 @@ export type PrEnd = "merged" | "closed";
 
 export type Priority = "high" | "normal" | "low";
 
-export type Project = { id: ProjectId, name: string, repo: string, };
+export type Project = { id: ProjectId, name: string, repo: string, login?: string, };
 
 export type ProjectDefaults = { login: string, on: boolean, priority: Priority, };
 

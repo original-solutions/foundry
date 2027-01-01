@@ -327,6 +327,7 @@ mod tests {
                 id: ProjectId(uuid::Uuid::from_u128(0x90)),
                 name: "portal".into(),
                 repo: format!("https://github.com/{REPO}"),
+                login: None,
             });
         }
 

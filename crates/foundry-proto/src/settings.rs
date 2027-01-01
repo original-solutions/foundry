@@ -2618,6 +2618,9 @@ pub struct Project {
     pub id: ProjectId,
     pub name: String,
     pub repo: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub login: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

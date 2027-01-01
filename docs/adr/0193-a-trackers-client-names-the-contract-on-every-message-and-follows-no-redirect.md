@@ -1,6 +1,6 @@
 # 193. A tracker's client names the contract on every message and follows no redirect
 
-Status: superseded by [ADR 0210](0210-foundry-has-no-plugins-in-v1.md)
+Status: superseded by [ADR 0211](0211-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
