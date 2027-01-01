@@ -166,6 +166,58 @@ describe("Modal", () => {
     expect(document.activeElement).toBe(page);
   });
 
+  for (const passes of [1, 15])
+  for (const others of [true, false])
+  it(`keeps the keyboard in the dialog around it when what opened it has gone, ${passes === 1 ? "at once" : "after a long pass"}, ${others ? "with" : "without"} another field there`, async () => {
+    function Opener() {
+      const [outer, setOuter] = useState(false);
+      const [inner, setInner] = useState(false);
+      const [done, setDone] = useState(false);
+      return (
+        <>
+          <button type="button" onClick={() => setOuter(true)}>
+            Open outer
+          </button>
+          <Modal open={outer} onOpenChange={setOuter} title="Outer" description="D">
+            {others && <input aria-label="Before" />}
+            {!done && (
+              <button type="button" onClick={() => setInner(true)}>
+                Open inner
+              </button>
+            )}
+            <Modal open={inner} onOpenChange={setInner} title="Inner" description="D">
+              <input aria-label="First" />
+              <button type="button" onClick={() => setDone(true)}>
+                Finish
+              </button>
+            </Modal>
+          </Modal>
+        </>
+      );
+    }
+    render(<Opener />);
+    const page = screen.getByRole("button", { name: "Open outer" });
+    page.focus();
+    fireEvent.click(page);
+    const outer = await screen.findByRole("dialog", { name: "Outer" });
+    const opener = screen.getByRole("button", { name: "Open inner" });
+    opener.focus();
+    fireEvent.click(opener);
+    await screen.findByRole("dialog", { name: "Inner" });
+    const finish = screen.getByRole("button", { name: "Finish" });
+    for (let pass = 0; pass < passes; pass++) for (const el of [screen.getByLabelText("First"), finish]) el.focus();
+    fireEvent.click(finish);
+    expect(opener.isConnected).toBe(false);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole("dialog", { name: "Inner" })).toBeNull();
+    expect(outer.contains(document.activeElement)).toBe(true);
+    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(page);
+  });
+
   it("puts the keyboard on a menu's trigger when the menu opened a dialog and nothing outside held the keyboard before", async () => {
     function Opener() {
       const [open, setOpen] = useState(false);

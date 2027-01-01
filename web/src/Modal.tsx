@@ -51,10 +51,13 @@ function watchFocus() {
 }
 
 function backFrom(leaving: Node | null) {
-  return [...focused]
-    .reverse()
+  const newest = [...focused].reverse();
+  const around = newest.find(({ layer }) => layer?.isConnected && !leaving?.contains(layer))?.layer;
+  const dialog = around === document.body ? undefined : around;
+  const back = newest
     .map(({ el }) => (el.isConnected || leaving?.contains(el) ? el : (openers.get(el) ?? el)))
-    .find((el) => el.isConnected && el !== document.body && !leaving?.contains(el));
+    .find((el) => el.isConnected && el !== document.body && !leaving?.contains(el) && (!dialog || dialog.contains(el)));
+  return back ?? dialog;
 }
 
 export function lostFocus(): boolean {
