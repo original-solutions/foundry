@@ -6820,6 +6820,7 @@ mod widened_archive;
 mod fetch_ahead;
 
 mod download;
+mod host_tokens;
 mod placement_login;
 mod project_login;
 mod repo_reading;
