@@ -4,7 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { DiskBar } from "./DiskBar";
 import { fetchStorage, measuredAgo, NOT_MEASURED, olderStorage, STORAGE_EVERY, storageKey } from "./diskStorage";
 import { rankedMachines, rows, type LiveMachine } from "./fleet";
-import { couldNot, plural, urgency, type Glyph } from "./labels";
+import { compilesWait, couldNot, plural, urgency, type Glyph } from "./labels";
 import { NextTaskHead, RoomLine } from "./MachineRoom";
 import { checkMachine, isPaused, limitsText, machineLink } from "./machineApi";
 import { pollEvery, PREVIEW_EVERY } from "./poll";
@@ -183,6 +183,7 @@ function MachineCard({
         {sample?.update_ready && <span className="text-sky-300"> · {sample.update_ready} waiting</span>}
       </p>
       <p className="px-4 pt-1.5 text-xs text-neutral-400">{machine.limits ? limitsText(machine.limits) : "No limits"}</p>
+      {!!sample?.compiles_waiting && <p className={`px-4 pt-1.5 text-xs ${away ? "text-neutral-400" : "text-amber-300"}`}>{compilesWait(sample.compiles_waiting)}</p>}
       {machine.rank !== undefined && orderOf >= 2 && (
         <p className="px-4 pt-1.5 text-xs text-neutral-400">
           Coordinator order {machine.rank + 1} of {orderOf}
