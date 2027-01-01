@@ -128,10 +128,7 @@ mod tests {
 
     #[test]
     fn a_press_nobody_answers_is_lost() {
-        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = free.local_addr().unwrap();
-        drop(free);
-        let (_dir, presses) = presses(address);
+        let (_dir, presses) = presses(([127, 0, 0, 1], crate::test_ports::free_port()).into());
         assert!(matches!(presses.press("/api/a", None), Pressed::Lost(_)));
     }
 

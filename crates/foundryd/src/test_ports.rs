@@ -1,8 +1,17 @@
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher as _, Hasher as _};
 use std::net::TcpListener;
 use std::ops::Range;
-use std::sync::atomic::AtomicU32;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 const PORTS: Range<u32> = 20000..32000;
+
+static GIVEN: LazyLock<Ports> = LazyLock::new(|| {
+    let random = RandomState::new().build_hasher().finish();
+    let offset = random % u64::from(PORTS.end - PORTS.start);
+    Ports::starting_at(PORTS.start + u32::try_from(offset).unwrap())
+});
 
 struct Ports {
     start: u32,
@@ -18,13 +27,21 @@ impl Ports {
     }
 
     fn listen(&self) -> TcpListener {
-        let _ = (self.start, &self.next);
-        TcpListener::bind("127.0.0.1:0").unwrap()
+        let span = PORTS.end - PORTS.start;
+        loop {
+            let n = self.next.fetch_add(1, Ordering::Relaxed);
+            assert!(n < span, "every port in {PORTS:?} is taken");
+            let port = PORTS.start + (self.start + n) % span;
+            let port = u16::try_from(port).unwrap();
+            if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+                return listener;
+            }
+        }
     }
 }
 
 pub(crate) fn listen() -> TcpListener {
-    Ports::starting_at(PORTS.start).listen()
+    GIVEN.listen()
 }
 
 pub(crate) fn free_port() -> u16 {

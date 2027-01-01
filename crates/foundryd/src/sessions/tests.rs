@@ -151,7 +151,7 @@ impl Fixture {
             Store::open(data.path().join("foundry.db")).unwrap(),
         ));
         let terminals = Arc::new(Terminals::new(me, store.clone(), data.path(), holder()));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let listener = listening();
         let port = listener.local_addr().unwrap().port();
         let home = tempfile::tempdir().unwrap();
         let key = format!("gw-key-{}", uuid::Uuid::new_v4());
@@ -328,6 +328,12 @@ fn session_records(store: &Mutex<Store>, me: MachineId) -> usize {
         .into_iter()
         .filter(|record| matches!(record, AnyRecord::Session(_)))
         .count()
+}
+
+fn listening() -> tokio::net::TcpListener {
+    let listener = crate::test_ports::listen();
+    listener.set_nonblocking(true).unwrap();
+    tokio::net::TcpListener::from_std(listener).unwrap()
 }
 
 async fn until(what: &str, mut done: impl FnMut() -> bool) {

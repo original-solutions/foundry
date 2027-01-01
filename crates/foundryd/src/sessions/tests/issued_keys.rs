@@ -200,7 +200,7 @@ async fn replaced_on_a_new_port(
 ) -> (Keyed, tokio::net::TcpListener) {
     f.server.abort();
     let _ = (&mut f.server).await;
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = listening();
     let port = listener.local_addr().unwrap().port();
     let config = Config {
         hook_port: port,

@@ -989,10 +989,7 @@ mod tests {
 
     /// An address nothing listens on.
     fn refusing() -> String {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
-        format!("http://{addr}")
+        format!("http://127.0.0.1:{}", crate::test_ports::free_port())
     }
 
     fn account(cooldowns: serde_json::Value) -> serde_json::Value {

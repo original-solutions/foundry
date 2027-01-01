@@ -124,11 +124,7 @@ fn the_permission_hook_refuses_the_request_while_nothing_listens() {
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
     let dir = tempfile::tempdir().unwrap();
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = crate::test_ports::free_port();
     let curl = dir.path().join("s.curl");
     let url = format!("http://127.0.0.1:{port}/hooks/67e55044-10b1-426f-9247-bb680e5fe0c8");
     write_curl_config(&curl, &url, TOKEN).unwrap();
