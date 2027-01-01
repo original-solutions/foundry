@@ -323,6 +323,7 @@ async fn a_resume_at_the_default_location_names_the_command_that_signs_it_in() {
     let on = SessionAccount {
         identity: identity("a@example.com"),
         directory: rig.default_location().display().to_string(),
+        past_gateway: false,
     };
     let another = signed_in("b@example.com");
     for (answer, expected) in [
@@ -997,6 +998,19 @@ mod codex_factory_work {
             store.apply_settings(held).unwrap();
         }
 
+        async fn named(&self, account: &IdentityKey) -> Result<String, String> {
+            match self
+                .rig
+                .login
+                .choose_codex_for_factory_work(Some(account), false)
+                .await
+            {
+                Ok(bound) => Ok(bound.account.directory),
+                Err(SessionError::Account { reason, .. }) => Err(reason.to_owned()),
+                Err(other) => panic!("not an account refusal: {other}"),
+            }
+        }
+
         async fn chosen(
             &self,
             try_again: bool,
@@ -1004,7 +1018,7 @@ mod codex_factory_work {
             match self
                 .rig
                 .login
-                .choose_codex_for_factory_work(try_again)
+                .choose_codex_for_factory_work(None, try_again)
                 .await
             {
                 Ok(bound) => {
@@ -1037,6 +1051,23 @@ mod codex_factory_work {
                 Ok((ours.directory, "sk-ours".to_owned(), base_url))
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_seat_that_names_an_account_takes_that_key_and_never_a_plan() {
+        let keys = Keys::new();
+        let plan = keys.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+        let first = keys.account(AccountKind::ApiKey, "first", AccountStatus::Ready);
+        let next = keys.account(AccountKind::ApiKey, "next", AccountStatus::Ready);
+        keys.ordered(&[&first, &next]);
+
+        let chosen = keys.named(&next.identity).await.unwrap();
+
+        assert_eq!(chosen, next.directory);
+        assert_eq!(
+            keys.named(&plan.identity).await,
+            Err("no_account".to_owned())
+        );
     }
 
     #[tokio::test]
@@ -1235,6 +1266,7 @@ mod codex_checks {
             let account = SessionAccount {
                 identity: record.identity.clone(),
                 directory: record.directory.clone(),
+                past_gateway: false,
             };
             let resumed = self.rig.login.resume_codex(&account).await;
             resumed.map(|bound| bound.account.directory).map_err(reason)
@@ -1526,6 +1558,7 @@ mod accounts_by_key {
         SessionAccount {
             identity: record.identity.clone(),
             directory: record.directory.clone(),
+            past_gateway: false,
         }
     }
 

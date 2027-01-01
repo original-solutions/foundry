@@ -1,4 +1,4 @@
-# 209. A Rust compile waits for memory behind one wrapper
+# 210. A Rust compile waits for memory behind one wrapper
 
 Status: accepted, 2027-01-01. Amends [179](0179-a-machine-setup-does-not-install-sccache.md).
 

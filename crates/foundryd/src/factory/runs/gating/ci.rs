@@ -847,6 +847,9 @@ impl Gate<'_, '_> {
         }
         let (_, now) = self.fresh()?;
         let k = now.max_k + 1;
+        if let Some(reason) = self.reviewer_not_ready() {
+            return self.could_not_run(&now, attempt, k, &reason);
+        }
         let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) => {
@@ -862,6 +865,7 @@ impl Gate<'_, '_> {
         };
         let criteria = self.attempt_criteria()?;
         slots.gates_free -= 1;
+        self.mark_reviewer(&now, attempt, k)?;
         self.write(
             &Step::GateSessionRequested {
                 attempt,
@@ -880,6 +884,7 @@ impl Gate<'_, '_> {
             sha: gated.sha.clone(),
             base: gated.base.clone(),
             machine: target.to_string(),
+            for_council: self.council(),
             session: true,
             criteria,
             ..Req::default()
