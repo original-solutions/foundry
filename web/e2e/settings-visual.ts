@@ -1,6 +1,7 @@
 /// <reference lib="dom" />
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { gateView } from "../src/review-gate-fixtures";
 import { appUrl, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Snapshot } from "./visual";
 
 export type Theme = "light" | "dark";
@@ -9,7 +10,7 @@ export const themes: Theme[] = ["light", "dark"];
 
 export const MAX_DIFF_PIXELS = 100;
 
-const references = path.resolve(import.meta.dirname, "../../docs/specs/settings-design");
+const specs = path.resolve(import.meta.dirname, "../../docs/specs");
 const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const WINDOW = { width: 1440, height: 1024 };
 
@@ -29,10 +30,10 @@ export interface Comparison {
   timeout?: number;
 }
 
-export function settingsTest({ frames, api, snapshot, now }: { frames: string[]; api: Api; snapshot: Snapshot; now: number }) {
+export function settingsTest({ frames, folder = "settings-design", api, snapshot, now }: { frames: string[]; folder?: string; api: Api; snapshot: Snapshot; now: number }) {
   const test = base.extend<{ guard: Guard }>({
     guard: async ({ page }, provide) => {
-      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot] });
+      const guard = await own(page, { pages: themedPages(path.join(specs, folder), frames), answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...api }), events: [snapshot] });
       await provide(guard);
       guard.check();
     },

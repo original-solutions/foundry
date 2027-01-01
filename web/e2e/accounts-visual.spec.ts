@@ -3,6 +3,7 @@ import { GROK_SINCE } from "../src/generated/limits";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { gateView } from "../src/review-gate-fixtures";
 import { Answer, appUrl, diff, fromApi, lines, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
 
 type Snapshot = { protocol: number; records: unknown[] } & Record<string, unknown>;
@@ -143,7 +144,7 @@ function served(api: Api = fixture.api, snapshot: Snapshot = fixture.snapshot): 
   const { machine, terminal, bytes } = fixture.signIn;
   return {
     pages: { ...themedPages(references, BOARDS), ...themedPages(settingsDesign, DRAWN.map((drawn) => drawn.board)) },
-    answer: fromApi(api),
+    answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...api }),
     events: [snapshot],
     terminal: {
       path: `/api/terminals/${encodeURIComponent(terminal)}`,

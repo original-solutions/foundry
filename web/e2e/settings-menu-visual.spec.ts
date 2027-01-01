@@ -106,13 +106,14 @@ for (const theme of themes) {
         const menu = page.getByRole("navigation", { name: "Settings" });
         await expect(menu.getByRole("link", { name: /^Schedules/ })).toContainText("next 08:00 tomorrow");
         await expect(menu.getByRole("link", { name: /^Projects/ })).toContainText("2 stopped");
+        await expect(menu.getByRole("link", { name: /^Review Gate/ })).toContainText("10 of 11 personas");
         return menu;
       },
       reference: {
-        remove: ["REVIEW GATES group", "Review Gate navigation", "Council gate link", "Workflow integrations navigation"],
-        blank: ["Director Nav Item/Nav Sub"],
+        remove: ["Council gate link", "Workflow integrations navigation"],
+        blank: ["Director Nav Item/Nav Sub", "Review Gate navigation/PR approval"],
       },
-      app: (menu) => ({ remove: [menu.getByText("2 to do", { exact: true })], blank: [caption(menu, "Director")] }),
+      app: (menu) => ({ remove: [menu.getByText("2 to do", { exact: true })], blank: [caption(menu, "Director"), caption(menu, "Review Gate")] }),
     });
   });
 }

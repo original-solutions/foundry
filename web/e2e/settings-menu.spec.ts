@@ -12,8 +12,8 @@ const pages = [
   { group: "Personal", path: "/settings/browser", name: "This browser" },
 ] as const;
 
-const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
-const titles = ["Operations", "Intelligence", "Integrations", "Personal"];
+const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Review Gates", "Review Gate", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
+const titles = ["Operations", "Intelligence", "Review Gates", "Integrations", "Personal"];
 
 const listed = (scope: Locator) =>
   scope.evaluate((element) => [...element.querySelectorAll('[data-group] p, a[href^="/settings"]')].map((node) => (node.matches("a") ? node.querySelector("span")!.firstChild!.textContent : node.textContent)));
@@ -25,7 +25,7 @@ const looks = {
     summary: "#505c6cff",
     wash: "19",
     back: "#5c8a0cff",
-    colours: { Operations: "#145b8e", Intelligence: "#6543a1", Integrations: "#006955", Personal: "#914066" },
+    colours: { Operations: "#145b8e", Intelligence: "#6543a1", "Review Gates": "#905013", Integrations: "#006955", Personal: "#914066" },
   },
   dark: {
     menu: "#14171cff",
@@ -33,7 +33,7 @@ const looks = {
     summary: "#b9c2cdff",
     wash: "22",
     back: "#c8f060ff",
-    colours: { Operations: "#82c8ff", Intelligence: "#c5acff", Integrations: "#6fe0bf", Personal: "#ffa9cb" },
+    colours: { Operations: "#82c8ff", Intelligence: "#c5acff", "Review Gates": "#ffc376", Integrations: "#6fe0bf", Personal: "#ffa9cb" },
   },
 } as const;
 const LINE = "62";
