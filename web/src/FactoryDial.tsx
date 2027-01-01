@@ -132,12 +132,12 @@ const ruled = "divide-x divide-(--set-border) border border-(--set-border)";
 const phoneStep = "bg-(--set-card) max-sm:h-11 max-sm:w-11";
 
 const stepLook = {
-  regular: { box: `flex rounded-lg ${ruled}`, button: `h-9 w-10 ${phoneStep}`, label: "h-9 bg-(--set-card) px-2 max-sm:h-11", input: "text-sm", unit: "text-xs", lower: "−", raise: "+" },
-  compact: { box: `inline-flex justify-self-start rounded-md ${ruled}`, button: `h-[30px] w-[31px] ${phoneStep}`, label: "h-[30px] bg-(--set-card) px-2.5 max-sm:h-11", input: "text-[13px] font-medium", unit: "text-xs", lower: "−", raise: "+" },
+  regular: { box: `flex rounded-lg ${ruled}`, button: `h-9 w-10 ${phoneStep}`, label: "h-9 justify-center bg-(--set-card) px-2 max-sm:h-11", input: "text-sm", unit: "text-xs", lower: "−", raise: "+" },
+  compact: { box: `inline-flex justify-self-start rounded-md ${ruled}`, button: `h-[30px] w-[31px] ${phoneStep}`, label: "h-[30px] justify-center bg-(--set-card) px-2.5 max-sm:h-11", input: "text-[13px] font-medium", unit: "text-xs", lower: "−", raise: "+" },
   drawn: {
     box: `flex rounded-md ${outlined}`,
     button: "h-8 w-8 max-md:h-11 max-md:w-11",
-    label: "-mx-[0.5px] h-8 border-x border-(--set-border) px-3 max-md:h-11 [&>:last-child]:-mr-px",
+    label: "-mx-[0.5px] h-8 border-x border-(--set-border) px-3 max-md:h-11 w-[calc-size(max-content,round(down,size_-_0.3px,1px))]",
     input: "text-[13px] font-medium",
     unit: "text-[11px] leading-[normal] [text-rendering:geometricPrecision]",
     lower: <MinusIcon />,
@@ -184,7 +184,7 @@ export function StepBox({
       <button type="button" data-step="" aria-label={`Lower ${name}`} disabled={disabled || lowest} onClick={() => onStep(-1)} className={`${stepButton} ${look.button}`}>
         {look.lower}
       </button>
-      <label className={`flex items-center justify-center gap-1 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-(--set-accent) ${look.label}`}>
+      <label className={`flex items-center gap-1 focus-within:outline-2 focus-within:-outline-offset-2 focus-within:outline-(--set-accent) ${look.label}`}>
         <input
           id={id}
           type="number"
