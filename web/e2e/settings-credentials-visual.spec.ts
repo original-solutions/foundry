@@ -219,6 +219,21 @@ for (const theme of themes) {
   });
 }
 
+test("Retry starts at the same place whatever width the machine's fonts give the word", async ({ page, guard }) => {
+  const pane = await save(page, guard, "light", "foundry-w3");
+  const retry = row(pane, "foundry-w3").getByRole("button", { name: "Retry foundry-w3" });
+  const start = () => retry.evaluate((button) => {
+    const word = document.createRange();
+    word.selectNodeContents(button);
+    return { left: word.getBoundingClientRect().left, width: word.getBoundingClientRect().width };
+  });
+  const usual = await start();
+  await retry.evaluate((button) => button.style.setProperty("letter-spacing", "-0.5px"));
+  const narrow = await start();
+  expect(narrow.width).toBeLessThan(usual.width);
+  expect(narrow.left).toBe(usual.left);
+});
+
 test("Retry on a machine that already holds the token opens the form, over the link that covers its row", async ({ page, guard }) => {
   await takeTokens(page, "foundry-w4");
   const pane = await enterToken(page, guard, "light");

@@ -393,7 +393,7 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
                 </span>
               )}
               {mark === "failed" && (
-                <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:mr-[3px]`} onClick={() => onOpen([row.id])}>
+                <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:w-[41px] md:text-left`} onClick={() => onOpen([row.id])}>
                   Retry
                 </button>
               )}
