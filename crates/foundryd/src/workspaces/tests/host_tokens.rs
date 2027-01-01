@@ -17,7 +17,7 @@ struct Hosted {
 pub(super) struct Asked {
     pub(super) user: String,
     pub(super) token: String,
-    args: String,
+    pub(super) args: String,
 }
 
 fn ask_askpass(setup: &Setup, host: &str, user: &str) {
@@ -238,6 +238,59 @@ async fn a_repo_on_another_host_is_checked_with_its_stored_token_before_it_is_ad
 
     assert_eq!(read, RepoRead::Read);
     h.given("oauth2", ALICE);
+}
+
+#[tokio::test]
+async fn a_repo_whose_stored_token_is_refused_is_reported_as_not_read_with_it() {
+    let h = hosted(&[("gitlab:alice", ALICE)]);
+    h.refuse("remote: HTTP Basic: Access denied");
+    let settings = h.setup.store.lock().unwrap().settings().unwrap();
+
+    let read = h
+        .setup
+        .workspaces
+        .can_read(h.remote.project, &settings)
+        .await;
+
+    assert_eq!(read, RepoRead::NotByStoredToken("gitlab:alice".to_owned()));
+    assert_eq!(h.refusals(), 1);
+    assert_eq!(h.asked(), []);
+}
+
+pub(super) fn only_names(url: &str, calls: &[String]) {
+    let urls: Vec<&str> = calls
+        .iter()
+        .flat_map(|args| args.split(' '))
+        .filter(|arg| arg.starts_with("https://"))
+        .collect();
+    assert!(!urls.is_empty(), "{calls:#?}");
+    assert!(urls.iter().all(|named| *named == url), "{calls:#?}");
+}
+
+#[tokio::test]
+async fn every_call_is_given_the_address_without_the_user_name_in_it() {
+    let repo = "https://alice@gitlab.com/acme/private";
+    let h = hosted_at(repo, "gitlab.com", "oauth2", &[("gitlab:alice", ALICE)]);
+
+    h.create("", "first").await.unwrap();
+    let first = h.given("oauth2", ALICE);
+    only_names(PRIVATE, &first);
+    for call in ["--symref", "fetch "] {
+        assert!(first.iter().any(|args| args.contains(call)), "{first:#?}");
+    }
+
+    h.setup.past_the_last_fetch();
+    h.create("", "second").await.unwrap();
+    let second = h.given("oauth2", ALICE);
+    only_names(PRIVATE, &second);
+    assert!(
+        second.iter().any(|args| args.contains("--heads")),
+        "{second:#?}"
+    );
+
+    h.remote.push("main", &[("README.md", "moved\n")]);
+    h.round().await;
+    only_names(PRIVATE, &h.given("oauth2", ALICE));
 }
 
 #[tokio::test]
