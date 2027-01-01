@@ -1442,6 +1442,9 @@ mod project_login {
                 .collect();
         assert_eq!(fetched.len(), 1, "{fetched:#?}");
         assert!(fetched[0].0, "{fetched:#?}");
-        assert!(!m.said(&["log", "-1", "--format=%an %cn"]).contains("rawphp"));
+        assert!(
+            !m.said(&["log", "-1", "--format=%an %cn"])
+                .contains("rawphp")
+        );
     }
 }

@@ -9,6 +9,7 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 use serde::{Deserialize, Serialize};
 
 use self::held::{Held, Left, Started, copy_index, on_disk, plain};
+use super::access::Access;
 use super::git::read_worktree_gitdir;
 use super::{Inner, WorkspaceError, Workspaces, branch_refused, is_commit_id};
 use crate::git_auth::GitAuth;
@@ -228,19 +229,21 @@ impl Inner {
     ) -> Result<(String, Option<String>), WorkspaceError> {
         let clone = &self.clone_path(project);
         self.hold(scratch, clone, branch).await?;
-        let (repo, logins) = self.source_of(project, None).await?;
-        let auth = match logins {
-            Some(logins) => Some(self.auth(logins).await?),
-            None => None,
-        };
-        let mut fetch = self.beside(scratch, clone, auth.as_ref());
+        let (repo, credential) = self.source_of(project, None).await?;
+        let auth = self.access(credential).await?;
+        let mut fetch = self.beside(scratch, clone, auth.as_ref().map(Access::auth));
         crate::git_auth::allow_local_remote(&mut fetch, &repo);
         fetch
             .args(["-c", "gc.auto=0", "-c", "maintenance.auto=false"])
             .args(["fetch", "--quiet", "--no-tags", "--no-write-fetch-head"])
             .args(["--no-recurse-submodules", "--", &repo])
             .arg(format!("+refs/heads/{base}:{FETCHED}"));
-        self.git_output("fetch", fetch, &[0]).await?;
+        self.git_output("fetch", fetch, &[0])
+            .await
+            .map_err(|e| match &auth {
+                Some(auth) => auth.explain(e),
+                None => e,
+            })?;
         let mut read = self.beside(scratch, clone, None);
         read.args(["rev-parse", "--verify", "--quiet", FETCHED]);
         let (_, tip) = self.git_output("rev-parse", read, &[0, 1]).await?;
@@ -251,7 +254,7 @@ impl Inner {
                 stderr: format!("the project's remote gave no commit for the branch {base}"),
             });
         }
-        Ok((tip, auth.map(|auth| auth.login().to_owned())))
+        Ok((tip, auth.and_then(|auth| auth.committer())))
     }
 
     async fn hold(&self, scratch: &Path, clone: &Path, branch: &str) -> Result<(), WorkspaceError> {

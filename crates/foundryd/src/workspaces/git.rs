@@ -6,6 +6,7 @@ use std::process::Stdio;
 
 use foundry_proto::ids::ProjectId;
 
+use super::access::Access;
 use super::{Inner, Listed, WorkspaceError, is_commit_id, remove_any, worktrees_in};
 use crate::git_auth::{GitAuth, NoToken};
 use crate::process;
@@ -48,7 +49,7 @@ impl Inner {
         project: ProjectId,
         repo: &str,
         clone: &Path,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
     ) -> Result<BTreeMap<String, String>, WorkspaceError> {
         let Some(auth) = auth else {
             self.git(clone, "fetch", ["--quiet", "--no-prune", "origin"])
@@ -164,7 +165,7 @@ impl Inner {
         &self,
         staging: &Path,
         repo: &str,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
     ) -> Result<(BTreeMap<String, String>, Option<String>), WorkspaceError> {
         self.git(staging, "config", ["gc.autoDetach", "false"])
             .await?;
@@ -307,7 +308,7 @@ impl Inner {
         &self,
         into: &Path,
         repo: &str,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
         prune: &'static str,
     ) -> Result<(), WorkspaceError> {
         self.remote_git(
@@ -333,7 +334,7 @@ impl Inner {
         &self,
         dir: &Path,
         repo: &str,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
     ) -> Result<String, WorkspaceError> {
         self.remote_git(
             dir,
@@ -365,7 +366,7 @@ impl Inner {
     async fn remote_git<I, S>(
         &self,
         dir: &Path,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
         repo: &str,
         command: &'static str,
         args: I,
@@ -385,7 +386,7 @@ impl Inner {
         project: ProjectId,
         repo: &str,
         clone: &Path,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
     ) -> Result<String, WorkspaceError> {
         let listed = match auth {
             None => {
@@ -531,7 +532,7 @@ impl Inner {
     async fn git_with<I, S>(
         &self,
         dir: &Path,
-        auth: &GitAuth,
+        auth: &Access,
         repo: &str,
         command: &'static str,
         args: I,
@@ -540,8 +541,10 @@ impl Inner {
         I: IntoIterator<Item = S>,
         S: AsRef<OsStr>,
     {
-        self.run_git(dir, None, Some((auth, repo)), command, args, Stdio::null())
+        let given = Some((auth.auth(), repo));
+        self.run_git(dir, None, given, command, args, Stdio::null())
             .await
+            .map_err(|e| auth.explain(e))
     }
 
     async fn run_git<I, S>(
