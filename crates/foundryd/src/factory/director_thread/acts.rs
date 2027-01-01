@@ -584,6 +584,38 @@ fn repo_of(act: &DirectorAct) -> Option<&str> {
     }
 }
 
+fn issue_of(act: &DirectorAct) -> Option<(&str, IssueKey)> {
+    match act {
+        DirectorAct::Retry { run }
+        | DirectorAct::Resume { run, .. }
+        | DirectorAct::Answer { run, .. }
+        | DirectorAct::Stop { run } => Some((run.repo(), run.issue())),
+        DirectorAct::Label { repo, issue, .. }
+        | DirectorAct::Comment { repo, issue, .. }
+        | DirectorAct::Close { repo, issue, .. } => Some((repo, *issue)),
+        DirectorAct::QueueNote { .. }
+        | DirectorAct::Message { .. }
+        | DirectorAct::Council { .. }
+        | DirectorAct::NotTaken { .. }
+        | DirectorAct::Unknown => None,
+    }
+}
+
+fn decided_text(results: &Results, place: CouncilPlace) -> Option<String> {
+    let asked = results.held.get(&(place.reply, place.index))?;
+    let DirectorAct::Council {
+        question, choices, ..
+    } = &asked.act
+    else {
+        return None;
+    };
+    let chosen = asked.council.as_ref()?.decided?;
+    let choice = choices.get(usize::try_from(chosen).ok()?.checked_sub(1)?)?;
+    Some(format!(
+        "The council decided this. It was asked: {question}\n\nEvery member chose {chosen}: {choice}\n\nAn instructor's comment on this issue changes it."
+    ))
+}
+
 struct Quiet {
     revision: (u64, i64),
     waiting: Vec<(String, DirectorAction)>,
@@ -696,6 +728,7 @@ impl Acting {
                     continue;
                 }
                 self.waits.remove(&key);
+                let ended = self.tell_the_issue(&settings, reply, &results, ended);
                 return self.end(ended);
             }
         }
@@ -703,6 +736,58 @@ impl Acting {
             self.quiet = Some(Quiet { revision, waiting });
         }
         Ok(())
+    }
+
+    fn tell_the_issue(
+        &self,
+        settings: &SharedSettings,
+        reply: &DirectorReply,
+        results: &Results,
+        mut ended: DirectorAction,
+    ) -> DirectorAction {
+        if ended.state != DirectorActionState::Done {
+            return ended;
+        }
+        let Some((place, text)) = reply
+            .decision
+            .and_then(|place| Some((place, decided_text(results, place)?)))
+        else {
+            return ended;
+        };
+        let Some((repo, issue)) = issue_of(&ended.act) else {
+            return ended;
+        };
+        let pressed = match project_of(settings, repo) {
+            None => Some(format!("No project works {repo}.")),
+            Some(project) => {
+                let path = format!(
+                    "/api/projects/{}/issues/{issue}/director-comment",
+                    project.0
+                );
+                let key = format!(
+                    "{}-{}-{}-council",
+                    place.reply.seq, place.reply.by, place.index
+                );
+                let body = json!({ "key": key, "text": (self.hide)(&text) });
+                match self.cards.press(&path, Some(&body)) {
+                    Pressed::Answered {
+                        status: 200..=299,
+                        body,
+                    } => not_given(&body),
+                    Pressed::Answered { status, body } => Some(said(status, &body)),
+                    Pressed::Lost(reason) => Some(reason),
+                }
+            }
+        };
+        if let Some(why) = pressed {
+            let why = (self.hide)(&why);
+            let lacks = format!("The council's decision was not posted on #{issue}: {why}");
+            ended.result = Some(match ended.result.take() {
+                Some(result) => format!("{result} {lacks}"),
+                None => lacks,
+            });
+        }
+        ended
     }
 
     fn wait(&mut self, quiet: Quiet) -> Result<(), DirectorThreadError> {
