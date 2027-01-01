@@ -4048,12 +4048,20 @@ mod a_ticket_s_text {
     }
 
     fn first_message(world: &mut World) -> String {
+        workspace_ready(world);
+        session_s_message(world)
+    }
+
+    fn workspace_ready(world: &mut World) {
         world.rig.worker.on_create(Ok(fresh()));
         assert_eq!(world.go(), FeedbackStep::Preparing(Wait::Workspace));
         let Call::Create { request, .. } = world.creates().remove(0) else {
             unreachable!()
         };
         world.rig.view = round_view_in(fresh(), &request.name);
+    }
+
+    fn session_s_message(world: &mut World) -> String {
         world.rig.worker.on_start_session(Ok(round_session()));
         assert!(matches!(world.go(), FeedbackStep::Started { .. }));
         let named = world
@@ -4148,6 +4156,27 @@ mod a_ticket_s_text {
             assert!(body.contains("Please rename it."), "{body}");
             assert!(body.contains(CUT), "{body}");
             assert!(body.contains("Do it in Rust."), "{body}");
+        }
+    }
+
+    #[test]
+    fn a_ticket_that_cannot_be_read_holds_the_session_of_a_decided_round_until_it_can() {
+        type Fail = fn(&Tickets);
+        let fails: [(&str, Fail); 3] = [
+            ("the title", |tickets| tickets.fail_text(1)),
+            ("the section's text", |tickets| tickets.fail_text_after(1)),
+            ("the section's comments", |tickets| tickets.fail_comments(1)),
+        ];
+        for (what, fail) in fails {
+            let (mut world, tickets) = open(labelled("factory:pr-open"));
+            world.set_feedback(vec![review(11, "2026-10-04T11:00:00Z")]);
+            assert!(matches!(world.go(), FeedbackStep::Decided { .. }));
+            workspace_ready(&mut world);
+            fail(&tickets);
+            assert!(world.try_go().is_err(), "{what}");
+            assert!(world.starts().is_empty(), "{what}");
+            let body = session_s_message(&mut world);
+            assert!(body.ends_with(&format!("\n\n{SECTION}")), "{what}: {body}");
         }
     }
 
