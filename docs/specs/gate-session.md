@@ -218,6 +218,8 @@ A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, 
 | Event | Spends |
 |---|---|
 | Suite red, CI or setup exit non-zero | 1 `gate_retries` |
+| The pull request conflicts with its base, and the attempt just before it in the same round did not fail on a conflict | nothing, even when no `gate_retries` is left. A later event does not count this attempt either |
+| The pull request conflicts with its base, and the attempt just before it in the same round failed on a conflict too | 1 `gate_retries` |
 | Receipt fails | 1 `review_rounds`, no `gate_retries` |
 | Review findings open | 1 `review_rounds`, no `gate_retries` |
 | The commit the builder pushes after a send-back | nothing |
@@ -228,7 +230,7 @@ A later `FACTORY-DONE` on the same commit, after a failed receipt, a red suite, 
 | A check result for a commit whose receipt failure is already recorded | nothing |
 | An arbiter ruling | nothing |
 
-With the default, the tenth receipt failure or open review sticks `review-rounds-spent`. When the last one is a receipt failure, the comment lists the failed blocks and has no review URL. `review-no-progress` compares saved review rounds only, not receipt failures. `gate_retries` exhausted by a red suite or a moved head sticks the run with the gate reason, as today.
+With the default, the tenth receipt failure or open review sticks `review-rounds-spent`. When the last one is a receipt failure, the comment lists the failed blocks and has no review URL. `review-no-progress` compares saved review rounds only, not receipt failures. `gate_retries` exhausted by a red suite, a moved head or a conflict that follows a conflict sticks the run with the gate reason, as today.
 
 ## Ready
 
