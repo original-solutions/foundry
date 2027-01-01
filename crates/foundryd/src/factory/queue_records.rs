@@ -1,7 +1,10 @@
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use foundry_proto::factory::{FactoryBody, QueuePlace, QueuePress, QueueRecord, RunEvent, RunId};
+use foundry_proto::factory::{
+    FactoryBody, QueueNote, QueueNoteState, QueuePlace, QueuePress, QueueRecord, RunEvent, RunId,
+};
 use foundry_proto::ids::{MachineId, ProjectId};
+use foundry_proto::settings::Stamp;
 
 use crate::factory::ledger::Hide;
 use crate::factory::ledger::read;
@@ -15,6 +18,7 @@ pub const OUT_LABEL: &str = "queue:out";
 pub const OUT_LABEL_COLOR: &str = "d4c5f9";
 pub const OUT_LABEL_DESCRIPTION: &str = "Taken out of the merge queue";
 pub const TAKEN_OUT: &str = "taken-out";
+pub const NOTE_MOVED: &str = "another coordinator took over before the Release Manager answered the note, so it is not known whether the note was read";
 
 #[derive(Debug, thiserror::Error)]
 pub enum QueueError {
@@ -35,6 +39,10 @@ pub enum QueueError {
     SecretsUnreadable,
     #[error("the secret store could not be read, so the order was not recorded")]
     ReasonUnreadable,
+    #[error("the secret store could not be read, so the note was not recorded")]
+    NoteUnreadable,
+    #[error("the Release Manager is still answering another note")]
+    NoteSent,
     #[error("a hold key named by the press holds a secret, so the press was not recorded")]
     SecretInKey,
     #[error(transparent)]
@@ -175,6 +183,65 @@ impl QueueRecords {
         self.change(project, |record| std::mem::take(&mut record.try_again))
     }
 
+    pub fn note(
+        &self,
+        project: ProjectId,
+        reply: Stamp,
+        index: u32,
+        text: &str,
+    ) -> Result<(), QueueError> {
+        let text = if_read(text, (self.hide)(text)).ok_or(QueueError::NoteUnreadable)?;
+        self.change(project, |record| match &record.note {
+            Some(held) if held.is(reply, index) => Ok(()),
+            Some(held) if held.state == QueueNoteState::Sent => Err(QueueError::NoteSent),
+            _ => {
+                record.note = Some(QueueNote {
+                    reply,
+                    index,
+                    text,
+                    state: QueueNoteState::Waiting,
+                });
+                Ok(())
+            }
+        })?
+    }
+
+    pub fn move_note(
+        &self,
+        project: ProjectId,
+        reply: Stamp,
+        index: u32,
+        from: &QueueNoteState,
+        to: QueueNoteState,
+    ) -> Result<bool, QueueError> {
+        self.change(project, |record| match &mut record.note {
+            Some(note) if note.is(reply, index) && note.state == *from => {
+                note.state = to;
+                true
+            }
+            _ => false,
+        })
+    }
+
+    pub fn end_note(&self, project: ProjectId, why: &str) -> Result<(), QueueError> {
+        if self
+            .read(project)?
+            .is_none_or(|record| record.note.is_none())
+        {
+            return Ok(());
+        }
+        let reason = why.to_owned();
+        self.change(project, |record| {
+            if let Some(note) = &mut record.note {
+                match note.state {
+                    QueueNoteState::Waiting => note.state = QueueNoteState::Refused { reason },
+                    QueueNoteState::Sent => note.state = QueueNoteState::Failed { reason },
+                    _ => {}
+                }
+            }
+        })
+    }
+
     fn change<T>(
         &self,
         project: ProjectId,
@@ -214,10 +281,17 @@ impl QueueRecords {
         if held.record.generation == self.generation {
             return Ok(Some(held.record));
         }
-        let mine = QueueRecord {
+        let mut mine = QueueRecord {
             generation: self.generation,
             ..held.record
         };
+        if let Some(note) = &mut mine.note
+            && matches!(note.state, QueueNoteState::Waiting | QueueNoteState::Sent)
+        {
+            note.state = QueueNoteState::Failed {
+                reason: NOTE_MOVED.to_owned(),
+            };
+        }
         self.put(store, mine.clone())?;
         Ok(Some(mine))
     }
@@ -816,6 +890,198 @@ mod tests {
             let events = read::events(&machine.store.lock().unwrap(), &run(7)).unwrap();
             assert_eq!(events.len(), steps.len());
             assert_eq!(waiting(&events), expected, "{steps:?}");
+        }
+    }
+
+    mod queue_note {
+        use super::*;
+
+        fn reply(seq: u64) -> Stamp {
+            Stamp {
+                seq,
+                by: MachineId(uuid::Uuid::from_u128(1)),
+            }
+        }
+
+        fn state(queue: &QueueRecords, project: ProjectId) -> Option<(String, QueueNoteState)> {
+            let record = queue.read(project).unwrap()?;
+            record.note.map(|note| (note.text, note.state))
+        }
+
+        #[test]
+        fn a_note_waits_and_the_same_one_pressed_again_changes_nothing() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            queue.note(project, reply(1), 0, "#7 first").unwrap();
+            let waiting = Some(("#7 first".to_owned(), QueueNoteState::Waiting));
+            assert_eq!(state(&queue, project), waiting);
+            assert!(
+                queue
+                    .move_note(
+                        project,
+                        reply(1),
+                        0,
+                        &QueueNoteState::Waiting,
+                        QueueNoteState::Sent
+                    )
+                    .unwrap()
+            );
+            queue.note(project, reply(1), 0, "#7 first").unwrap();
+            let sent = Some(("#7 first".to_owned(), QueueNoteState::Sent));
+            assert_eq!(state(&queue, project), sent);
+        }
+
+        #[test]
+        fn another_note_is_refused_while_one_is_being_answered_and_taken_after() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            queue.note(project, reply(1), 0, "#7 first").unwrap();
+            queue
+                .move_note(
+                    project,
+                    reply(1),
+                    0,
+                    &QueueNoteState::Waiting,
+                    QueueNoteState::Sent,
+                )
+                .unwrap();
+            assert!(matches!(
+                queue.note(project, reply(2), 0, "#8 first"),
+                Err(QueueError::NoteSent)
+            ));
+            queue
+                .move_note(
+                    project,
+                    reply(1),
+                    0,
+                    &QueueNoteState::Sent,
+                    QueueNoteState::NoReply,
+                )
+                .unwrap();
+            queue.note(project, reply(2), 0, "#8 first").unwrap();
+            let waiting = Some(("#8 first".to_owned(), QueueNoteState::Waiting));
+            assert_eq!(state(&queue, project), waiting);
+        }
+
+        #[test]
+        fn a_note_moves_only_from_where_it_is() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            queue.note(project, reply(1), 0, "#7 first").unwrap();
+            let moved = queue.move_note(
+                project,
+                reply(1),
+                0,
+                &QueueNoteState::Sent,
+                QueueNoteState::NoReply,
+            );
+            assert!(!moved.unwrap());
+            let waiting = Some(("#7 first".to_owned(), QueueNoteState::Waiting));
+            assert_eq!(state(&queue, project), waiting);
+        }
+
+        #[test]
+        fn a_note_that_took_the_place_of_the_one_read_does_not_move() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            queue.note(project, reply(1), 0, "#7 first").unwrap();
+            queue.note(project, reply(2), 0, "#8 first").unwrap();
+            let (from, to) = (QueueNoteState::Waiting, QueueNoteState::Sent);
+            for (reply, index) in [(reply(1), 0), (reply(2), 1)] {
+                let moved = queue.move_note(project, reply, index, &from, to.clone());
+                assert!(!moved.unwrap());
+            }
+            let waiting = Some(("#8 first".to_owned(), from.clone()));
+            assert_eq!(state(&queue, project), waiting);
+            assert!(queue.move_note(project, reply(2), 0, &from, to).unwrap());
+        }
+
+        #[test]
+        fn a_queue_that_stops_refuses_a_note_not_yet_sent_and_fails_one_that_was() {
+            let machine = machine();
+            let queue = machine.queue(3);
+            let (early, late, none) = (
+                ProjectId::random(),
+                ProjectId::random(),
+                ProjectId::random(),
+            );
+            for project in [early, late] {
+                queue.note(project, reply(1), 0, "#7 first").unwrap();
+            }
+            queue
+                .move_note(
+                    late,
+                    reply(1),
+                    0,
+                    &QueueNoteState::Waiting,
+                    QueueNoteState::Sent,
+                )
+                .unwrap();
+            for project in [early, late, none] {
+                queue.end_note(project, "it is off").unwrap();
+            }
+            let reason = "it is off".to_owned();
+            assert_eq!(
+                state(&queue, early).unwrap().1,
+                QueueNoteState::Refused {
+                    reason: reason.clone()
+                }
+            );
+            assert_eq!(
+                state(&queue, late).unwrap().1,
+                QueueNoteState::Failed { reason }
+            );
+            assert_eq!(queue.read(none).unwrap(), None);
+        }
+
+        #[test]
+        fn a_note_an_earlier_holder_took_is_never_sent_by_the_next() {
+            for sent in [false, true] {
+                let (first, second) = (machine(), machine());
+                let project = ProjectId::random();
+                let before = first.queue(3);
+                before.note(project, reply(1), 0, "#7 first").unwrap();
+                if sent {
+                    before
+                        .move_note(
+                            project,
+                            reply(1),
+                            0,
+                            &QueueNoteState::Waiting,
+                            QueueNoteState::Sent,
+                        )
+                        .unwrap();
+                }
+                second.takes(&first);
+                let after = second.queue(4);
+                after.ask_try_again(project).unwrap();
+                assert_eq!(
+                    state(&after, project).unwrap().1,
+                    QueueNoteState::Failed {
+                        reason: NOTE_MOVED.to_owned()
+                    },
+                    "sent: {sent}"
+                );
+            }
+        }
+
+        #[test]
+        fn a_secret_in_a_note_is_hidden_and_one_that_cannot_be_checked_is_not_kept() {
+            let machine = machine();
+            let project = ProjectId::random();
+            let queue = machine.queue(3);
+            queue.note(project, reply(1), 0, "use SECRET").unwrap();
+            assert_eq!(state(&queue, project).unwrap().0, "use [hidden]");
+            let blind = machine.hiding(3, |_| crate::secrets::HIDDEN_UNREADABLE.to_owned());
+            assert!(matches!(
+                blind.note(project, reply(2), 0, "#8 first"),
+                Err(QueueError::NoteUnreadable)
+            ));
+            assert_eq!(state(&queue, project).unwrap().0, "use [hidden]");
         }
     }
 }

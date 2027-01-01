@@ -2206,6 +2206,7 @@ mod tests {
                     act: DirectorAct::Unknown,
                     before: None,
                     releases: Vec::new(),
+                    result: None,
                     state: DirectorActionState::Asked,
                 }),
             }

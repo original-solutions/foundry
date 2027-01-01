@@ -385,7 +385,7 @@ fn target(path: &str) -> Option<Target> {
         }
         ["projects", id, "factory" | "host" | "factory-config"]
         | ["projects", id, "factory-config", "read"]
-        | ["projects", id, "merge-queue", "try-again"] => {
+        | ["projects", id, "merge-queue", "try-again" | "note"] => {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
@@ -1237,11 +1237,12 @@ mod tests {
         use super::*;
 
         #[test]
-        fn both_routes_are_carried_to_the_lease_holder() {
+        fn its_routes_are_carried_to_the_lease_holder() {
             let project = uuid::Uuid::new_v4();
             for path in [
                 "/api/factory/runs/rawphp__softfac__8__1/queue".to_owned(),
                 format!("/api/projects/{project}/merge-queue/try-again"),
+                format!("/api/projects/{project}/merge-queue/note"),
             ] {
                 assert!(carries(&path), "{path} is taken from a peer");
                 assert!(matches!(target(&path), Some(Target::View)), "{path}");

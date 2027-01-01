@@ -488,6 +488,7 @@ impl DirectorRecords {
             act,
             before: None,
             releases: Vec::new(),
+            result: None,
             state,
         };
         self.lock()

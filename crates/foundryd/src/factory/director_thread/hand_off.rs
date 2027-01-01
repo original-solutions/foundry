@@ -846,6 +846,7 @@ mod tests {
                 act: stop(),
                 before: None,
                 releases: Vec::new(),
+                result: None,
                 state,
             })
         }

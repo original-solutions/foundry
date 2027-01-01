@@ -2788,6 +2788,7 @@ mod tests {
                 act: reply.actions[index as usize].clone(),
                 before: None,
                 releases: Vec::new(),
+                result: None,
                 state,
             };
             rig.store
@@ -2876,6 +2877,7 @@ mod tests {
                     act,
                     before: None,
                     releases: Vec::new(),
+                    result: None,
                     state: refused(),
                 };
                 rig.store

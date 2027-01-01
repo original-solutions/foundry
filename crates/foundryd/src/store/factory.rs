@@ -2759,6 +2759,7 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             act: DirectorAct::Unknown,
             before: None,
             releases: Vec::new(),
+            result: None,
             state: DirectorActionState::Later,
             ..action
         }),
@@ -6693,6 +6694,7 @@ mod hand_off {
             },
             before: Some("the secret before an action".into()),
             releases: vec!["the secret/released#3".into()],
+            result: Some("the secret result of an action".into()),
             state,
         })
     }

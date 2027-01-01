@@ -269,6 +269,9 @@ struct DirectorActionLine {
     releases: Vec<String>,
     #[serde(flatten)]
     state: DirectorActionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    result: Option<String>,
 }
 
 fn none_left(left: &u32) -> bool {
@@ -281,6 +284,7 @@ fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionL
         .map(|(index, act, state)| DirectorActionLine {
             act: act.clone(),
             releases: results.releases(reply, index).to_vec(),
+            result: results.said(reply, index).map(str::to_owned),
             state: match state {
                 DirectorActionState::Later => DirectorActionState::Unknown {
                     reason: LATER_STATE.to_owned(),
@@ -1221,6 +1225,7 @@ mod tests {
                             0 => vec!["acme/app#6".into()],
                             _ => Vec::new(),
                         },
+                        result: None,
                         state,
                     }));
                 }

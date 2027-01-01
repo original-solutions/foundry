@@ -164,6 +164,10 @@ pub enum DirectorAct {
         #[cfg_attr(any(test, feature = "ts"), ts(optional))]
         why: Option<String>,
     },
+    QueueNote {
+        repo: String,
+        note: String,
+    },
     NotTaken {
         name: String,
         reason: String,
@@ -176,6 +180,7 @@ impl DirectorAct {
     pub fn since(&self) -> u16 {
         match self {
             Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
+            Self::QueueNote { .. } => crate::messages::QUEUE_NOTE_SINCE,
             Self::Retry { .. }
             | Self::Resume { .. }
             | Self::Answer { .. }
@@ -212,6 +217,9 @@ pub struct DirectorAction {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<String>>", optional))]
     pub releases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub result: Option<String>,
     #[serde(flatten)]
     pub state: DirectorActionState,
 }
@@ -693,7 +701,7 @@ pub(crate) mod director_acts {
     use super::*;
     use crate::assert_round_trip;
     use crate::factory::{AnswerKind, FactoryBody, FactoryRecord, GivenAnswer};
-    use crate::messages::{DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE};
+    use crate::messages::{DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE};
 
     fn run() -> RunId {
         RunId::new("original-solutions/foundry", 2783, 1).unwrap()
@@ -719,6 +727,7 @@ pub(crate) mod director_acts {
             act: DirectorAct::Retry { run: run() },
             before: None,
             releases: Vec::new(),
+            result: None,
             state,
         }
     }
@@ -742,7 +751,7 @@ pub(crate) mod director_acts {
     }
 
     #[test]
-    fn a_comment_or_a_close_needs_a_newer_link_than_the_first_five_actions() {
+    fn a_comment_a_close_and_a_note_need_a_newer_link_than_the_first_five_actions() {
         let since = |act| {
             FactoryBody::DirectorAction(DirectorAction {
                 act,
@@ -755,6 +764,11 @@ pub(crate) mod director_acts {
             since(close(CloseReason::NotNeeded, None, Some("Gone."))),
             DIRECTOR_COMMENTS_SINCE
         );
+        let note = DirectorAct::QueueNote {
+            repo: "original-solutions/foundry".into(),
+            note: "#12 first".into(),
+        };
+        assert_eq!(since(note), QUEUE_NOTE_SINCE);
         assert_eq!(since(DirectorAct::Stop { run: run() }), DIRECTOR_ACTS_SINCE);
     }
 
@@ -860,6 +874,13 @@ pub(crate) mod director_acts {
             (
                 close(CloseReason::NotNeeded, None, Some("The page is gone.")),
                 json!({"do": "close", "repo": "original-solutions/foundry", "issue": 12, "reason": "not_needed", "why": "The page is gone."}),
+            ),
+            (
+                DirectorAct::QueueNote {
+                    repo: "original-solutions/foundry".into(),
+                    note: "#12 first.".into(),
+                },
+                json!({"do": "queue_note", "repo": "original-solutions/foundry", "note": "#12 first."}),
             ),
             (
                 DirectorAct::NotTaken {

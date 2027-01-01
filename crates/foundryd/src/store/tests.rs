@@ -5903,6 +5903,7 @@ mod thread_revision {
                     act: DirectorAct::Unknown,
                     before: None,
                     releases: Vec::new(),
+                    result: None,
                     state: DirectorActionState::Asked,
                 }),
             )
