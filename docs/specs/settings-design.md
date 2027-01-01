@@ -54,7 +54,7 @@ A reference that is wrong is fixed in the .pen and exported again. Nobody edits 
 - The window is sized so that the pane is as large as the `Page` layer. The size of the menu and the top bar therefore changes no page's test.
 - A test lists by layer name what it removes from the reference, and by role and name what it hides in the app. Each entry falls under rule 3, 4 or 5 above, and the pull request says which. Nothing is left out because it does not match.
 - A state the frames do not draw is covered by the page's component tests.
-- A frame that draws a row under the pointer, or a run in progress, is matched with the harness's `hover` and `then`.
+- A frame that draws a row under the pointer, or a run in progress, is matched with the harness's `hover` and `events`.
 
 ## AI accounts
 
