@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { outlined } from "./AccountDialog";
 import { MinusIcon, PlusIcon } from "./accountIcons";
 import { inUnits, numberIn, stepped } from "./dial";
 import { rove } from "./roving";
@@ -14,18 +15,30 @@ export interface Slots {
 }
 
 const ROOM_WITH_GAPS = 40;
+const slotBar = "mt-[13px] flex h-1.5";
 
 function SlotBar({ room, runs, building, freeing }: Slots) {
   if (room <= 0) return null;
-  const staying = building - freeing;
-  const look = (at: number) => {
-    if (at >= runs) return "bg-(--set-border)";
-    return at >= staying && at < runs - freeing ? "bg-(--set-codex)" : "bg-(--set-accent)";
-  };
+  const parts: [number, string][] = [
+    [building, "bg-(--set-accent)"],
+    [runs - building - freeing, "bg-(--set-codex)"],
+    [freeing, "bg-(--set-accent)"],
+    [Math.max(0, room - runs), "bg-(--set-border)"],
+  ];
+  if (room > ROOM_WITH_GAPS) {
+    return (
+      <span aria-hidden className={`${slotBar} overflow-hidden`}>
+        {parts.map(([slots, tone], at) => (
+          <span key={at} className={`shrink-0 ${tone}`} style={{ width: `${(slots / room) * 100}%` }} />
+        ))}
+      </span>
+    );
+  }
+  const cells = parts.flatMap(([slots, tone]) => Array.from({ length: slots }, () => tone)).slice(0, room);
   return (
-    <span aria-hidden className={`mt-[13px] flex h-1.5 overflow-hidden ${room > ROOM_WITH_GAPS ? "" : "gap-[3px]"}`}>
-      {Array.from({ length: room }, (_, at) => (
-        <span key={at} className={`min-w-0 flex-1 ${room > ROOM_WITH_GAPS ? "" : "rounded-[2px]"} ${look(at)}`} />
+    <span aria-hidden className={`${slotBar} gap-[3px]`}>
+      {cells.map((tone, at) => (
+        <span key={at} className={`min-w-0 flex-1 rounded-[2px] ${tone}`} />
       ))}
     </span>
   );
@@ -59,7 +72,7 @@ export function ClaimBanner({ id, paused, summary, slots, changed, stale, note, 
         {slots && (
           <>
             <p className="text-[22px] leading-[27px] text-(--set-text)">{`${slots.runs} of ${slots.room} slots busy`}</p>
-            <p className="mt-[7px] text-[13px] leading-[17px] text-(--set-muted)">{[`${slots.building - slots.freeing} building`, `${slots.reviewing} in review`, ...(slots.freeing > 0 ? [`${slots.freeing} freeing up`] : [])].join(" · ")}</p>
+            <p className="mt-[7px] text-[13px] leading-[17px] text-(--set-muted)">{[`${slots.building} building`, `${slots.reviewing} in review`, ...(slots.freeing > 0 ? [`${slots.freeing} freeing up`] : [])].join(" · ")}</p>
             <SlotBar {...slots} />
           </>
         )}
@@ -73,7 +86,7 @@ export type DialLook = "regular" | "drawn";
 
 const segmentLook: Record<DialLook, { box: string; option: string }> = {
   regular: { box: "border border-(--set-border) p-0.5", option: "h-8 min-w-14 text-[13px] max-sm:min-h-10 px-3" },
-  drawn: { box: "flex-wrap gap-0.5 p-[3px] outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid", option: "px-3 py-[5px] text-xs leading-[normal] max-md:min-h-10 max-md:px-2" },
+  drawn: { box: `flex-wrap gap-0.5 p-[3px] ${outlined}`, option: "px-3 py-[5px] text-xs leading-[normal] max-md:min-h-10 max-md:px-2" },
 };
 
 export function Segmented<T extends string>({ look = "regular", id, label, options, value, text = (option) => option, disabled = false, onChange }: { look?: DialLook; id?: string; label: string; options: readonly T[]; value: T; text?: (option: T) => string; disabled?: boolean; onChange: (value: T) => void }) {
@@ -122,7 +135,7 @@ const stepLook = {
   regular: { box: `flex rounded-lg ${ruled}`, button: `h-9 w-10 ${phoneStep}`, label: "h-9 bg-(--set-card) px-2 max-sm:h-11", input: "text-sm", unit: "text-xs", lower: "−", raise: "+" },
   compact: { box: `inline-flex justify-self-start rounded-md ${ruled}`, button: `h-[30px] w-[31px] ${phoneStep}`, label: "h-[30px] bg-(--set-card) px-2.5 max-sm:h-11", input: "text-[13px] font-medium", unit: "text-xs", lower: "−", raise: "+" },
   drawn: {
-    box: "flex rounded-md outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid",
+    box: `flex rounded-md ${outlined}`,
     button: "h-8 w-8 max-md:h-11 max-md:w-11",
     label: "-mx-[0.5px] h-8 border-x border-(--set-border) px-3 max-md:h-11 [&>:last-child]:-mr-px",
     input: "text-[13px] font-medium",

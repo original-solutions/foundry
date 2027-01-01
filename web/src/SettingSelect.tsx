@@ -18,10 +18,11 @@ const MEMBER = {
   row: `${memberBox} [&>select]:pt-px`,
   dialog: `${memberBox} max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
   drawn: `${drawnBox} max-md:h-11 max-md:bg-transparent max-md:text-sm max-md:text-(--set-muted) max-md:not-focus-visible:not-has-focus-visible:outline-transparent`,
+  typed: `${drawnBox} max-md:h-11 max-md:text-sm`,
   field: `${drawnBox} [&>select]:pt-px max-md:[&>select]:pt-0 max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px] max-md:font-medium max-md:[&>select]:pl-3.5`,
 };
 
-export type MemberLook = keyof typeof MEMBER;
+export type MemberLook = Exclude<keyof typeof MEMBER, "typed">;
 
 const settingBox = (tone: Tone = "plain", size = "h-10 text-sm") => `${size} w-full rounded-lg border ${LOOK[tone].box}`;
 
@@ -43,7 +44,7 @@ export function SettingPick({ tone = "plain", member, className = "", children, 
 }
 
 export function SettingInput({ compact = false, member, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook }) {
-  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${MEMBER[member]}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
+  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${MEMBER[member === "drawn" ? "typed" : member]}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
   return <input autoComplete="off" spellCheck={false} {...input} className={`${look} px-3 disabled:opacity-50`} />;
 }
 

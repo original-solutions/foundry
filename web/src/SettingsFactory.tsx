@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
+import { outlined } from "./AccountDialog";
 import { ArrowUpRightIcon, InfoIcon, LineChevronIcon } from "./accountIcons";
 import { factoryOverview, refusedField, saveFactorySettings, type FactoryOverview, type FactorySave, type FactorySettings, type PoolMode } from "./api";
 import { numberIn } from "./dial";
@@ -89,7 +90,7 @@ const GROUPS: { group: FactoryGroup; title: string; sub?: string; order: string 
   { group: "runs", title: "Runs", sub: "What each run starts with, and how many run at once", order: "order-4" },
   { group: "pool", title: "When the model pool is spent", order: "order-5" },
   { group: "timing", title: "Timing", order: "order-6" },
-  { group: "agent", title: "Build agent", sub: "A run already going uses a new model or effort for its next review or gate session. The Director always uses fable.", order: "order-8" },
+  { group: "agent", title: "Build agent", sub: "The Director always uses fable.", order: "order-8" },
 ];
 
 const RELATED: { category: string; label: string }[] = [
@@ -102,7 +103,8 @@ export function relatedSettings(pages: readonly { category: string }[]) {
   return RELATED.filter((link) => pages.some((page) => page.category === link.category));
 }
 
-const card = "bg-(--set-card) outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
+const card = `bg-(--set-card) ${outlined}`;
+const phoneCard = "max-md:rounded-xl max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border)";
 
 export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
   const id = useId();
@@ -134,10 +136,13 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
       </div>
       <div className="max-xl:contents xl:sticky xl:top-6 xl:flex xl:w-[300px] xl:shrink-0 xl:flex-col xl:gap-4">
         <RightNowPanel now={now} settings={overview?.settings} room={room} />
-        <p className="order-2 flex gap-2.5 px-1 text-xs leading-[17px] text-(--set-dim) max-md:order-11 xl:order-none">
-          <InfoIcon size={14} />
-          Changes apply to the next run claimed. Runs already going keep the settings they started with.
-        </p>
+        <div className="order-2 flex flex-col gap-1.5 px-1 text-xs leading-[17px] text-(--set-dim) max-md:order-11 xl:order-none">
+          <p className="flex gap-2.5">
+            <InfoIcon size={14} />
+            Changes apply to the next run claimed. Runs already going keep the settings they started with.
+          </p>
+          <p className="pl-6">The exception is a new model or effort: a run already going uses it for its next review or gate session.</p>
+        </div>
         <RelatedSettings />
       </div>
     </section>
@@ -151,7 +156,7 @@ function RelatedSettings() {
       <h3 id={id} className="px-0.5 text-sm leading-[normal] font-semibold text-(--set-text) max-md:text-[17px] max-md:font-normal">
         Related settings
       </h3>
-      <ul className="mt-3.5 flex flex-col gap-[13px] max-md:mt-[13px] max-md:gap-0 max-md:rounded-xl max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border)">
+      <ul className={`mt-3.5 flex flex-col gap-[13px] max-md:mt-[13px] max-md:gap-0 ${phoneCard}`}>
         {relatedSettings(categories).map(({ category, label }) => (
           <li key={category} className="max-md:relative max-md:not-last:after:absolute max-md:not-last:after:right-0 max-md:not-last:after:bottom-0 max-md:not-last:after:left-[15px] max-md:not-last:after:h-px max-md:not-last:after:bg-(--set-border)">
             <Link
@@ -190,7 +195,7 @@ function RightNowPanel({ now, settings, room }: { now: RightNow | undefined; set
       <h3 className="font-flow-mono text-[10px] leading-[normal] font-normal tracking-[1.5px] text-(--set-muted) uppercase">Right now</h3>
       <dl className="mt-3 flex flex-col gap-3">
         <Fact label="Slots" value={now && settings ? `${now.runs}/${room}` : dash} note={now && now.freeing > 0 ? `${now.freeing} freeing up` : undefined} warm={full} />
-        <Fact label="Building" value={now ? String(now.building - now.freeing) : dash} note={now?.buildMinutes !== undefined ? `avg ${now.buildMinutes} min` : undefined} />
+        <Fact label="Building" value={now ? String(now.building) : dash} note={now?.buildMinutes !== undefined ? `avg ${now.buildMinutes} min` : undefined} />
         <Fact label="Gate" value={now ? String(now.gates) : dash} note={settings ? `of ${settings.max_gates} allowed` : undefined} />
         <Fact label="Waiting" value={now ? String(now.waiting) : dash} note={now && now.blocked > 0 ? `+${now.blocked} blocked` : undefined} />
       </dl>
@@ -212,7 +217,7 @@ function Group({ title, sub, order, carded, children }: { title: string; sub?: s
           </p>
         )}
       </header>
-      <div className={carded ? "max-md:rounded-xl max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border)" : ""}>{children}</div>
+      <div className={carded ? phoneCard : ""}>{children}</div>
     </section>
   );
 }
@@ -225,7 +230,7 @@ const SHAPES: Record<RowShape, { row: string; label: string; control: string }> 
   field: { row: "max-md:flex-col max-md:items-stretch max-md:gap-0", label: "", control: "max-md:w-full max-md:items-stretch" },
 };
 
-function FactoryRow({ def, htmlFor, changed, stale, note, children }: { def: FactoryField; htmlFor?: string; changed: boolean; stale: boolean; note?: ReactNode; children: ReactNode }) {
+function FactoryRow({ def, htmlFor, changed, stale, waits = false, note, children }: { def: FactoryField; htmlFor?: string; changed: boolean; stale: boolean; waits?: boolean; note?: ReactNode; children: ReactNode }) {
   const id = useId();
   const [open, setOpen] = useState(false);
   const mark = changeMark({ changed, stale });
@@ -270,7 +275,7 @@ function FactoryRow({ def, htmlFor, changed, stale, note, children }: { def: Fac
         {children}
         {note}
       </div>
-      {field && <p className="mt-2.5 text-sm leading-[19px] text-(--set-muted) md:hidden">Matching issues wait until an account is available.</p>}
+      {waits && <p className="mt-2.5 text-sm leading-[19px] text-(--set-muted) md:hidden">Matching issues wait until an account is available.</p>}
     </div>
   );
 }
@@ -406,6 +411,7 @@ function Form({ saved, access, models, now: live, room }: { saved: FactorySettin
                   htmlFor={def.kind === "effort" ? undefined : `${id}-${def.key}`}
                   changed={changes.some((c) => c.key === def.key)}
                   stale={stale.includes(def.key)}
+                  waits={def.key === "pool" && values.pool === "defer_bulk"}
                   note={noteFor(def.key, def)}
                 >
                   <fieldset disabled={!access.editable} className={`m-0 flex max-w-full min-w-0 justify-end border-0 p-0 ${def.kind === "select" ? "max-md:w-full" : ""}`}>

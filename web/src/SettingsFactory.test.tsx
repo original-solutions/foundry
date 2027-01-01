@@ -4,7 +4,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview, FactorySettings, FactoryStatus, FactoryWaiting, LiveRun } from "./api";
 import { factoryKey } from "./factory";
-import { ClaimBanner } from "./FactoryDial";
+import { ClaimBanner, type Slots } from "./FactoryDial";
 import { emptyState, fleet, type MachineView } from "./fleet";
 import { EFFORTS, MIN_PROTOCOL, POLL_SECONDS_MAX, POLL_SECONDS_MIN } from "./generated/limits";
 import type { MachineHeld } from "./generated/wire";
@@ -100,6 +100,31 @@ describe("ClaimBanner", () => {
     expect(banner.getAttribute("data-changed")).toBe(changed);
     expect(banner.getAttribute("data-moved")).toBe(stale);
     expect(banner.className.includes("border-l-amber-400")).toBe(marks.stale);
+  });
+
+  const slotBar = (slots: Slots) => {
+    const { container } = render(<ClaimBanner id="claims" paused={false} summary="" slots={slots} changed={false} stale={false} onChange={vi.fn()} />);
+    const bar = container.querySelector("[aria-hidden].h-1\\.5");
+    return bar && [...bar.children].map((part) => [/bg-\(--set-(\w+)\)/.exec(part.className)![1], (part as HTMLElement).style.width]);
+  };
+
+  it("draws a cell a slot: building, in review, freeing up, then free", () => {
+    expect(slotBar({ room: 6, runs: 4, building: 2, reviewing: 1, freeing: 1 })?.map(([tone]) => tone)).toEqual(["accent", "accent", "codex", "accent", "border", "border"]);
+  });
+
+  it("draws no more cells than there are slots, and no bar with none", () => {
+    expect(slotBar({ room: 2, runs: 3, building: 1, reviewing: 2, freeing: 0 })?.map(([tone]) => tone)).toEqual(["accent", "codex"]);
+    expect(slotBar({ room: 0, runs: 1, building: 1, reviewing: 0, freeing: 0 })).toBeNull();
+  });
+
+  it("draws one part a state, each as wide as its share, once the slots are too many for cells", () => {
+    expect(slotBar({ room: 40, runs: 0, building: 0, reviewing: 0, freeing: 0 })).toHaveLength(40);
+    expect(slotBar({ room: 1000, runs: 400, building: 250, reviewing: 100, freeing: 50 })).toEqual([
+      ["accent", "25%"],
+      ["codex", "10%"],
+      ["accent", "5%"],
+      ["border", "60%"],
+    ]);
   });
 });
 
@@ -575,7 +600,8 @@ describe("SettingsFactory", () => {
       expect(fact("Gate").textContent).toBe("1of 2 allowed");
       expect(fact("Waiting").textContent).toBe("2+1 blocked");
       expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
-      expect(screen.getByText("Changes apply to the next run claimed. Runs already going keep the settings they started with.")).toBeDefined();
+      const note = screen.getByText("Changes apply to the next run claimed. Runs already going keep the settings they started with.");
+      expect(note.nextElementSibling?.textContent).toBe("The exception is a new model or effort: a run already going uses it for its next review or gate session.");
     });
 
     it("counts a run asked to stop as freeing up, apart from those building and their average", async () => {
@@ -594,6 +620,17 @@ describe("SettingsFactory", () => {
       expect(fact("Slots").textContent).toBe("2/2");
       expect(fact("Slots").firstElementChild?.className).toContain("text-(--set-warn)");
       expect(screen.getByText("2 of 2 slots busy")).toBeDefined();
+    });
+
+    it("counts Runs at once, not the machines' room, while a project can build on Vims", async () => {
+      const limits = { max_sessions: 2, max_load_per_core: 2, min_free_disk: 0 };
+      const given = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }], limits: { [ME]: limits }, project_host: { p1: { kind: "vims", on: true, paused: false, login: "", template: "t", gate_template: "" } } });
+      mockFetch(json(200, { settings: saved, projects: [project(busy([run(1), run(2)]))] } satisfies FactoryOverview));
+      await renderApp(<SettingsFactory {...pageProps({ state: { ...emptyState, synced: true, settings: given }, machines: fleet([], given) })} />);
+      await screen.findByLabelText("Runs at once");
+      expect(fact("Slots").textContent).toBe("2/3");
+      expect(fact("Slots").firstElementChild?.className).not.toContain("text-(--set-warn)");
+      expect(screen.getByText("2 of 3 slots busy")).toBeDefined();
     });
 
     it("marks Slots amber when every slot is taken, and gives no average or blocked count with none", async () => {
@@ -637,6 +674,16 @@ describe("SettingsFactory", () => {
     const at = ["Timing", "Build agent", "Status"].map((name) => screen.getByRole("region", { name }));
     expect(at[0]!.compareDocumentPosition(at[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(at[1]!.compareDocumentPosition(at[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("says on a phone that matching issues wait only while Hold back holds some back", async () => {
+    await show();
+    const waits = () => screen.queryByText("Matching issues wait until an account is available.");
+    expect(waits()).toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Hold back" }), { target: { value: "defer_bulk" } });
+    expect(waits()).not.toBeNull();
+    fireEvent.change(screen.getByRole("combobox", { name: "Hold back" }), { target: { value: "ignore" } });
+    expect(waits()).toBeNull();
   });
 
   it("opens and closes a row's help on a phone from the button beside its label", async () => {

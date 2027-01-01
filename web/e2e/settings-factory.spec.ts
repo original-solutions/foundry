@@ -48,10 +48,12 @@ test.describe("Settings → Factory on a phone", () => {
 
   test("follows the drawn order with no sideways scroll, and opens a row's help in place", async ({ page }) => {
     await openFactory(page);
-    const names = ["Runs", "When the model pool is spent", "Timing", "Related settings", "Build agent", "Status"];
-    const tops = await Promise.all(["Factory", ...names].map(async (name) => (await page.getByTestId("settings-content").getByRole("heading", { name, exact: true }).first().boundingBox())!.y));
-    expect(tops).toEqual([...tops].sort((a, b) => a - b));
     const content = page.getByTestId("settings-content");
+    const title = content.getByRole("heading", { name: "Factory", exact: true }).first();
+    const regions = ["Runs", "When the model pool is spent", "Timing", "Related settings", "Build agent", "Status"].map((name) => content.getByRole("region", { name, exact: true }));
+    const parts = [title, content.locator('[data-land="paused"]'), ...regions, content.getByRole("complementary", { name: "Right now" })];
+    const tops = await Promise.all(parts.map(async (part) => (await part.boundingBox())!.y));
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
     expect(await content.evaluate((pane) => pane.scrollWidth - pane.clientWidth)).toBe(0);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
     expect(await content.evaluate((pane) => [...pane.querySelectorAll<HTMLElement>("*")].filter((one) => one.getBoundingClientRect().right > window.innerWidth).length)).toBe(0);
@@ -60,5 +62,36 @@ test.describe("Settings → Factory on a phone", () => {
     await expect(help).toBeHidden();
     await page.getByRole("button", { name: "About Runs at once" }).click();
     await expect(help).toBeVisible();
+  });
+
+  test("keeps the box of a text field, which has no chevron to show it can be typed in", async ({ page }) => {
+    await openFactory(page);
+    await page.getByRole("combobox", { name: "Build agent" }).selectOption("codex");
+    const model = page.getByRole("textbox", { name: "Codex model" });
+    await expect(model).toBeVisible();
+    const look = await model.evaluate((input) => {
+      const { outlineColor, outlineStyle, backgroundColor } = getComputedStyle(input);
+      return { outlineColor, outlineStyle, backgroundColor };
+    });
+    expect(look.outlineStyle).toBe("solid");
+    expect(look.outlineColor).not.toBe("rgba(0, 0, 0, 0)");
+    expect(look.backgroundColor).not.toBe("rgba(0, 0, 0, 0)");
+    await bar(page).getByRole("button", { name: "Discard" }).click();
+  });
+});
+
+test.describe("Settings → Factory on a short phone", () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test("keeps the unsaved changes in view beside the field being edited", async ({ page }) => {
+    await openFactory(page);
+    const minutes = page.getByRole("spinbutton", { name: "Feedback minutes" });
+    await minutes.scrollIntoViewIfNeeded();
+    await minutes.fill("11");
+    await expect(bar(page)).toBeInViewport();
+    await expect(bar(page).getByRole("button", { name: /^Save/ })).toBeInViewport();
+    await expect(minutes).toBeInViewport();
+    await bar(page).getByRole("button", { name: "Discard" }).click();
+    await expect(bar(page)).toHaveCount(0);
   });
 });
