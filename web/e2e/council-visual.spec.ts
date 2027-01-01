@@ -55,7 +55,7 @@ const EXAMPLE: Part = { name: "example-vote", board: "council", layer: "Example 
 const DIALOG: Part = { name: "add-member", board: "add-member", layer: "Add member dialog", app: dialog, anyOrder: true, leftOut: { ...codexEffort, app: (page) => dialog(page).getByRole("combobox", { name: "Effort" }) } };
 
 function served(snapshot: unknown): Served {
-  return { pages: themedPages(references, ["council", "four-members", "add-member"]), answer: fromApi(fixture.api), events: [snapshot] };
+  return { pages: themedPages(references, ["council", "four-members", "add-member", "mobile-council", "mobile-add-member"]), answer: fromApi(fixture.api), events: [snapshot] };
 }
 
 const test = base.extend<{ snapshot: unknown; guard: Guard }>({
@@ -102,6 +102,10 @@ async function openCouncil(page: Page, guard: Guard, theme: Theme) {
 
 async function openDialog(page: Page, guard: Guard, theme: Theme) {
   await openCouncil(page, guard, theme);
+  await addCodex(page, guard);
+}
+
+async function addCodex(page: Page, guard: Guard) {
   await page.getByRole("button", { name: "Add member", exact: true }).click();
   await dialog(page).getByRole("combobox", { name: "Agent & connected account" }).selectOption({ label: "Codex · Personal" });
   await dialog(page).getByRole("combobox", { name: "Model on Codex · Personal" }).selectOption("gpt-5.4");
@@ -157,6 +161,79 @@ for (const theme of ["dark", "light"] as const) {
     });
   });
 }
+
+test.describe("on a phone", () => {
+  const SLACK = 3;
+
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  async function placed(scope: Locator, anchor: string): Promise<Record<string, { x: number; y: number }>> {
+    return scope.evaluate((root, first) => {
+      const found: [string, DOMRect][] = [];
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const start = walk.currentNode;
+        while (walk.currentNode.nextSibling?.nodeType === Node.TEXT_NODE) walk.nextNode();
+        const range = document.createRange();
+        range.setStartBefore(start);
+        range.setEndAfter(walk.currentNode);
+        const text = range.toString().trim().replace(/\s+/g, " ");
+        if (!text || start.parentElement?.closest("option")) continue;
+        found.push([text, range.getBoundingClientRect()]);
+      }
+      const from = found.find(([text]) => text === first)![1];
+      const middle = (box: DOMRect) => box.top + box.height / 2;
+      return Object.fromEntries(found.map(([text, box]) => [text, { x: box.left, y: middle(box) - middle(from) }]));
+    }, anchor);
+  }
+
+  async function follows(page: Page, guard: Guard, board: string, anchor: string, texts: string[], open: () => Promise<Locator>) {
+    await page.goto(`${REFERENCE}/${board}.html`);
+    await settle(page, guard);
+    const drawn = await placed(page.locator("body"), anchor);
+    const app = await placed(await open(), anchor);
+    for (const text of texts) {
+      expect(drawn[text], `${text} in the picture`).toBeDefined();
+      expect(app[text], `${text} in the app`).toBeDefined();
+      expect.soft(Math.abs(app[text].x - drawn[text].x), `how far ${text} is from its place across: ${app[text].x} for ${drawn[text].x}`).toBeLessThanOrEqual(SLACK);
+      expect.soft(Math.abs(app[text].y - drawn[text].y), `how far ${text} is from its place down: ${app[text].y} for ${drawn[text].y}`).toBeLessThanOrEqual(SLACK);
+    }
+  }
+
+  const sideways = (page: Page) => page.evaluate(() => [...document.querySelectorAll(":not(nav)")].filter((node) => node.scrollWidth > node.clientWidth && ["auto", "scroll"].includes(getComputedStyle(node).overflowX)).length + Math.max(0, document.documentElement.scrollWidth - innerWidth));
+
+  async function phone(page: Page, guard: Guard, theme: Theme) {
+    await page.goto(`${appUrl()}/settings/council`);
+    await page.evaluate((name) => localStorage.setItem("foundry.theme", name), theme);
+    await page.reload();
+    await expect(readiness(page)).toBeVisible();
+    await page.addStyleTag({ content: TEST_CSS });
+    await settle(page, guard);
+  }
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`${theme}: the page follows its picture with no sideways scroll`, async ({ page, guard }) => {
+      const texts = ["3 members · 2 providers", "Each member votes on the same question.", "Voting members", "01", "Claude · Work", "02", "Codex · Work", "03", "Claude · Team", "Example vote", "Should the demo seed keep the original bill amounts?", "Director / #2384", "3 yes · 0 no", "All three members voted independently.", "Keep the bill amounts", "Raise the seeded funding to cover them."];
+      await follows(page, guard, `mobile-council-${theme}`, "3 members · 2 providers", texts, async () => {
+        await phone(page, guard, theme);
+        return council(page);
+      });
+      expect(await sideways(page), "parts that scroll sideways").toBe(0);
+      await page.screenshot({ path: path.join(renders, `phone-council-${theme}.png`), fullPage: true });
+    });
+
+    test(`${theme}: the Add member dialog follows its picture with no sideways scroll`, async ({ page, guard }) => {
+      const texts = ["Add member", "This member votes on every question sent to Council.", "Agent & connected account", "Model on Codex · Personal", "Effort", "Only models available on this account are listed.", "Manage AI accounts", "Cancel"];
+      await follows(page, guard, `mobile-add-member-${theme}`, "Agent & connected account", texts, async () => {
+        await phone(page, guard, theme);
+        await addCodex(page, guard);
+        return dialog(page);
+      });
+      expect(await sideways(page), "parts that scroll sideways").toBe(0);
+      await page.screenshot({ path: path.join(renders, `phone-add-member-${theme}.png`) });
+    });
+  }
+});
 
 test("an 8px shift of one selector is past the pixel limit", async ({ page, guard }) => {
   await openCouncil(page, guard, "dark");
