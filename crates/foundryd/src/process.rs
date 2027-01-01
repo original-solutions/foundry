@@ -7,7 +7,6 @@ use std::process::{Child, Command, Output, Stdio};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use nix::errno::Errno;
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
 
@@ -29,8 +28,7 @@ pub enum Ran {
         code: Option<i32>,
         stdout: Vec<u8>,
         stderr: Vec<u8>,
-        stdout_cut: bool,
-        stderr_cut: bool,
+        truncated: bool,
         held: bool,
     },
     TimedOut,
@@ -69,17 +67,10 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-fn signal_group(child: &Child, signal: Option<Signal>) -> nix::Result<()> {
-    let group = i32::try_from(child.id()).map_err(|_| Errno::ESRCH)?;
-    killpg(Pid::from_raw(group), signal)
-}
-
-pub(crate) fn group_is_gone(child: &Child) -> bool {
-    signal_group(child, None).is_err()
-}
-
 pub fn kill_group(child: &mut Child) {
-    let _ = signal_group(child, Some(Signal::SIGKILL));
+    if let Ok(pid) = i32::try_from(child.id()) {
+        let _ = killpg(Pid::from_raw(pid), Signal::SIGKILL);
+    }
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -137,13 +128,12 @@ pub(crate) fn probed(
             code: Some(0),
             stdout,
             stderr,
-            stdout_cut,
-            stderr_cut,
+            truncated,
             ..
         } => Ok(Printed {
             stdout,
             stderr,
-            truncated: stdout_cut || stderr_cut,
+            truncated,
         }),
         Ran::Exit { code, stderr, .. } => {
             let stderr = String::from_utf8_lossy(&stderr);
@@ -221,14 +211,13 @@ pub fn run_bounded(
         }
         thread::sleep(POLL);
     }
-    let (stdout, stdout_cut) = stdout.join().unwrap_or_default();
-    let (stderr, stderr_cut) = stderr.join().unwrap_or_default();
+    let (stdout, over_out) = stdout.join().unwrap_or_default();
+    let (stderr, over_err) = stderr.join().unwrap_or_default();
     Ran::Exit {
         code: status.and_then(|status| status.code()),
         stdout,
         stderr,
-        stdout_cut,
-        stderr_cut,
+        truncated: over_out || over_err,
         held,
     }
 }
@@ -794,14 +783,13 @@ mod tests {
             Ran::Exit {
                 code,
                 stdout,
-                stdout_cut,
-                stderr_cut,
+                truncated,
                 held,
                 ..
             } => {
                 assert_eq!(code, Some(3));
                 assert_eq!(stdout, b"ok");
-                assert!(!stdout_cut && !stderr_cut);
+                assert!(!truncated);
                 assert!(!held);
             }
             other => panic!("not an exit: {other:?}"),
@@ -950,13 +938,10 @@ mod tests {
         let ran = run_bounded(&mut sh("printf abcdefghij"), LIMIT, 4, &clock, None);
         match ran {
             Ran::Exit {
-                stdout,
-                stdout_cut,
-                stderr_cut,
-                ..
+                stdout, truncated, ..
             } => {
                 assert_eq!(stdout, b"abcd");
-                assert!(stdout_cut && !stderr_cut);
+                assert!(truncated);
             }
             other => panic!("not an exit: {other:?}"),
         }
@@ -964,13 +949,10 @@ mod tests {
         let ran = run_bounded(&mut sh("printf abcdefghij >&2"), LIMIT, 4, &clock, None);
         match ran {
             Ran::Exit {
-                stderr,
-                stdout_cut,
-                stderr_cut,
-                ..
+                stderr, truncated, ..
             } => {
                 assert_eq!(stderr, b"abcd");
-                assert!(stderr_cut && !stdout_cut);
+                assert!(truncated);
             }
             other => panic!("not an exit: {other:?}"),
         }
@@ -978,13 +960,10 @@ mod tests {
         let ran = run_bounded(&mut sh("printf abcd"), LIMIT, 4, &clock, None);
         match ran {
             Ran::Exit {
-                stdout,
-                stdout_cut,
-                stderr_cut,
-                ..
+                stdout, truncated, ..
             } => {
                 assert_eq!(stdout, b"abcd");
-                assert!(!stdout_cut && !stderr_cut);
+                assert!(!truncated);
             }
             other => panic!("not an exit: {other:?}"),
         }

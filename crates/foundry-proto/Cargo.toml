@@ -12,11 +12,9 @@ serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 ts-rs = { workspace = true, optional = true }
-schemars = { workspace = true, optional = true }
 
 [features]
 ts = ["dep:ts-rs"]
-schema = ["dep:schemars"]
 fixtures = []
 
 [dev-dependencies]

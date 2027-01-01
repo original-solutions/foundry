@@ -882,7 +882,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
             results.pass = pass;
             results.generation = generation;
             results.idle = Some(world.tracker.hide(&idle));
-            results.config_unread = true;
+            results.config_refused = true;
             results.runs_unlisted = true;
             results.to_remove = world
                 .worker
@@ -898,7 +898,6 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     results.pass = pass;
     results.generation = generation;
     results.owner_ignored = config.owner_set;
-    results.council = config.review.council_role();
     let ledger = world.ledger.at(generation);
     let settings = run_settings(world);
     let mut one = Pass {
@@ -1107,15 +1106,11 @@ fn failed(
     results.pass = pass;
     results.generation = generation;
     if let Some((_, Ok(config))) = &memo.config {
-        if results.config_unread {
+        if results.config_refused {
             results.idle = None;
         }
-        results.config_unread = false;
+        results.config_refused = false;
         results.owner_ignored = config.owner_set;
-        results.council = config.review.council_role();
-    } else {
-        results.config_unread = true;
-        results.council = None;
     }
     // The host's workspaces as the worker's records hold them now, which needs no read of
     // GitHub or the host; only a worker that read no records leaves the last good list.

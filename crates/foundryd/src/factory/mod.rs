@@ -87,7 +87,6 @@ pub mod runs;
 pub mod status;
 pub mod stuck_rounds;
 pub mod text;
-pub mod tracker;
 pub mod vims;
 pub mod worker;
 
@@ -1102,7 +1101,7 @@ async fn lease_task(
                 tracing::warn!(%project, "factory: the lease did not tick: the generations could not be read: {error}");
                 // Before any tick, the pass is told why the lease waits.
                 lock(&state).get_or_insert(LeaseState::Unknown {
-                    reason: GENERATIONS_UNREAD.into(),
+                    reason: GENERATIONS_UNREAD,
                 });
             }
             Ok(Ok((tick, error))) => {
@@ -1488,7 +1487,7 @@ fn tracker_of<H: Host>(
         Some((tracker, acting)) => (
             tracker,
             lock(state).clone().unwrap_or(LeaseState::Unknown {
-                reason: "the lease ref has not been read".into(),
+                reason: "the lease ref has not been read",
             }),
             Some(acting),
         ),

@@ -34,7 +34,6 @@ uuid_id!(WorkspaceId);
 uuid_id!(TerminalId);
 uuid_id!(SessionId);
 uuid_id!(AccountId);
-uuid_id!(ConnectionId);
 uuid_id!(LensId);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

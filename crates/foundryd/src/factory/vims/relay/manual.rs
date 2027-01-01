@@ -679,8 +679,7 @@ pub(super) fn live_creates() -> Option<HashSet<String>> {
         process::Ran::Exit {
             code: Some(0),
             stdout,
-            stdout_cut: false,
-            stderr_cut: false,
+            truncated: false,
             ..
         } => Some(
             String::from_utf8_lossy(&stdout)
