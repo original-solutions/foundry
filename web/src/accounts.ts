@@ -252,8 +252,10 @@ const enabledOn = (records: AccountRecord[] | undefined, settings: AccountSettin
 
 export const codexAccounts = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] => enabledOn(records, settings, machine, "codex");
 
+const signedIn = ({ status }: AccountRecord): boolean => status !== "signed_out" && status !== "failed";
+
 export const startableCodex = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] =>
-  codexAccounts(machine, records, settings).filter(({ status }) => status !== "signed_out" && status !== "failed");
+  codexAccounts(machine, records, settings).filter(signedIn);
 
 function startableGrok(agent: AgentHeld, machine: string, name: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord | undefined {
   const enabled = enabledOn(records, settings, machine, "grok");
@@ -280,8 +282,8 @@ function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: Ac
   const { disabled = [], removed = [] } = settings?.providers?.claude ?? {};
   const held = accounts.filter((record) => record.owner === machine && record.provider === "claude" && !record.removed);
   const loginIsIn = held.some((record) => record.default_login && record.status !== "signed_out");
-  const hasAnother = held.some((record) => record.kind !== "unknown" && !removed.includes(record.identity) && (disabled.includes(record.identity) || !record.default_login));
-  return !loginIsIn && !hasAnother;
+  const oneCanStart = held.some((record) => record.kind !== "unknown" && !removed.includes(record.identity) && !disabled.includes(record.identity) && signedIn(record));
+  return !loginIsIn && !oneCanStart;
 }
 
 export const usesGateway = (gateway: GatewayUrlSource | undefined): boolean => gateway === "stored" || gateway === "install";
