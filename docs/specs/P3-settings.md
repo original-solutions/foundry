@@ -39,8 +39,8 @@ Out:
 | # | Topic | Decision |
 |---|-------|----------|
 | S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Credentials, Vims) and Personal (This browser, Labs). Review Gates shows once one of its pages is built. A page keeps its address whichever group it is in. Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
-| S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
-| S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
+| S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it, except that Schedules reads `GET /api/schedules` for its next run |
+| S3 | Machines | A page per machine, opened from the list on the Machines page. The nav lists no machines. The Machines page itself holds only that list and what spans the fleet |
 | S4 | Login coverage | The open project in Projects says which machines report holding its login |
 | S5 | Saving | Three rules, by where a value lives. See "Saving" |
 | S6 | Old spots | Consolidate. Each old spot keeps a one-line summary or a link to its Settings page, not a second copy of the controls |

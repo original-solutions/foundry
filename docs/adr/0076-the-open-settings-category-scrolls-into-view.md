@@ -8,7 +8,7 @@ The settings menu scrolls on its own when the window is shorter than it. The ope
 
 ## Decision
 
-`SettingsPage` scrolls the nav's current entry into view whenever the category or machine changes.
+`SettingsPage` scrolls the nav's current entry into view whenever the category changes.
 
 ## Code
 

@@ -17,7 +17,7 @@ Source: web/src/SettingsIntegrations.tsx, web/src/integrations.ts, web/src/setti
 - **Changed elsewhere**: an edited row whose saved value changes meanwhile reads `This changed elsewhere, to <value>, since you edited it.`, and the save button reads `Look again` once.
 - **Leave guard**: leaving with unsaved edits asks `You have unsaved changes. Leave and lose them?`
 - **Unknown integration**: `/settings/integrations/<name>` for a name not listed reads `No integration <name>` with link `Settings → Vims`.
-- **Summary elsewhere**: the settings list's `Vims` entry has the login, limit and relay, and every project whose repo is on GitHub gets a Vims block in Settings → Projects (not mapped here); there is no owners list.
+- **Summary elsewhere**: the settings list's `Vims` entry has the limit and relay, and every project whose repo is on GitHub gets a Vims block in Settings → Projects (not mapped here); there is no owners list.
 
 ## How to get to it (user POV)
 
