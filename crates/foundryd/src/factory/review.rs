@@ -297,9 +297,9 @@ pub fn verdict(bytes: &[u8], round: &Round) -> Option<Outcome> {
 }
 
 pub const POSTED_MARKER: &str = "<!-- review-gate-v2:comment -->";
-const POSTED_STATE: &str = "<!-- review-gate-v2:state ";
-const POSTED_STATE_END: &str = " -->";
-const POSTED_HANDED_OFF: &str = "<!-- review-gate-v2:handed-off -->";
+pub(crate) const POSTED_STATE: &str = "<!-- review-gate-v2:state ";
+pub(crate) const POSTED_STATE_END: &str = " -->";
+pub(crate) const POSTED_HANDED_OFF: &str = "<!-- review-gate-v2:handed-off -->";
 
 #[cfg(test)]
 #[cfg(not(macos_check))]
@@ -323,7 +323,7 @@ pub(crate) fn posted_round_state(status: &str, score: i64, head: &str) -> serde_
     })
 }
 
-fn last_state_block(body: &str) -> Option<&str> {
+pub(crate) fn last_state_block(body: &str) -> Option<&str> {
     let mut last = None;
     let mut rest = body;
     while let Some(at) = rest.find(POSTED_STATE) {
