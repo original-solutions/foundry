@@ -2,8 +2,8 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { ANTIGRAVITY_SINCE } from "../src/generated/limits";
-import { compareSettings, openSettings, settingsTest, themes } from "./settings-visual";
-import type { Api, Guard, Snapshot, Theme } from "./visual";
+import { compareSettings, openSettings, settingsTest, type Theme, themes } from "./settings-visual";
+import type { Api, Guard, Snapshot } from "./visual";
 
 interface Held {
   logins: string[];
