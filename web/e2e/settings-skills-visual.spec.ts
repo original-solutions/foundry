@@ -44,6 +44,21 @@ const test = settingsTest({
   } as unknown as Snapshot,
 });
 
+const INTRO = "Named by slash command. A new session starts with its own machine's skills.";
+
+const sideways = (pane: Locator) => pane.evaluate((one) => one.scrollWidth - one.clientWidth);
+
+async function expectInside(outer: Locator, parts: Locator[]) {
+  const frame = (await outer.boundingBox())!;
+  for (const part of parts) {
+    await part.scrollIntoViewIfNeeded();
+    await expect(part).toBeInViewport({ ratio: 1 });
+    const box = (await part.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(frame.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(frame.x + frame.width);
+  }
+}
+
 const rowOf = (pane: Locator, name: string) => pane.getByRole("listitem", { name, exact: true });
 
 for (const theme of themes) {
@@ -58,13 +73,14 @@ for (const theme of themes) {
       },
       reference: {
         remove: ["Add skills Button", "Write 3 lessons to folder Button", ...skills.flatMap(({ name, size }) => [`${name} Skill Row/${size}`, `${name} Skill Row/Row Menu`])],
-        blank: ["3 new lessons in refactor-un", "Write them to your skill fol", "Find a skill  →/Find a skill  →", ...skills.flatMap(({ name, drawn }) => [`${name} Skill Row/Command`, `${name} Skill Row/${drawn}`])],
+        blank: ["Page Intro", "3 new lessons in refactor-un", "Write them to your skill fol", "Find a skill  →/Find a skill  →", ...skills.flatMap(({ name, drawn }) => [`${name} Skill Row/Command`, `${name} Skill Row/${drawn}`])],
       },
       app: (pane) => {
         const band = pane.getByRole("region", { name: "Lessons" });
         const find = pane.getByRole("search", { name: "Find a skill" });
         return {
           blank: [
+            pane.getByText(INTRO),
             band.getByText("6 new lessons in 4 skills."),
             band.getByText(/writes them to its skills folders\.$/),
             find.locator("svg"),
@@ -92,9 +108,54 @@ for (const theme of themes) {
     ];
     const tops = await Promise.all(parts.map(async (part) => (await part.boundingBox())!.y));
     expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    await expect(parts[0]!).toHaveCSS("font-size", "26px");
+    await expect(parts[0]!).toHaveCSS("font-weight", "400");
     await expect(rowOf(pane, "babysit-prs")).toContainText("No new lessons");
-    expect(await pane.evaluate((one) => one.scrollWidth - one.clientWidth)).toBe(0);
+    expect(await sideways(pane)).toBe(0);
     await page.screenshot({ path: info.outputPath(`skills-390-${theme}.png`) });
+  });
+
+  for (const width of [390, 1440]) {
+    test(`${theme}: an open skill's lessons, Discard and its confirm fit the page at ${width} wide`, async ({ page, guard }) => {
+      await page.setViewportSize({ width, height: 1024 });
+      const pane = await openSettings(page, guard, theme, "/settings/skills");
+      const row = rowOf(pane, "refactor-until-happy");
+      await row.getByRole("button", { name: "Show lessons for refactor-until-happy" }).click();
+      const list = row.getByRole("list", { name: "New lessons" });
+      await expect(list.getByRole("listitem")).toHaveCount(3);
+      await expect(list.getByRole("button", { name: "Discard", exact: true })).toHaveCount(3);
+      await expectInside(row, [row.getByRole("button", { name: "Hide lessons for refactor-until-happy" }), list, ...(await list.getByRole("button", { name: "Discard", exact: true }).all())]);
+      expect(await sideways(pane)).toBe(0);
+
+      const lesson = list.getByRole("listitem").first();
+      await lesson.getByRole("button", { name: "Discard", exact: true }).click();
+      await expectInside(row, [list, lesson.getByRole("button", { name: "Cancel" }), lesson.getByRole("button", { name: "Discard lesson" })]);
+      expect(await sideways(pane)).toBe(0);
+      await lesson.getByRole("button", { name: "Cancel" }).click();
+      await expect(lesson.getByRole("button", { name: "Discard", exact: true })).toBeVisible();
+    });
+  }
+}
+
+for (const wide of [768, 896]) {
+  test(`the find and its Clear fit beside the heading, over no words, on a page ${wide} wide`, async ({ page, guard }) => {
+    const pane = await openSettings(page, guard, "light", "/settings/skills");
+    const library = pane.getByRole("list", { name: "Library" });
+    await page.setViewportSize({ width: 1100, height: 1024 });
+    const now = (await library.boundingBox())!.width;
+    await page.setViewportSize({ width: Math.ceil(1100 + wide - now), height: 1024 });
+    const column = (await library.boundingBox())!;
+    expect(Math.abs(column.width - wide)).toBeLessThanOrEqual(1);
+    const box = pane.getByRole("searchbox", { name: "Find a skill" });
+    await box.fill("refactor");
+    await expectInside(library, [box, pane.getByRole("button", { name: "Clear the find" })]);
+    const wordsEnd = await pane.getByText(INTRO).evaluate((one) => {
+      const words = document.createRange();
+      words.selectNodeContents(one);
+      return words.getBoundingClientRect().right;
+    });
+    expect(wordsEnd).toBeLessThan((await box.locator("..").boundingBox())!.x);
+    expect(await sideways(pane)).toBe(0);
   });
 }
 

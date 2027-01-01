@@ -265,10 +265,10 @@ describe("SettingsSkills drawn rows", () => {
     await waitFor(() => expect(rowOf("alpha").textContent).toContain("No new lessons"));
   });
 
-  it("introduces the page in the drawn words", async () => {
+  it("says a session starts with the skills of its own machine, not of the fleet", async () => {
     lessonServer([]);
     await open({ m1: withHub([hubSkill("alpha")]) });
-    expect(screen.getByText("Kept for the whole fleet and named by their slash command. Every new session starts with all of them.")).toBeDefined();
+    expect(screen.getByText("Named by slash command. A new session starts with its own machine's skills.")).toBeDefined();
   });
 });
 
@@ -345,6 +345,7 @@ describe("SettingsSkills lessons band", () => {
     );
     await open({ m1: withHub([hubSkill("review")]) });
     expect((await screen.findByRole("alert")).textContent).toBe("Could not read the lessons: the store is locked");
+    expect(rowOf("review").textContent).not.toContain("No new lessons");
   });
 
   it("reads the list again when the settings change", async () => {

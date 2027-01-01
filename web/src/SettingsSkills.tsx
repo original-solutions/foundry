@@ -16,11 +16,11 @@ const LESSON_LINES = 3;
 const NO_WRITER = "No machine writes lessons. Run foundryd lessons write-here on on the machine that holds your skills source.";
 const NAME_RULE = "a skill name is lowercase letters, digits and hyphens.";
 
-const INTRO = "Kept for the whole fleet and named by their slash command. Every new session starts with all of them.";
-const rowButton =
-  "h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold text-(--set-text) outline -outline-offset-[0.5px] outline-(--set-border) enabled:hover:bg-(--set-raised) focus-visible:outline-2 focus-visible:outline-(--set-accent-text) disabled:opacity-50";
-const dangerRowButton =
-  "h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold text-(--set-err) outline -outline-offset-[0.5px] outline-(--set-err) enabled:hover:bg-(--set-err)/10 focus-visible:outline-2 disabled:opacity-50";
+const INTRO = "Named by slash command. A new session starts with its own machine's skills.";
+const rowShape =
+  "h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold outline -outline-offset-[0.5px] focus-visible:outline-2 focus-visible:outline-(--set-accent-text) disabled:opacity-50";
+const rowButton = `${rowShape} text-(--set-text) outline-(--set-border) enabled:hover:bg-(--set-raised)`;
+const dangerRowButton = `${rowShape} text-(--set-err) outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
 
 const lessonsKey = ["lessons"];
 
