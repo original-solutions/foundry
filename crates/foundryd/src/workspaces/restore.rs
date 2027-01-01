@@ -81,7 +81,7 @@ impl Inner {
         let body = record.body;
         let project = body.project;
         let branch = body.branch.clone();
-        if branch.is_empty() {
+        if branch.is_empty() && at.is_none() {
             return Ok(Restored::Refused(Refusal::NoBranch));
         }
         let Some(folder) = folder.map(PathBuf::from) else {
@@ -114,7 +114,7 @@ impl Inner {
         }
         let clone = self.clone_path(project);
         let reference = format!("refs/heads/{branch}");
-        let tip = if tokio::fs::try_exists(&clone).await? {
+        let tip = if !branch.is_empty() && tokio::fs::try_exists(&clone).await? {
             self.rev(&clone, &reference).await?
         } else {
             None

@@ -920,6 +920,38 @@ mod at_the_reviewed_head {
     }
 
     #[tokio::test]
+    async fn a_workspace_made_without_a_branch_comes_back_beside_another_like_it() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let head = setup.remote_at(&remote, "refs/heads/main");
+        let made = async |name: &str| {
+            let workspaces = &setup.workspaces;
+            let id = workspaces
+                .create_held(remote.project, name, &head, Vec::new(), &remote.bare)
+                .await
+                .unwrap();
+            workspaces
+                .start_in(id, |folder| async move { Ok::<_, WorkspaceError>(folder) })
+                .await
+                .unwrap();
+            id
+        };
+        let gone = made("try-one").await;
+        made("try-two").await;
+        let folder = setup.folder_of(remote.project, gone);
+        setup.workspaces.archive(gone, true).await.unwrap();
+        assert!(!folder.exists());
+
+        let at = Some(folder.to_string_lossy().into_owned());
+        let answer = setup.workspaces.restore_at(gone, at, head.clone()).await;
+
+        assert_eq!(answer.unwrap(), Restored::Ready);
+        assert_eq!(head_of(&folder), head);
+        assert_eq!(checked_out(&folder), "");
+        assert!(!setup.record(gone).unwrap().deleted);
+    }
+
+    #[tokio::test]
     async fn a_head_no_remote_has_is_refused_and_nothing_is_made() {
         let setup = Setup::new();
         let remote = setup.project(&[("README.md", "hello\n")]);
