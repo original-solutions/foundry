@@ -1521,7 +1521,7 @@ describe("App", () => {
       expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
       expect(await within(nav).findByText(/3 runs/)).toBeDefined();
       expect(within(nav).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
-      expect(within(nav).getByRole("link", { name: /^Projects/ }).textContent).toContain("1 project · factory on 0");
+      expect(within(nav).getByRole("link", { name: /^Projects/ }).textContent).toBe("Projects1 project");
       expect(within(nav).getByRole("link", { name: /^This browser/ }).textContent).toContain("notifications · system · keys");
       expect(within(nav).getByRole("link", { name: /^Machines/ }).textContent).toContain("1 machine");
 

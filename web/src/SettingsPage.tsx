@@ -1,9 +1,13 @@
+import { useQuery } from "@tanstack/react-query";
 import { useParams } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
+import { antigravityInUse } from "./accounts";
 import { useFactoryOverview } from "./factory";
-import { readFactory, todoCount } from "./factoryReadout";
+import { readFactory, stoppedCount, todoCount } from "./factoryReadout";
 import { useLanding } from "./landing";
+import { pollEvery } from "./poll";
 import { ProjectWorkflow } from "./ProjectWorkflow";
+import { listSchedules, nextOf, schedulesKey } from "./scheduleApi";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAway } from "./SettingsAway";
 import { SettingsBrowser } from "./SettingsBrowser";
@@ -20,12 +24,21 @@ import { SettingsProjects } from "./SettingsProjects";
 import { SettingsSchedules } from "./SettingsSchedules";
 import type { PageProps } from "./SettingsRow";
 import { SettingsSkills } from "./SettingsSkills";
-import { AllSettings, NavGroups } from "./SettingsMap";
+import { NavGroups, SettingsBack, type Parent } from "./SettingsMap";
 import { categoryOf, navEntries, type Category } from "./settingsNav";
 import { spotOn } from "./settingSpots";
+import { useNow } from "./StepsPanel";
 import { useThemeChoice } from "./theme";
 
 const nowhere = () => undefined;
+const SCHEDULES_EVERY = 60_000;
+
+function parentOf(category: Category, opened: string | undefined, watching: boolean): Parent | undefined {
+  const to = (label: string): Parent => ({ label, to: "/settings/$category", params: { category } });
+  if (watching) return to("This browser");
+  if (opened === undefined) return undefined;
+  return to(category === "machines" ? "All machines" : "All projects");
+}
 
 export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys }: PageProps) {
   const { category: named, machine, integration, project } = useParams({ strict: false });
@@ -33,6 +46,17 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
   const watching = category === "browser" && named === "watching";
   const theme = useThemeChoice();
   const { data: overview } = useFactoryOverview(state.factory, state.settings.seq);
+  const read = readFactory(overview, state.factory, state.settings, (id) => id);
+  const scheduled = Object.keys(state.settings.schedules ?? {}).length > 0;
+  const { data: listed } = useQuery({
+    queryKey: [...schedulesKey, state.settings.seq],
+    queryFn: listSchedules,
+    enabled: scheduled,
+    retry: false,
+    placeholderData: (previous) => previous,
+    refetchInterval: pollEvery(SCHEDULES_EVERY, scheduled),
+  });
+  const now = useNow(SCHEDULES_EVERY);
 
   const groups = navEntries({
     factory: overview?.settings,
@@ -49,32 +73,33 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
     accountSettings: state.settings.accounts,
     notify: { ...notify.notify, desktop: notify.notify.desktop && notify.desktop === "allowed" },
     theme,
-    factoryTodo: todoCount(readFactory(overview, state.factory, state.settings, (id) => id)),
+    factoryTodo: todoCount(read),
+    stopped: stoppedCount(read),
+    antigravity: antigravityInUse(state, here, machines),
+    nextRun: scheduled ? nextOf(listed) : undefined,
+    now,
+    away: state.settings.away,
   });
   const props: PageProps = { state, machines, here, notify, onSchedule, onKeys };
-  const where = { category, machine, deeper: machine !== undefined || (integration !== undefined && !integrationOf(integration)) };
+  const where = { category, deeper: integration !== undefined && !integrationOf(integration) };
   const nav = useRef<HTMLElement>(null);
   const content = useRef<HTMLDivElement>(null);
   useLanding(content, "browser", category === "browser" && !watching ? spotOn("browser") : nowhere);
   useEffect(() => {
-    nav.current?.querySelector("[data-open]")?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-    const open = nav.current?.querySelectorAll('[aria-current="page"]');
-    open?.[open.length - 1]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [category, machine, integration]);
+    nav.current?.querySelector("[data-open]")?.scrollIntoView?.({ block: "nearest" });
+  }, [category]);
 
   return (
     <div className="flex h-full flex-col bg-(--set-bg) min-[720px]:flex-row">
-      <div className="relative shrink-0 min-[720px]:contents">
-        <nav
-          ref={nav}
-          aria-label="Settings"
-          className="flex shrink-0 gap-1 overflow-x-auto border-b border-(--set-border) p-2 max-[719px]:scroll-pr-20 max-[719px]:pr-20 max-[719px]:[scrollbar-width:none] min-[720px]:mr-[-0.5px] min-[720px]:box-content min-[720px]:bg-(--set-menu) min-[720px]:w-[259.5px] min-[720px]:flex-col min-[720px]:gap-0.5 min-[720px]:overflow-x-visible min-[720px]:overflow-y-auto min-[720px]:border-r min-[720px]:border-b-0 min-[720px]:px-3 min-[720px]:py-5"
-        >
-          <NavGroups groups={groups} where={where} />
-        </nav>
-        <AllSettings groups={groups} where={where} />
-      </div>
-      <div ref={content} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
+      <nav
+        ref={nav}
+        aria-label="Settings"
+        className="mr-[-0.5px] flex w-[260.5px] shrink-0 flex-col gap-0.5 overflow-y-auto border-r border-(--set-border) bg-(--set-menu) px-3 pt-6 pb-5 max-[719px]:hidden"
+      >
+        <NavGroups groups={groups} where={where} />
+      </nav>
+      <SettingsBack groups={groups} where={where} parent={parentOf(category, machine ?? project, watching)} />
+      <div ref={content} data-testid="settings-content" className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
         {category === "accounts" ? (
           <SettingsAccounts {...props} />
         ) : (

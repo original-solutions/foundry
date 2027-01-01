@@ -123,7 +123,7 @@ export function shownLines(region: Locator): Promise<string[]> {
       } else if (node instanceof Text && node.parentElement && !node.parentElement.closest("select, textarea, script, style")) {
         const range = document.createRange();
         range.selectNodeContents(node);
-        if (within(range.getBoundingClientRect()) && shown(node.parentElement)) add(node.parentElement, node.data);
+        if (within(range.getBoundingClientRect()) && shown(node.parentElement)) add(node.parentElement, getComputedStyle(node.parentElement).textTransform === "uppercase" ? node.data.toUpperCase() : node.data);
       }
     }
     return [...blocks.values()]

@@ -75,6 +75,7 @@ const drawn = {
       host: { vims: { kind: "vims", login: "acme", vcpu_limit: 8 } },
     },
     online: machines.map((one) => one.id),
+    protocol: Math.max(ANTIGRAVITY_SINCE, snapshot.protocol as number),
     status: Object.fromEntries(machines.map((one) => [one.id, "online"])),
     protocols: Object.fromEntries(machines.map((one) => [one.id, Math.max(ANTIGRAVITY_SINCE, snapshot.protocol as number)])),
     held: {
@@ -110,7 +111,7 @@ for (const theme of themes) {
         remove: ["REVIEW GATES group", "Review Gate navigation", "Council gate link", "Workflow integrations navigation"],
         blank: ["Director Nav Item/Nav Sub", "Council Nav Item/Council summary"],
       },
-      app: (menu) => ({ blank: [caption(menu, "Director"), caption(menu, "Council")] }),
+      app: (menu) => ({ remove: [menu.getByText("2 to do", { exact: true })], blank: [caption(menu, "Director"), caption(menu, "Council")] }),
     });
   });
 }

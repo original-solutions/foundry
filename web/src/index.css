@@ -257,6 +257,7 @@ body {
   --set-integrations: #6FE0BF;
   --set-personal: #FFA9CB;
   --set-menu-wash: 13.33%;
+  --set-menu-new: 13.33%;
   --set-menu-line: 38.43%;
 }
 
@@ -291,6 +292,7 @@ body {
   --set-integrations: #006955;
   --set-personal: #914066;
   --set-menu-wash: 9.8%;
+  --set-menu-new: 14.9%;
   --set-menu-line: 38.43%;
 }
 [data-radix-popper-content-wrapper]:has(> [data-page-anchored]) {

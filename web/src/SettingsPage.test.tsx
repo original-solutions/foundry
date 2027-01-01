@@ -27,7 +27,7 @@ describe("SettingsPage integrations", () => {
     const links = within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"));
     expect(links).not.toContain("/settings/integrations");
     expect(links.indexOf("/settings/integrations/vims")).toBe(links.indexOf("/settings/credentials") + 1);
-    const vims = within(nav()).getByRole("link", { name: /Vims/ });
+    const vims = within(nav()).getByRole("link", { name: /^Vims/ });
     expect(vims.getAttribute("aria-current")).toBe("page");
     expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
     expect(vims.textContent).toMatch(/^Vims\s*8 vCPU$/);
@@ -91,14 +91,14 @@ describe("SettingsPage's way back on a phone", () => {
     const { row } = await back(path);
     expect(row.textContent).toBe("Settings");
     expect(within(row).queryByRole("link")).toBeNull();
+    expect(nav().className.split(" ")).toContain("max-[719px]:hidden");
     fireEvent.click(within(row).getByRole("button", { name: "All settings" }));
     expect(within(await screen.findByRole("dialog", { name: "All settings" })).getAllByRole("link")).toHaveLength(12);
-    expect(nav().className.split(" ")).toContain("max-[719px]:hidden");
   });
 
   it.each([
     ["/settings/machines/m1", "All machines", "/settings/machines"],
-    ["/settings/projects/p1", "All projects", "/settings/projects"],
+    ["/settings/projects/p1/workflow", "All projects", "/settings/projects"],
     ["/settings/watching", "This browser", "/settings/browser"],
   ])("goes back to its parent from %s, and keeps every category two presses away", async (path, label, href) => {
     const { row } = await back(path);

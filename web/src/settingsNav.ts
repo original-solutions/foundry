@@ -1,16 +1,17 @@
 import { linkOptions } from "@tanstack/react-router";
-import { accountsSummary, providerLabel } from "./accounts";
+import { accountsAtLimit, accountsSummary, providerLabel } from "./accounts";
 import { directorDefaults } from "./directorApi";
-import type { FactorySettings, MachineHeld, Project, ProjectFactory, SharedSettings } from "./api";
+import type { FactorySettings, MachineHeld, Project, ProjectFactory, Schedule, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
-import { offlineCount, rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
+import { rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
 import { BrainCircuitIcon, LayersIcon, PlugIcon, ShieldCheckIcon, UserRoundIcon } from "./icons";
-import { integrationOf } from "./integrations";
+import { integrationOf, vimsLimits, vimsSettings } from "./integrations";
 import { plural } from "./labels";
 import { councilSeats, FACTORYS, seatNamed } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
+import { nextRunText, type NextRun } from "./scheduleApi";
 import type { ThemeChoice } from "./theme";
 
 export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "vims" | "browser" | "labs";
@@ -31,14 +32,24 @@ export interface NavInput {
   notify: Notify;
   theme: ThemeChoice;
   factoryTodo?: number;
+  stopped?: number;
+  antigravity?: boolean;
+  nextRun?: NextRun;
+  now?: number;
+  away?: AwaySettings;
+}
+
+export interface NavBadge {
+  text: string;
+  says?: string;
+  tone: "err" | "warn" | "new";
 }
 
 export interface NavEntry {
   category: Category;
   label: string;
   summary?: string;
-  alert?: string;
-  machines?: { id: string; name: string; chip?: "offline" | "paused" | "update ready" | "coordinator" }[];
+  badges?: NavBadge[];
 }
 
 export const groupLooks = {
@@ -84,33 +95,39 @@ export function categoryOf(name: string | undefined): Category {
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
 
-function chip(machine: MachineView, held: Record<string, MachineHeld>): NonNullable<NavEntry["machines"]>[number]["chip"] {
+const counted = (count: number, text: string, tone: NavBadge["tone"]): NavBadge[] => (count > 0 ? [{ text: `${count} ${text}`, tone }] : []);
+
+function machineState(machine: MachineView, held: Record<string, MachineHeld>): "offline" | "paused" | "update ready" | undefined {
   if (machine.status === "offline") return "offline";
   if (isPaused(machine)) return "paused";
   if (machine.sample?.update_ready || waitingCliUpdates([machine], held).length > 0) return "update ready";
-  if (machine.acting) return "coordinator";
   return undefined;
 }
 
-function schedulesSummary(schedules: SharedSettings["schedules"]): string {
+function machineBadges(machines: MachineView[], held: Record<string, MachineHeld>): NavBadge[] {
+  const states = machines.map((m) => machineState(m, held));
+  const count = (state: string) => states.filter((s) => s === state).length;
+  const badges = [...counted(count("offline"), "offline", "err"), ...counted(count("paused"), "paused", "warn"), ...counted(count("update ready"), "update ready", "new")];
+  return badges.length > 1 ? badges.map(({ text, tone }) => ({ text: text.split(" ")[0], says: text, tone })) : badges;
+}
+
+const repeats: [Schedule["when"]["every"], string][] = [
+  ["day", "daily"],
+  ["weekday", "on weekdays"],
+  ["week", "weekly"],
+];
+
+function schedulesSummary({ schedules, nextRun, now }: Pick<NavInput, "schedules" | "nextRun" | "now">): string {
   const all = Object.values(schedules ?? {});
   if (all.length === 0) return "None";
-  const paused = all.filter((s) => s.paused).length;
-  return paused > 0 ? `${plural(all.length, "schedule")} · ${paused} paused` : plural(all.length, "schedule");
+  const parts = repeats.map(([every, says]) => ({ count: all.filter((s) => s.when.every === every).length, says })).filter((p) => p.count > 0);
+  return [...parts.map((p) => `${p.count} ${p.says}`), ...(nextRun && now !== undefined ? [nextRunText(nextRun, now)] : [])].join(" · ");
 }
 
-function skillsSummary(held: Record<string, MachineHeld> | undefined, lessons: SharedSettings["lessons"]): string {
+function skillsSummary(held: Record<string, MachineHeld> | undefined): string {
   const hubs = Object.values(held ?? {}).flatMap((h) => (h.hub ? [h.hub] : []));
   if (hubs.length === 0) return "None";
-  const count = new Set(hubs.flatMap((hub) => hub.map((s) => s.name))).size;
-  const fresh = Object.keys(lessons ?? {}).length;
-  return fresh > 0 ? `${plural(count, "skill")} · ${plural(fresh, "new lesson")}` : plural(count, "skill");
-}
-
-export function directorSummary(director: SharedSettings["director"]): string {
-  const { needs_info, stuck_retry, answers_per_issue, paused, disputed_finding } = director ?? directorDefaults;
-  const line = `needs info: ${needs_info} · retry: ${stuck_retry} · disputed: ${disputed_finding ?? "off"} · ${plural(answers_per_issue, "answer")} per issue`;
-  return paused ? `paused · ${line}` : line;
+  return plural(new Set(hubs.flatMap((hub) => hub.map((s) => s.name))).size, "skill");
 }
 
 function browserSummary({ notify, theme }: Pick<NavInput, "notify" | "theme">): string {
@@ -122,13 +139,15 @@ export function watchingLine({ away, machines, held }: { away: AwaySettings | un
   return away && `digest ${away.digest_at} · ${webhookSummary(machines, held)}`;
 }
 
+const webhookHolders = (machines: MachineView[], held: NavInput["held"]) => rankedMachines(machines).filter((m) => held?.[m.id]?.notify_webhook === true);
+
 function webhookSummary(machines: MachineView[], held: NavInput["held"]): string {
   const ranked = rankedMachines(machines);
-  const holds = (m: MachineView) => held?.[m.id]?.notify_webhook === true;
-  const holding = ranked.filter(holds).length;
+  const holders = webhookHolders(machines, held);
+  const holding = holders.length;
   if (holding === 0) return "no webhook";
   const acting = ranked.find((m) => m.acting);
-  return `webhook on ${holding} of ${ranked.length}${acting && !holds(acting) ? " · not on the coordinator" : ""}`;
+  return `webhook on ${holding} of ${ranked.length}${acting && !holders.includes(acting) ? " · not on the coordinator" : ""}`;
 }
 
 export function councilSummary(council: SharedSettings["council"]): string {
@@ -141,49 +160,45 @@ export function councilSummary(council: SharedSettings["council"]): string {
 }
 
 export function navEntries(input: NavInput): NavGroup[] {
-  const label = (category: Category) => categories.find((c) => c.category === category)!.label;
-  const offline = offlineCount(input.machines);
-  const factoryOn = input.projects.filter((p) => input.projectFactory[p.id]?.on).length;
+  const entry = (category: Category, summary: string | undefined, badges: NavBadge[] = []): NavEntry => ({
+    category,
+    label: categories.find((c) => c.category === category)!.label,
+    summary,
+    ...(badges.length > 0 && { badges }),
+  });
+  const stopped = input.stopped ?? 0;
+  const stoppedText = `${stopped} stopped`;
+  const projects = plural(input.projects.length, "project");
+  const paused = Object.values(input.schedules ?? {}).filter((s) => s.paused).length;
+  const fresh = Object.keys(input.lessons ?? {}).length;
+  const machines = plural(input.machines.length, "machine");
+  const noWebhook = input.away !== undefined && webhookHolders(input.machines, input.held).length === 0;
   return [
     {
       title: "Operations",
       entries: [
-        { category: "factory", label: label("factory"), summary: input.factory && settingsLine(input.factory), ...(input.factoryTodo ? { alert: `${input.factoryTodo} to do` } : {}) },
-        { category: "projects", label: label("projects"), summary: `${plural(input.projects.length, "project")} · factory on ${factoryOn}` },
-        { category: "schedules", label: label("schedules"), summary: schedulesSummary(input.schedules) },
-        {
-          category: "machines",
-          label: label("machines"),
-          summary: offline > 0 ? `${plural(input.machines.length, "machine")} · ${offline} offline` : plural(input.machines.length, "machine"),
-          machines: input.machines.map((m) => {
-            const c = chip(m, input.held ?? {});
-            return { id: m.id, name: m.name, ...(c && { chip: c }) };
-          }),
-        },
+        entry("factory", input.factory && settingsLine(input.factory), counted(input.factoryTodo ?? 0, "to do", "warn")),
+        entry("projects", stopped > 0 ? `${projects} · ${stoppedText}` : projects, stopped > 0 ? [{ text: String(stopped), says: stoppedText, tone: "err" }] : []),
+        entry("schedules", schedulesSummary(input), counted(paused, "paused", "warn")),
+        entry("machines", vimsSettings(input.host).login.trim() === "" ? machines : `${machines} · Vims`, machineBadges(input.machines, input.held ?? {})),
       ],
     },
     {
       title: "Intelligence",
       entries: [
-        { category: "accounts", label: label("accounts"), summary: accountsSummary(input.accounts, input.accountSettings) },
-        { category: "skills", label: label("skills"), summary: skillsSummary(input.held, input.lessons) },
-        { category: "director", label: label("director"), summary: directorSummary(input.director) },
-        { category: "council", label: label("council"), summary: councilSummary(input.council) },
+        entry("accounts", accountsSummary(input.accounts, input.accountSettings, input.antigravity), counted(accountsAtLimit(input.accounts, input.accountSettings), "at limit", "warn")),
+        entry("skills", skillsSummary(input.held), fresh > 0 ? [{ text: `${fresh} new`, says: plural(fresh, "new lesson"), tone: "new" }] : []),
+        entry("director", (input.director ?? directorDefaults).paused ? "off" : "running"),
+        entry("council", councilSummary(input.council)),
       ],
     },
     {
       title: "Integrations",
-      entries: [
-        { category: "credentials", label: label("credentials"), summary: "Services and tokens" },
-        { category: "vims", label: label("vims"), summary: integrationOf("vims")?.summary(input.host) },
-      ],
+      entries: [entry("credentials", "Services and tokens"), entry("vims", vimsLimits(input.host))],
     },
     {
       title: "Personal",
-      entries: [
-        { category: "browser", label: label("browser"), summary: browserSummary(input) },
-        { category: "labs", label: label("labs"), summary: "Experimental features" },
-      ],
+      entries: [entry("browser", browserSummary(input), noWebhook ? [{ text: "no webhook", tone: "warn" }] : []), entry("labs", "Experimental features")],
     },
   ];
 }

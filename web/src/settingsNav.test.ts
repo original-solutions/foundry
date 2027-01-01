@@ -72,7 +72,7 @@ describe("navEntries and the AI accounts", () => {
 
 describe("director", () => {
   it("says running, or off while Pause is on", () => {
-    const director = { needs_info: "draft", stuck_retry: "send", answers_per_issue: 2, paused: false };
+    const director = { needs_info: "draft" as const, stuck_retry: "send" as const, answers_per_issue: 2, paused: false };
     expect(entry("director", { director }).summary).toBe("running");
     expect(entry("director", { director: { ...director, paused: true } }).summary).toBe("off");
   });

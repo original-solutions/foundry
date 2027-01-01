@@ -16,7 +16,7 @@ const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "In
 const titles = ["Operations", "Intelligence", "Integrations", "Personal"];
 
 const listed = (scope: Locator) =>
-  scope.evaluate((element) => [...element.querySelectorAll('p, a[href^="/settings"]')].map((node) => (node.matches("a") ? node.querySelector("span")!.firstChild!.textContent : node.textContent)));
+  scope.evaluate((element) => [...element.querySelectorAll('[data-group] p, a[href^="/settings"]')].map((node) => (node.matches("a") ? node.querySelector("span")!.firstChild!.textContent : node.textContent)));
 
 const looks = {
   light: {
@@ -101,7 +101,7 @@ for (const theme of ["light", "dark"] as const) {
         if (group !== "Personal") expect(others.length).toBeGreaterThan(0);
         for (const at of others) {
           const other = await read(links.nth(at));
-          expect(other).toMatchObject({ wash: CLEAR, bar: "none", radius: "6px", height: 47, x: marked.x + 2, textX: marked.textX });
+          expect(other).toMatchObject({ wash: CLEAR, bar: "none", radius: "6px", height: 47, x: marked.x + 2, textX: marked.textX - 2 });
           expect(await read(links.nth(at).locator("> span").first())).toMatchObject({ colour: look.name, size: "14px", weight: "500" });
         }
         for (const summary of await links.locator("> span[title]").all()) {
@@ -144,7 +144,7 @@ for (const theme of ["light", "dark"] as const) {
           const colour = look.colours[group];
           await expect(menu(page)).toBeHidden();
           const row = page.getByTestId("settings-back");
-          expect(await read(row)).toMatchObject({ x: 0, y: 57, width: 390, height: 32 });
+          expect(await read(row)).toMatchObject({ x: 0, y: 56, width: 390, height: 32 });
           const back = row.getByRole("button", { name: "All settings" });
           expect(await read(back)).toMatchObject({ colour: look.back, size: "14px", weight: "600" });
           expect(await read(back.locator("svg"))).toMatchObject({ x: 13, width: 20, height: 20 });
