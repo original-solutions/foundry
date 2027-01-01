@@ -27,7 +27,7 @@ When the bar is short of room, for example in a split with Steps open, what you 
 
 ## Sessions and shells
 
-A session is Claude Code, or [Codex](#start-codex), [Antigravity](#start-antigravity) or [Grok](#start-grok) when you pick it. A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
+A session is Claude Code, or [Codex](#start-codex), [Antigravity](#start-antigravity) or [Grok](#start-grok) when you pick it or when [the form starts on it](#which-agent-the-form-starts-on). A shell is a plain command line in the same worktree, for running tests, checking git or making an edit yourself. Both show in the tab strip and the jump palette, and both take typing: click in the terminal and type.
 
 Only a session reports what it is doing. A shell shows **Open** while it is open, **Ended** after a clean exit and **Failed · exit N** after any other. In a factory run's workspace, a terminal that has ended says where the run stands instead, and so does an open shell. See [Session states](#session-states).
 
@@ -35,12 +35,18 @@ Only a session reports what it is doing. A shell shows **Open** while it is open
 
 Press **+**, then choose:
 
-- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**: it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex, Antigravity or Grok. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** brings back today only if it was Claude Code's default login there.
+- **New session…** opens the **New session** dialog. **Workspace** names the project, branch and machine the session starts in. Write an optional **Prompt**, and the agent you pick starts on it the moment it opens; the paperclip in the prompt box attaches files. **Model** reads like **Claude · opus · high**. It can start on [another agent](#which-agent-the-form-starts-on) when Claude cannot start on this machine. On Claude it starts on the model and effort **Settings → AI accounts** shows, `opus` and `high` when none is set. On a machine whose Foundry is too old to take a chosen effort or account it reads **auto**, its efforts are greyed out, and Claude Code picks the effort. Click it to pick another model or effort, or Codex, Antigravity or Grok. **Account** says which account the session runs on; on such a machine it is plain text and the machine picks the account. **Start session**, or `Cmd+Enter` (`Ctrl+Enter` elsewhere) from the prompt box, starts it. If the machine refuses the start because the account is at its usage limit, signed out or failed, the dialog says why, with **Try again** for an account at its limit or failed, **Sign in again** for one signed out, and **Pick another account**. See [Try a failed account again](#try-a-failed-account-again), and [AI accounts](settings.md#ai-accounts) for a signed-out Claude account, which **Sign in again** brings back today only if it was Claude Code's default login there.
 - **New shell** opens a shell at once and takes you to it.
 
 ![The plus menu with New session and New shell](images/sessions-new-menu.png)
 
 ![The New session dialog with a workspace, a prompt, the model and effort, and the account](images/sessions-new-dialog.png)
+
+### Which agent the form starts on
+
+**New task** and **New session** start on Claude. On this machine, the one whose page you have open, they start on another agent when it has no Claude account and no gateway. That agent is the first of Codex, Antigravity and Grok that is installed here and can start. Codex and Grok need an account here that is not disabled, signed out or failed. Antigravity needs its own sign-in. Codex and Antigravity also need models Foundry could read. When none of them can start, the form stays on Claude.
+
+An agent you pick stays picked, and so does the account it was picked with.
 
 ### What a Claude session does without asking
 
@@ -55,11 +61,11 @@ A Claude session you start or resume on one of your machines does not ask before
 
 ### Start Codex
 
-Codex runs on a machine you name, and only when you pick it. Codex must be installed there ([What you need](../install.md#what-you-need)), and its account must be signed in or its key added under [Settings → AI accounts](settings.md#ai-accounts).
+Codex runs on a machine you name, when you pick it or when [the form starts on it](#which-agent-the-form-starts-on). Codex must be installed there ([What you need](../install.md#what-you-need)), and its account must be signed in or its key added under [Settings → AI accounts](settings.md#ai-accounts).
 
-1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has Codex, the list has **Claude** and **Codex** at its side. When it does not, it says `Codex is not installed on <machine>.` The dialog always opens on Claude.
+1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has Codex, the list has **Claude** and **Codex** at its side. When it does not, it says `Codex is not installed on <machine>.` The dialog opens on Claude, except as [Which agent the form starts on](#which-agent-the-form-starts-on) says.
 2. Click **Codex**, then pick a model and an effort. When Foundry could not read the machine's Codex models, type the model's name instead. With no effort picked it reads **auto** and Codex uses its own.
-3. In **New session**, check **Account**. It names the account and what pays for it: **Subscription**, **API key** or **Endpoint**. With nothing picked, the first account in the **Codex** list that is not disabled and is on that machine is used. When that one cannot start, Foundry refuses the start and never moves on to the next. A Codex session never uses the machine's gateway.
+3. In **New session**, check **Account**. It names the account and what pays for it: **Subscription**, **API key** or **Endpoint**. With nothing picked, the first account in the **Codex** list that is not disabled and is on that machine is used. When that one cannot start, Foundry refuses the start and never moves on to the next. When this machine has no Claude account and no gateway, the form itself names the first of those accounts that is not signed out or failed. A Codex session never uses the machine's gateway.
 4. Press **Start session**, or **Start** in **New task**.
 
 What is different from a Claude session:
@@ -72,7 +78,7 @@ What is different from a Claude session:
 
 ### Start Antigravity
 
-Antigravity is Google's agent, and `agy` is its command. It runs on a machine you name, and only when you pick it. `agy` 1.6.4 or later must be installed there and signed in to a Google account: [Antigravity](settings.md#antigravity) in AI accounts says how. Each machine has one account for it, and a fleet that several people share [must not run it on one person's plan](settings.md#antigravity).
+Antigravity is Google's agent, and `agy` is its command. It runs on a machine you name, when you pick it or when [the form starts on it](#which-agent-the-form-starts-on). `agy` 1.6.4 or later must be installed there and signed in to a Google account: [Antigravity](settings.md#antigravity) in AI accounts says how. Each machine has one account for it, and a fleet that several people share [must not run it on one person's plan](settings.md#antigravity).
 
 1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has `agy`, the list has **Antigravity** at its side. When it does not, it says `Antigravity is not installed on <machine>.`
 2. Click **Antigravity**, then pick a model. There is no effort to pick: the model's name says it, as in `gemini-4-neon-low`. When Foundry could not read the machine's models, type the model's name instead.
@@ -96,11 +102,11 @@ What is different from a Claude session:
 
 ### Start Grok
 
-Grok Build is xAI's agent, and `grok` is its command. It runs on a machine you name, and only when you pick it. `grok` 1.0.116 or later must be installed there, and the machine needs a Grok account: [Grok](settings.md#grok) in AI accounts says how to add one, which also installs a missing `grok`. A fleet that several people share [must not run it on one person's plan](settings.md#grok).
+Grok Build is xAI's agent, and `grok` is its command. It runs on a machine you name, when you pick it or when [the form starts on it](#which-agent-the-form-starts-on). `grok` 1.0.116 or later must be installed there, and the machine needs a Grok account: [Grok](settings.md#grok) in AI accounts says how to add one, which also installs a missing `grok`. A fleet that several people share [must not run it on one person's plan](settings.md#grok).
 
 1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has `grok`, the list has **Grok** at its side. When it does not, it says `Grok is not installed on <machine>.`
 2. Click **Grok**. Type a model's name, or leave it empty for Grok's own default. Pick an effort, or leave it on **auto** and Grok uses its own.
-3. Check **Account**. The first account on that machine by label is picked, and you can pick another. When Grok cannot start there, the dialog says why:
+3. Check **Account**. The first account on that machine by label is picked, and you can pick another. When this machine has no Claude account and no gateway, the first one by label that can start is picked here instead. When Grok cannot start there, the dialog says why:
    - `No Grok account on <machine>.` Press **Add account** beside it.
    - `<label> is signed out on <machine>.` Press **Sign in again** beside it.
    - The account is **Failed**. Press **Try again**: see [Try a failed account again](#try-a-failed-account-again).

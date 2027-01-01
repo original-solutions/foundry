@@ -95,7 +95,7 @@ One issue (A) lands all of it, behind `GROK_SINCE` (*new*), set as `AGENTS.md` s
 
 ### What the web shows
 
-**New Session** offers Grok on a named machine, with the model, the effort and the account. The first account by label is picked, and the person can pick another. A start always names its account. It is refused, in the web and by the machine, with the first of these that holds:
+**New Session** offers Grok on a named machine, with the model, the effort and the account. The first account by label is picked, and the person can pick another. On the machine serving the page, when it has no Claude account and no gateway, the first one by label that can start is picked instead, and the form can start on Grok ([new-task.md](../feature-map/new-task.md)). A start always names its account. It is refused, in the web and by the machine, with the first of these that holds:
 
 | When | Words |
 |---|---|
