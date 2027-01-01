@@ -6755,6 +6755,43 @@ mod machine_pause {
     }
 }
 
+mod compiles_waiting {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_workspace_on_a_machine_picked_by_name_is_made_whatever_waits() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        daemon.list_me("studio");
+        daemon.limit(daemon.me, 4, 1.0);
+        {
+            let mut store = daemon.store.lock().unwrap();
+            let record = AnyRecord::MachineSample(Record {
+                owner: daemon.me,
+                version: store.own_next_version().unwrap(),
+                deleted: false,
+                body: foundry_proto::record::MachineSample {
+                    load_per_core: 0.1,
+                    free_data_volume: Bytes(DISK),
+                    sessions: 0,
+                    compiles_waiting: 2,
+                    longest_wait_secs: 600,
+                    ..foundry_proto::record::MachineSample::fixture()
+                },
+            });
+            assert_eq!(
+                store.apply(&record, daemon.me).unwrap(),
+                crate::store::Applied::Stored
+            );
+        }
+        let body = serde_json::json!({"project": project, "base": "main", "name": "named", "machine": daemon.me});
+        let reply = daemon.call("POST", "/api/workspaces", Some(body)).await;
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        assert!(reply.json().get("warning").is_none(), "{}", reply.body);
+        assert!(daemon.workspace_named("named").is_some());
+    }
+}
+
 mod schedule_effort;
 
 mod factory_resume_by_comment;
