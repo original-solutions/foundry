@@ -139,7 +139,8 @@ pub const QUEUE_NOTE_SINCE: u16 = 90;
 pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
-pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 94;
+pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
+pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 95;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2566,7 +2567,7 @@ mod antigravity_accounts {
 
     #[test]
     fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, REVIEW_PERSONAS_SINCE + 1);
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
         assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }

@@ -206,7 +206,7 @@ Under the merge queue, a project whose repo is on GitHub has an **In effect** bl
 
 **Rename** and **Remove** are in the `…` menu at the top of an open project, beside **Reset all to defaults**. Press Escape or click elsewhere to close the menu. **Rename** opens a field with the project's name, with **Save** and **Cancel**. A renamed project keeps its settings. If Foundry refuses the name, the reason shows beside the project. **Remove** asks first. Click **Remove from every machine** to confirm, or **Cancel**. Foundry refuses while a live workspace made from the project exists, and says why beside the project.
 
-**Add project**, at the top right of the page, opens a dialog that takes a **Name** and a **Repo URL**. Click **Add**, and the dialog closes and the new project is picked in the task box. If Foundry refuses, the reason shows under the form and what you typed stays.
+**Add project**, at the top right of the page, opens a dialog that takes a **Name** and a **Repo URL**. Click **Add**, and the dialog closes and the new project is picked in the task box. Foundry first checks that this machine can read the repo, with the login a task in it will use. If it cannot, the button reads **Add anyway**, for a repo only another machine can read. If Foundry refuses, the reason shows under the form and what you typed stays.
 
 **Rename**, **Remove** and **Add** are sent at once, not through the bar. The **Projects** dialog in the task box is a shortcut to the same list. See [Projects](getting-started.md#projects).
 
