@@ -137,7 +137,7 @@ function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) 
         <ChevronIcon className="shrink-0 text-(--set-muted)" />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content loop data-testid="models-menu" aria-label={`Models available on ${name}`} side="top" align="start" sideOffset={6} collisionPadding={8} className={`${dropdown} max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) overflow-y-auto px-1.5 pt-3 pb-2.5`}>
+        <DropdownMenu.Content loop style={{ outline: undefined }} data-testid="models-menu" aria-label={`Models available on ${name}`} side="top" align="start" sideOffset={6} collisionPadding={8} className={`${dropdown} max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) overflow-y-auto px-1.5 pt-3 pb-2.5`}>
           <p className="mb-[13px] truncate px-[7px] text-[12px] leading-[15px] font-semibold text-(--set-muted)">Available on {name}</p>
           <DropdownMenu.RadioGroup value={texts.model} onValueChange={(model) => onChange(withModel(texts, model, offered))}>
             {[...new Set(offered.map((o) => o.model))].map((model, at) => {

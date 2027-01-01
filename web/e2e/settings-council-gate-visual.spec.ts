@@ -99,7 +99,7 @@ async function openModels(page: Page): Promise<Locator> {
 
 async function chooseSeat(page: Page) {
   await chooseCodexWork(page);
-  await (await openModels(page)).getByRole("button", { name: "gpt-5.4", exact: true }).click();
+  await (await openModels(page)).getByRole("menuitemradio", { name: "gpt-5.4", exact: true }).click();
   await seatDialog(page).getByRole("combobox", { name: "Effort" }).selectOption("high");
   await blur(page);
 }
