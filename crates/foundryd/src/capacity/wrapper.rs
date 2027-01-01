@@ -110,8 +110,7 @@ fn wait(
 ) -> io::Result<Option<Runner>> {
     let cargo = std::os::unix::process::parent_id();
     let mut waiter = Waiter::join(&queue.hold(WAITER_PATIENCE)?, request, world)?;
-    let joined = world.now();
-    let mut said = false;
+    let mut notice = Notice::new(world.now());
     loop {
         let step = queue
             .hold(WAITER_PATIENCE)
@@ -127,8 +126,7 @@ fn wait(
         };
         let now = world.now();
         note.write(waiter.ticket(), "waiting", now);
-        if !said && now.saturating_sub(joined) >= SAY_AFTER_MS {
-            said = true;
+        if notice.is_due(now) {
             let _ = say(&waits(request, waiter.asked(), room, ahead));
         }
         std::thread::sleep(if ahead < NEAR {
@@ -141,6 +139,26 @@ fn wait(
             note.remove();
             return Ok(None);
         }
+    }
+}
+
+struct Notice {
+    joined: u64,
+    said: bool,
+}
+
+impl Notice {
+    fn new(joined: u64) -> Self {
+        Self {
+            joined,
+            said: false,
+        }
+    }
+
+    fn is_due(&mut self, now: u64) -> bool {
+        let due = !self.said && now.saturating_sub(self.joined) >= SAY_AFTER_MS;
+        self.said |= due;
+        due
     }
 }
 
@@ -340,6 +358,16 @@ impl Note {
 mod tests {
     use super::*;
     use crate::capacity::request::Kind;
+
+    #[test]
+    fn a_wait_under_two_seconds_is_not_said_and_a_longer_one_is_said_once() {
+        let mut notice = Notice::new(5_000);
+        assert!(!notice.is_due(5_000));
+        assert!(!notice.is_due(6_999));
+        assert!(notice.is_due(7_000));
+        assert!(!notice.is_due(7_001));
+        assert!(!notice.is_due(60_000));
+    }
 
     #[test]
     fn the_line_says_who_waits_for_how_much_and_behind_how_many() {
