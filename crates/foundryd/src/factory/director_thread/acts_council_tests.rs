@@ -1,0 +1,328 @@
+use foundry_proto::director_thread::{CouncilAsked, CouncilVote};
+use foundry_proto::factory::Provider;
+
+use super::*;
+use crate::factory::director_thread::body::numbered;
+
+const QUESTION: &str = "Retry it or close it?";
+
+fn council(question: &str) -> Value {
+    json!({
+        "do": "council",
+        "question": question,
+        "choices": ["Retry the run", "Close the issue"],
+        "leaning": 1,
+        "why": "It nearly passed.",
+        "issues": [{ "repo": REPO, "issue": 7 }],
+        "runs": [run(7)],
+    })
+}
+
+fn without(change: impl FnOnce(&mut Value)) -> DirectorAct {
+    let mut asked = council(QUESTION);
+    change(&mut asked);
+    listed(&list(&json!([asked]))).actions.remove(0)
+}
+
+fn reason(act: &DirectorAct) -> &str {
+    match act {
+        DirectorAct::NotTaken { reason, .. } => reason,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn vote(model: &str, choice: Option<u32>) -> CouncilVote {
+    CouncilVote {
+        member: "5".into(),
+        provider: Provider::Claude,
+        model: model.into(),
+        choice,
+        why: format!("{model} says so."),
+    }
+}
+
+impl Machine {
+    fn held(&self) -> (Vec<FactoryBody>, Results) {
+        let held = self.store.lock().unwrap().director_thread().unwrap();
+        let replies: Vec<_> = held
+            .iter()
+            .filter_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => Some(reply.clone()),
+                _ => None,
+            })
+            .collect();
+        (held, Results::of(self.records()).among(&replies))
+    }
+
+    fn council_ends(&self, state: DirectorActionState, decided: Option<u32>) -> CouncilPlace {
+        let (thread, _) = self.held();
+        let (reply, index) = thread
+            .iter()
+            .find_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => reply
+                    .actions
+                    .iter()
+                    .position(|act| matches!(act, DirectorAct::Council { .. }))
+                    .map(|index| (reply.clone(), index)),
+                _ => None,
+            })
+            .unwrap();
+        write(
+            &self.store,
+            self.id,
+            DirectorAction {
+                message: reply.message,
+                reply: reply.place,
+                at: "now".into(),
+                index: u32::try_from(index).unwrap(),
+                act: reply.actions[index].clone(),
+                before: None,
+                releases: Vec::new(),
+                result: None,
+                state,
+                council: Some(CouncilAsked {
+                    turn_at: None,
+                    machine: None,
+                    votes: vec![vote("fable", Some(1)), vote("gpt", decided.or(Some(2)))],
+                    decided,
+                }),
+            },
+        )
+        .unwrap();
+        CouncilPlace {
+            reply: reply.place,
+            index: u32::try_from(index).unwrap(),
+        }
+    }
+
+    fn carries_out(&self, items: &Value, decision: CouncilPlace) {
+        let listed = listed(&list(items));
+        self.thread()
+            .reply_with(
+                DirectorMessageId(Uuid::from_u128(1)),
+                DirectorAnswer::Answered { text: listed.text },
+                None::<DirectorWork>,
+                Acted {
+                    actions: listed.actions,
+                    left: listed.left,
+                    follow_up: false,
+                    decision: Some(decision),
+                },
+            )
+            .unwrap();
+    }
+}
+
+fn due(follow_up: bool, decision: Option<CouncilPlace>) -> Due {
+    Due {
+        message: DirectorMessageId(Uuid::from_u128(1)),
+        follow_up,
+        decision,
+    }
+}
+
+#[test]
+fn a_question_is_read_with_its_choices_leaning_and_what_it_is_about() {
+    let act = without(|asked| {
+        asked["question"] = json!("  Retry it or close it?\n");
+        asked["issues"][0]["repo"] = json!("https://github.com/acme/app");
+    });
+    let DirectorAct::Council {
+        question,
+        choices,
+        leaning,
+        why,
+        issues,
+        runs,
+    } = act
+    else {
+        panic!("{act:?}");
+    };
+    assert_eq!(question, QUESTION);
+    assert_eq!(choices, ["Retry the run", "Close the issue"]);
+    assert_eq!((leaning, why.as_str()), (1, "It nearly passed."));
+    assert_eq!(issues[0].repo, REPO);
+    assert_eq!(issues[0].issue, 7);
+    assert_eq!(runs, [run(7)]);
+}
+
+#[test]
+fn a_question_that_is_not_whole_is_not_asked_and_says_what_it_lacks() {
+    let cases: [(&str, Value, &str); 8] = [
+        ("question", json!(" "), "Give the question."),
+        ("choices", json!(["One"]), "Give two to four choices."),
+        ("choices", json!(["One", " "]), "Give two to four choices."),
+        (
+            "choices",
+            json!(["1", "2", "3", "4", "5"]),
+            "Give two to four choices.",
+        ),
+        (
+            "leaning",
+            json!(0),
+            "Give your leaning as the number of one of the choices.",
+        ),
+        (
+            "leaning",
+            json!(3),
+            "Give your leaning as the number of one of the choices.",
+        ),
+        ("why", json!(""), "Say why you lean that way."),
+        (
+            "issues",
+            json!([]),
+            "Name the issues or runs the question is about.",
+        ),
+    ];
+    for (field, value, says) in cases {
+        let act = without(|asked| {
+            asked[field] = value.clone();
+            asked["runs"] = json!([]);
+        });
+        assert_eq!(reason(&act), says, "{field}: {value}");
+    }
+}
+
+#[test]
+fn four_choices_are_read() {
+    let act = without(|asked| asked["choices"] = json!(["1", "2", "3", "4"]));
+    assert!(matches!(act, DirectorAct::Council { .. }), "{act:?}");
+}
+
+#[test]
+fn a_fourth_question_of_one_message_is_not_asked() {
+    let asked: Vec<_> = ["a?", "b?", "c?", "d?"].into_iter().map(council).collect();
+    let read = listed(&list(&json!(asked))).actions;
+    assert!(
+        read[..3]
+            .iter()
+            .all(|act| matches!(act, DirectorAct::Council { .. }))
+    );
+    assert_eq!(
+        reason(&read[3]),
+        "One message can ask the council at most three questions."
+    );
+}
+
+#[test]
+fn a_question_the_council_is_still_on_is_not_tried_as_an_action_and_holds_nothing_up() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION), { "do": "retry", "run": run(1) }]));
+    me.settle();
+    let (held, results) = me.held();
+    assert!(!working(&held, &results));
+    assert_eq!(next_turn(&held, &results), None);
+    assert_eq!(me.records().len(), 1);
+    assert_eq!(me.presses().len(), 1);
+}
+
+#[test]
+fn a_decision_gives_one_turn_that_acts_on_what_the_question_named() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION)]));
+    let place = me.council_ends(DirectorActionState::Done, Some(1));
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), Some(due(false, Some(place))));
+
+    me.carries_out(&json!([{ "do": "retry", "run": run(7) }]), place);
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), None);
+    me.settle();
+    assert_eq!(me.presses().len(), 1);
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), None);
+}
+
+#[test]
+fn a_decision_s_turn_acts_on_nothing_the_question_did_not_name() {
+    let outside = [
+        json!({ "do": "retry", "run": run(8) }),
+        json!({ "do": "stop", "run": run(8) }),
+        json!({ "do": "close", "repo": REPO, "issue": 8, "reason": "not_needed", "why": "No." }),
+        json!({ "do": "close", "repo": "acme/other", "issue": 7, "reason": "not_needed", "why": "No." }),
+        json!({ "do": "comment", "repo": REPO, "issue": 8, "text": "Do it." }),
+        json!({ "do": "label", "repo": REPO, "issue": 8, "label": "factory:ready" }),
+        json!({ "do": "queue_note", "repo": REPO, "note": "#7 first" }),
+        council("And now?"),
+    ];
+    for act in outside {
+        let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+        me.asked_to(&json!([council(QUESTION)]));
+        let place = me.council_ends(DirectorActionState::Done, Some(1));
+        me.carries_out(&json!([act]), place);
+        me.settle();
+        let (held, results) = me.held();
+        let reply = held
+            .iter()
+            .find_map(|body| match body {
+                FactoryBody::DirectorReply(reply) if reply.decision.is_some() => Some(reply),
+                _ => None,
+            })
+            .unwrap();
+        let settings = me.store.lock().unwrap().settings().unwrap();
+        assert_eq!(
+            super::super::refusal(&settings, reply, &reply.actions[0], &results),
+            Some(OUTSIDE),
+            "{act}"
+        );
+        assert!(me.presses().is_empty(), "{act}");
+    }
+}
+
+#[test]
+fn a_refused_question_gives_the_turn_that_asks_the_person() {
+    let me = Machine::new(ME, &github(&[]));
+    me.asked_to(&json!([council(QUESTION)]));
+    me.council_ends(refusal("The council split."), None);
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), Some(due(true, None)));
+}
+
+#[test]
+fn a_decision_whose_action_was_refused_gives_a_turn_that_cannot_act() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION)]));
+    let place = me.council_ends(DirectorActionState::Done, Some(1));
+    me.carries_out(&json!([{ "do": "retry", "run": run(8) }]), place);
+    me.settle();
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), Some(due(true, Some(place))));
+}
+
+#[test]
+fn no_question_is_asked_while_the_director_is_paused() {
+    let me = Machine::new(ME, &github(&[]));
+    me.asked_to(&json!([council(QUESTION)]));
+    me.pause(true);
+    let (held, results) = me.held();
+    let Some(FactoryBody::DirectorReply(reply)) = held.last() else {
+        panic!("{held:?}");
+    };
+    let settings = me.store.lock().unwrap().settings().unwrap();
+    assert_eq!(
+        super::super::refusal(&settings, reply, &reply.actions[0], &results),
+        Some(PAUSED)
+    );
+}
+
+#[test]
+fn a_question_s_later_word_stands_over_the_one_that_says_it_waits() {
+    let me = Machine::new(ME, &github(&[]));
+    me.asked_to(&json!([council(QUESTION)]));
+    me.council_ends(DirectorActionState::Asked, None);
+    let waits = me.records().remove(0);
+    me.council_ends(DirectorActionState::Done, Some(1));
+    let ended = me.records().remove(0);
+    for order in [
+        vec![waits.clone(), ended.clone()],
+        vec![ended.clone(), waits],
+    ] {
+        let results = Results::of(order);
+        assert_eq!(results.records().next(), Some(&ended));
+    }
+}
+
+#[test]
+fn the_choices_are_numbered_from_one() {
+    assert_eq!(numbered(&["A".into(), "B".into()]), "1. A\n2. B");
+}

@@ -169,6 +169,7 @@ impl Machine {
                     actions: listed.actions,
                     left: listed.left,
                     follow_up,
+                    decision: None,
                 },
             )
             .unwrap();
@@ -224,6 +225,9 @@ impl Machine {
         }
     }
 }
+
+#[path = "acts_council_tests.rs"]
+mod council;
 
 fn refusal(reason: &str) -> DirectorActionState {
     refused(reason)
@@ -468,6 +472,7 @@ mod reading_the_list {
             "answer",
             "close",
             "comment",
+            "council",
             "label",
             "message",
             "queue_note",
@@ -1370,17 +1375,17 @@ mod the_turn_after {
         me.acting.turn().unwrap();
         let (held, results) = thread(&me);
         assert!(working(&held, &results));
-        assert_eq!(next_message(&held, &results), None);
+        assert_eq!(next_turn(&held, &results).map(|due| due.message), None);
         me.settle();
         let (held, results) = thread(&me);
         assert!(!working(&held, &results));
         assert_eq!(
-            next_message(&held, &results),
+            next_turn(&held, &results).map(|due| due.message),
             Some(DirectorMessageId(Uuid::from_u128(1)))
         );
         me.replied(1, "The two were refused.", true);
         let (held, results) = thread(&me);
-        assert_eq!(next_message(&held, &results), None);
+        assert_eq!(next_turn(&held, &results).map(|due| due.message), None);
     }
 
     #[test]
@@ -1389,7 +1394,7 @@ mod the_turn_after {
         me.asked_to(&json!([{ "do": "retry", "run": run(1) }]));
         me.settle();
         let (held, results) = thread(&me);
-        assert_eq!(next_message(&held, &results), None);
+        assert_eq!(next_turn(&held, &results).map(|due| due.message), None);
     }
 }
 
