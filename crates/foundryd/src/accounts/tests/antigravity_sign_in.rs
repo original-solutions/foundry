@@ -12,6 +12,9 @@ use crate::sign_in_terminal::Watched;
 use crate::terminals::Output;
 use crate::test_log::Logged;
 
+#[path = "antigravity_accounts.rs"]
+pub(crate) mod added_accounts;
+
 const WAIT: Duration = Duration::from_secs(20);
 
 pub(crate) const EMAIL: &str = "someone.private@example.test";

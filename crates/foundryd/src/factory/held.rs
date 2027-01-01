@@ -3911,6 +3911,50 @@ pub(crate) mod tests {
             }
         }
 
+        mod added_accounts {
+            use foundry_proto::factory::{
+                AccountKind, AccountRecord, AccountStatus, IdentityKey, Plan,
+            };
+            use foundry_proto::ids::AccountId;
+
+            use super::*;
+
+            #[tokio::test]
+            async fn a_ready_account_does_not_sign_the_machine_in_or_give_it_a_seat() {
+                let rig = rig(|agy| agy.prints_version("agy 1.7.0"));
+                let id = AccountId::random();
+                let account = AccountRecord {
+                    kind: AccountKind::Subscription,
+                    id,
+                    owner: rig.machine.me,
+                    provider: Provider::Antigravity,
+                    identity: IdentityKey::new("antigravity", &id.to_string()),
+                    email: "Work".into(),
+                    plan: Plan::default(),
+                    directory: "/accounts/work".into(),
+                    default_login: false,
+                    status: AccountStatus::Ready,
+                    at_limit: None,
+                    removed: false,
+                };
+                lock(&rig.machine.store)
+                    .write_own_factory(rig.machine.me, FactoryBody::Account(account))
+                    .unwrap();
+                rig.changed.store(true, Ordering::SeqCst);
+                let signed_out = AgentHeld {
+                    seat: AgentCan {
+                        can: false,
+                        why: Some("Antigravity is not signed in.".to_owned()),
+                        account_only: false,
+                    },
+                    ..entry(Some("1.7.0"), &[], Some(false))
+                };
+
+                rig.machine.holds(std::slice::from_ref(&signed_out)).await;
+                rig.machine.still_holds(&[signed_out]).await;
+            }
+        }
+
         #[tokio::test]
         async fn agy_is_one_entry_with_its_version_models_and_sign_in() {
             let logged = Logged::everywhere();

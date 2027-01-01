@@ -2795,6 +2795,65 @@ mod tests {
                 }
             }
 
+            mod antigravity_accounts {
+                use foundry_proto::messages::{ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE};
+                use serde_json::{Value, json};
+
+                use super::agent_providers::sent;
+
+                const LABELLED: &str = r#"{"provider":"antigravity","label":"Work"}"#;
+                const BARE: &str = r#"{"provider":"antigravity"}"#;
+                const NO_LABEL: &str = r#"{"label":null,"provider":"antigravity"}"#;
+
+                fn read(body: &str) -> Value {
+                    serde_json::from_str(body).unwrap()
+                }
+
+                fn refused(why: &str) -> (u16, Value) {
+                    let sentence =
+                        format!("vps runs an older Foundry, which {why}. Update it first.");
+                    (503, json!({ "error": sentence }))
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_labelled_sign_in_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ANTIGRAVITY_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1] {
+                        let (answers, heard) = sent(protocol, &[(false, LABELLED)]).await;
+                        assert_eq!(
+                            answers,
+                            [refused("has one Antigravity login")],
+                            "{protocol}"
+                        );
+                        assert_eq!(heard, Vec::<Value>::new(), "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn the_machines_own_sign_in_still_goes_to_an_older_owner() {
+                    for protocol in [ANTIGRAVITY_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1] {
+                        let calls = [(false, BARE), (false, NO_LABEL)];
+                        let (answers, heard) = sent(protocol, &calls).await;
+                        assert!(answers.iter().all(|(status, _)| *status == 202));
+                        assert_eq!(heard, [read(BARE), read(NO_LABEL)], "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_labelled_sign_in_goes_with_its_label_to_an_owner_at_the_constant() {
+                    let (answers, heard) =
+                        sent(ANTIGRAVITY_ACCOUNTS_SINCE, &[(false, LABELLED)]).await;
+                    assert_eq!(answers[0].0, 202);
+                    assert_eq!(heard, [read(LABELLED)]);
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn an_owner_without_antigravity_still_says_it_cannot_run_it() {
+                    let (answers, heard) = sent(ANTIGRAVITY_SINCE - 1, &[(false, LABELLED)]).await;
+                    assert_eq!(answers, [refused("cannot run Antigravity")]);
+                    assert_eq!(heard, Vec::<Value>::new());
+                }
+            }
+
             mod antigravity {
                 use foundry_proto::messages::{AGENT_PROVIDERS_SINCE, ANTIGRAVITY_SINCE};
                 use serde_json::{Value, json};
