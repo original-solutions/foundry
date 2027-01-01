@@ -16,6 +16,7 @@ export function EffortPicker({
   "aria-label": label,
   "aria-labelledby": labelledBy,
   "aria-disabled": ariaDisabled,
+  "data-land": spot,
 }: {
   value?: string;
   unset?: string;
@@ -30,6 +31,7 @@ export function EffortPicker({
   "aria-label"?: string;
   "aria-labelledby"?: string;
   "aria-disabled"?: boolean;
+  "data-land"?: string;
 }) {
   const unknown = value !== undefined && value !== "" && !efforts.includes(value);
   const dim = disabled || ariaDisabled ? "opacity-50" : "";
@@ -40,6 +42,7 @@ export function EffortPicker({
         aria-label={label}
         aria-labelledby={labelledBy}
         aria-disabled={ariaDisabled || undefined}
+        data-land={spot}
         disabled={disabled}
         value={value ?? ""}
         onChange={(event) => onChange(event.target.value)}

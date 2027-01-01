@@ -8,6 +8,7 @@ import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAway } from "./SettingsAway";
 import { SettingsBrowser } from "./SettingsBrowser";
 import { SettingsCouncil } from "./SettingsCouncil";
+import { SettingsCouncilGate } from "./SettingsCouncilGate";
 import { SettingsCredentials } from "./SettingsCredentials";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
@@ -95,6 +96,8 @@ function PageFor({ category, machine, integration, project, watching, props }: {
       return <SettingsDirector {...props} />;
     case "council":
       return <SettingsCouncil {...props} />;
+    case "council-gate":
+      return <SettingsCouncilGate {...props} />;
     case "projects":
       return project !== undefined ? <ProjectWorkflow {...props} projectId={project} /> : <SettingsProjects {...props} />;
     case "schedules":

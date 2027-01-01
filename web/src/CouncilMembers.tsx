@@ -1,23 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { Dialog, Popover } from "radix-ui";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Dialog } from "radix-ui";
+import { useId, useRef, useState } from "react";
 import { CheckCircleIcon, CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
 import { get } from "./api";
+import { narrowButton, outlineButton } from "./gateParts";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
 import { saveCouncil } from "./councilSave";
 import type { CouncilMembers as Checked } from "./generated/rest";
-import type { CouncilGate, CouncilSeat, CouncilSettings } from "./generated/wire";
+import type { CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
-import { agentChoices, agentValue, memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredEfforts, offeredModels, readinessFacts, withAgent, withModel, type MemberTexts } from "./memberFields";
+import { memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredModels, readinessFacts, ordinal, type MemberTexts } from "./memberFields";
+import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, kept, ModelField, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
-import { ModelPicker } from "./ModelPicker";
 import type { Access } from "./settingAccess";
-import { SettingEffort, SettingInput, SettingPick, SettingSelect, type MemberLook } from "./SettingSelect";
-import { CHOOSE_MODEL, LockedReason } from "./SettingsFactory";
-import { Page, pageAction, type PageProps } from "./SettingsRow";
+import { LockedReason } from "./SettingsFactory";
+import { Page, pageAction } from "./SettingsRow";
 import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 
 const WAITING = "Members saved. Foundry cannot ask them yet.";
@@ -26,97 +26,11 @@ const DECISION = "Keep the bill amounts";
 const REASON = "Raise the seeded funding to cover them.";
 const MEMBER_MOVED = "This member changed elsewhere. Close this and open it again.";
 const LIST_MOVED = "The members changed since you opened this. Close it and check the list.";
-const GATES = { off: "is off", advises: "advises", decides: "decides" } as const;
-const SEATS = "Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.";
 const NARROW = 700;
 
-const small = "text-[13px] font-medium text-(--set-muted)";
-const heading = "text-[18px] leading-[normal] font-semibold text-(--set-text)";
-const narrowHeading = "ml-0.5 text-[17px] leading-[21px] text-(--set-text)";
-const card = `bg-(--set-card) ${outlined}`;
-const accentLink = "text-[13px] font-semibold text-(--set-accent-text)";
 const columns = "grid grid-cols-[141px_minmax(0,325fr)_minmax(0,274fr)_minmax(0,316fr)_44px]";
 
-const providerBar: Record<MemberTexts["provider"], string> = { claude: "bg-(--set-accent)", codex: "bg-(--set-codex)", antigravity: "bg-(--set-antigravity)", grok: "bg-(--set-grok)" };
-
-const gateWords = (gate: CouncilGate) => GATES[gate] ?? "is on";
-const ordinal = (at: number) => String(at + 1).padStart(2, "0");
-const factorys = (value: string | undefined) => (value ? `Factory (${value})` : "Factory");
-const kept = (member: CouncilSeat): CouncilSeat => ({ ...member, account: member.account ?? "" });
 const reason = (error: unknown) => (error instanceof Error ? error.message : "The member was not saved.");
-
-interface Labelled {
-  "aria-label"?: string;
-  "aria-labelledby"?: string;
-}
-
-interface Fleet {
-  state: PageProps["state"];
-  machines: PageProps["machines"];
-  factoryModel?: string;
-  factoryEffort?: string;
-}
-
-interface Part extends Fleet, Labelled {
-  texts: MemberTexts;
-  onChange: (next: MemberTexts) => void;
-  disabled?: boolean;
-  member: MemberLook;
-}
-
-function AgentField({ texts, state, machines, onChange, ...control }: Omit<Part, "factoryModel" | "factoryEffort">) {
-  return <SettingSelect {...control} value={agentValue(texts)} options={agentChoices(state, texts)} onChange={(event) => onChange(withAgent(texts, event.target.value, (on) => offeredModels(on, state, machines)))} />;
-}
-
-function ModelField({ texts, state, machines, factoryModel, onChange, ...control }: Omit<Part, "factoryEffort">) {
-  const offered = offeredModels(texts, state, machines);
-  const pick = (model: string) => onChange(withModel(texts, model, offered));
-  if (texts.provider === "claude") {
-    return (
-      <ModelPicker
-        model={texts.model || factoryModel || ""}
-        onModel={pick}
-        disabled={control.disabled}
-        trigger={() => <SettingPick {...control}>{texts.model || factorys(factoryModel)}</SettingPick>}
-      >
-        {texts.model && (
-          <Popover.Close onClick={() => pick("")} className="w-full border-t border-(--set-border) px-4 py-2.5 text-left text-[13px] text-(--set-muted)">
-            {factorys(factoryModel)}
-          </Popover.Close>
-        )}
-      </ModelPicker>
-    );
-  }
-  if (offered.length === 0) {
-    return (
-      <SettingInput
-        {...control}
-        key={texts.model}
-        defaultValue={texts.model}
-        placeholder={CHOOSE_MODEL}
-        onBlur={(event) => event.target.value.trim() !== texts.model && pick(event.target.value.trim())}
-        onKeyDown={(event) => event.key === "Enter" && event.currentTarget.blur()}
-      />
-    );
-  }
-  const models = [...new Set(["", ...offered.map((o) => o.model), texts.model])];
-  return <SettingSelect {...control} value={texts.model} options={models.map((model) => ({ value: model, label: model || CHOOSE_MODEL }))} onChange={(event) => pick(event.target.value)} />;
-}
-
-function EffortField({ texts, state, machines, factoryEffort, onChange, disabled, ...control }: Omit<Part, "factoryModel">) {
-  const none = texts.provider === "antigravity";
-  const unset = none ? "None" : texts.provider === "claude" ? factorys(factoryEffort) : "Choose an effort";
-  const efforts = none ? [] : offeredEfforts(texts, offeredModels(texts, state, machines));
-  return <SettingEffort {...control} value={texts.effort} unset={unset} efforts={efforts} disabled={disabled || none} onChange={(effort) => onChange({ ...texts, effort })} />;
-}
-
-function Alert({ children, className = "" }: { children: ReactNode; className?: string }) {
-  return (
-    <p role="alert" className={`text-[13px] leading-[18px] break-words text-(--set-err) ${className}`}>
-      {children}
-    </p>
-  );
-}
 
 function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubmit, onRemove }: { fleet: Fleet; member?: CouncilSeat; pending: boolean; problem?: string; onClose: () => void; onEdit: () => void; onSubmit: (texts: MemberTexts) => void; onRemove: () => void }) {
   const id = useId();
@@ -332,7 +246,7 @@ interface Open {
   members: CouncilSeat[];
 }
 
-export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fleet: Fleet; saved: CouncilSettings; access: Access; onSaved: (settings: CouncilSettings) => void; children: ReactNode }) {
+export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet; saved: CouncilSettings; access: Access; onSaved: (settings: CouncilSettings) => void }) {
   const { state } = fleet;
   const members = saved.members ?? [];
   const root = useRef<HTMLDivElement>(null);
@@ -415,6 +329,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   };
 
   const locking = <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />;
+  const gateLink = { to: "/settings/$category", params: { category: "council-gate" } } as const;
   const accountsLink = { to: "/settings/$category", params: { category: "accounts" } } as const;
   const empty = <p className={`px-[22px] py-7 ${small}`}>No voting members yet.</p>;
   const fleetGate = saved.gate ?? "off";
@@ -472,13 +387,16 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
       {notice ? <Notice name={notice} className="mt-7" /> : <Example />}
       <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) px-5 pt-[18px] pb-5 ${outlined}`}>
         <ShieldIcon className="mt-3.5 shrink-0 text-(--set-muted)" />
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="text-[15px] leading-[18px] font-semibold text-(--set-text)">
             Council Review Gate {gateWords(fleetGate)}
             {byDefault}
           </p>
           <p className={`mt-2.5 leading-4 break-words ${small}`}>{[...differing, off && "Enable shadow reviews alongside Review Gate.", ready && WAITING].filter(Boolean).join(" ")}</p>
         </div>
+        <Link {...gateLink} className={`mt-[9px] h-[35px] w-[184px] shrink-0 ${outlineButton}`}>
+          Shadow review settings
+        </Link>
       </section>
     </>
   );
@@ -533,6 +451,9 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
             {byDefault}
           </span>
         </div>
+        <Link {...gateLink} className={`mt-3 ${outlineButton} ${narrowButton}`}>
+          Shadow review settings
+        </Link>
       </section>
     </>
   );
@@ -552,15 +473,6 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         }
       >
         <div className={narrow ? "-mt-2" : "-mt-6"}>{narrow ? slim() : wide()}</div>
-        <section aria-labelledby="council-seats" aria-describedby="council-seats-words" className="mt-12">
-          <h2 id="council-seats" className={heading}>
-            Review seats
-          </h2>
-          <p id="council-seats-words" className="mt-1.5 mb-5 text-[13px] leading-[18px] text-(--set-muted)">
-            {SEATS}
-          </p>
-          {children}
-        </section>
       </Page>
       {open && (
         <MemberDialog
