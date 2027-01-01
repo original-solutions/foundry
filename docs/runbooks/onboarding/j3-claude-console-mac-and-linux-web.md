@@ -75,11 +75,11 @@ Record: what each row read, and which machines listed **Claude Code logged out**
 
 ## C3 Project
 
-1. **Go to the first-run screen.** Open `http://127.0.0.1:7433/` on the Mac. A fleet with no workspaces opens on the first-run screen ([Getting started](../../guide/getting-started.md#open-the-ui)), and with no projects it shows **Two steps to Claude at work**, as [With no project yet](../../guide/getting-started.md#with-no-project-yet) says. If it opens on the Flow board instead, record that as a dead end.
-2. **Add the repo.** Under **Which repo should Claude work in?**, paste `https://github.com/<owner>/<repo>`. Foundry names the project from it in the **named** field. Press **Add** or `Enter`.
-3. **Check it arrived.** Step 1 gets a tick with the project's face and repo, and the task box of **What should Claude work on?** opens with the project picked. A refusal shows as a red line that says why.
+1. **Go to the first-run screen.** Open `http://127.0.0.1:7433/` on the Mac. A fleet with no workspaces opens on the first-run screen ([Getting started](../../guide/getting-started.md#open-the-ui)), and with no projects it shows **Four steps to Claude at work**, as [The first-run screen](../../guide/getting-started.md#the-first-run-screen) says. **Sign in to Claude** has a tick, from C2. If it opens on the Flow board instead, record that as a dead end.
+2. **Add the repo.** Under **Sign in to GitHub**, press **Use a repo address instead**. Under **Pick a repo**, paste `https://github.com/<owner>/<repo>`. Foundry names the project from it in the **named** field. Press **Add** or `Enter`.
+3. **Check it arrived.** **Pick a repo** gets a tick with the project's face and repo, and **Start your first task** opens with the project picked and its box empty. A refusal shows as a red line that says why.
 
-Passes when: an `https://github.com/` project is added from the first-run screen
+Passes when: a repo picked from the list on the first-run screen, or given there by its address, is added as an `https://github.com/` project, and the task step opens on it
 
 Record: what Foundry named the project, and any refusal.
 
@@ -92,7 +92,7 @@ Run this check once on each machine.
 3. **Watch its state.** The tab shows **Working** while Claude works, then **Ready** once the turn is done. The spec's check says Done; the guide's [Session states](../../guide/sessions.md#session-states) calls that state **Ready**. Foundry reads the state from Claude Code's hooks, so do not type into the terminal until it changes.
 4. **Again on the VPS.** Click **New task** in the top bar ([Start any later task](../../guide/getting-started.md#start-any-later-task)), type the same kind of task, set **on** to `<linux>`, and press **Start**. Watch it go **Working**, then **Ready**, the same way.
 
-Passes when: a session finishes a prompt and shows Done from its hooks
+Passes when: a task started from the first-run screen's task step shows Working, then finishes its prompt and shows Done from its hooks
 
 Record: seconds from **Start** to **Ready** on each machine, and any state the tab showed that the guide does not name.
 
