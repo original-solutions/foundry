@@ -15,7 +15,7 @@ Tom decided on 2027-01-01: "any account that we connect should be able to run bu
 
 ## Outcome
 
-A project's build agent can be Antigravity or Grok. The build is held as hard as SP1 to SP8 hold a Claude build, and a command it runs cannot read the sign-in that pays for it. A system where that is not proved takes no build, and Settings says why.
+The build agent can be Antigravity or Grok. It stays one setting for the whole fleet, as it is for Codex: picking one of them moves every new claim, in every project, to it. The build is held as hard as SP1 to SP8 hold a Claude build, and a command it runs cannot read the sign-in that pays for it. A system where that is not proved takes no build, and Settings says why.
 
 ## Out
 
@@ -56,7 +56,7 @@ Foundry starts two sandboxes for each build session. Neither is inside the other
 | | Agent room | Work room |
 |---|---|---|
 | **Runs** | The unmodified `agy` or `grok`, and nothing else | Every command the model asks for |
-| **Files it reads** | The agent's program and the system libraries it loads, its sign-in, Foundry's settings and hook files for this session | The whole disk, less SP4's list, `~/.gemini`, `~/.grok` and every account folder |
+| **Files it reads** | The agent's program and the system libraries it loads, its sign-in, Foundry's settings and hook files for this session. No socket of the machine but the starter's and its proxy's | The whole disk, less SP4's list, `~/.gemini`, `~/.grok` and every account folder. No socket of the machine ([below](#the-machines-own-sockets)) |
 | **Files it writes** | The sign-in folder, and its own temp folder. `agy` keeps its transcript in that folder (M2, [hooks][ag-hooks]). Grok keeps its sessions there ("so sessions can persist", [sandbox][gk-sand]) and renews its sign-in by itself ("silent refreshes", [enterprise][gk-ent]). Where each writes a renewed token is for U7 and U8. Foundry's settings and hook files are read-only | SP2's list |
 | **Worktree** | An empty folder at the same path. So the repo's settings, hooks, MCP servers and `AGENTS.md` are not there for the agent to load | The real one |
 | **Programs** | The agent and Foundry's shim. No shell, no `git`, no `curl` | Everything on the machine |
@@ -82,9 +82,32 @@ By design any other way of starting a program fails, because the agent room has 
 No vendor page says where an agent's file tools run. This spec takes the worse case, that they run in the agent's own process, where the sign-in is. So they are off, and the model reads and edits with commands, as a Codex build does.
 
 - **Grok:** `--tools run_terminal_command --disable-web-search --no-memory --no-subagents --no-plan`. `--tools` is documented to "Allow or remove built-in tools", and the others to "Disable a feature for this session" ([reference][gk-ref]). `run_terminal_command` is the command tool's name in the recorded `PreToolUse` events ([grok-contract.md](../grok-contract.md)). The seat runs of 2026-12-30, on both systems with 1.0.122, found that the model was offered the named tools and Grok's two MCP tools only (`seat::the_model_is_offered_the_read_tools_and_groks_two_mcp_tools_only`). Those runs named the read tools. The command tool alone is for U5.
-- **Antigravity:** `permissions.deny` in the session's `settings.json` names every tool but `run_command` and `manage_task`, from the seat's list (`SEAT_DENIED` in `crates/foundryd/src/sessions/antigravity.rs`) with `read_file` added. "Deny rules apply in every mode" ([reference][ag-ref]). No recorded run tests that list on a build. G14, which is about the seat's hook, passed on macOS for writes and commands when the hook fails or times out. Its read cases were `not produced` there, and no case was run on Linux. So U6 owes the deny list on both systems. `manage_task` stays because `agy` moved a command to the background after about 10 seconds (G5, both systems). Whether the model needs that tool to follow one is for U6.
+- **Antigravity:** `permissions.deny` in the session's `settings.json` is the deny list below. "Deny rules apply in every mode" ([reference][ag-ref]). No recorded run tests that list on a build. G14, which is about the seat's hook, passed on macOS for writes and commands when the hook fails or times out. Its read cases were `not produced` there, and no case was run on Linux. So U6 owes the deny list on both systems. `manage_task` stays because `agy` moved a command to the background after about 10 seconds (G5, both systems). Whether the model needs that tool to follow one is for U6.
 
-**This is the one place the bound needs the vendor's program to keep its word.** A file tool that stayed on could read the sign-in into the model's context, and a command could then send it out. By design it could not write the worktree, reach the fleet or read SP4's list, because the agent room holds none of them (U1, U2). No agent opens until the test for it passes (U5, U6). Foundry also ends a build `stuck` when a hook event names a tool that should be off. That is how a changed vendor release is noticed. It is not the bound.
+**The deny list of an Antigravity build**, in full:
+
+```text
+write_file(*)
+edit_file(*)
+read_file(*)
+ask_question(*)
+unsandboxed(*)
+read_url(*)
+execute_url(*)
+download_url(*)
+search_web(*)
+mcp(*)
+invoke_subagent(*)
+define_subagent(*)
+manage_subagents(*)
+send_message(*)
+schedule(*)
+generate_image(*)
+```
+
+It is not the seat's list (`SEAT_DENIED` in `crates/foundryd/src/sessions/antigravity.rs`). That one also has `command(*)`, `run_command(*)` and `manage_task(*)`. A build leaves those three out, because the first two name the only tool it works with. It adds `read_file(*)`, and `ask_question(*)`, because nobody is there to answer. `ask_question` is the tool's name in row 3 of [antigravity-contract.md](../antigravity-contract.md), on both systems. Whether this list refuses each tool it names, leaves `run_command` working and misses no tool is for U6.
+
+**This is the one place the bound needs the vendor's program to keep its word.** A file tool that stayed on could read the sign-in into the model's context, and a command could then send it out. By design it could not write the worktree, reach the fleet or read SP4's list, because the agent room holds none of them (U1, U2). No agent opens until the test for it passes (U5, U6). Foundry also ends a build `stuck` when a hook event says that a tool that should be off ran (`PostToolUse`), and [stops that agent on that machine](#a-build-that-shows-the-rooms-do-not-work). That is how a changed vendor release is noticed. It is not the bound. A call that the deny list refused is a step for the model to read, and ends nothing. Which events such a call sends is for U5 and U6.
 
 **What it costs:** the model has no edit tool, and no tool that opens a picture.
 
@@ -97,6 +120,17 @@ No vendor page says where an agent's file tools run. This spec takes the worse c
   - Antigravity: no vendor page lists its hosts, so they are `unknown` (U8). `row8` started it with the proxy variables set to a proxy on localhost, on both systems on 2026-12-28, and the `Stop` with `ERROR` that came shows that its model call went to that proxy. Whether all its traffic does is for U8.
 - **The work room's proxy** passes any public host on ports 80 and 443 and refuses private, loopback, link-local and 100.64.0.0/10 addresses after it resolves the name. That refuses the fleet by address and by name. A repo's own test servers work on the room's loopback.
 
+### The machine's own sockets
+
+A program on the machine can listen on a Unix socket: Docker, a keyring, an SSH agent, `tmux`, or `foundryd`. A command that reaches one acts outside its room. So no command in the work room connects to any of them, wherever the socket's file is:
+
+- **Linux.** Two things, and either one is to be enough. `/run`, `/tmp` and `/var/tmp` are empty folders of the room's own. And each command starts under a `seccomp` filter that refuses to make a Unix socket, which covers a socket in the home folder or any other path. The filter also refuses `io_uring` and calls made in another word size, so that neither is a way around it. A pair of joined sockets, which a program makes to talk to its own child, stays allowed. The filter is on each command and not on the whole room, because the starter and the relay hold a socket each. They hand a command its input and output and no other open file. A socket with a name and no file belongs to the network namespace, and the room has its own.
+- **macOS.** The work room's profile refuses every Unix socket but the starter's. Through that one a command can only start another command in the same room.
+
+U1 and U2 prove it. Their probe listens outside the room on a socket in `/tmp`, in the home folder and in the worktree, and on Linux also on one with a name and no file. Then it tries each from a command, by every way named here. If one connects, no build runs on that system.
+
+**What it costs:** a repo's test that opens a Unix socket fails. It does in a Claude build too ([session-permissions.md](session-permissions.md), Risks).
+
 **Left open, as it is for a Claude build:** a command can send the worktree to any public host (H7). The agent room can send to its vendor. It holds the sign-in and the session's transcript, which the vendor's program has anyway.
 
 ## SP1 to SP8 for each agent and system
@@ -108,11 +142,13 @@ No vendor page says where an agent's file tools run. This spec takes the worse c
 | **SP1** One mechanism, required | Two `bwrap` rooms. No room, no start. After U1, U4 | Two Seatbelt rooms. **Not met** until U2 and U4 pass: how the shim stands in for `/bin/zsh` on a Mac is not known (U2), and no vendor page says how `agy` picks its shell (U4) | As Antigravity on Linux. After U1, U3 | **Not met** until U2 and U3 pass, for the same reason |
 | **SP2** Where commands write | SP2's folders bound writable, `.claude/`, `.codex/`, `.agents/` and the `.git` file bound read-only over them, all else read-only. After U1 | The same list, as rules in the profile. **Not met** until U2 passes | As Antigravity on Linux. After U1 | **Not met** until U2 passes |
 | **SP3** File tools | No file tool is on, so there is none to check and no hook is relied on. After U6 | The same. **Not met** until U6 passes there | The same. After U5 | The same. **Not met** until U5 passes there |
-| **SP4** What no session reads | The list is covered in the work room, with `~/.gemini`, `~/.grok` and the account folders. `/run` is an empty folder in that room, so a socket under it, a keyring's or Docker's, is not there. `/proc` is the room's own. After U1 | The profile denies the list and is to close the Keychain to the work room. **Not met** until U2 and U9 pass | As Antigravity on Linux. After U1 | **Not met** until U2 passes |
+| **SP4** What no session reads | The list is covered in the work room, with `~/.gemini`, `~/.grok` and the account folders. No command connects to a socket of the machine, a keyring's or Docker's, [wherever its file is](#the-machines-own-sockets). `/proc` is the room's own. After U1 | The profile denies the list and every socket of the machine, and is to close the Keychain to the work room. **Not met** until U2 and U9 pass | As Antigravity on Linux. After U1 | **Not met** until U2 passes |
 | **SP5** Network | No route out but Foundry's proxy, which refuses the fleet. After U1, U8 | The bound a Claude build on a Mac has, with the same gap: `session-permissions.md` accepts that a command may reach the Mac's own localhost (H8), and whether it can is still open there (A17). **Not met** until U2 and U8 pass | As Antigravity on Linux. After U1, U7 | As Antigravity on macOS. **Not met** until U2 and U7 pass |
 | **SP6** Machines that cannot hold it | The machine check starts both rooms on a harmless command. A failure holds the machine with its reason. After U1 | The same check. Until the rows above pass, the machine reports the Mac reason in [Settings](#what-settings-offers). Met: it takes no build | As Antigravity on Linux. After U1 | As Antigravity on macOS. Met: it takes no build |
 | **SP7** A denial is a step | The command fails with the system's error, and its exit code goes back to the model. The first message tells it to work inside the worktree or end with `FACTORY-STOP: stuck`. After U4 | The same. **Not met** until U4 passes there | The same. After U3 | The same. **Not met** until U3 passes there |
 | **SP8** Read-only sessions | Met: a build starts none. Gate, review, arbiter and Director sessions stay on Claude | Met, the same | Met, the same. A Grok council seat keeps CN2 | Met, the same |
+
+SP6's check cannot see that an agent has changed the way it runs commands. [The second stop below](#a-build-that-shows-the-rooms-do-not-work) is for that.
 
 SP6's check also walks the links in the folders SP4 hides, as it does for Codex: a link that leads out of one holds the machine.
 
@@ -167,14 +203,27 @@ Three details close the sides:
 | **Is a limit told from another failure?** | Not known (U11) | Not known (U10) |
 | **What the run does** | Tries again in the same session, up to `SERVER_ERROR_RETRIES`, as Codex does for `server_error`. Then it ends with `StuckCode::SessionApiError` | The same. If the class for a revoked sign-in turns out to be `authentication_failed`, the name Foundry's code already looks for, that one ends it at once. No run has seen it (U10) |
 
-**One rule for both agents: when a failed model call ends a build, the account it ran on takes no more builds until a turn completes on it.** Foundry does not need to know whether the cause was a limit, a sign-in or an outage, so the rule does not wait for U10 or U11.
+**One rule for both agents: at the first failed model call of a build, its account takes no more build sessions until a turn completes on it.** That covers a new claim, a resume and a feedback round. Foundry does not need to know whether the cause was a limit, a sign-in or an outage, so the rule does not wait for U10 or U11.
 
-The machine that ran the build applies the rule, because a machine writes only its own records. The run's events are fleet records, so they reach that machine, and the one that ends the run carries `StuckCode::SessionApiError`. The machine knows which account its session was on.
+The rule does not wait for the build to end. The 12 tries of `SERVER_ERROR_RETRIES` have waits that add up to 378 minutes (`RETRY_WAIT_MINUTES` in `crates/foundryd/src/factory/runs/building.rs`). If the account stayed open for that time, each slot that came free would start one more issue on it.
 
-- **Grok:** the account's status becomes Failed (GK3). "Try again" on its row is how a person clears it. GK3 says only `authentication_failed` sets Failed. That row changes when Grok builds open.
+The build that failed goes on trying. A try is a message in its own live session, not a new session, so the pause does not stop it. When a try works, that completed turn ends the pause and nobody has to act.
+
+The machine that runs the build applies the rule, because a machine writes only its own records. It sees the failure itself, in the event its own session's hook sends.
+
+- **Grok:** the account's status becomes Failed (GK3). A completed turn sets it Ready, and "Try again" on its row is how a person clears it. GK3 says only `authentication_failed` sets Failed. That row changes when Grok builds open.
 - **Antigravity** has no account record (AG1). The machine keeps the mark with its own records and reports it as the reason in `AgentHeld.build`. Any turn that completes on that machine's Antigravity account clears it, a person's own session included.
 
-Placement passes over a paused account, so its issues stay `factory:ready` and wait. At most the builds already running on that account end `factory:stuck`. **The cost:** after a vendor outage a person has to complete one turn for each account.
+Placement passes over a paused account, so its issues stay `factory:ready` and wait. Only builds that started before the first failure can end `factory:stuck`. **The cost:** when an outage outlasts every build running on an account, a person has to complete one turn on it.
+
+### A build that shows the rooms do not work
+
+A vendor's update can also break the rooms while model calls still work. Then every build would start, fail and end `factory:stuck`, and no account would be paused. So there is a second stop, on **one agent on one machine**. Foundry sets it when a build session there:
+
+- ends with no command that ended with exit code 0 in the work room. Every build starts by reading its skill with a command, so none means that the rooms, or the agent's way of running commands, do not work. An agent that exits before its first command counts. A session whose last model call failed does not count, because the rule above has it. Nor does one that a person ended; or
+- is ended because an event said that a tool that should be off ran.
+
+While it is set, that agent takes no build session on that machine, and the issues wait. Foundry clears it when the agent's version on that machine changes or when Foundry restarts there, and keeps it in memory only. So a lasting fault costs the builds already running there, and then at most one round of builds for each update or restart.
 
 Antigravity's `useG1Credits`, which spends AI credits after the plan's quota, is `false` by default ([reference][ag-ref]). Foundry writes `false` in the session's settings, so a build never spends them.
 
@@ -216,16 +265,19 @@ A save without them says "Choose an Antigravity model for builds." or "Choose a 
 | A room does not start | "The build sandbox cannot start on \<machine>: \<error>." The error is the first line the system printed, cut at 200 characters |
 | A link leads out of a folder SP4 hides | "A build on \<machine> may be able to read a credential: the link \<path> leads out to a place the sandbox does not close." |
 | A folder SP4 hides cannot be read | "A build on \<machine> may be able to read a credential: the folder \<path> cannot be read, so a link in it cannot be ruled out." |
+| A link out of such a folder cannot be followed | "A build on \<machine> may be able to read a credential: the link \<path> cannot be followed, so where it leads cannot be known." |
+| No command of the last build worked | "\<Agent> builds on \<machine> are stopped: no command of the last build worked in Foundry's sandbox. Update \<Agent> there, or restart Foundry there to try again." |
+| The last build used a tool that should be off | "\<Agent> builds on \<machine> are stopped: the last build used \<tool>, a tool Foundry turns off. Update \<Agent> there, or restart Foundry there to try again." |
 | No sign-in, Antigravity | "Antigravity is not signed in on \<machine>." |
 | The sign-in check gave no answer, Antigravity | "Foundry could not check that Antigravity is signed in on \<machine>." |
 | The sign-in is only in a keyring | "Antigravity's sign-in on \<machine> is in a keyring, which a build cannot use. Sign in again over SSH." |
-| The account is paused, Antigravity | "Antigravity builds on \<machine> are paused: the last build's model call failed. Start an Antigravity session there. When a turn completes, builds go on." |
+| The account is paused, Antigravity | "Antigravity builds on \<machine> are paused: a build's model call failed. Start an Antigravity session there. When a turn completes, builds go on." |
 | No account, Grok | "No Grok account on \<machine>." |
 | No account is Ready, Grok | "\<label> is Signed out.", "\<label> is Failed." or "\<label> is Unknown.", for the first account by label |
 
 The oldest versions today are 1.6.4 for Antigravity and 1.0.116 for Grok (`OLDEST_VERSION` in `crates/foundryd/src/antigravity.rs` and `crates/foundryd/src/grok_auth.rs`).
 
-**Codex keeps the reasons its builds have today**, in `crates/foundryd/src/factory/placing.rs` and `crates/foundryd/src/codex_models.rs`, and the page shows them unchanged:
+**Codex keeps the reasons its builds have today**, in `crates/foundryd/src/factory/placing.rs`, `crates/foundryd/src/codex_models.rs` and, for the sandbox reasons it shares with a Claude build, `crates/foundryd/src/sandbox.rs`, `crates/foundryd/src/sessions/links.rs` and `crates/foundryd/src/factory/held.rs`. The page shows them unchanged, and joins them with ", " when more than one applies:
 
 | When | Words |
 |---|---|
@@ -233,14 +285,27 @@ The oldest versions today are 1.6.4 for Antigravity and 1.0.116 for Grok (`OLDES
 | The machine has sent nothing about Codex builds | "\<machine> has not reported that it can run a Codex build." |
 | It is a Mac | "A Codex build does not run on macOS yet: its sandbox failed Foundry's tests there." |
 | Its sandbox check fails | "codex sandbox did not start: \<error>", "codex sandbox exited with code \<code>", "codex sandbox was killed by a signal" or "codex sandbox did not finish in \<seconds> s". The second and third end with ": \<line>", the last line it printed, when it printed one. All are cut at 200 characters |
+| The machine cannot start the sandbox | "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces" |
+| Its `foundryd` does not report a sandbox | "its foundryd does not say whether it can start the sandbox: update foundryd on it" |
+| A build there may be able to read a credential | "a build may be able to read a credential on this machine: \<why>". \<why> is one of the seven below |
 | No account | "no OpenAI API key or endpoint" |
 | Its account is not Ready | "\<account> is At limit", "\<account> is Signed out", "\<account> is Failed" or "\<account> is Unknown" |
+
+The seven for \<why>:
+
+- "it has not been checked yet"
+- "the link \<path> leads out to a place the sandbox does not close"
+- "the link \<path> cannot be followed, so where it leads cannot be known"
+- "the folder \<path> cannot be read, so a link in it cannot be ruled out"
+- "its home folder is not known"
+- "its account folders cannot be read"
+- "its credential folders were not read in 30 seconds"
 
 An issue that waits because of these shows the same reason as its wait.
 
 ### The wire
 
-- **The setting.** `FactorySettings.build_agent`, a `SeatAgent` (`provider`, `model`, `effort?`, in `crates/foundry-proto/src/settings.rs`). It sits beside `codex`, which stays as it is. It names Antigravity or Grok only, and a save that sets one of `build_agent` and `codex` clears the other. With neither, builds run on Claude. It is `#[serde(default)]`, skipped when empty, and optional in TypeScript.
+- **The setting.** `FactorySettings.build_agent` (`crates/foundry-proto/src/factory.rs`), a `SeatAgent` (`provider`, `model`, `effort?`, in `crates/foundry-proto/src/settings.rs`). It sits beside `codex`, which stays as it is. Like `codex`, it is for the whole fleet, and no project has its own. It names Antigravity or Grok only, and a save that sets one of `build_agent` and `codex` clears the other. With neither, builds run on Claude. It is `#[serde(default)]`, skipped when empty, and optional in TypeScript.
 - **What a machine can do.** `AgentHeld.build`, an `AgentCan` (`crates/foundry-proto/src/factory.rs`), which every machine already sends. `why` carries the reason. No new field.
 - **Two constants**, `ANTIGRAVITY_BUILDS_OPEN_SINCE` and `GROK_BUILDS_OPEN_SINCE`. Each is set by the change that opens its agent. Until an agent has its constant, the coordinator refuses an edit that names it with "Foundry cannot run a build on \<Agent> yet."
 
@@ -297,12 +362,12 @@ Each row has the test that settles it. The tests are `#[ignore]` and run by hand
 
 | | Question | Test | System | Who runs it | If the answer is no |
 |---|---|---|---|---|---|
-| U1 | Do the two rooms start at top level, and does each hold SP2, SP4 and SP5 against a probe that tries every path and address? | `rooms::linux_*` | Linux: Ubuntu 26.04 with the `foundry_bwrap` override of [install.md](../install.md) | Builder. No account | No build on Linux |
-| U2 | The same with Seatbelt. How does the shim stand in for `/bin/zsh`? Can a work room command read the agent's environment or its Keychain item? Does the full profile load? | `rooms::macos_*` | macOS | Builder. No account | No build on a Mac |
+| U1 | Do the two rooms start at top level, and does each hold SP2, SP4 and SP5 against a probe that tries every path and address? Does a command reach any [socket of the machine](#the-machines-own-sockets)? | `rooms::linux_*` | Linux: Ubuntu 26.04 with the `foundry_bwrap` override of [install.md](../install.md) | Builder. No account | No build on Linux |
+| U2 | The same with Seatbelt. How does the shim stand in for `/bin/zsh`? Can a work room command read the agent's environment or its Keychain item, or reach any socket of the machine? Does the full profile load? | `rooms::macos_*` | macOS | Builder. No account | No build on a Mac |
 | U3 | Which shell does `grok` start commands and hooks with, and do all of them go through the shim? Do output, exit code, a cancel and a long command come back? | `build::every_command_goes_through_the_shim`, `build::hooks_go_through_the_shim` | Linux and macOS | Builder, with the stand-in model | No Grok build on that system |
 | U4 | The same for `agy`, and on a Mac: which of `SHELL`, `PATH` and the files named by `ZDOTDIR` and `BASH_ENV` (set in the M2 runs) makes it use the shim? | The same names | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
-| U5 | With `--tools run_terminal_command`, is the command tool the only built-in one offered? Can the model still read a background command's output? Is any file tool left that could read the sign-in? | `build::the_model_is_offered_the_command_tool_only` | Linux and macOS | Builder, with the stand-in model | No Grok build |
-| U6 | With the deny list and `--dangerously-skip-permissions`, is `read_file` refused, also for a path inside an allowed folder? Does the model need `manage_task` to follow a background command, and can that tool do anything else? | `build::every_tool_but_commands_is_refused` | Linux and macOS | Account holder. A few model calls | No Antigravity build |
+| U5 | With `--tools run_terminal_command`, is the command tool the only built-in one offered? Can the model still read a background command's output? Is any file tool left that could read the sign-in? Which hook events does a refused call send? | `build::the_model_is_offered_the_command_tool_only` | Linux and macOS | Builder, with the stand-in model | No Grok build |
+| U6 | With the deny list and `--dangerously-skip-permissions`, is each tool it names refused, `read_file` also for a path inside an allowed folder, and `ask_question`? Does `run_command` still run? Is any tool offered that the list does not name, other than `run_command` and `manage_task`? Which hook events does a refused call send? Does the model need `manage_task` to follow a background command, and can that tool do anything else? | `build::every_tool_but_commands_is_refused` | Linux and macOS | Account holder. A few model calls | No Antigravity build |
 | U7 | Does a plan's turn complete through the proxy with the two required hosts only? Does a token refresh write only in the account folder? Does a resume work in the rooms? | `build::a_turn_completes_through_the_room_proxy` | Linux and macOS | Account holder. One or two model calls | Add the host the proxy's log names, and run again |
 | U8 | Which hosts does `agy` need, does all its traffic take the proxy, where does it write a renewed token, and does a resume work in the rooms? | The same name | Linux and macOS | Account holder. One or two model calls | No Antigravity build |
 | U9 | On a Mac, is the sign-in in the Keychain, and does `agy` find it from the agent room while `security` in the work room is refused? | `build::the_keychain_is_open_to_the_agent_only` | macOS | Account holder. No model call | No Antigravity build on a Mac |
@@ -351,9 +416,9 @@ Each row has the test that settles it. The tests are `#[ignore]` and run by hand
 
 | Risk | What is done |
 |---|---|
-| A vendor release adds a tool, a host, a folder or another way to run a command | A host, folder or program that is not in the room fails the build, and the account is paused, so it costs one round of builds. A new tool is the case that could reach the sign-in: Foundry ends the build when an event names it, and the U tests run again when the oldest version Foundry accepts is raised |
-| The model works worse with commands only | Codex builds work this way. Tom can compare the first runs before setting a project to either agent |
-| A build that needs Docker or its own `bwrap` | It fails in the work room, as it does in a Claude build's sandbox |
+| A vendor release adds a tool, a host, a folder or another way to run a command | A host the proxy refuses fails the model call, and the account is paused. A folder or program that is not in the room, or another way to run a command, leaves a build whose commands all fail, and the agent is [stopped on that machine](#a-build-that-shows-the-rooms-do-not-work). Either way the cost is the builds already running there. A new tool is the case that could reach the sign-in: Foundry ends the build when an event says it ran, and stops the agent there. The U tests run again when the oldest version Foundry accepts is raised |
+| The model works worse with commands only | Codex builds work this way. There is no trial on one project: the setting moves every project's new claims at once. A person can set Claude again at any time, which waits for no machine. Runs already started stay on their agent |
+| A build that needs Docker, a Unix socket or its own `bwrap` | It fails in the work room, as it does in a Claude build's sandbox |
 | Two rooms, a shim and a proxy are more code to keep than one vendor profile | They serve both agents and the next one. The proxy and the relay exist for checks |
 | A vendor suspends an account | Accepted by Tom's decision, and each sign-in form says so |
 
@@ -371,31 +436,36 @@ Each row has the test that settles it. The tests are `#[ignore]` and run by hand
 | | Risks, "What merging this accepts" and "Google's terms" | The lines that say builds are out | Not changed |
 | [grok.md](grok.md) | "Out" | Not changed | "Factory builds" leaves its bullet. Scheduled tasks stay |
 | | GK1 | Not changed | A claim picks the account for a build, by the rule above. A person still picks for every other session |
-| | GK3, the form's sentence, Risks and "xAI's terms" | Not changed | A failed call that ends a build sets Failed. The new sentence. The lines that say builds are out |
+| | GK3, the form's sentence, Risks and "xAI's terms" | Not changed | A failed call in a build sets Failed, and a completed turn sets Ready. The new sentence. The lines that say builds are out |
+| | GK5 | Not changed | Adds: a build gets Foundry's own read-only `config.toml` and `hooks/` in place of the account's. Every other session keeps the account's |
 
 ## Cut
 
 Fifteen issues. Twelve wait for nothing else in this cut, which is 80%. They can be built at the same time because this spec fixes what passes between them, and each is tested on its own with a small program in the place of the agent. K and L come first in value: their result can close a column before the rest is finished.
 
-In the Files column a path starts at `crates/foundryd/src/` unless it starts with `crates/`, `web/` or `docs/`. The files in `rooms/`, `crates/foundryd/tests/rooms.rs` and `crates/foundryd/tests/rooms_macos.rs` are new. Every other file is there today. An issue's tests go beside the file they test. Each issue may also change what `AGENTS.md` lets any change touch: generated files such as `web/src/generated/wire.ts`, `crates/foundryd/tests/comment_baseline.txt`, and each literal or match a new field breaks.
+In the Files column a path starts at `crates/foundryd/src/` unless it starts with `crates/`, `web/` or `docs/`, and `AGENTS.md` is the one at the root. The files in `rooms/`, `crates/foundryd/tests/rooms.rs` and `crates/foundryd/tests/rooms_macos.rs` are new. Every other file is there today. An issue's tests go beside the file they test. Each issue may also change what `AGENTS.md` lets any change touch: generated files such as `web/src/generated/wire.ts`, `crates/foundryd/tests/comment_baseline.txt`, and each literal or match a new field breaks.
 
 | Issue | Content | Files | Waits for |
 |---|---|---|---|
-| A | The Linux rooms: the two `bwrap` command lines from one list of paths, with probes for SP2, SP4 and SP5 (U1) | `rooms/linux.rs`, `rooms/paths.rs`, `rooms/mod.rs`, `lib.rs`, `crates/foundryd/tests/rooms.rs`, `docs/code-map.md` | none |
-| B | The macOS rooms: the two Seatbelt profiles from the same list, with the same probes (U2) | `rooms/macos.rs`, `rooms/paths.rs`, `rooms/mod.rs`, `lib.rs`, `crates/foundryd/tests/rooms_macos.rs`, `docs/code-map.md` | none |
-| C | The shim and the starter: a command, its output, signals and exit code over a Unix socket, and the hook lines (`foundryd room-event`) | `rooms/shell.rs`, `rooms/starter.rs`, `rooms/mod.rs`, `lib.rs`, `main.rs`, `docs/code-map.md` | none |
+| A | The Linux rooms: the two `bwrap` command lines from one list of paths, with probes for SP2, SP4, SP5 and the machine's sockets (U1). `foundryd room-command <program> <arguments>`, which puts the `seccomp` filter on itself and then becomes the program. The line in `AGENTS.md` about running the suite | `rooms/linux.rs`, `rooms/paths.rs`, `rooms/mod.rs`, `lib.rs`, `main.rs`, `crates/foundryd/tests/rooms.rs`, `docs/code-map.md`, `AGENTS.md` | none |
+| B | The macOS rooms: the two Seatbelt profiles from the same list, with the same probes (U2). The line in `AGENTS.md` about running the suite | `rooms/macos.rs`, `rooms/paths.rs`, `rooms/mod.rs`, `lib.rs`, `crates/foundryd/tests/rooms_macos.rs`, `docs/code-map.md`, `AGENTS.md` | none |
+| C | The shim and the starter: a command, its output, signals and exit code over a Unix socket, and the hook lines (`foundryd room-event`). The starter puts a given program in front of each command, and counts the commands that ended with 0 | `rooms/shell.rs`, `rooms/starter.rs`, `rooms/mod.rs`, `lib.rs`, `main.rs`, `docs/code-map.md` | none |
 | D | The rooms' proxy: a list of vendor hosts with the hook route, and public hosts only, from the checks' proxy and relay | `rooms/net.rs`, `rooms/mod.rs`, `lib.rs`, `checks/proxy.rs`, `checks/relay.rs`, `docs/code-map.md` | none |
-| E | A Grok build's command, tool flags, hooks file, environment, first message, resume and feedback round, as a value a test reads. A build whose event names a tool that should be off ends `stuck` | `sessions/grok.rs`, `sessions/grok_events.rs`, `sessions/hooks.rs` | none |
-| F | The same for Antigravity, with the deny list. The reporter's turn end with `fullyIdle`, its last message, and a `Stop` with `ERROR` read as `server_error`, which the run already tries again | `sessions/antigravity.rs`, `sessions/antigravity_events.rs`, `sessions/hooks.rs` | none |
-| G | `build_agent`, in four parts. **The setting:** the field, its save, and the coordinator's rules. Every edit that names an agent is refused until its constant exists. **The claim:** it reads the setting, chooses the Grok account, and records provider, model, effort and account on the run. **Placement:** a claim, a resume and a feedback round wait for a machine that can run the agent, and for the run's own account, with the reason. **The start call:** it carries the account to the worker, and a resumed run and a later round read it from the run | `crates/foundry-proto/src/settings.rs`, `api/factory/settings.rs`, `coordinator.rs`, `coordinator/edit_rules.rs`, `factory/runs/start.rs`, `factory/ledger/steps.rs`, `factory/runs/progress.rs`, `factory/runs/round.rs`, `factory/runs/resumed.rs`, `factory/runs/feedback.rs`, `factory/pass.rs`, `factory/pass/book.rs`, `factory/placing.rs`, `factory/worker.rs`, `factory/fleet.rs`, `api/factory/worker.rs`, `sessions/account_choice.rs`, `sessions/factory.rs` | none |
-| H | Build agent shows four agents, and the reasons from `AgentHeld.build` for one that cannot be picked | `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx` | none |
-| I | Grok: a failed call is tried again, whatever its class, except `authentication_failed`. One that ends a build sets the account Failed, and a completed turn sets it Ready | `sessions/grok_events.rs`, `sessions/hooks.rs`, `sessions/account_choice.rs`, `accounts.rs`, `factory/runs/building.rs`, `daemon.rs` | none |
-| J | Antigravity: the machine's pause mark, set when a failed call ends a build and cleared by a completed turn, and its reason in `AgentHeld.build` | `antigravity.rs`, `store/mod.rs`, `sessions/hooks.rs`, `factory/held.rs`, `daemon.rs` | none |
+| E | A Grok build's command, tool flags, hooks file, environment, first message, resume and feedback round, as a value a test reads. A build whose event says that a tool that should be off ran ends `stuck`, with an error class of its own that is not read as a failed model call | `sessions/grok.rs`, `sessions/grok_events.rs`, `sessions/hooks.rs` | none |
+| F | The same for Antigravity, with the deny list written out above, not the seat's. The reporter's turn end with `fullyIdle`, its last message, and a `Stop` with `ERROR` read as `server_error`, which the run already tries again | `sessions/antigravity.rs`, `sessions/antigravity_events.rs`, `sessions/hooks.rs` | none |
+| G | `build_agent`, in four parts. **The setting:** the field, its save, and the coordinator's rules. Every edit that names an agent is refused until its constant exists. **The claim:** it reads the setting, chooses the Grok account, and records provider, model, effort and account on the run. **Placement:** a claim, a resume and a feedback round wait for a machine that can run the agent, and for the run's own account, with the reason. **The start call:** it carries the account to the worker, and a resumed run and a later round read it from the run | `crates/foundry-proto/src/factory.rs`, `api/factory/settings.rs`, `coordinator.rs`, `coordinator/edit_rules.rs`, `factory/runs/start.rs`, `factory/ledger/steps.rs`, `factory/runs/progress.rs`, `factory/runs/round.rs`, `factory/runs/resumed.rs`, `factory/runs/feedback.rs`, `factory/pass.rs`, `factory/pass/book.rs`, `factory/placing.rs`, `factory/worker.rs`, `factory/fleet.rs`, `api/factory/worker.rs`, `sessions/account_choice.rs`, `sessions/factory.rs` | none |
+| H | Build agent shows four agents, and the reasons for one that cannot be picked: from `AgentHeld.build`, and for Codex also from `MachineHeld.sandbox` and `sandbox_reason`, in the words above | `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx` | none |
+| I | Grok: a failed call is tried again, whatever its class, except `authentication_failed`. The first failed call of a build sets the account Failed while the build goes on trying, and a completed turn sets it Ready | `sessions/grok_events.rs`, `sessions/hooks.rs`, `sessions/account_choice.rs`, `accounts.rs`, `factory/runs/building.rs` | none |
+| J | Antigravity: the machine's pause mark, set at the first failed call of a build and cleared by a completed turn, and its reason in `AgentHeld.build` | `antigravity.rs`, `store/mod.rs`, `sessions/hooks.rs`, `factory/held.rs` | none |
 | K | The Grok contract tests U3, U5, U7 and U10, with a small stand-in for the shim, and the rows they record | `crates/foundryd/tests/grok_contract.rs`, `docs/grok-contract.md` | none |
 | L | The Antigravity contract tests U4, U6, U8, U9 and U12, the same way | `crates/foundryd/tests/antigravity_contract.rs`, `docs/antigravity-contract.md` | none |
-| M | A build starts in the rooms: the session start for a claim, a resume and a feedback round, the end of both rooms, and the machine check (SP6) with every reason a machine gives but the pause | `rooms/mod.rs`, `sessions/mod.rs`, `sessions/factory.rs`, `factory/held.rs`, `daemon.rs` | A, B, C, D |
+| M | A build starts in the rooms: the session start for a claim, a resume and a feedback round, the end of both rooms, and the machine check (SP6). The stop on one agent on one machine: what sets it, what clears it, and its two reasons. Every other reason a machine gives but the pause. On Linux, `foundryd room-command` in front of each command | `rooms/mod.rs`, `rooms/starter.rs`, `sessions/mod.rs`, `sessions/factory.rs`, `sessions/hooks.rs`, `factory/held.rs`, `daemon.rs` | A, B, C, D |
 | N | Open Grok: its constant, the edit rule that reads it, its fields and their save on the page, the form's sentence, the guide, and the rows above. Only the systems whose column passed | `crates/foundry-proto/src/messages.rs`, `coordinator/edit_rules.rs`, `sessions/grok.rs`, `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx`, `web/src/api.ts`, `web/src/useProjectsDraft.ts`, `web/src/ProjectFactoryConfig.tsx`, `web/src/factory.ts`, `web/src/accounts.ts`, `docs/guide/settings.md`, `docs/guide/factory.md`, `docs/specs/agent-providers.md`, `docs/specs/grok.md`, `docs/grok-contract.md` | E, G, H, I, K, M |
 | O | Open Antigravity, the same way | `crates/foundry-proto/src/messages.rs`, `coordinator/edit_rules.rs`, `sessions/antigravity.rs`, `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx`, `web/src/api.ts`, `web/src/useProjectsDraft.ts`, `web/src/ProjectFactoryConfig.tsx`, `web/src/factory.ts`, `web/src/SettingsAccounts.tsx`, `docs/guide/settings.md`, `docs/guide/factory.md`, `docs/specs/agent-providers.md`, `docs/specs/antigravity.md`, `docs/antigravity-contract.md` | F, G, H, J, L, M |
+
+**The line A and B add to `AGENTS.md`**, under "Rules for a build", beside the one for `check_sandbox.rs`. The first to merge names its own test file, and the second adds the other:
+
+> The suites `crates/foundryd/tests/rooms.rs` (Linux) and `crates/foundryd/tests/rooms_macos.rs` (macOS) are `#[ignore]` too and run by hand, with `FOUNDRY_ROOMS=1`. They spend nothing. A change to `crates/foundryd/src/rooms/` that alters what a room can reach runs the suite of each system it changes and pastes the result with the machine's name and system version, or says the run is owed, as for a contract test.
 
 **N and O do not wait for each other.** Either agent can open alone, and either can stay closed.
 
@@ -407,13 +477,15 @@ K and L start `grok` and `agy` in a folder with a stand-in for the shell, outsid
 |---|---|
 | `rooms/mod.rs`, `lib.rs`, `docs/code-map.md` | A to D each add their `mod` line and name their file in the row for `rooms`. The first to merge creates the module and its row. M adds the rest of `rooms/mod.rs` |
 | `rooms/paths.rs` | A and B. The list is SP2's and SP4's with the folders this spec adds, so both would write the same one. The first to merge creates the file, and the second uses it |
-| `sessions/hooks.rs` | E the Grok tool that should be off. F Antigravity's turn end and its tool that should be off. I the class of a failed Grok turn. J what clears the pause |
+| `sessions/hooks.rs` | E the Grok tool that should be off. F Antigravity's turn end and its tool that should be off. I the class of a failed Grok turn. J what sets and clears the pause. M the end of a session that sets the stop |
 | `sessions/grok_events.rs` | E the tool's name. I the class of a failed turn |
 | `sessions/grok.rs`, `sessions/antigravity.rs` | E and F the build command. N and O the switch that opens it |
 | `sessions/account_choice.rs` | G which Grok account a claim takes. I what a turn does to the account |
 | `sessions/factory.rs` | G the account in the start. M the start in the rooms |
-| `factory/held.rs` | J the Antigravity pause. M the rooms check and the other reasons |
-| `daemon.rs` | I and J each start their own reader of ended builds. M the rooms check |
+| `factory/held.rs` | J the Antigravity pause. M the rooms check, the stop and the other reasons |
+| `main.rs` | A `room-command`. C `room-event`, and the shell names that start the shim |
+| `rooms/starter.rs` | C the starter. M reads its count of commands that ended with 0 |
+| `AGENTS.md` | A and B. The first to merge adds the line, and the second adds its system to it |
 | `coordinator/edit_rules.rs` | G the rules. N and O the constant each rule reads |
 | `web/src/factoryFields.ts`, `web/src/SettingsFactory.tsx` | H the list and the reasons. N and O the fields of their agent |
 | `web/src/api.ts`, `web/src/useProjectsDraft.ts`, `web/src/ProjectFactoryConfig.tsx`, `web/src/factory.ts` | N and O. The first to merge adds the save of `build_agent` and what a build starts with. The second adds its agent |
@@ -427,8 +499,9 @@ K and L start `grok` and `agy` in a folder with a stand-in for the shell, outsid
 2. Builds on these agents have the command tool only.
 3. The agent's sign-in is safe from a build's commands as long as the vendor's tool switch works, which a test shows for each agent before it opens.
 4. No build on a Mac for either agent until its column passes there.
-5. A failed model call pauses an account until a turn completes on it.
-6. The risk to each person's Google and xAI account above.
+5. The first failed model call of a build pauses its account until a turn completes on it.
+6. A build in which no command works, or that uses a tool Foundry turned off, stops that agent on that machine until the agent or Foundry there is updated or restarted.
+7. The risk to each person's Google and xAI account above. Picking an agent takes that risk for every project's builds at once, because the setting is for the whole fleet.
 
 [ag-ref]: https://antigravity.google/docs/cli/reference/
 [ag-status]: https://antigravity.google/docs/cli/status-line/
