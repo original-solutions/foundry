@@ -1,6 +1,6 @@
 # 200. A script is started by one function that owns its whole life
 
-Status: accepted, 2027-01-01
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
@@ -33,12 +33,3 @@ A script that starts a helper to outlive it loses the helper, unless it puts it 
 When the daemon itself is killed, a script it started lives on. The issue that starts scripts for real events has to deal with that.
 
 A folder kept as a check keeps the digest it had before scripts came.
-
-## Code
-
-- `crates/foundryd/src/scripts/run.rs`: `run`, `Start`, `Machine`, `Failure`, `Temp`
-- `crates/foundryd/src/scripts/answer.rs`: `Answer`, `Unread`
-- `crates/foundryd/src/scripts/trial.rs`: `try_command`
-- `crates/foundryd/src/checks/kept.rs`: `Shelf`, `Packaged`, `name_is_free`
-- `crates/foundryd/src/scripts/manifest.rs`: `parse`
-- `crates/foundryd/src/scripts/schema_tests.rs`: `script_schemas`

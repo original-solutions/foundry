@@ -38,7 +38,7 @@ Out:
 
 | # | Topic | Decision |
 |---|-------|----------|
-| S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Credentials, Plugins, Vims) and Personal (This browser, Labs). Review Gates shows once one of its pages is built ([plugins.md](plugins.md)). Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
+| S1 | Layout | Categories on the left, grouped by what a person comes to do: Operations (Factory, Projects, Schedules, Machines), Intelligence (AI accounts, Skills, Director, Council), Review Gates (Review Gate, Council Review Gate), Integrations (Credentials, Vims) and Personal (This browser, Labs). Review Gates shows once one of its pages is built. A page keeps its address whichever group it is in. Each group's heading has its own icon and colour, and the open entry takes its group's colour; `groupLooks` in `web/src/settingsNav.ts` names them and the `--set-*` values in `web/src/index.css` hold them. A page of rows on the right: label and help on the left of each row, control on the right. Every page shares one frame: its name, one sentence on what it holds, and its add button at the top right where it has one, then its sections, each under a small heading with a rule beneath. The AI accounts page's design sets the frame's inset, type and palette |
 | S2 | Nav summaries | Each nav entry has a second line with its current values, built from state the page already holds. Nothing extra is fetched for it |
 | S3 | Machines | A page per machine, listed under Machines in the nav. The Machines page itself holds only what spans the fleet |
 | S4 | Login coverage | The open project in Projects says which machines report holding its login |
@@ -52,7 +52,7 @@ Out:
 Routes:
 
 - `/settings`, which opens the first category, Factory.
-- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `credentials`, `plugins`, `browser`, `labs` or `watching`. `watching` has no menu entry: This browser links to it and is marked open while it shows. `notifications`, `appearance` and `keyboard` were pages once, and open `browser` at `#notifications`, `#theme` and `#keyboard`, or at the hash the address already has. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens Plugins.
+- `/settings/$category`, where the category is `factory`, `projects`, `schedules`, `machines`, `accounts`, `skills`, `director`, `council`, `credentials`, `browser`, `labs` or `watching`. `watching` has no menu entry: This browser links to it and is marked open while it shows. `notifications`, `appearance` and `keyboard` were pages once, and open `browser` at `#notifications`, `#theme` and `#keyboard`, or at the hash the address already has. Vims is at `/settings/integrations/vims`, and `/settings/integrations` opens it too.
 - `/settings/machines/$machine`, where `$machine` is the machine's id.
 
 Ways in:
@@ -80,7 +80,6 @@ INTELLIGENCE
   Council          Factory's model
 INTEGRATIONS
   Credentials      Services and tokens
-  Plugins
   Vims             8 vCPU
 PERSONAL
   This browser     notifications · dark · keys
@@ -130,6 +129,16 @@ A project: a breadcrumb, "All projects / <name>". On the left, where the pane ha
 A default changed on All projects goes through the review bar with the number of projects that follow it, and they follow it when it is saved. An override in the same save counts: that project is not among the followers.
 
 Before the fleet has its defaults for GitHub login, Factory and Priority ([project-defaults.md](project-defaults.md), PD8), the three read "Not set yet" and are disabled, with the reason under them. Each project's own value of them is shown plain, neither inherited nor an override, and can be edited.
+
+The Workflow page: a project's header has the link `Workflow`, which opens the region `<project> · Workflow`. The page shows how the factory takes an issue of this project to merged. It only reads, and links to the setting that decides each part.
+
+- The stages in order: Intake, whose row is "Approval, triage", Build, Gate, Review, Land, Recover and Issues.
+- Build names the skill that builds the project's issues, and `Change` opens the project's Build workflow row ([P2-factory.md](P2-factory.md), "The build workflow").
+- Gate and Review come from the project's `.dw/config.yml`, and each reviewer reads `Decides` or `Advises`. A file that cannot be read shows the alert "The factory config cannot be read, so the gate and the reviewers are not shown." with the reason.
+- `Factory config`, `Run settings` (the merge queue), `Director`, and in Review `Open Review Gate` and `Open Council` land on the setting that decides. `Director` lands on `Run needs info` when the Director does nothing for the project, and on `Run the Director` when it does.
+- `Back to <project>` returns to the project.
+
+Its pictures are in [workflow/](workflow/), in light and dark, as PNG and as pen.dev `html-css` with each layer's name in `data-pencil-name`: `workflow-light`, `workflow-dark`, `mobile-workflow-light` and `mobile-workflow-dark`. They are the frames `Settings · os-people-hub · Workflow` and `Mobile · os-people-hub · Workflow` of `~/Documents/foundry-board.pen`. The frame wins on looks and this spec on behaviour. Names and counts in them are samples, the menu they draw is not the app's (S1 has the groups), and the reviewers, tickets and edit buttons they show beyond this section are not built.
 
 An Add project button at the top right opens the Add project form in a dialog. The project it adds opens.
 

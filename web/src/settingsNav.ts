@@ -13,7 +13,7 @@ import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "plugins" | "vims" | "browser" | "labs";
+export type Category = "factory" | "director" | "council" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "vims" | "browser" | "labs";
 
 export interface NavInput {
   factory?: FactorySettings;
@@ -64,7 +64,6 @@ export const categories: { category: Category; label: string }[] = [
   { category: "director", label: "Director" },
   { category: "council", label: "Council" },
   { category: "credentials", label: "Credentials" },
-  { category: "plugins", label: "Plugins" },
   { category: "vims", label: "Vims" },
   { category: "browser", label: "This browser" },
   { category: "labs", label: "Labs" },
@@ -80,7 +79,7 @@ export const movedToBrowser: ReadonlyMap<string, string> = new Map([
 ]);
 
 export function categoryOf(name: string | undefined): Category {
-  if (name === "integrations") return "plugins";
+  if (name === "integrations") return "vims";
   if (name !== undefined && (name === "watching" || movedToBrowser.has(name))) return "browser";
   return categories.find((c) => c.category === name)?.category ?? "factory";
 }
@@ -176,7 +175,6 @@ export function navEntries(input: NavInput): NavGroup[] {
       title: "Integrations",
       entries: [
         { category: "credentials", label: label("credentials"), summary: "Services and tokens" },
-        { category: "plugins", label: label("plugins") },
         { category: "vims", label: label("vims"), summary: integrationOf("vims")?.summary(input.host) },
       ],
     },

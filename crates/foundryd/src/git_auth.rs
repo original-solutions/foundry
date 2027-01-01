@@ -287,17 +287,12 @@ pub fn pull_url(repo: &str, number: u64) -> String {
 
 pub const PLAIN_DIFF: [&str; 2] = ["--no-ext-diff", "--no-textconv"];
 
-pub fn with_only_path(program: impl AsRef<OsStr>) -> Command {
+pub fn isolated(program: impl AsRef<OsStr>, dir: &Path) -> Command {
     let mut command = Command::new(program);
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
         command.env("PATH", path);
     }
-    command
-}
-
-pub fn isolated(program: impl AsRef<OsStr>, dir: &Path) -> Command {
-    let mut command = with_only_path(program);
     harden(&mut command);
     command
         .env("GIT_OPTIONAL_LOCKS", "0")

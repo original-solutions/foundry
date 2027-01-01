@@ -38,7 +38,6 @@ Done when, with the default at `Off` and one project at `Send`:
 
 - **Ask Council before answering.** The setting, its panel and what the council does are [council-decisions.md](council-decisions.md) CD3 and #2790. This spec says only what `send` does with it on and off.
 - **A project's own `answers_per_issue`, Pause, Director login or limits.** They stay fleet settings.
-- **Tickets of a tracker other than GitHub.** The Director drafts no answer and no retry for one ([plugins.md](plugins.md)), so `Send` does nothing there.
 - **New powers.** What the Director may answer (D5, D6) and the stops it never takes (D2) do not change.
 - **Flow.** See [What this leaves out of the drawing](#what-this-leaves-out-of-the-drawing).
 
