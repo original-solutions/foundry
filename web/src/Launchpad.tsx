@@ -45,9 +45,9 @@ function useClaudeStep(signedInNow: boolean, name: string, settings: SharedSetti
   const mine = (records ?? []).filter((record) => record.owner === here && record.provider === "claude" && !record.removed);
   const named = mine.filter((record) => record.status !== "signed_out" && record.email !== "");
   const account = (named.find((record) => record.default_login) ?? named.at(0))?.email;
-  const known = signedInNow || gateway || attention !== undefined || mine.length > 0;
-  const loggedOut = claudeLoggedOut(attention, here);
   const usable = here !== undefined && records !== undefined && !recordsHoldNoClaude(records, accounts, here);
+  const known = signedInNow || gateway || attention !== undefined || usable;
+  const loggedOut = claudeLoggedOut(attention, here);
   const missing = attention === undefined ? !usable : loggedOut !== undefined && (loggedOut.no_account === true || !usable);
   const done = signedInNow || gateway || (known && !missing);
   const unchecked = done || loggedOut?.no_account === true ? undefined : loggedOut?.what;

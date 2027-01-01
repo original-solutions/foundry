@@ -338,6 +338,18 @@ describe("the four first-run steps", () => {
       expect(within(steps()[0]).queryByText(/signed in/i)).toBeNull();
     });
 
+    it.each<[string, Routes]>([
+      ["the daemon's first login check is pending", { "/api/attention": () => json(200, { items: [], dismissed: [], login_pending: true }) }],
+      ["attention is not read yet", unread],
+      ["attention cannot be read", { "/api/attention": () => json(502, { error: "no answer" }) }],
+    ])("takes a task beside a signed-out account record while %s", async (_, routes) => {
+      const { fake } = await show({ projects: [blogProject], accounts: [account("claude", "signed_out")], routes });
+      await attentionRead(fake);
+      expect(within(steps()[0]).getByText("Checking the Claude sign-in on this machine…")).toBeDefined();
+      expect(open()).toEqual([TITLES[3]]);
+      expect(ticked()).toEqual([TITLES[2]]);
+    });
+
     it("does not tick the Claude step before the account records are read either", async () => {
       const { fake } = await show({ synced: false, routes: unread });
       await attentionRead(fake);
