@@ -6,10 +6,11 @@ import { ChevronIcon } from "./accountIcons";
 import type { FleetState, MachineView } from "./fleet";
 import { AddAccount, useAntigravitySignIn, type AddAccountOpen } from "./AddAccount";
 import { machineProviders, type MachineProvider } from "./machineFacts";
-import { ChevronRightIcon, DownloadIcon } from "./machineIcons";
+import { DownloadIcon } from "./machineIcons";
 import { phoneCard, PhoneHeading, phoneLabel, phoneLink, phoneRow, phoneSub, phoneValue } from "./MachinePhone";
 import { AccountsLink, machineButton } from "./MachinesHead";
 import { menu, menuItem } from "./SettingsAccounts";
+import { ChevronRightIcon } from "./workflowIcons";
 
 export function MachineProviders({ state, machine, machines, here }: { state: FleetState; machine: MachineView; machines: MachineView[]; here: string | undefined }) {
   const [adding, setAdding] = useState<AddAccountOpen>();

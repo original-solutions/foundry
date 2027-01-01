@@ -1442,6 +1442,18 @@ describe("a machine's page on a phone", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("spinbutton", { name: "Max sessions" })));
   });
 
+  it("opens a limit again when a second link names it after it was closed", async () => {
+    phone();
+    const path = `/settings/machines/${OTHER}#max_sessions`;
+    const { router } = await show(OTHER, { path });
+    const input = () => screen.queryByRole("spinbutton", { name: "Max sessions" });
+    fireEvent.click(within(row("Max sessions")).getByRole("button", { expanded: true }));
+    expect(input()).toBeNull();
+    await act(async () => router.history.push(path));
+    await waitFor(() => expect(input()).not.toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(input()));
+  });
+
   it("puts a link to an inherited limit on the button that overrides it", async () => {
     phone();
     await show(ME, { path: `/settings/machines/${ME}#max_sessions` });

@@ -11,13 +11,13 @@ import { LimitStepper } from "./LimitStepper";
 import { machineProviders, ordinal, standing } from "./machineFacts";
 import { MachineKept } from "./MachineKept";
 import { MachineNow } from "./MachineNow";
-import { MachineSummary, phoneButton, phoneCard, PhoneHeading, phoneLabel, PhoneLimit, phoneOverlay, phoneRow, phoneSub, PhoneWay, shownLimit } from "./MachinePhone";
+import { MachineSummary, phoneButton, phoneCard, PhoneHeading, phoneLabel, PhoneLimit, phoneOverlay, phoneRow, phoneSub, PhoneWay } from "./MachinePhone";
 import { MachineProviders } from "./MachineProviders";
 import { ArrowLeftIcon, ChevronRightSmallIcon, CircleDotIcon, GitBranchIcon, GitBranchLargeIcon, LayersIcon, RotateIcon, TrashIcon } from "./machineIcons";
 import { MachineRow } from "./MachineRow";
 import { AccountsLink, machineButton, machineDanger, machineEdge, MachinesPage } from "./MachinesHead";
 import { limitNumbers, limitsText, pauseMachine, removeMachine, renameMachine, sendLimits, sessionsPaused } from "./machineApi";
-import { limitFields, limitKeys, limitShown, limitSteps, limitTexts, savedTexts, type LimitField, type LimitKey } from "./machineLimits";
+import { limitFields, limitKeys, limitSteps, limitTexts, savedTexts, shownLimit, type LimitField, type LimitKey } from "./machineLimits";
 import { button, dangerButton, Modal, primaryButton } from "./Modal";
 import { plural } from "./labels";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -41,6 +41,7 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
   const spot = useLanding(root, machineId, (hash) => readSpot(hash) ?? spotOn("machine")(hash));
   const sampleOf = useSamples(machines, state.records);
   const phone = usePhone();
+  const pausing = usePause(machineId, state.settings.seq);
   if (!machine)
     return (
       <MachinesPage machines={machines}>
@@ -49,59 +50,49 @@ export function SettingsMachine({ state, machines, here, machineId }: PageProps 
       </MachinesPage>
     );
   const sample = sampleOf(machine.id);
-  const limits = (
-    <Limits
-      machine={machine}
-      position={rankedMachines(machines).findIndex((m) => m.id === machine.id) + 1}
-      fleetLimits={state.settings.fleet_limits}
-      sample={sample}
-      pause={phone ? undefined : <Pause machine={machine} seq={state.settings.seq} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />}
-    />
+  const pause = <Pause machine={machine} pausing={pausing} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />;
+  const update = (
+    <div key="update" className={phone ? undefined : "col-span-full min-w-0"}>
+      <Update machine={machine} machines={machines} held={state.held} here={here} />
+    </div>
   );
-  const kept = (
-    <>
-      <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} open={spot?.mark} />
-      {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
-    </>
+  const now = (
+    <div key="now" className={phone ? undefined : "mt-5 min-w-0"}>
+      <MachineNow state={state} machine={machine} limits={machine.limits} running={sample?.sessions} />
+    </div>
   );
-  if (phone)
-    return (
-      <MachinesPage machines={machines} name={machine.name}>
-        <div ref={root} key={machine.id} className="@container">
-          {limits}
-          <MachineProviders state={state} machine={machine} machines={machines} here={here} />
+  return (
+    <MachinesPage machines={machines} name={phone ? machine.name : undefined}>
+      {!phone && <Crumbs name={machine.name} />}
+      <div ref={root} className={phone ? "@container" : "@container mt-[25px]"}>
+        <div className={phone ? undefined : `grid ${split}`}>
+          {!phone && <Others state={state} machines={machines} here={here} chosen={machine.id} />}
+          <div key={machine.id} className={phone ? undefined : `@container min-w-0 overflow-clip rounded-[10px] @min-[60rem]:rounded-l-none ${machineEdge}`}>
+            <Limits
+              machine={machine}
+              position={rankedMachines(machines).findIndex((m) => m.id === machine.id) + 1}
+              fleetLimits={state.settings.fleet_limits}
+              sample={sample}
+              pause={phone ? undefined : pause}
+            />
+            <MachineProviders state={state} machine={machine} machines={machines} here={here} />
+          </div>
+        </div>
+        {phone && (
           <ul aria-label="This machine" className={phoneCard}>
-            <li className={`${phoneRow} py-3`}>
-              <Pause machine={machine} seq={state.settings.seq} access={settingAccess("pause", actingCoordinator(machines, here), state.protocols, state.protocol)} />
-            </li>
+            <li className={`${phoneRow} py-3`}>{pause}</li>
             <PhoneWay>
               <Link to="/machines/$machine/storage" params={{ machine: machine.id }} className={phoneOverlay}>
                 Storage
               </Link>
             </PhoneWay>
           </ul>
-          <MachineNow state={state} machine={machine} limits={machine.limits} running={sample?.sessions} />
-          <Update machine={machine} machines={machines} held={state.held} here={here} />
-          <div className="mt-[26px]">{kept}</div>
-        </div>
-      </MachinesPage>
-    );
-  return (
-    <MachinesPage machines={machines}>
-      <Crumbs name={machine.name} />
-      <div ref={root} className="@container mt-[25px]">
-        <div className={`grid ${split}`}>
-          <Others state={state} machines={machines} here={here} chosen={machine.id} />
-          <div key={machine.id} className={`@container min-w-0 overflow-clip rounded-[10px] @min-[60rem]:rounded-l-none ${machineEdge}`}>
-            {limits}
-            <MachineProviders state={state} machine={machine} machines={machines} here={here} />
-          </div>
-        </div>
-        <div key={machine.id}>
-          <Update machine={machine} machines={machines} held={state.held} here={here} />
-          <div className={`mt-5 grid gap-x-6 gap-y-8 ${split}`}>
-            <MachineNow state={state} machine={machine} limits={machine.limits} running={sample?.sessions} />
-            <div className="min-w-0">{kept}</div>
+        )}
+        <div key={`${machine.id}-below`} className={phone ? undefined : `grid gap-x-6 ${split}`}>
+          {phone ? [now, update] : [update, now]}
+          <div className={phone ? "mt-[26px]" : "mt-8 min-w-0 @min-[60rem]:mt-5"}>
+            <MachineKept machine={machine} held={state.held[machine.id]} capabilities={state.capabilities} here={here} login={spot?.login} open={spot?.mark} />
+            {machine.listed && here !== undefined && machine.id !== here && <Remove machine={machine} />}
           </div>
         </div>
       </div>
@@ -152,30 +143,37 @@ function Others({ state, machines, here, chosen }: Pick<PageProps, "state" | "ma
   );
 }
 
-function Pause({ machine, seq, access }: { machine: MachineView; seq: number; access: Access }) {
-  const id = useId();
-  const saved = machine.paused === true;
-  const [pressed, setPressed] = useState<boolean>();
-  const [sent, setSent] = useState<{ value: boolean; seq: number }>();
-  const [error, setError] = useState<string>();
-  const shown = pressed ?? (sent?.seq === seq ? sent.value : saved);
+interface PauseCall {
+  id: string;
+  pressed?: boolean;
+  sent?: { value: boolean; seq: number };
+  error?: string;
+}
+
+function usePause(id: string, seq: number) {
+  const [call, setCall] = useState<PauseCall>({ id });
+  if (call.id !== id) setCall({ id });
   const press = async (paused: boolean) => {
-    setPressed(paused);
-    setError(undefined);
+    const end = (ended: Omit<PauseCall, "id" | "pressed">) => setCall((c) => (c.id === id ? { id, sent: c.sent, ...ended } : c));
+    setCall((c) => ({ id, sent: c.sent, pressed: paused }));
     try {
-      await pauseMachine({ id: machine.id, paused });
-      setSent({ value: paused, seq });
+      await pauseMachine({ id, paused });
+      end({ sent: { value: paused, seq } });
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Pause was not saved.");
-    } finally {
-      setPressed(undefined);
+      end({ error: e instanceof Error ? e.message : "Pause was not saved." });
     }
   };
+  return { shown: call.pressed ?? (call.sent?.seq === seq ? call.sent.value : undefined), busy: call.pressed !== undefined, error: call.error, press };
+}
+
+function Pause({ machine, pausing: { shown: pressed, busy, error, press }, access }: { machine: MachineView; pausing: ReturnType<typeof usePause>; access: Access }) {
+  const id = useId();
+  const shown = pressed ?? machine.paused === true;
   const phone = usePhone();
   const control = (
     <>
       <span className={shown ? "text-(--set-warn)" : "text-(--set-muted)"}>{shown ? "Paused" : "Taking work"}</span>
-      <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={pressed !== undefined || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
+      <Switch id={`${id}-pause`} label={machinePauseCopy.label} checked={!shown} disabled={busy || !access.editable || !machine.listed} onChange={(taking) => void press(!taking)} />
     </>
   );
   const trouble = (
@@ -355,7 +353,7 @@ function Limits({ machine, position, fleetLimits, sample, pause }: { machine: Ma
   const phone = usePhone();
   const nameInput = <SettingInput compact id={`${id}-name`} aria-label="Name" autoFocus value={values.name} onChange={(e) => set({ name: e.target.value })} />;
   const unlisted = !listed && "The fleet's machine list does not hold this machine yet, so its name and limits cannot be set.";
-  const review = <ReviewBar changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />;
+  const review = <ReviewBar key="review" changes={changes} onSave={save} onDiscard={discard} stale={stale} onLook={draft.look} />;
   const limits = limitFields.map((field) => {
     const key = field.key;
     const on = overridden(key);
@@ -495,7 +493,6 @@ function Help({ control, label, text }: { control: LimitKey | "pause"; label: st
 }
 
 function LimitRow({ field, fact, fleet, on, changed, stale, note, children }: { field: LimitField; fact: string; fleet: string; on: boolean; changed: boolean; stale: boolean; note: ReactNode; children: ReactNode }) {
-  const unit = limitSteps[field.key].unit;
   const mark = changeMark({ changed, stale });
   return (
     <div
@@ -513,7 +510,7 @@ function LimitRow({ field, fact, fleet, on, changed, stale, note, children }: { 
       </div>
       <span className="font-flow-mono text-[14px] leading-[18px] font-medium whitespace-nowrap text-(--set-text) @3xl:mt-[7px] @max-3xl:col-span-2 @max-3xl:text-(--set-muted)">
         <span className="font-flow font-normal @3xl:sr-only">Fleet default </span>
-        {fleet === "" ? "none" : `${limitShown(field.key, fleet)}${unit ? ` ${unit}` : ""}`}
+        {shownLimit(field.key, fleet)}
       </span>
       <span aria-hidden className="mt-2 hidden h-4 items-center @3xl:flex">
         <span className="h-px w-[35px] bg-(--set-border)" />
@@ -537,13 +534,13 @@ function Remove({ machine }: { machine: MachineView }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-3 pt-3.5 pb-0.5">
       <p id={id} className="pt-px text-[12px] leading-[14px] text-(--set-dim)">
-        Existing sessions finish before this machine leaves the fleet.
+        Sessions already running here carry on, outside the fleet.
       </p>
       <Modal
         open={open}
         onOpenChange={change}
         trigger={
-          <button type="button" className={machineDanger}>
+          <button type="button" aria-describedby={id} className={machineDanger}>
             <TrashIcon />
             Remove from fleet
           </button>

@@ -5,10 +5,11 @@ import type { MachineSample, Limits } from "./api";
 import type { MachineView } from "./fleet";
 import { compilesWait, plural } from "./labels";
 import { isPaused } from "./machineApi";
-import { ArrowRightIcon, ChevronRightIcon, GitBranchIcon } from "./machineIcons";
+import { ArrowRightIcon, GitBranchIcon } from "./machineIcons";
 import { standing, type MachineProvider } from "./machineFacts";
-import { limitFields, limitShown, limitSteps, type LimitField } from "./machineLimits";
+import { limitFields, shownLimit, type LimitField } from "./machineLimits";
 import type { Reorder } from "./useMachineOrder";
+import { ChevronRightIcon } from "./workflowIcons";
 
 export const limitColumn = "@3xl:w-[round(14.8182%,1px)] @3xl:shrink-0";
 export const providerColumn = "hidden shrink-0 pl-[round(6.5%,0.5px)] @3xl:flex @3xl:w-[round(25.8637%,0.5px)]";
@@ -45,7 +46,7 @@ export const FollowMark = () => <span aria-hidden className="relative z-[1] inli
 
 export const ownText = (machine: MachineView, field: LimitField) => {
   const text = machine.ownLimits ? field.read(machine.ownLimits) : "";
-  return text === "" ? "" : `${limitShown(field.key, text)}${limitSteps[field.key].unit ? ` ${limitSteps[field.key].unit}` : ""}`;
+  return text === "" ? "" : shownLimit(field.key, text);
 };
 
 export const dropping = (machine: MachineView, reorder: Reorder) => {
@@ -136,7 +137,7 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
         )}
         <span className="font-flow-mono text-[11px] leading-[14px] text-(--set-dim) tabular-nums">{ranked ? position : ""}</span>
       </span>
-      <span className="min-w-0 flex-1 py-2.5 @3xl:pt-0 @3xl:pb-0.5">
+      <span className={`min-w-0 flex-1 py-2.5 @3xl:pt-0 @3xl:pb-0.5 ${compact ? "pr-10" : "pr-11 @3xl:pr-0"}`}>
         <span className="flex items-center gap-[15px]">
           <Link
             to="/settings/machines/$machine"

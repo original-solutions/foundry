@@ -3,8 +3,9 @@ import type { ReactNode } from "react";
 import { usePhone } from "./AccountDialog";
 import { AddMachine } from "./AddMachine";
 import type { MachineView } from "./fleet";
-import { ArrowUpRightIcon, ArrowUpRightSmallIcon } from "./machineIcons";
+import { ArrowUpRightIcon } from "./machineIcons";
 import { Page } from "./SettingsRow";
+import { ArrowUpRightIcon as SmallArrowUpRightIcon } from "./workflowIcons";
 
 const upLink = "flex shrink-0 items-center text-[13px] leading-4 font-semibold text-(--set-accent-text) hover:underline";
 const smallUpLink = "flex shrink-0 items-center gap-[13px] pr-0.5 text-[12px] leading-[14px] font-semibold text-(--set-accent-text) hover:underline";
@@ -13,7 +14,7 @@ export function AccountsLink({ small, children }: { small?: boolean; children: R
   return (
     <Link to="/settings/$category" params={{ category: "accounts" }} className={small ? smallUpLink : `${upLink} gap-[5px]`}>
       {children}
-      {small ? <ArrowUpRightSmallIcon className="-mt-0.5" /> : <ArrowUpRightIcon />}
+      {small ? <SmallArrowUpRightIcon className="-mt-0.5" /> : <ArrowUpRightIcon />}
     </Link>
   );
 }

@@ -252,8 +252,6 @@ body {
   --set-accent-text: var(--flow-accent);
   --set-accent-wash: var(--flow-accent-wash);
   --set-accent-line: #c8f06033;
-  --set-accent-row: color-mix(in oklab, var(--set-accent) 7%, var(--set-card));
-  --set-accent-mark: color-mix(in oklab, var(--set-accent) 14%, var(--set-card));
   --set-rail: #9fbc6a;
   --set-err-line: color-mix(in srgb, var(--set-err) 33.3%, transparent);
   --set-on-accent: var(--flow-on-accent);
@@ -293,8 +291,6 @@ body {
   --set-accent-text: #5C8A0C;
   --set-accent-wash: #9DD12A14;
   --set-accent-line: #7fae1a66;
-  --set-accent-row: color-mix(in oklab, var(--set-accent) 7%, var(--set-card));
-  --set-accent-mark: color-mix(in oklab, var(--set-accent) 14%, var(--set-card));
   --set-rail: #688338;
   --set-err-line: #d13b3655;
   --set-on-accent: #0E0F11;

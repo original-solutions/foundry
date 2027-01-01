@@ -1,18 +1,19 @@
 import { Link, useLocation } from "@tanstack/react-router";
 import { useState, type ReactNode } from "react";
+import { focusRing } from "./AccountDialog";
 import type { Limits, MachineSample } from "./api";
-import { offlineCount, type MachineView } from "./fleet";
+import type { MachineView } from "./fleet";
 import { NO_MAX_SESSIONS } from "./generated/limits";
 import { integrations } from "./integrations";
 import { compilesWait, plural } from "./labels";
 import { isPaused } from "./machineApi";
 import type { MachineProvider } from "./machineFacts";
-import { ChevronRightIcon } from "./machineIcons";
-import { limitFields, limitShown, limitSteps, type LimitField, type LimitKey } from "./machineLimits";
+import { limitFields, type LimitField } from "./machineLimits";
 import { dropping, gripping, lowDisk, overloaded, ownText } from "./MachineRow";
 import { machineEdge } from "./MachinesHead";
 import { changeMark } from "./SettingsRow";
 import type { Reorder } from "./useMachineOrder";
+import { ChevronRightIcon } from "./workflowIcons";
 
 const divider = "relative before:absolute before:top-0 before:right-0 before:h-px before:bg-(--set-border) first:before:hidden";
 export const phoneOverlay = "after:absolute after:inset-0 after:z-[2] outline-none focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent)";
@@ -22,7 +23,7 @@ export const phoneRow = `${divider} before:left-[15px] flex items-center gap-3 p
 export const phoneLabel = "text-[15px] leading-[18px] text-(--set-text)";
 export const phoneSub = "text-[12.5px] leading-[15px] text-(--set-muted)";
 export const phoneValue = "shrink-0 text-[14px] leading-[17px] text-(--set-muted)";
-export const phoneButton = `mt-3 flex h-[46px] w-full items-center justify-center rounded-[9px] text-[14px] leading-[17px] font-semibold text-(--set-text) disabled:opacity-50 ${machineEdge}`;
+export const phoneButton = `mt-3 flex h-[46px] w-full items-center justify-center rounded-[9px] text-[14px] leading-[17px] font-semibold text-(--set-text) disabled:opacity-50 ${focusRing} ${machineEdge}`;
 export const phoneLink = "shrink-0 text-[13px] leading-4 font-semibold whitespace-pre text-(--set-accent-text)";
 
 export function PhoneHeading({ id, action, children }: { id?: string; action?: ReactNode; children: ReactNode }) {
@@ -53,18 +54,14 @@ export function PhoneSummary({ label, above, title, below, bars }: { label: stri
   );
 }
 
-export const shownLimit = (key: LimitKey, text: string) => {
-  const unit = limitSteps[key].unit;
-  return text.trim() === "" ? "none" : `${limitShown(key, text)}${unit ? ` ${unit}` : ""}`;
-};
-
 export function PhoneLimit({ field, label, sub, value, accent, mark, note, children }: { field: LimitField; label?: string; sub?: string; value: string; accent?: boolean; mark: ReturnType<typeof changeMark>; note?: ReactNode; children: ReactNode }) {
   const named = useLocation({ select: (l) => l.hash }) === field.key;
-  const [chosen, setChosen] = useState<boolean>();
-  const open = chosen ?? named;
+  const entry = useLocation({ select: (l) => l.state.__TSR_key });
+  const [chosen, setChosen] = useState<{ at: string | undefined; open: boolean }>();
+  const open = chosen && (!named || chosen.at === entry) ? chosen.open : named;
   return (
     <div {...mark.attributes} data-land={field.key} role={label === undefined ? undefined : "group"} aria-label={label} className={`${divider} before:left-[13px] ${mark.className}`}>
-      <button type="button" aria-expanded={open} onClick={() => setChosen(!open)} className={`flex w-full justify-between gap-3 pr-[15px] pl-[13px] text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent) ${sub === undefined ? "min-h-[54px] items-center" : "min-h-[69px] items-start py-3.5"}`}>
+      <button type="button" data-disclosure aria-expanded={open} onClick={() => setChosen({ at: entry, open: !open })} className={`flex w-full justify-between gap-3 pr-[15px] pl-[13px] text-left focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent) ${sub === undefined ? "min-h-[54px] items-center" : "min-h-[69px] items-start py-3.5"}`}>
         <span className="min-w-0">
           <span className={`block ${phoneLabel}`}>{field.label.replace(" (GB)", "")}</span>
           {sub !== undefined && <span className={`mt-[7px] block ${phoneSub}`}>{sub}</span>}
@@ -78,10 +75,9 @@ export function PhoneLimit({ field, label, sub, value, accent, mark, note, child
 }
 
 export function FleetSummary({ machines }: { machines: MachineView[] }) {
-  const taking = machines.filter((m) => !isPaused(m));
-  const working = taking.length - offlineCount(taking);
+  const working = machines.filter((m) => m.status === "online" && !isPaused(m)).length;
   const acting = machines.find((m) => m.acting && m.status !== "offline");
-  const tone = (m: MachineView) => (m.status === "offline" ? "bg-(--set-err)" : isPaused(m) ? "bg-(--set-rail)" : m.acting ? "bg-(--set-accent)" : "bg-(--set-ok)");
+  const tone = (m: MachineView) => (m.status === "offline" ? "bg-(--set-err)" : m.status === "unknown" ? "bg-(--set-dim)" : isPaused(m) ? "bg-(--set-rail)" : m.acting ? "bg-(--set-accent)" : "bg-(--set-ok)");
   return <PhoneSummary label="Fleet summary" above={`${plural(machines.length, "machine")} · ${working} online for work`} title={acting ? `${acting.name} coordinates` : "No machine coordinates"} below="The first online machine takes the lead." bars={machines.map(tone)} />;
 }
 
@@ -113,7 +109,8 @@ function rowFacts(machine: MachineView, sample: MachineSample | undefined, provi
   const over = sample !== undefined && !offline && !idle && (low || overloaded(sample, machine.limits));
   const acting = machine.acting && !offline;
   const facts = [
-    ...(offline ? ["Offline"] : acting ? ["Coordinator"] : []),
+    ...(offline ? ["Offline"] : acting ? ["Coordinator"] : machine.status === "unknown" ? ["Unknown"] : []),
+    ...(isPaused(machine) && !idle && sample?.sessions ? [plural(sample.sessions, "session")] : []),
     ...(idle ? ["No new sessions"] : !sample ? ["Not reported yet"] : !acting || over ? [`${sample.load_per_core.toFixed(2)} load`] : []),
     ...(low && !idle ? [`${(sample.free_disk / 1e9).toFixed(0)} GB free`] : []),
     ...(sample?.compiles_waiting && !idle ? [compilesWait(sample.compiles_waiting)] : []),

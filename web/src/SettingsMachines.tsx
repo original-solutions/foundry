@@ -8,14 +8,14 @@ import { CliUpdates, useCliRows } from "./CliUpdates";
 import { waitingReleases, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
-import { CircleIcon, ChevronRightIcon, GitBranchIcon, LayersIcon, ServerIcon } from "./machineIcons";
+import { CircleIcon, GitBranchIcon, LayersIcon, ServerIcon } from "./machineIcons";
 import { AccountsLink, FleetLink, headed, machineCard, MachinesPage } from "./MachinesHead";
 import { useLanding } from "./landing";
 import { limitNumbers, sendFleetLimits } from "./machineApi";
 import { machineProviders } from "./machineFacts";
-import { FleetSummary, ManageFleet, phoneCard, PhoneHeading, PhoneLimit, phoneLink, PhoneMachineRow, shownLimit } from "./MachinePhone";
+import { FleetSummary, ManageFleet, phoneCard, PhoneHeading, PhoneLimit, phoneLink, PhoneMachineRow } from "./MachinePhone";
 import { limitColumn, MachineRow, providerColumn } from "./MachineRow";
-import { limitFields, limitTexts, savedTexts, type LimitKey } from "./machineLimits";
+import { limitFields, limitTexts, savedTexts, shownLimit, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { diff, type Field, type Refusal } from "./reviewDiff";
@@ -26,6 +26,7 @@ import { UpdateChecklist, useInstalls } from "./UpdateChecklist";
 import { useMachineOrder } from "./useMachineOrder";
 import { useSamples } from "./useSamples";
 import { useSentOut } from "./useSentOut";
+import { ChevronRightIcon } from "./workflowIcons";
 
 const columnLabel: Record<LimitKey, string> = { max_sessions: "Max sessions", max_load_per_core: "Max load / core", min_free_disk_gb: "Min free disk" };
 
@@ -109,6 +110,7 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
   const locked = <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />;
   const review = (
     <ReviewBar
+      key="review"
       changes={changes}
       onSave={save}
       onDiscard={() => {
