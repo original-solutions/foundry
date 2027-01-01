@@ -15,10 +15,10 @@ use std::ffi::OsStr;
 
 /// What a build session's shell carries that the tests must not inherit: every variable
 /// `sessions::factory::factory_env` gives a factory session (a test there holds this list to
-/// it), and the variables a daemon's environment may carry, which its sessions inherit:
+/// it), `FOUNDRY_BIN`, which a session a person starts has, and what a daemon's may carry:
 /// `FOUNDRY_HOME`, those `service.rs` copies, the gateway's two and `ANTHROPIC_API_KEY`.
 /// `GIT_CONFIG_KEY_<n>` and `GIT_CONFIG_VALUE_<n>` are matched by [`CONFIG_PREFIXES`].
-const VARS: [&str; 17] = [
+const VARS: [&str; 18] = [
     "FOUNDRY_GIT_TOKEN",
     "GH_TOKEN",
     "GITHUB_TOKEN",
@@ -29,6 +29,7 @@ const VARS: [&str; 17] = [
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_PARAMETERS",
     "FOUNDRY_HOME",
+    "FOUNDRY_BIN",
     "FOUNDRY_GATEWAY_URL",
     "FOUNDRY_GATEWAY_KEYS",
     "FOUNDRY_PORT",
@@ -106,7 +107,10 @@ mod tests {
         ("ANTHROPIC_AUTH_TOKEN", "made-up-key"),
     ];
 
-    const INHERITED: [(&str, &str); 1] = [("ANTHROPIC_API_KEY", "made-up-api-key")];
+    const INHERITED: [(&str, &str); 2] = [
+        ("ANTHROPIC_API_KEY", "made-up-api-key"),
+        ("FOUNDRY_BIN", "/nowhere/foundryd"),
+    ];
 
     /// The test the next one starts in a child: it fails naming each of the variables this
     /// process holds. Names only, since a value may be a token.

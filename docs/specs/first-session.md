@@ -37,22 +37,23 @@ Nobody has timed this yet. The first timed walk may show that a step has to chan
 
 ## The setup task
 
-The box reads, with the login, the default branch and the path of this machine's `foundryd` filled in:
+The box reads, with the login and the default branch filled in:
 
-> Set this repo up for Foundry's factory. Find out how its dependencies are installed and how its tests run. Then add a `factory` block to `.dw/config.yml`, starting from what `<foundryd> factory init --login <login> --base <branch> --gate '<test command>'` prints, with the install commands under `provision`. Keep anything the file already holds. Run the install and test commands to check they pass, and run `<foundryd> factory check`. If you cannot find a test command, ask me. Open a pull request with the change and do not merge it.
+> Set this repo up for Foundry's factory. Find out how its dependencies are installed and how its tests run. Then add a `factory` block to `.dw/config.yml`, starting from what `"$FOUNDRY_BIN" factory init --login <login> --base <branch> --gate '<test command>'` prints, with the install commands under `provision`. Keep anything the file already holds. Run the install and test commands to check they pass, and run `"$FOUNDRY_BIN" factory check`. If you cannot find a test command, ask me. Open a pull request with the change and do not merge it.
 
 The config this gives takes instructions only from that login and opens pull requests without merging them (`autonomy: pr`).
 
-When the task starts on another machine, the path is that machine's own.
+`FOUNDRY_BIN` is in the environment of every Claude Code session a person starts. It is the full path of `foundryd` on the machine the session runs on, through `<home>/current` when Foundry is installed there, so it still works after an update. The text has the name and not a path, because the task can start on another machine than the one that wrote it.
 
 ## Wire and API
 
 - `Project` gains an optional `login`. It follows the rule for a new wire field in `AGENTS.md`, and a machine on an older build ignores it and uses its own git login, as today. `POST /api/projects` takes it, and answers 422 when it is not a valid GitHub login or the repo is not `https://github.com/<owner>/<repo>`.
 - `POST /api/projects/{id}/download` downloads the project on the machine serving the page, and answers when it is done: 200 when the clone is there, at once if it already was, and 502 with the reason in `error` when the download failed. Two calls at once share one download. A caller that goes away does not stop it, and a later call can try again after a failure.
-- `POST /api/machines/{id}/github/repos` answers the repos of each login the machine holds: owner, name, default branch, whether it is private, when it was last pushed and the login. The first page shows as soon as it arrives.
-- `POST /api/machines/{id}/github/repo-config` takes a login and a repo, and answers `present`, `absent` or `unknown`. A GitHub error is `unknown`, never `absent`.
+- `POST /api/machines/{id}/github/repos` takes one `login` and a `page`, which starts at 1. It answers `repos`, each with its owner, name, default branch, whether it is private and when it was last pushed, and `next`, the next page or `null` after the last. It holds only repos the login can push to and that are not archived, last pushed first, at most 100 to a page. A page whose repos are all left out still gives its `next`. The first page shows as soon as it arrives. A list that fails is a 502 whose `error` says whether GitHub could not be reached, refused the login's token, or rate limited it.
+- `POST /api/machines/{id}/github/repo-config` takes a `login` and a repo's `owner` and `name`, and answers a `state`: `present` when `.dw/config.yml` on the default branch has a `factory` key, even one that does not load; `absent` when there is no file or no `factory` key; `empty` when the repo has no commits; `unknown` for everything else. A GitHub error is `unknown`, never `absent`. `present` and `absent` also give `default_branch`, and only `absent` gives `setup_task`, the text under The setup task.
+- A Claude Code session a person starts has `FOUNDRY_BIN` in its environment, as The setup task says.
 
-The two `github` routes run on the machine that holds the token. The token is in no answer, log line or error of any of these routes.
+The two `github` routes run on the machine that holds the token. A login that machine does not hold is a 422, and the letter case of a login does not matter. The token is in no answer, log line or error of any of these routes.
 
 ## What can go wrong
 

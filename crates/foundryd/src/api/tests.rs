@@ -197,12 +197,35 @@ impl Daemon {
             keyless,
             gh,
             Some("http://127.0.0.1:9/gateway"),
+            Arc::new(github_sign_in_routes::Offline),
+        )
+        .await
+    }
+
+    async fn with_github(github: Arc<dyn crate::github_http::Http>) -> Self {
+        Self::start_with_url(
+            TURN,
+            built("foundry-holder"),
+            &[],
+            false,
+            None,
+            None,
+            github,
         )
         .await
     }
 
     async fn without_install_url() -> Self {
-        Self::start_with_url(TURN, built("foundry-holder"), &[], false, None, None).await
+        Self::start_with_url(
+            TURN,
+            built("foundry-holder"),
+            &[],
+            false,
+            None,
+            None,
+            Arc::new(github_sign_in_routes::Offline),
+        )
+        .await
     }
 
     async fn start_with_url(
@@ -212,6 +235,7 @@ impl Daemon {
         keyless: bool,
         gh: Option<&Path>,
         gateway_url: Option<&str>,
+        github: Arc<dyn crate::github_http::Http>,
     ) -> Self {
         // A Unix socket path is at most about 100 bytes, which the system's own temporary
         // folder on macOS would take most of.
@@ -270,7 +294,7 @@ impl Daemon {
                 tailscale: None,
                 stop: Some(crate::sync::call::Stop::new(|| {})),
                 gh: gh.map(Path::to_path_buf),
-                github: Some(Arc::new(github_sign_in_routes::Offline)),
+                github: Some(github),
             },
         })
         .await
@@ -3316,6 +3340,8 @@ mod built_rig {
             ("GET", "/api/factory".to_owned()),
             ("POST", format!("/api/machines/{me}/accounts/sign-in")),
             ("POST", format!("/api/machines/{me}/github/sign-in")),
+            ("POST", format!("/api/machines/{me}/github/repos")),
+            ("POST", format!("/api/machines/{me}/github/repo-config")),
             ("POST", "/share".to_owned()),
         ];
         for (method, path) in &routes {
@@ -6404,6 +6430,8 @@ mod account_sign_in_cancel {
 mod account_sign_in_routes;
 
 mod github_sign_in_routes;
+
+mod github_repos_routes;
 
 mod review_session;
 

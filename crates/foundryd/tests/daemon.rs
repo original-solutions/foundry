@@ -1245,6 +1245,56 @@ fn a_session_start_with_a_gateway_gives_the_child_its_url_and_key() {
 }
 
 #[test]
+fn a_sessions_foundry_bin_writes_a_factory_config_that_it_accepts() {
+    let mut fixture = Fixture::new();
+    let bin = fixture.user.path().join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let (seen, config) = (
+        fixture.user.path().join("foundry-bin.seen"),
+        fixture.user.path().join("config.yml"),
+    );
+    let script = bin.join("claude");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n{ANSWERS_VERSION}if [ \"$*\" = 'auth status --json' ]; then printf '{{\"loggedIn\": true}}'; exit 0; fi\n{{ \"$FOUNDRY_BIN\" factory init --login a --gate true > {config} && \"$FOUNDRY_BIN\" factory check {config}; }} > /dev/null 2>&1\nprintf '%s\\n%s\\n' \"$FOUNDRY_BIN\" \"$?\" > {seen}\nexec sleep {SLEEP_CLAUDE}\n",
+            config = config.display(),
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    fixture.path_first = Some(bin);
+    let project = fixture.project();
+    fixture.seed(|settings| settings.projects.push(project.clone()));
+    fixture.start();
+    let workspace = fixture.workspace(&project);
+
+    let (status, body) = fixture.call(
+        "POST",
+        &format!("/api/workspaces/{workspace}/sessions"),
+        Some(serde_json::json!({"model": "opus"})),
+    );
+    assert!(
+        (200..300).contains(&status),
+        "{status}: {body}; {}",
+        fixture.log()
+    );
+
+    let lines = wait_for("the fake claude to run the daemon's own binary", || {
+        let text = fs::read_to_string(&seen).ok()?;
+        let lines: Vec<String> = text.lines().map(str::to_owned).collect();
+        (lines.len() == 2).then_some(lines)
+    });
+    let daemon = fs::canonicalize(env!("CARGO_BIN_EXE_foundryd")).unwrap();
+    assert_eq!(fs::canonicalize(&lines[0]).unwrap(), daemon);
+    assert!(Path::new(&lines[0]).is_absolute(), "{}", lines[0]);
+    assert_eq!(lines[1], "0", "factory init then factory check");
+    let written = fs::read_to_string(&config).unwrap();
+    assert!(written.contains("- a\n"), "{written}");
+}
+
+#[test]
 fn a_daemon_with_a_gateway_url_and_no_key_starts_a_session_once_the_key_is_stored_with_no_restart()
 {
     let mut fixture = Fixture::new();
