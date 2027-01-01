@@ -27,9 +27,9 @@ const held = (logins: string[], gateway: MachineHeld["gateway"] = null): Machine
 const account = (provider: "claude" | "codex", status: AccountStatus, owner = ME): AccountRecord => ({ id: `${provider}-1`, owner, provider, identity: `${provider}/work`, email: "work", directory: "/h/work", status, default_login: provider === "claude" });
 const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low"] }] };
 
-type Extra = { accounts?: AccountRecord[]; agents?: AgentHeld[]; logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: Project[]; routes?: Routes; lag?: boolean; typed?: string };
+type Extra = { accounts?: AccountRecord[]; agents?: AgentHeld[]; logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: Project[]; routes?: Routes; lag?: boolean; typed?: string; synced?: boolean };
 
-async function show({ accounts = [], agents, logins = [], gateway = null, projects = [], routes = {}, lag = false, typed }: Extra = {}) {
+async function show({ accounts = [], agents, logins = [], gateway = null, projects = [], routes = {}, lag = false, typed, synced = true }: Extra = {}) {
   let arrive: () => void = () => {};
   let visit: (on: boolean) => void = () => {};
   let signIn: (logins: string[]) => void = () => {};
@@ -69,7 +69,7 @@ async function show({ accounts = [], agents, logins = [], gateway = null, projec
     "POST /api/projects/:id/download": () => json(200, {}),
     ...routes,
   });
-  await renderApp(withFleet(<Screen />, { here: ME, machines: [studio], state: { ...emptyState, synced: true, protocol: AGENT_PROVIDERS_SINCE, accounts, held: { [ME]: { ...held(logins, gateway), agents } } } }));
+  await renderApp(withFleet(<Screen />, { here: ME, machines: [studio], state: { ...emptyState, synced, protocol: AGENT_PROVIDERS_SINCE, accounts, held: { [ME]: { ...held(logins, gateway), agents } } } }));
   const sent = (end: string) => fake.reads.filter((c) => c.method === "POST" && c.url.endsWith(end));
   return { fake, sent, arrive: () => act(() => arrive()), visit: (on: boolean) => act(() => visit(on)), signIn: (now: string[]) => act(() => signIn(now)), remove: (name: string) => act(() => remove(name)), join: (project: Project) => act(() => join(project)) };
 }
@@ -257,7 +257,7 @@ describe("the four first-run steps", () => {
   it("opens a reload on the first step not done, with the finished ones ticked", async () => {
     await show({ logins: ["octo"], projects: [{ id: "p1", name: "shop", repo: "https://github.com/acme/shop", login: "octo" }] });
     await waitFor(() => expect(open()).toEqual([TITLES[3]]));
-    expect(ticked()).toEqual(TITLES.slice(0, 3));
+    await waitFor(() => expect(ticked()).toEqual(TITLES.slice(0, 3)));
     expect(within(steps()[2]).getByText("https://github.com/acme/shop")).toBeDefined();
     expect(await task()).toBe(document.activeElement);
   });
@@ -317,13 +317,104 @@ describe("the four first-run steps", () => {
     it.each<[string, AccountRecord[], number]>([
       ["this machine's record is signed out", [account("claude", "signed_out")], 0],
       ["this machine's record is ready", [account("claude", "ready")], 1],
-      ["there are no records", [], 1],
-      ["only another machine's record is signed out", [account("claude", "signed_out", OTHER)], 1],
+      ["there are no records", [], 0],
+      ["only another machine's record is ready", [account("claude", "ready", OTHER)], 0],
     ])("goes by the account records until attention is read, when %s", async (_, accounts, step) => {
       const { fake } = await show({ accounts, routes: unread });
       await attentionRead(fake);
       expect(open()).toEqual([TITLES[step]]);
       expect(ticked()).toEqual(TITLES.slice(0, step));
+    });
+
+    it.each<[string, Routes]>([
+      ["is not read yet", unread],
+      ["cannot be read", { "/api/attention": () => json(502, { error: "no answer" }) }],
+    ])("says neither signed in nor signed out while attention %s, and still takes a task", async (_, routes) => {
+      const { fake } = await show({ projects: [blogProject], routes });
+      await attentionRead(fake);
+      expect(open()).toEqual([TITLES[3]]);
+      expect(ticked()).toEqual([TITLES[2]]);
+      expect(within(steps()[0]).getByText("Checking the Claude sign-in on this machine…")).toBeDefined();
+      expect(within(steps()[0]).queryByText(/signed in/i)).toBeNull();
+    });
+
+    it("does not tick the Claude step before the account records are read either", async () => {
+      const { fake } = await show({ synced: false, routes: unread });
+      await attentionRead(fake);
+      expect(open()).toEqual([TITLES[0]]);
+      expect(ticked()).toEqual([]);
+    });
+
+    it("ticks the Claude step once attention says nothing is signed out", async () => {
+      let answer: (answer: Response) => void = () => {};
+      const { fake } = await show({ routes: { "/api/attention": () => new Promise<Response>((resolve) => (answer = resolve)) } });
+      await attentionRead(fake);
+      expect(ticked()).toEqual([]);
+      await act(async () => answer(loggedIn()));
+      await waitFor(() => expect(open()).toEqual([TITLES[1]]));
+      expect(ticked()).toEqual([TITLES[0]]);
+      expect(within(steps()[0]).getByText("Signed in on this machine")).toBeDefined();
+    });
+
+    const configs: Routes = {
+      "POST /api/machines/:id/github/repo-config": (init) => {
+        const { name } = JSON.parse(String(init.body)) as { name: string };
+        return json(200, name === "shop" ? { state: "absent", default_branch: "main", setup_task: SETUP } : { state: "present", default_branch: "main" });
+      },
+    };
+
+    it("takes the setup task of a removed project out of the box before the next repo is picked", async () => {
+      const { remove } = await show({ logins: ["octo"], routes: configs });
+      await pick("acme/shop");
+      expect((await task()).value).toBe(SETUP);
+      remove("shop");
+      await pick("acme/blog");
+      expect((await task()).value).toBe("");
+      expect((screen.getByRole("radio", { name: "blog" }) as HTMLInputElement).checked).toBe(true);
+    });
+
+    it("takes it out when the project is removed while the page is away, and when a reload had filled it", async () => {
+      const { remove, visit } = await show({ logins: ["octo"], projects: [shopProject, blogProject], routes: configs });
+      const box = await task();
+      await waitFor(() => expect(box.value).toBe(SETUP));
+      visit(false);
+      remove("shop");
+      visit(true);
+      const back = await task();
+      await waitFor(() => expect(back.value).toBe(""));
+      expect((screen.getByRole("radio", { name: "blog" }) as HTMLInputElement).checked).toBe(true);
+    });
+
+    it("offers the project that is left its own setup task", async () => {
+      const { remove } = await show({
+        logins: ["octo"],
+        projects: [shopProject, blogProject],
+        routes: { "POST /api/machines/:id/github/repo-config": (init) => json(200, { state: "absent", default_branch: "main", setup_task: `Set up ${(JSON.parse(String(init.body)) as { name: string }).name}` }) },
+      });
+      const box = await task();
+      await waitFor(() => expect(box.value).toBe("Set up shop"));
+      remove("shop");
+      await waitFor(() => expect(box.value).toBe("Set up blog"));
+    });
+
+    it("keeps a setup task the person edited when its project is removed", async () => {
+      const { remove } = await show({ logins: ["octo"], routes: configs });
+      await pick("acme/shop");
+      fireEvent.change(await task(), { target: { value: `${SETUP} And add a linter.` } });
+      remove("shop");
+      await pick("acme/blog");
+      expect((await task()).value).toBe(`${SETUP} And add a linter.`);
+    });
+
+    it("keeps the setup task while its project is still on its way", async () => {
+      const { sent, arrive } = await show({ logins: ["octo"], lag: true });
+      await pick("acme/shop");
+      await waitFor(() => expect(sent("/api/projects")).toHaveLength(1));
+      await screen.findByText("Adding shop to the fleet…");
+      await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+      arrive();
+      expect((await task()).value).toBe(SETUP);
+      expect(sent("/repo-config")).toHaveLength(1);
     });
 
     it("gives a repo picked after another was refused an id and a name of its own", async () => {

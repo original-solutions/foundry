@@ -308,11 +308,13 @@ describe("Launchpad", () => {
     expect(sentNames(calls)).toEqual(["fix it", ...Array.from({ length: 19 }, (_, i) => `fix it ${i + 3}`)]);
   });
 
-  const byAddress = () => fireEvent.click(screen.getByRole("button", { name: "Use a repo address instead" }));
+  const byAddress = async () => fireEvent.click(await screen.findByRole("button", { name: "Use a repo address instead" }));
+  const signedIn = (...answers: Response[]) => fakeDaemon({ "/api/attention": () => json(200, { items: [] }) }, ...answers).calls;
 
   it("asks for a repo before the task when the fleet has no project, with no task box to type into yet", async () => {
+    signedIn();
     await renderApp(<Harness projects={[]} />);
-    byAddress();
+    await byAddress();
 
     const steps = screen.getByRole("list", { name: "Getting started" });
     expect(within(steps).getAllByRole("heading").map((h) => h.textContent)).toEqual(["Sign in to Claude (done)", "Sign in to GitHub", "Pick a repo", "Start your first task"]);
@@ -323,9 +325,9 @@ describe("Launchpad", () => {
   });
 
   it("names the project from its repo as the URL is typed, and adds it under that name", async () => {
-    const calls = mockFetch(json(201, { id: "p9" }));
+    const calls = signedIn(json(201, { id: "p9" }));
     await renderApp(<Harness projects={[]} />);
-    byAddress();
+    await byAddress();
 
     const add = screen.getByRole("button", { name: "Add" }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
@@ -337,9 +339,9 @@ describe("Launchpad", () => {
   });
 
   it("takes a typed project name over the one from the repo", async () => {
-    const calls = mockFetch(json(201, { id: "p9" }));
+    const calls = signedIn(json(201, { id: "p9" }));
     await renderApp(<Harness projects={[]} />);
-    byAddress();
+    await byAddress();
 
     fireEvent.change(screen.getByLabelText("Repo URL"), { target: { value: "https://github.com/acme/shop" } });
     fireEvent.change(screen.getByLabelText("Project name"), { target: { value: "web" } });
@@ -350,9 +352,9 @@ describe("Launchpad", () => {
   });
 
   it("says why the daemon refused a repo and keeps what was typed, sending a retry under the same id", async () => {
-    const calls = mockFetch(json(504, { error: "no answer from studio, the acting coordinator, in time" }), json(201, { id: "p9" }));
+    const calls = signedIn(json(504, { error: "no answer from studio, the acting coordinator, in time" }), json(201, { id: "p9" }));
     await renderApp(<Harness projects={[]} />);
-    byAddress();
+    await byAddress();
 
     fireEvent.change(screen.getByLabelText("Repo URL"), { target: { value: "git@github.com:acme/storefront.git" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
@@ -365,7 +367,7 @@ describe("Launchpad", () => {
   });
 
   it("ticks the repo off once the project arrives, then opens the task box on it", async () => {
-    mockFetch(json(201, { id: "p9" }));
+    signedIn(json(201, { id: "p9" }));
     const storefront: Project = { id: "p9", name: "storefront", repo: "git@github.com:acme/storefront.git" };
     function Growing() {
       const [list, setList] = useState<Project[]>([]);
@@ -379,7 +381,7 @@ describe("Launchpad", () => {
       );
     }
     await renderApp(<Growing />);
-    byAddress();
+    await byAddress();
 
     fireEvent.change(screen.getByLabelText("Repo URL"), { target: { value: "git@github.com:acme/storefront.git" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
