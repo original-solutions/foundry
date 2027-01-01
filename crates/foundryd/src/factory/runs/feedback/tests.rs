@@ -3913,6 +3913,24 @@ mod first_build_activity {
     }
 }
 
+mod compiles_waiting_for_memory {
+    use super::*;
+
+    #[test]
+    fn a_feedback_round_is_placed_while_compiles_wait() {
+        let mut world = World::new();
+        world.rig.view = fleet_with(0)
+            .sample(sample(m1(), 0).at(9).with(|b| {
+                b.compiles_waiting = 2;
+                b.longest_wait_secs = 600;
+            }))
+            .build();
+        world.rig.step(&world.run, "resolve-conflicts-asked");
+        let step = world.go();
+        assert!(matches!(step, FeedbackStep::Decided { .. }), "{step:?}");
+    }
+}
+
 mod project_builder {
     use foundry_proto::factory::HubSkill;
     use foundry_proto::messages::BUILDER_SINCE;
