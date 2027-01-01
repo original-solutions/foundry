@@ -30,7 +30,7 @@ export function AddMachine({ machines }: { machines: MachineView[] }) {
       open={open}
       onOpenChange={change}
       trigger={
-        <button type="button" className={pageAction}>
+        <button type="button" className={`${pageAction} leading-[15px]`}>
           <PlusIcon />
           Add machine
         </button>

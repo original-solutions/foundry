@@ -1,27 +1,17 @@
 import { Link } from "@tanstack/react-router";
 import type { DragEvent, KeyboardEvent } from "react";
-import { ChevronIcon, GripIcon } from "./accountIcons";
+import { GripIcon } from "./accountIcons";
 import type { MachineSample, Limits } from "./api";
 import type { MachineView } from "./fleet";
 import { compilesWait, plural } from "./labels";
 import { isPaused } from "./machineApi";
+import { ArrowRightIcon, ChevronRightIcon, GitBranchIcon } from "./machineIcons";
 import { standing, type MachineProvider } from "./machineFacts";
 import { limitFields, limitShown, limitSteps, type LimitField } from "./machineLimits";
 import type { Reorder } from "./useMachineOrder";
-import { BranchIcon } from "./SplitTasks";
 
-export const limitBlock = "@3xl:w-[66.7%] @3xl:shrink-0";
-export const limitColumn = "@3xl:w-[22.2%] @3xl:shrink-0";
-export const providerColumn = "min-w-0 flex-1 pl-[10%]";
-const columns = "hidden @3xl:flex";
-
-export function ArrowIcon({ className = "" }: { className?: string }) {
-  return (
-    <svg aria-hidden="true" width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className}`}>
-      <path d="M2 7h10M7.8 2.8 12 7l-4.2 4.2" />
-    </svg>
-  );
-}
+export const limitColumn = "@3xl:w-[round(14.8182%,1px)] @3xl:shrink-0";
+export const providerColumn = "hidden shrink-0 pl-[round(6.5%,0.5px)] @3xl:flex @3xl:w-[round(25.8637%,0.5px)]";
 
 const rounded = (n: number) => n.toFixed(2);
 
@@ -37,44 +27,33 @@ function Live({ machine, sample }: { machine: MachineView; sample: MachineSample
   const facts = [plural(sample.sessions, "session"), `${rounded(sample.load_per_core)} load`, ...(low ? [`${(sample.free_disk / 1e9).toFixed(0)} GB free`] : []), ...(sample.compiles_waiting ? [compilesWait(sample.compiles_waiting)] : [])];
   return (
     <span className={over ? "text-(--set-err)" : machine.status === "offline" ? "text-(--set-dim)" : "text-(--set-muted)"}>
-      {facts.map((fact, i) => (
-        <span key={fact}>
-          {i > 0 && (
-            <span aria-hidden className="mx-2">
-              ·
-            </span>
-          )}
-          {fact}
-        </span>
-      ))}
+      {facts.join(" · ")}
     </span>
   );
 }
 
-function OverrideMark({ text, chosen = false }: { text: string; chosen?: boolean }) {
+function OverrideMark({ text }: { text: string }) {
   return (
-    <span className={`relative z-[1] inline-flex h-7 min-w-16 items-center justify-center gap-2.5 rounded-md border border-(--set-accent-text)/35 px-2.5 text-(--set-accent-text) ring-4 ring-(--row) ${chosen ? "bg-(--set-accent-mark)" : "bg-(--set-accent-row)"}`}>
-      <BranchIcon className="size-3.5 shrink-0" />
-      <span className="font-flow-mono text-[13px] font-medium">{text}</span>
+    <span className="relative z-[1] inline-flex h-[29px] min-w-[68px] items-start gap-[15px] rounded-md bg-(--set-accent-wash) pr-2.5 pl-[11px] text-(--set-accent-text) outline-1 -outline-offset-[0.5px] outline-(--set-accent-line)">
+      <GitBranchIcon className="mt-[7px]" />
+      <span className="mt-1.5 font-flow-mono text-[13px] leading-[17px] font-semibold whitespace-nowrap">{text}</span>
     </span>
   );
 }
 
-export const FollowMark = ({ dot = false }: { dot?: boolean }) => (
-  <span aria-hidden className={`relative z-[1] inline-grid shrink-0 place-items-center rounded-full bg-(--set-card) ${dot ? "size-3.5 border-[1.5px] border-(--set-accent-text)" : "size-[11px] border-2 border-(--set-rail)"}`}>
-    {dot && <span className="size-[3px] rounded-full bg-(--set-accent-text)" />}
-  </span>
-);
+export const FollowMark = () => <span aria-hidden className="relative z-[1] inline-block size-2.5 shrink-0 rounded-full outline-2 -outline-offset-1 outline-(--set-rail)" />;
 
 const ownText = (machine: MachineView, field: LimitField) => {
   const text = machine.ownLimits ? field.read(machine.ownLimits) : "";
   return text === "" ? "" : `${limitShown(field.key, text)}${limitSteps[field.key].unit ? ` ${limitSteps[field.key].unit}` : ""}`;
 };
 
-function Rail({ first, last, children }: { first: boolean; last: boolean; children: React.ReactNode }) {
+function Rail({ broken, children }: { broken: boolean; children: React.ReactNode }) {
+  const line = "absolute left-1/2 w-0.5 -translate-x-1/2 bg-(--set-rail)";
   return (
-    <span className={`relative grid self-stretch place-items-center ${limitColumn}`}>
-      <span aria-hidden className={`absolute left-1/2 w-0.5 -translate-x-1/2 bg-(--set-rail) ${first ? "top-0" : "-top-px"} ${last ? "bottom-1/2" : "bottom-0"}`} />
+    <span className={`relative hidden self-stretch place-items-center @3xl:grid ${limitColumn}`}>
+      <span aria-hidden className={`${line} top-0 ${broken ? "bottom-[calc(50%+18.5px)]" : "bottom-[calc(50%+5px)]"}`} />
+      <span aria-hidden className={`${line} bottom-0 group-last:hidden ${broken ? "top-[calc(50%+19.5px)]" : "top-[calc(50%+5px)]"}`} />
       {children}
     </span>
   );
@@ -83,13 +62,13 @@ function Rail({ first, last, children }: { first: boolean; last: boolean; childr
 function ProviderBars({ machine, providers }: { machine: string; providers: MachineProvider[] }) {
   const signed = providers.filter((p) => p.signedIn).length;
   return (
-    <Link to="/settings/machines/$machine" params={{ machine }} tabIndex={-1} className="relative z-[3] flex items-center gap-3.5" title={providers.map((p) => `${p.label}: ${p.word}`).join("\n")}>
-      <span aria-hidden className="flex gap-[3px]">
+    <Link to="/settings/machines/$machine" params={{ machine }} tabIndex={-1} className="relative z-[3] flex items-center gap-[17px]" title={providers.map((p) => `${p.label}: ${p.word}`).join("\n")}>
+      <span aria-hidden className="flex gap-[5px]">
         {providers.map((p, i) => (
-          <span key={p.provider} className={`h-3.5 w-[11px] rounded-[3px] ${i < signed ? "bg-(--set-ok)" : "border border-(--set-border) bg-(--set-raised)"}`} />
+          <span key={p.provider} data-provider={p.provider} className={`h-[15px] w-[11px] rounded-[3px] outline-1 -outline-offset-[0.5px] ${i < signed ? "bg-(--set-ok) outline-(--set-ok)" : "bg-(--set-raised) outline-(--set-border)"}`} />
         ))}
       </span>
-      <span className="font-flow-mono text-[12px] text-(--set-muted)">
+      <span data-signed-in="" className="pb-px font-flow-mono text-[12px] leading-4 font-medium text-(--set-muted)">
         {signed} / {providers.length}
         <span className="sr-only"> AI providers signed in</span>
       </span>
@@ -97,7 +76,7 @@ function ProviderBars({ machine, providers }: { machine: string; providers: Mach
   );
 }
 
-export function MachineRow({ machine, position, of, sample, providers, reorder, chosen, first = false, last = false }: { machine: MachineView; position: number; of: number; sample: MachineSample | undefined; providers: MachineProvider[]; reorder: Reorder; chosen?: boolean; first?: boolean; last?: boolean }) {
+export function MachineRow({ machine, position, of, sample, providers, reorder, chosen }: { machine: MachineView; position: number; of: number; sample: MachineSample | undefined; providers: MachineProvider[]; reorder: Reorder; chosen?: boolean }) {
   const compact = chosen !== undefined;
   const { word, dot } = standing(machine);
   const ranked = machine.rank !== undefined;
@@ -115,9 +94,9 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
       onDrop={(e: DragEvent) => {
         if (ranked && reorder.drop(machine.id)) e.preventDefault();
       }}
-      className={`group relative flex min-h-[58px] items-center border-b border-(--set-border) pr-4 pl-3.5 last:border-b-0 data-over:shadow-[inset_0_2px_0_var(--set-accent)] ${compact && chosen ? "shadow-[inset_2px_0_0_var(--set-accent)]" : ""} ${chosen ? "[--row:var(--set-accent-row)]" : "[--row:var(--set-card)] hover:[--row:var(--set-accent-row)]"} bg-(--row)`}
+      className={`group relative flex min-h-[63px] items-center before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-(--set-border) data-over:shadow-[inset_0_2px_0_var(--set-accent)] ${chosen ? "bg-(--set-accent-wash) shadow-[inset_3px_0_0_var(--set-accent)]" : "hover:bg-(--set-accent-wash)"}`}
     >
-      <span className="flex w-10 shrink-0 items-center gap-2">
+      <span className="flex w-[58px] shrink-0 items-center gap-1.5 pb-px pl-[13px]">
         {movable ? (
           <button
             type="button"
@@ -144,25 +123,25 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
         ) : (
           <span className="w-3.5" />
         )}
-        <span className="font-flow-mono text-[12px] text-(--set-dim) tabular-nums">{ranked ? position : ""}</span>
+        <span className="font-flow-mono text-[11px] leading-[14px] text-(--set-dim) tabular-nums">{ranked ? position : ""}</span>
       </span>
-      <span className="min-w-0 flex-1 py-2.5">
-        <span className="flex items-center gap-3">
+      <span className="min-w-0 flex-1 py-2.5 @3xl:pt-0 @3xl:pb-0.5">
+        <span className="flex items-center gap-[15px]">
           <Link
             to="/settings/machines/$machine"
             params={{ machine: machine.id }}
             aria-current={chosen || undefined}
             title={machine.name}
-            className="w-[118px] shrink-0 truncate font-flow-mono text-[13px] font-medium text-(--set-text) outline-none after:absolute after:inset-0 after:z-[2] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent)"
+            className="w-[118px] shrink-0 truncate font-flow-mono text-[13px] leading-[17px] font-semibold text-(--set-text) outline-none after:absolute after:inset-0 after:z-[2] focus-visible:after:outline-2 focus-visible:after:-outline-offset-2 focus-visible:after:outline-(--set-accent)"
           >
             {machine.name}
           </Link>
-          <span className="flex min-w-0 items-center gap-2 text-[13px] text-(--set-muted)">
-            <span aria-hidden className={`size-1.5 shrink-0 rounded-full ${dot}`} />
+          <span className="flex min-w-0 items-center gap-2 text-[12px] leading-[15px] font-medium text-(--set-muted)">
+            <span aria-hidden className={`mt-px size-1.5 shrink-0 rounded-full ${dot}`} />
             <span className="truncate">{word}</span>
           </span>
         </span>
-        <span className="mt-1 block truncate text-[13px]">
+        <span className="mt-[7px] block truncate text-[12px] leading-[15px] font-medium">
           <Live machine={machine} sample={sample} />
         </span>
         {!compact && (
@@ -177,25 +156,25 @@ export function MachineRow({ machine, position, of, sample, providers, reorder, 
         )}
       </span>
       {!compact && (
-        <span className={`self-stretch ${columns} ${limitBlock}`}>
+        <>
           {own.map(({ field, text }) => (
-            <Rail key={field.key} first={first} last={last}>
+            <Rail key={field.key} broken={text !== ""}>
               {text === "" ? <FollowMark /> : <OverrideMark text={text} />}
               <span className="sr-only">{`${field.label}: ${text || "fleet default"}`}</span>
             </Rail>
           ))}
-          <span className={`flex items-center ${providerColumn}`}>
+          <span className={`items-center ${providerColumn}`}>
             <ProviderBars machine={machine.id} providers={providers} />
           </span>
-        </span>
+        </>
       )}
-      <span aria-hidden className={`grid w-6 shrink-0 place-items-center ${chosen ? "text-(--set-accent-text)" : "text-(--set-muted) group-hover:text-(--set-accent-text)"}`}>
+      <span aria-hidden className={`absolute pb-px ${compact ? "right-[15px]" : "right-[25px]"} ${chosen ? "text-(--set-accent-text)" : "text-(--set-muted) group-hover:text-(--set-accent-text)"}`}>
         {chosen ? (
-          <ArrowIcon />
+          <ArrowRightIcon />
         ) : (
           <>
-            <ChevronIcon className="-rotate-90 group-hover:hidden" />
-            <ArrowIcon className="hidden group-hover:block" />
+            <ChevronRightIcon className="group-hover:hidden" />
+            <ArrowRightIcon className="hidden group-hover:block" />
           </>
         )}
       </span>

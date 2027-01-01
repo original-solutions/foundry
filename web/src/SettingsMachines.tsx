@@ -1,25 +1,24 @@
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type FC } from "react";
-import { CheckIcon, ChevronIcon } from "./accountIcons";
+import { CheckIcon } from "./accountIcons";
 import { refusedField } from "./api";
 import { CliUpdates, useCliRows } from "./CliUpdates";
 import { waitingReleases, type MachineView } from "./fleet";
 import { integrations } from "./integrations";
 import { plural } from "./labels";
-import { AccountsLink, MachinesPage } from "./MachinesHead";
+import { CircleIcon, ChevronRightIcon, GitBranchIcon, LayersIcon, ServerIcon } from "./machineIcons";
+import { AccountsLink, FleetLink, headed, machineCard, MachinesPage } from "./MachinesHead";
 import { useLanding } from "./landing";
 import { limitNumbers, sendFleetLimits } from "./machineApi";
 import { machineProviders } from "./machineFacts";
-import { FollowMark, limitBlock, limitColumn, MachineRow, providerColumn } from "./MachineRow";
+import { limitColumn, MachineRow, providerColumn } from "./MachineRow";
 import { limitFields, limitTexts, savedTexts, type LimitKey } from "./machineLimits";
 import { LimitStepper } from "./LimitStepper";
-import { StackIcon } from "./overrideIcons";
 import { ReviewBar, useLeaveGuard, useReviewDraft } from "./ReviewBar";
 import { diff, type Field, type Refusal } from "./reviewDiff";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { changeMark, Section, type PageProps } from "./SettingsRow";
-import { BranchIcon } from "./SplitTasks";
 import { UpdateChecklist, useInstalls } from "./UpdateChecklist";
 import { useMachineOrder } from "./useMachineOrder";
 import { useSamples } from "./useSamples";
@@ -34,10 +33,10 @@ const defs: Field<Texts>[] = limitFields.map((f) => ({ key: f.key, label: f.labe
 export const SettingsMachines: FC<PageProps> = ({ state, machines, here }) => (
   <MachinesPage machines={machines}>
     <Fleet state={state} machines={machines} here={here} />
-    <div className="mt-9 flex flex-col gap-8">
+    <div className="mt-[33px] flex flex-col gap-3">
       <Release state={state} machines={machines} here={here} />
       <OtherHosts host={state.settings.host} />
-      <Section title="Credentials" sub="Enter a token once and choose which machines should store it.">
+      <Section title="Credentials" sub="Enter a token once and choose which machines should store it." className={`mt-5 ${headed}`}>
         <div className="pt-3.5">
           <Link to="/settings/$category" params={{ category: "credentials" }} className="text-[13px] font-medium text-(--set-accent-text) hover:underline">
             Manage accounts →
@@ -81,34 +80,34 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
 
   return (
     <>
-      <div className="mt-8 flex flex-wrap items-center gap-x-6 gap-y-2">
-        <h3 className="text-[17px] leading-6 font-semibold text-(--set-text)">{plural(machines.length, "machine")}</h3>
-        <p className="min-w-0 flex-1 text-[13px] max-sm:order-last max-sm:basis-full text-(--set-muted)">
-          {count >= 2 ? "Drag to reorder. " : ""}
-          The first online machine coordinates the fleet.
+      <div className="mt-8 flex flex-wrap items-start gap-x-[23px] gap-y-2">
+        <h3 className="pt-px text-[16px] leading-[19px] font-semibold text-(--set-text)">{plural(machines.length, "machine")}</h3>
+        <p className="min-w-0 flex-1 pt-[3px] text-[13px] leading-4 font-medium max-sm:order-last max-sm:basis-full text-(--set-muted)">
+          {`${count >= 2 ? "Drag to reorder. " : ""}The first online machine coordinates the fleet.`}
         </p>
-        <AccountsLink>AI accounts</AccountsLink>
+        <span className="pt-[3px] pr-px">
+          <AccountsLink>AI accounts</AccountsLink>
+        </span>
       </div>
       {error && (
         <p role="alert" className="mt-3 text-[12px] text-(--set-err)">
           {error.message}
         </p>
       )}
-      <div ref={root} className="@container mt-5 overflow-hidden rounded-xl border border-(--set-border) bg-(--set-card)">
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-4 border-b border-(--set-border) bg-(--set-raised) py-4 pr-4 pl-4 @3xl:h-[97px] @3xl:flex-nowrap @3xl:gap-0 @3xl:py-0">
-          <div className="min-w-0 flex-1 basis-full @3xl:basis-auto">
-            <p className="flex items-center gap-2.5 text-[18px] leading-6 font-semibold text-(--set-text)">
-              <StackIcon />
+      <div ref={root} className={`@container mt-6 overflow-hidden pb-px ${machineCard}`}>
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-4 bg-(--set-raised) px-4 py-4 @3xl:h-[97px] @3xl:flex-nowrap @3xl:items-start @3xl:gap-0 @3xl:p-0">
+          <div className="min-w-0 flex-1 basis-full @3xl:basis-auto @3xl:pt-[22px] @3xl:pl-[18px]">
+            <p className="flex items-start gap-[11px] text-[18px] leading-[21px] font-semibold text-(--set-text)">
+              <LayersIcon className="mt-0.5 text-(--set-accent-text)" />
               All machines
             </p>
-            <p className="mt-1.5 text-[13px] text-(--set-muted)">Live sessions and load per core</p>
+            <p className="mt-[13px] text-[13px] leading-4 font-medium text-(--set-muted)">Live sessions and load per core</p>
           </div>
-          <div className={`flex flex-wrap gap-x-5 gap-y-4 ${limitBlock} @3xl:flex-nowrap @3xl:gap-0`}>
             {limitFields.map((field) => {
               const mark = changeMark({ changed: changes.some((c) => c.key === field.key), stale: stale.includes(field.key) });
               return (
-                <div key={field.key} {...mark.attributes} data-land={field.key} className={`flex flex-col gap-2.5 pl-2 @3xl:items-center @3xl:pr-0.5 @3xl:pl-0 ${limitColumn} ${mark.className}`}>
-                  <span className="text-[12px] leading-4 font-medium whitespace-nowrap text-(--set-muted)">{columnLabel[field.key]}</span>
+                <div key={field.key} {...mark.attributes} data-land={field.key} className={`flex flex-col gap-[11px] pl-2 @3xl:items-center @3xl:pt-[17px] @3xl:pr-0.5 @3xl:pl-0 ${limitColumn} ${mark.className}`}>
+                  <span className="text-[12px] leading-[15px] font-semibold whitespace-nowrap text-(--set-muted) @3xl:self-start @3xl:pl-[round(17.9%,0.5px)]">{columnLabel[field.key]}</span>
                   <LimitStepper
                     limit={field.key}
                     label={`${field.label} for all machines`}
@@ -122,16 +121,14 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
                 </div>
               );
             })}
-            <div className={`hidden flex-col gap-2.5 @3xl:flex ${providerColumn}`}>
-              <span className="text-[12px] leading-4 font-medium text-(--set-muted)">AI providers</span>
-              <span className="flex h-[30px] items-center text-[13px] font-medium text-(--set-text)">Signed in</span>
-            </div>
+          <div className={`flex-col gap-[15px] pt-[19px] font-semibold ${providerColumn}`}>
+            <span className="text-[12px] leading-[15px] text-(--set-muted)">AI providers</span>
+            <span className="text-[14px] leading-[17px] text-(--set-text)">Signed in</span>
           </div>
-          <span className="hidden w-6 shrink-0 @3xl:block" />
         </div>
         <ol aria-label="Coordinator order">
           {listed.map((machine, i) => (
-            <MachineRow key={machine.id} machine={machine} position={i + 1} of={count} sample={sampleOf(machine.id)} providers={machineProviders(state, here, machine.id)} reorder={reorder} first={i === 0} last={i === listed.length - 1} />
+            <MachineRow key={machine.id} machine={machine} position={i + 1} of={count} sample={sampleOf(machine.id)} providers={machineProviders(state, here, machine.id)} reorder={reorder} />
           ))}
         </ol>
       </div>
@@ -141,16 +138,19 @@ function Fleet({ state, machines, here }: Pick<PageProps, "state" | "machines" |
         </p>
       ))}
       <LockedReason reason={access.editable ? undefined : access.reason} className="mt-3" />
-      <div className="mt-4 flex flex-wrap items-center gap-x-9 gap-y-2 text-[13px] text-(--set-muted)">
-        <span className="flex items-center gap-2.5">
-          <FollowMark />
+      <div className="mt-[17px] flex flex-wrap items-start gap-x-8 gap-y-2 text-[12px] leading-[15px] font-medium text-(--set-muted)">
+        <span className="flex items-start gap-[9px]">
+          <CircleIcon className="mt-px text-(--set-rail)" />
           Fleet default
         </span>
-        <span className="flex items-center gap-2.5">
-          <BranchIcon className="size-3.5 shrink-0 text-(--set-accent-text)" />
+        <span className="flex items-start gap-2">
+          <GitBranchIcon className="mt-px text-(--set-accent-text)" />
           Machine override
         </span>
-        <span className="@3xl:ml-14">Set max sessions to 0 to pause new work.</span>
+        <span className="sm:ml-[58px]">Set max sessions to 0 to pause new work.</span>
+        <span className="ml-auto pt-0.5">
+          <FleetLink>Fleet overview</FleetLink>
+        </span>
       </div>
       <ReviewBar
         changes={changes}
@@ -183,9 +183,9 @@ function Release({ state, machines, here }: Pick<PageProps, "state" | "machines"
       {batch || waitingReleases(machines).length > 0 ? (
         <UpdateChecklist machines={machines} here={here} />
       ) : (
-        <Section title="Release">
-          <p className="flex items-center gap-2.5 pt-3.5 text-[13px] text-(--set-muted)">
-            {same && <CheckIcon className="text-(--set-ok)" />}
+        <Section title="Release" className={headed}>
+          <p className="flex min-h-[37.5px] items-start gap-2 pt-[11.5px] text-[12px] leading-[15px] text-(--set-muted)">
+            {same && <CheckIcon className="mt-[0.5px] text-(--set-ok)" />}
             {text}
           </p>
         </Section>
@@ -195,29 +195,19 @@ function Release({ state, machines, here }: Pick<PageProps, "state" | "machines"
   );
 }
 
-function HostIcon() {
-  return (
-    <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" className="shrink-0 text-(--set-muted)">
-      <rect x="1.7" y="2" width="12.6" height="5" rx="1.5" />
-      <rect x="1.7" y="9" width="12.6" height="5" rx="1.5" />
-      <path d="M4.3 4.5h.01M4.3 11.5h.01" strokeWidth="1.6" strokeLinecap="round" />
-    </svg>
-  );
-}
-
 function OtherHosts({ host }: { host: PageProps["state"]["settings"]["host"] }) {
   return (
-    <Section title="Other hosts" sub="Hosts runs can build on besides the fleet.">
+    <Section title="Other hosts" sub="Hosts runs can build on besides the fleet." className={headed}>
       <ul>
         {integrations.map((i) => (
           <li key={i.id}>
-            <Link to="/settings/integrations/$integration" params={{ integration: i.id }} className="group flex items-center gap-3.5 py-3">
-              <HostIcon />
+            <Link to="/settings/integrations/$integration" params={{ integration: i.id }} className="group flex items-center gap-3 pt-[11.5px] pb-2.5">
+              <ServerIcon className="text-(--set-muted)" />
               <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-medium text-(--set-text)">{i.label}</span>
-                <span className="mt-0.5 block truncate font-flow-mono text-[12px] text-(--set-dim)">{i.summary(host)}</span>
+                <span className="block text-[13px] leading-4 font-semibold text-(--set-text)">{i.label}</span>
+                <span className="mt-0.5 block truncate font-flow-mono text-[11px] leading-[14px] text-(--set-dim)">{i.summary(host)}</span>
               </span>
-              <ChevronIcon className="mr-1 -rotate-90 text-(--set-muted) group-hover:text-(--set-accent-text)" />
+              <ChevronRightIcon className="text-(--set-dim) group-hover:text-(--set-accent-text)" />
             </Link>
           </li>
         ))}
