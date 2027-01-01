@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { CheckCircleIcon, TriangleAlertIcon } from "./accountIcons";
 import { focusRing, outlined } from "./AccountDialog";
-import { FindingsIcon, GateInfoIcon, LensChevronIcon, ListChecksIcon, PullRequestIcon, SeatTrashIcon, TargetIcon, UndoIcon } from "./councilIcons";
+import { FindingsIcon, GateInfoIcon, LensChevronIcon, ListChecksIcon, PullRequestIcon, TargetIcon, TrashIcon, UndoIcon } from "./councilIcons";
 import type { AddedLens, CouncilLens } from "./generated/wire";
 import { plural } from "./labels";
 import type { SeatDraft } from "./gateSeats";
@@ -9,6 +9,7 @@ import { memberName, ordinal } from "./memberFields";
 import { AgentField, Alert, card, EffortField, factorys, ModelField, narrowHeading, small, type Fleet } from "./memberParts";
 import { allLenses, councilLenses, lensNamed, type Lens } from "./settingSpots";
 import { SettingSelect } from "./SettingSelect";
+import { Switch } from "./Switch";
 import { ChevronRightIcon } from "./workflowIcons";
 
 const lensIcons = { correctness: ListChecksIcon, shipping_risk: UndoIcon, intent: TargetIcon };
@@ -33,24 +34,7 @@ export function GateSwitch({ on, disabled, describedBy, onChange }: { on: boolea
       <span aria-hidden="true" className={`w-[34px] pb-0.5 text-[14px] leading-[17px] font-semibold ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {on ? "On" : "Off"}
       </span>
-      <span className={`relative block h-[26px] w-[46px] rounded-full outline-1 -outline-offset-[0.5px] ${on ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-bg) outline-(--set-dim)"}`}>
-        <input
-          type="checkbox"
-          role="switch"
-          aria-label="Council Review Gate"
-          aria-describedby={describedBy}
-          checked={on}
-          disabled={disabled}
-          onChange={(event) => onChange(event.target.checked)}
-          onKeyDown={(event) => {
-            if (event.key !== "Enter") return;
-            event.preventDefault();
-            onChange(!on);
-          }}
-          className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent) disabled:cursor-not-allowed"
-        />
-        <span aria-hidden="true" className={`absolute top-[3px] size-5 rounded-full ${on ? "left-[23px] bg-(--set-ok)" : "left-[3px] bg-(--set-muted)"}`} />
-      </span>
+      <Switch label="Council Review Gate" describedBy={describedBy} checked={on} disabled={disabled} tone="gate" size="compact" onChange={onChange} />
     </span>
   );
 }
@@ -192,7 +176,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
         <EffortField {...on} factoryEffort={factoryEffort} aria-label={`${label} effort`} data-land={spotOf(view, "effort")} />
       </div>
       <button type="button" aria-label={`Remove ${label}`} disabled={disabled || !onRemove} onClick={onRemove} className={`mt-px -ml-2 size-8 rounded-md p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50 ${focusRing}`}>
-        <SeatTrashIcon />
+        <TrashIcon size={16} />
       </button>
       <div className={`col-start-2 col-end-7 mt-[13px] ${added ? "pr-[126px]" : "pr-6"}`}>
         <p className="text-[13px] leading-4 break-words text-(--set-muted)">{lens.help}</p>

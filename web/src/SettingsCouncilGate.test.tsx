@@ -245,7 +245,7 @@ describe("the Council Review Gate page", () => {
     });
 
     it("lists the three built-in lenses when nothing is stored, and numbers seats that share one", async () => {
-      const { view } = await show();
+      const { view } = await show({ href: "/settings/council-gate" });
       expect(lensesShown()).toEqual(["Correctness", "Shipping risk", "Intent"]);
       view.unmount();
       await show({ council: four });
@@ -271,7 +271,7 @@ describe("the Council Review Gate page", () => {
       expect(screen.getByText("Shadow review settings saved. The seats review once the gate is on.")).toBeDefined();
     });
 
-    it("clears the account, model and effort of a seat that changes its agent", async () => {
+    it("clears the account of a seat that changes its agent, asks for a model and an effort, and keeps the Claude model beside them", async () => {
       const { posts } = await show({ council: { ...ON, seats: [{ lens: "correctness", account: "c-work", model: "opus" }] } });
       await choose(control("Correctness agent and account"), "codex|");
       await save();
@@ -279,7 +279,14 @@ describe("the Council Review Gate page", () => {
       await choose(control("Correctness model"), "gpt-5.4");
       await choose(control("Correctness effort"), "medium");
       await save();
-      expect(posts()).toEqual([{ seats: [{ lens: "correctness", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
+      expect(posts()).toEqual([{ seats: [{ lens: "correctness", model: "opus", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
+    });
+
+    it("keeps the Claude model and effort stored beside a Codex seat's own when that seat changes", async () => {
+      const { posts } = await show({ council: { ...ON, seats: [{ lens: "intent", model: "opus", effort: "max", codex }] } });
+      await choose(control("Intent effort"), "medium");
+      await save();
+      expect(posts()).toEqual([{ seats: [{ lens: "intent", model: "opus", effort: "max", codex: { model: "gpt-5.4", effort: "medium" }, account: "" }] }]);
     });
 
     it("sends nothing while a seat is half chosen", async () => {
@@ -368,11 +375,41 @@ describe("the Council Review Gate page", () => {
       expect(bar()).not.toBeNull();
     });
 
+    it("asks for a second look before Save replaces a list changed elsewhere, and again when it changes once more", async () => {
+      const { posts, savedElsewhere } = await show({ council: four });
+      await choose(control("Intent effort"), "low");
+      await savedElsewhere({ ...ON, seats: [{ lens: "intent" }] });
+      expect(within(bar()!).queryByRole("button", { name: /^Save/ })).toBeNull();
+      await press("Look again", within(bar()!));
+      expect(posts()).toEqual([]);
+      expect(screen.getByText("The list of seats changed elsewhere since you edited it. It is now Intent. Save replaces it with this one; Discard shows it.")).toBeDefined();
+      await savedElsewhere({ ...ON, seats: [{ lens: "intent" }, { lens: "correctness" }] });
+      expect(within(bar()!).queryByRole("button", { name: /^Save/ })).toBeNull();
+      await press("Look again", within(bar()!));
+      await save();
+      expect((posts() as CouncilSettings[])[0]?.seats).toHaveLength(4);
+    });
+
+    it("asks before the page is left with seats unsaved, and not with nothing pending", async () => {
+      const ask = vi.spyOn(window, "confirm").mockReturnValue(false);
+      const { view } = await show({ href: "/settings/council-gate" });
+      const leave = () => void view.router.navigate({ to: "/" });
+      await choose(control("Intent effort"), "low");
+      leave();
+      await waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+      expect(view.router.state.location.pathname).toBe("/settings/council-gate");
+      expect(control("Intent effort").value).toBe("low");
+      await press("Discard", within(bar()!));
+      leave();
+      await waitFor(() => expect(view.router.state.location.pathname).toBe("/"));
+      expect(ask).toHaveBeenCalledTimes(1);
+    });
+
     it("says the list changed elsewhere under an edit, keeps the edit, and shows the new list after Discard", async () => {
       const { savedElsewhere } = await show({ council: four });
       await choose(control("Intent effort"), "low");
       await savedElsewhere({ ...ON, seats: [{ lens: "intent" }] });
-      expect(screen.getByText("The list of seats changed elsewhere since you edited it. Save replaces it with this one; Discard shows it.")).toBeDefined();
+      expect(screen.getByText("The list of seats changed elsewhere since you edited it. It is now Intent. Look again before you save over it; Discard shows it.")).toBeDefined();
       expect(rows()).toHaveLength(4);
       expect(control("Intent effort").value).toBe("low");
       await press("Discard", within(bar()!));
@@ -399,8 +436,10 @@ describe("the Council Review Gate page", () => {
       await click(within(screen.getByTestId("accounts-menu")).getByRole("button", { name: /^Codex · Work, signed in on 1 of 2 machines$/ }));
       const add = () => dialog().getByRole("button", { name: "Add seat" }) as HTMLButtonElement;
       expect(add().disabled).toBe(true);
-      await click(dialog().getByLabelText("Model on Codex · Work"));
-      await click(within(screen.getByTestId("models-menu")).getByText("gpt-5.4"));
+      await act(async () => fireEvent.keyDown(dialog().getByLabelText("Model on Codex · Work"), { key: "Enter" }));
+      const model = within(screen.getByTestId("models-menu")).getByRole("menuitemradio", { name: "gpt-5.4" });
+      expect(document.activeElement).toBe(model);
+      await act(async () => fireEvent.keyDown(model, { key: "Enter" }));
       await choose(dialog().getByLabelText("Effort"), "high");
       await click(add());
       expect(screen.queryByTestId("seat-dialog")).toBeNull();
@@ -497,6 +536,26 @@ describe("the Council Review Gate page", () => {
       expect(screen.queryByRole("button", { name: /^Accessibility/ })).toBeNull();
     });
 
+    it.each(["Save lens", "Remove lens"])("refuses %s for a lens removed elsewhere, and says so", async (button) => {
+      const { posts, savedElsewhere } = await show({ council: { ...ON, lenses: [keyboard] } });
+      await press(/^Accessibility.*0 seats/);
+      await write(dialog().getByLabelText("Review question"), "Does focus stay visible?");
+      await savedElsewhere(ON);
+      await press(button, dialog());
+      expect(dialog().getByRole("alert").textContent).toBe("This lens changed elsewhere. Close this and open it again.");
+      expect(posts()).toEqual([]);
+    });
+
+    it("refuses to write over a lens whose question changed elsewhere", async () => {
+      const { posts, savedElsewhere } = await show({ council: { ...ON, lenses: [keyboard] } });
+      await press(/^Accessibility.*0 seats/);
+      await write(dialog().getByLabelText("Review question"), "Does focus stay visible?");
+      await savedElsewhere({ ...ON, lenses: [{ ...keyboard, question: "Is every control named?" }] });
+      await press("Save lens", dialog());
+      expect(dialog().getByRole("alert").textContent).toBe("This lens changed elsewhere. Close this and open it again.");
+      expect(posts()).toEqual([]);
+    });
+
     it("keeps a lens a seat uses, and says to change the seat first", async () => {
       await show({ council: { ...ON, lenses: [keyboard], seats: [{ lens: "l-1" }, { lens: "intent" }] as CouncilSettings["seats"] } });
       await press("Accessibility");
@@ -559,6 +618,36 @@ describe("the Council Review Gate page", () => {
       await press("Done", dialog);
       await save();
       expect((posts()[0] as CouncilSettings).seats?.[2]).toEqual({ lens: "intent", effort: "low", account: "" });
+    });
+
+    it("removes a seat from its dialog, and offers no removal of the last one", async () => {
+      const { posts, savedElsewhere } = await show({ narrow: true });
+      await press("Edit Shipping risk");
+      await press("Remove seat", within(screen.getByRole("dialog", { name: "Edit seat 02" })));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      await save();
+      expect((posts()[0] as CouncilSettings).seats?.map((s) => s.lens)).toEqual(["correctness", "intent"]);
+      await savedElsewhere({ ...ON, seats: [{ lens: "intent" }] });
+      await press("Edit Intent");
+      expect(within(screen.getByRole("dialog")).queryByRole("button", { name: "Remove seat" })).toBeNull();
+    });
+
+    it.each([
+      ["Done", "Edit Correctness"],
+      ["Remove seat", "Edit Correctness"],
+      ["Done", "Edit Intent"],
+    ])("refuses %s after %s once the list changed elsewhere, and says so", async (button, opened) => {
+      const { savedElsewhere } = await show({ narrow: true });
+      await press(opened);
+      const dialog = within(screen.getByRole("dialog"));
+      await choose(dialog.getByLabelText("Effort"), "low");
+      await savedElsewhere({ ...ON, seats: [{ lens: "shipping_risk" }, { lens: "intent" }] });
+      await press(button, dialog);
+      expect(dialog.getByRole("alert").textContent).toBe("The seats changed since you opened this. Close it and check the list.");
+      expect(bar()).toBeNull();
+      await press("Cancel", dialog);
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.getAllByRole("button", { name: /^Edit / })).toHaveLength(2);
     });
 
     it("keeps the switch off and leads to Council without members", async () => {

@@ -57,6 +57,13 @@ describe("Switch", () => {
     expect(onChange).not.toHaveBeenCalled();
   });
 
+  it("dims in the gate's tone and size as in the regular one, and carries what describes it", () => {
+    render(<Switch label="Council Review Gate" describedBy="why" tone="gate" size="compact" checked={false} disabled onChange={() => {}} />);
+    const sw = screen.getByRole("switch", { name: "Council Review Gate" });
+    expect(track(sw).className).toContain("opacity-40");
+    expect(sw.getAttribute("aria-describedby")).toBe("why");
+  });
+
   it("takes an id, so a label elsewhere names it", () => {
     render(
       <>

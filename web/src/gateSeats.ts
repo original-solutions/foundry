@@ -21,8 +21,11 @@ const unchanged = (draft: SeatDraft, row: SeatRow | undefined) => row !== undefi
 export function seatsSent(seats: SeatDraft[], rows: SeatRow[]): ({ lens: CouncilLens } & SeatSent)[] {
   return seats.map((draft) => {
     const row = draft.from === undefined ? undefined : rows[draft.from];
-    if (!unchanged(draft, row)) return { ...memberSent(draft.texts), lens: draft.lens };
     const stored: CouncilSeat = row?.seat ?? {};
+    if (!unchanged(draft, row)) {
+      const beside = draft.texts.provider === "claude" ? {} : { ...(stored.model && { model: stored.model }), ...(stored.effort && { effort: stored.effort }) };
+      return { ...beside, ...memberSent(draft.texts), lens: draft.lens };
+    }
     return { ...stored, account: stored.account ?? "", lens: draft.lens };
   });
 }

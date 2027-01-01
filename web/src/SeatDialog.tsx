@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { Dialog, Popover } from "radix-ui";
+import { Dialog, DropdownMenu, Popover } from "radix-ui";
 import { useId, useState } from "react";
 import { ChevronIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
@@ -9,7 +9,7 @@ import { inWords, nextSeat, seatMissing, signedInOn, type SeatDraft } from "./ga
 import type { AddedLens } from "./generated/wire";
 import { MD, useMediaQuery } from "./media";
 import { agentValue, memberName, NEW_MEMBER, offeredModels, withAgent, withModel, ordinal, type MemberTexts } from "./memberFields";
-import { card, EffortField, ModelField, type Fleet } from "./memberParts";
+import { Alert, card, EffortField, ModelField, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import { CHOOSE_MODEL } from "./SettingsFactory";
 import { allLenses, councilLenses, lensNamed, seatAgents } from "./settingSpots";
@@ -122,7 +122,6 @@ function AccountPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps
 }
 
 function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) {
-  const [open, setOpen] = useState(false);
   const offered = offeredModels(texts, fleet.state, fleet.machines);
   if (texts.provider === "claude" || offered.length === 0) {
     const { factoryModel, state, machines } = fleet;
@@ -130,36 +129,33 @@ function ModelPick({ fleet, texts, disabled, labelledBy, onChange }: PickProps) 
   }
   const name = memberName(texts, fleet.state.accounts);
   return (
-    <Popover.Root open={open} onOpenChange={setOpen}>
-      <Popover.Trigger disabled={disabled} aria-labelledby={`${labelledBy} ${labelledBy}-value`} className={`${picked} pr-[11px] pl-3 disabled:opacity-50`}>
+    <DropdownMenu.Root modal={false}>
+      <DropdownMenu.Trigger disabled={disabled} aria-labelledby={`${labelledBy} ${labelledBy}-value`} className={`${picked} pr-[11px] pl-3 disabled:opacity-50`}>
         <span id={`${labelledBy}-value`} className={`min-w-0 flex-1 truncate leading-4 font-medium ${texts.model ? "text-(--set-text)" : "text-(--set-muted)"}`}>
           {texts.model || CHOOSE_MODEL}
         </span>
         <ChevronIcon className="shrink-0 text-(--set-muted)" />
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Content data-testid="models-menu" aria-label={`Models available on ${name}`} side="top" align="start" sideOffset={6} collisionPadding={8} className={`${dropdown} max-h-(--radix-popover-content-available-height) w-(--radix-popover-trigger-width) overflow-y-auto px-1.5 pt-3 pb-2.5`}>
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content loop data-testid="models-menu" aria-label={`Models available on ${name}`} side="top" align="start" sideOffset={6} collisionPadding={8} className={`${dropdown} max-h-(--radix-dropdown-menu-content-available-height) w-(--radix-dropdown-menu-trigger-width) overflow-y-auto px-1.5 pt-3 pb-2.5`}>
           <p className="mb-[13px] truncate px-[7px] text-[12px] leading-[15px] font-semibold text-(--set-muted)">Available on {name}</p>
-          {[...new Set(offered.map((o) => o.model))].map((model, at) => {
-            const lit = texts.model ? model === texts.model : at === 0;
-            return (
-              <button
-                key={model}
-                type="button"
-                aria-pressed={model === texts.model}
-                onClick={() => {
-                  onChange(withModel(texts, model, offered));
-                  setOpen(false);
-                }}
-                className={`not-last:mb-[3px] flex h-[38px] w-full items-center truncate rounded-[5px] px-[9px] pb-[3px] text-left text-[13px] hover:bg-(--set-raised) focus-visible:outline-none ${lit ? "bg-(--set-accent-wash) font-semibold text-(--set-accent-text)" : "font-medium text-(--set-text)"}`}
-              >
-                {model}
-              </button>
-            );
-          })}
-        </Popover.Content>
-      </Popover.Portal>
-    </Popover.Root>
+          <DropdownMenu.RadioGroup value={texts.model} onValueChange={(model) => onChange(withModel(texts, model, offered))}>
+            {[...new Set(offered.map((o) => o.model))].map((model, at) => {
+              const lit = texts.model ? model === texts.model : at === 0;
+              return (
+                <DropdownMenu.RadioItem
+                  key={model}
+                  value={model}
+                  className={`not-last:mb-[3px] flex h-[38px] w-full cursor-pointer items-center truncate rounded-[5px] px-[9px] pb-[3px] text-left text-[13px] outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent) ${lit ? "bg-(--set-accent-wash) font-semibold text-(--set-accent-text)" : "font-medium text-(--set-text) data-highlighted:bg-(--set-raised)"}`}
+                >
+                  {model}
+                </DropdownMenu.RadioItem>
+              );
+            })}
+          </DropdownMenu.RadioGroup>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   );
 }
 
@@ -187,13 +183,14 @@ interface SeatDialogProps {
   at?: number;
   seat: SeatDraft;
   disabled: boolean;
+  problem?: string;
   onClose: () => void;
   onApply: (seat: SeatDraft) => void;
   onRemove?: () => void;
   onAddLens: (seat: SeatDraft) => void;
 }
 
-export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, onClose, onApply, onRemove, onAddLens }: SeatDialogProps) {
+export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, problem, onClose, onApply, onRemove, onAddLens }: SeatDialogProps) {
   const id = useId();
   const roomy = useMediaQuery(MD, true);
   const returnFocus = useReturnFocus();
@@ -292,6 +289,7 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, disabled, onClose, 
                   {advice.warn ? <SeatWarnIcon className="mt-1 shrink-0 text-(--set-warn)" /> : <SeatInfoIcon className="mt-1 shrink-0" />}
                   <span className="max-w-[461px]">{advice.text}</span>
                 </p>
+                {problem && <Alert className="mt-3">{problem}</Alert>}
                 {!roomy && accounts}
               </div>
               <div className="mt-auto md:-mt-[13px] md:pb-0.5">

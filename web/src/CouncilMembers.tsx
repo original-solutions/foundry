@@ -1,18 +1,16 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { Dialog } from "radix-ui";
 import { useId, useRef, useState } from "react";
 import { CheckCircleIcon, CheckIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { BackTo, compactCancelButton, compactPrimaryButton, focusRing, Foot, outlined, Shell } from "./AccountDialog";
-import { get } from "./api";
 import { narrowButton, outlineButton } from "./gateParts";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
+import { useCouncilCheck } from "./councilReadiness";
 import { saveCouncil } from "./councilSave";
-import type { CouncilMembers as Checked } from "./generated/rest";
 import type { CouncilSeat, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { MD, useMediaQuery, useWidth } from "./media";
-import { memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredModels, readinessFacts, ordinal, type MemberTexts } from "./memberFields";
+import { memberMissing, memberName, memberSent, memberTexts, NEW_MEMBER, offeredModels, ordinal, type MemberTexts } from "./memberFields";
 import { accentLink, AgentField, Alert, card, EffortField, gateWords, heading, kept, ModelField, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
 import { useReturnFocus } from "./Modal";
 import type { Access } from "./settingAccess";
@@ -256,12 +254,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
   const [notice, setNotice] = useState<string>();
   const [problem, setProblem] = useState<{ at?: number; list: string; message: string }>();
   const [drafts, setDrafts] = useState<Record<number, Draft | undefined>>({});
-  const checked = useQuery({
-    queryKey: ["council-members", state.settings.seq, members, readinessFacts(state)],
-    queryFn: async () => (await get("/api/council/members")) as Checked,
-    retry: false,
-    placeholderData: (previous) => previous,
-  });
+  const checked = useCouncilCheck("members", state, members);
   const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
   const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? WAITING) : "Checking the members…";

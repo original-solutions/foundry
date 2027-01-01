@@ -1,19 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type FC } from "react";
 import { PlusIcon } from "./accountIcons";
 import { focusRing, outlined } from "./AccountDialog";
-import { ApiError, get } from "./api";
+import { ApiError } from "./api";
+import { useReadiness } from "./councilReadiness";
 import { BranchIcon, GateOffIcon, GateOnIcon, LockIcon, OneProviderIcon, ProvidersIcon } from "./councilIcons";
 import { saveCouncil, type CouncilBody, type LensSent } from "./councilSave";
 import { fillButton, FlowSide, GateNotice, GateSaved, GateSwitch, HowReviewsWork, LensLibrary, narrowButton, outlineButton, seatColumns, SeatNarrowRow, SeatTableRow, type SeatView } from "./gateParts";
-import { allSeats, diversityOf, draftsOf, isBuiltIn, seatChanges, seatMissing, seatsSent, type SeatDraft } from "./gateSeats";
+import { allSeats, diversityOf, draftsOf, inWords, isBuiltIn, seatChanges, seatMissing, seatsSent, type SeatDraft } from "./gateSeats";
 import type { CouncilGate, CouncilLens, CouncilSettings } from "./generated/wire";
 import { plural } from "./labels";
 import { useLanding } from "./landing";
 import { LensDialog } from "./LensDialog";
 import { useWidth } from "./media";
-import { readinessFacts } from "./memberFields";
 import { accentLink, Alert, card, gateWords, heading, narrowHeading, providerBar, small, type Fleet } from "./memberParts";
 import { useFactoryConfig } from "./ProjectFactoryConfig";
 import { useLeaveGuard } from "./ReviewBar";
@@ -28,7 +27,8 @@ import { ChevronRightIcon } from "./workflowIcons";
 const NARROW = 700;
 const DIAGRAM = 1040;
 const NOT_SAVED = "The council settings were not saved.";
-const MOVED = "The list of seats changed elsewhere since you edited it. Save replaces it with this one; Discard shows it.";
+const SEATS_MOVED = "The seats changed since you opened this. Close it and check the list.";
+const LENS_MOVED = "This lens changed elsewhere. Close this and open it again.";
 const MEMBERS_STAY = "Council cannot answer questions. This gate stays on until you turn it off.";
 const SEATS_STAY = "No machine can run these seats, so no review can start.";
 const SETUP = "Council needs voting members before you can enable this gate. Setting up Council leaves the gate off.";
@@ -38,39 +38,21 @@ const RUN = "Enable this gate to run the seats below alongside Review Gate. You 
 const councilPage = { to: "/settings/$category", params: { category: "council" } } as const;
 const projectsPage = { to: "/settings/$category", params: { category: "projects" } } as const;
 
-type Open = { kind: "seat"; at?: number; seat: SeatDraft } | { kind: "lens"; lens?: Lens; back?: { at?: number; seat: SeatDraft } };
+interface SeatSpot {
+  at?: number;
+  seat: SeatDraft;
+  list: string;
+}
+
+type Open = ({ kind: "seat" } & SeatSpot) | { kind: "lens"; lens?: Lens; back?: SeatSpot };
 
 interface Draft {
   base: SeatRow[];
   seats: SeatDraft[];
-}
-
-interface Check {
-  state: "checking" | "failed" | "ready" | "missing";
-  title: string;
-  detail?: string;
+  seen?: string;
 }
 
 const stored = (rows: SeatRow[]) => JSON.stringify(rows.map(({ lens, seat }) => [lens, seat]));
-
-function readAnswer(said: string): Pick<Check, "title" | "detail"> {
-  const at = said.indexOf(": ");
-  if (at < 0) return { title: said };
-  const detail = said.slice(at + 2);
-  return { title: `${said.slice(0, at)}.`, detail: `${detail.charAt(0).toUpperCase()}${detail.slice(1)}` };
-}
-
-function useReadiness(kind: "members" | "seats", state: Fleet["state"], held: unknown): Check {
-  const asked = useQuery({
-    queryKey: [`council-${kind}`, state.settings.seq, held, readinessFacts(state)],
-    queryFn: async () => (await get(`/api/council/${kind}`)) as { missing?: string },
-    retry: false,
-    placeholderData: (previous) => previous,
-  });
-  if (asked.isError) return { state: "failed", title: `Foundry could not check the ${kind}.` };
-  if (!asked.isSuccess) return { state: "checking", title: `Checking the ${kind}…` };
-  return asked.data.missing ? { state: "missing", ...readAnswer(asked.data.missing) } : { state: "ready", title: "" };
-}
 
 function Unseated({ project, name, lenses }: { project: string; name: string; lenses: string[] }) {
   const { data } = useFactoryConfig(project);
@@ -105,13 +87,15 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
   const [pending, setPending] = useState(false);
   const [asked, setAsked] = useState(false);
   const [done, setDone] = useState<string>();
-  const [problem, setProblem] = useState<{ at?: number; on: "gate" | "seats" | "lens"; message: string }>();
+  const [problem, setProblem] = useState<{ at?: number; on: "gate" | "seats" | "lens" | "seat"; message: string }>();
 
   const base = draft?.base ?? rows;
   const seats = draft?.seats ?? draftsOf(rows);
   const changes = seatChanges(seats, base, saved.lenses, state.accounts);
   const dirty = changes.length > 0;
+  const list = JSON.stringify([stored(base), seats]);
   const moved = draft !== undefined && stored(base) !== stored(rows);
+  const unread = moved && draft.seen !== stored(rows);
   const locked = pending || !access.editable;
   useLeaveGuard(dirty);
   useLanding(root, "council-gate", spotOn("council-gate"));
@@ -141,10 +125,13 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     setProblem(undefined);
     setDone(undefined);
     setAsked(false);
-    setDraft(seatChanges(next, base, saved.lenses, state.accounts).length > 0 ? { base, seats: next } : undefined);
+    setDraft(seatChanges(next, base, saved.lenses, state.accounts).length > 0 ? { ...draft, base, seats: next } : undefined);
   };
 
+  const look = () => setDraft(draft && { ...draft, seen: stored(rows) });
+
   const save = async () => {
+    if (unread) return look();
     setAsked(true);
     if (seats.some(({ texts }) => seatMissing(texts))) return;
     if (!(await store({ seats: seatsSent(seats, base) }, "seats"))) return;
@@ -175,21 +162,28 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     setProblem(undefined);
     setOpen(next);
   };
-  const addASeat = () => show({ kind: "seat", seat: newSeat(fleet) });
+  const addASeat = () => show({ kind: "seat", seat: newSeat(fleet), list });
   const addALens = () => show({ kind: "lens" });
+
+  const inSeat = ({ list: opened }: SeatSpot, act: () => void) => (opened === list ? act() : setProblem({ on: "seat", message: SEATS_MOVED }));
+  const inLens = ({ lens, label, help }: Lens, act: () => void) => {
+    const now = saved.lenses?.find((l) => l.id === lens);
+    if (now?.name === label && now.question === help) act();
+    else setProblem({ on: "lens", message: LENS_MOVED });
+  };
 
   const apply = (at: number | undefined, seat: SeatDraft) => {
     put(at === undefined ? [...seats, seat] : seats.map((s, i) => (i === at ? seat : s)));
     setOpen(undefined);
   };
 
-  const putLens = async (next: LensSent[], back?: { at?: number; seat: SeatDraft }) => {
+  const putLens = async (next: LensSent[], back?: SeatSpot) => {
     const before = new Set((saved.lenses ?? []).map((l) => l.id));
     const settings = await store({ lenses: next }, "lens");
     if (!settings) return;
     setDone(undefined);
     const fresh = settings.lenses?.find((l) => !before.has(l.id));
-    setOpen(back && { kind: "seat", at: back.at, seat: fresh ? { ...back.seat, lens: fresh.id as CouncilLens } : back.seat });
+    setOpen(back && { kind: "seat", ...back, seat: fresh ? { ...back.seat, lens: fresh.id as CouncilLens } : back.seat });
   };
 
   const labels = seatLabels(
@@ -205,7 +199,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
     missing: (asked && seatMissing(seat.texts)) || undefined,
     problem: problem?.at === at ? problem.message : undefined,
   }));
-  const general = problem && problem.on !== "lens" && (problem.at === undefined || problem.at >= seats.length) ? problem : undefined;
+  const general = problem && problem.on !== "lens" && problem.on !== "seat" && (problem.at === undefined || problem.at >= seats.length) ? problem : undefined;
 
   const storedCount = (lens: CouncilLens) => rows.filter((row) => row.lens === lens).length;
   const diversity = diversityOf(seats, saved.lenses);
@@ -328,7 +322,11 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
 
   const warnings = (
     <>
-      {moved && <p className="mt-3 text-[13px] leading-[18px] text-(--set-warn)">{MOVED}</p>}
+      {moved && (
+        <p role="status" className="mt-3 text-[13px] leading-[18px] text-(--set-warn)">
+          The list of seats changed elsewhere since you edited it. It is now {inWords(seatLabels(rows.map((row) => row.lens), saved.lenses))}. {unread ? "Look again before you save over it; Discard shows it." : "Save replaces it with this one; Discard shows it."}
+        </p>
+      )}
       {general?.on === "seats" && <Alert className="mt-3">{general.message}</Alert>}
     </>
   );
@@ -345,7 +343,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           Discard
         </button>
         <button type="button" disabled={locked} onClick={() => void save()} className={`h-[35px] min-w-[130px] px-3 max-md:flex-1 ${fillButton}`}>
-          Save {plural(changes.length, "change")}
+          {unread ? "Look again" : `Save ${plural(changes.length, "change")}`}
         </button>
       </div>
     </section>
@@ -421,7 +419,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
       </div>
       <ul aria-label="Review seats" className={`mt-[13px] overflow-hidden rounded-xl ${card}`}>
         {views.map((view) => (
-          <SeatNarrowRow key={view.at} view={view} fleet={fleet} lenses={saved.lenses} disabled={locked} onOpen={() => show({ kind: "seat", at: view.at, seat: view.draft })} />
+          <SeatNarrowRow key={view.at} view={view} fleet={fleet} lenses={saved.lenses} disabled={locked} onOpen={() => show({ kind: "seat", at: view.at, seat: view.draft, list })} />
         ))}
       </ul>
       {warnings}
@@ -477,10 +475,11 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           at={open.at}
           seat={open.seat}
           disabled={locked}
+          problem={problem?.on === "seat" ? problem.message : undefined}
           onClose={() => show(undefined)}
-          onApply={(seat) => apply(open.at, seat)}
-          onRemove={open.at !== undefined && seats.length > 1 ? () => remove(open.at!) : undefined}
-          onAddLens={(seat) => show({ kind: "lens", back: { at: open.at, seat } })}
+          onApply={(seat) => inSeat(open, () => apply(open.at, seat))}
+          onRemove={open.at !== undefined && seats.length > 1 ? () => inSeat(open, () => remove(open.at!)) : undefined}
+          onAddLens={(seat) => show({ kind: "lens", back: { at: open.at, seat, list: open.list } })}
         />
       )}
       {open?.kind === "lens" && (
@@ -495,12 +494,14 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           onEdit={() => setProblem(undefined)}
           onClose={() => show(open.back && { kind: "seat", ...open.back })}
           onSubmit={({ name, question }) => {
+            const { lens, back } = open;
             const held = saved.lenses ?? [];
-            void putLens(open.lens ? held.map((l) => (l.id === open.lens!.lens ? { ...l, question } : l)) : [...held, { name, question }], open.back);
+            if (!lens) void putLens([...held, { name, question }], back);
+            else inLens(lens, () => void putLens(held.map((l) => (l.id === lens.lens ? { ...l, question } : l)), back));
           }}
-          onRemove={() => void putLens((saved.lenses ?? []).filter((l) => l.id !== open.lens!.lens))}
-          onSeat={(at) => show({ kind: "seat", at, seat: seats[at]! })}
-          onAddSeat={() => show({ kind: "seat", seat: { ...newSeat(fleet), lens: open.lens!.lens } })}
+          onRemove={() => inLens(open.lens!, () => void putLens((saved.lenses ?? []).filter((l) => l.id !== open.lens!.lens)))}
+          onSeat={(at) => show({ kind: "seat", at, seat: seats[at]!, list })}
+          onAddSeat={() => show({ kind: "seat", seat: { ...newSeat(fleet), lens: open.lens!.lens }, list })}
         />
       )}
     </div>
