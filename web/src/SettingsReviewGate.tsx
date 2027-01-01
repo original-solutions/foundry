@@ -155,7 +155,7 @@ function Gate({ view, settings, access }: { view: ReviewGateView; settings: Shar
           ))}
         </ul>
       </section>
-      <div className="flex flex-col gap-3">
+      <div className="flex flex-col gap-3 max-md:-mt-3.5">
         {TEXTS.map(({ key, name, says }) => (
           <div key={key} className={card}>
             <PromptRow name={name} says={says} warning={WARNING} row={about(key)} prompt={prompt(key, view[key].default_prompt)} />
