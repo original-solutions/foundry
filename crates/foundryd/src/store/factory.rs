@@ -407,6 +407,14 @@ const RUNS_WITH_EVENT: &str = "SELECT id FROM factory_records \
      AND CASE WHEN json_valid(record) THEN json_extract(record, '$.body.event') END IS ?3 \
      AND id >= ?1 AND id < ?2";
 
+pub(super) const DIRECTOR_ACTIONS_ON: &str = "SELECT id, version, record FROM factory_records \
+     INDEXED BY factory_records_director_act_issue WHERE kind = 'director_action' \
+     AND CASE WHEN json_valid(record) THEN \
+     lower(json_extract(record, '$.body.act.repo')) END = ?1 \
+     AND CASE WHEN json_valid(record) THEN \
+     CAST(json_extract(record, '$.body.act.issue') AS TEXT) END = ?2 \
+     ORDER BY version, owner";
+
 pub(super) const RUNS_THAT_JOINED_A_QUEUE: &str = "SELECT id FROM factory_records \
      INDEXED BY factory_records_queue_joined WHERE kind = 'run_event' \
      AND CASE WHEN json_valid(record) THEN \
@@ -898,21 +906,37 @@ impl Store {
     }
 
     pub fn director_actions(&self) -> Result<Vec<DirectorAction>, StoreError> {
-        let mut query = self.db.read(
-            "SELECT id, version, record FROM factory_records
-             WHERE kind = 'director_action' ORDER BY version, owner",
-        )?;
-        let rows = query
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            })?
+        let rows = self
+            .db
+            .read(
+                "SELECT id, version, record FROM factory_records
+                 WHERE kind = 'director_action' ORDER BY version, owner",
+            )?
+            .query_map([], action_row)?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.actions_read(rows)
+    }
+
+    pub fn director_actions_on(
+        &self,
+        repo: &str,
+        issue: IssueKey,
+    ) -> Result<Vec<DirectorAction>, StoreError> {
+        let rows = self
+            .db
+            .read(DIRECTOR_ACTIONS_ON)?
+            .query_map(
+                params![repo.to_ascii_lowercase(), issue.to_string()],
+                action_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        self.actions_read(rows)
+    }
+
+    fn actions_read(&self, rows: Vec<ActionRow>) -> Result<Vec<DirectorAction>, StoreError> {
         let mut all = Vec::new();
         for (id, version, json) in rows {
+            counted::add(1);
             match decode_row("director_action", &id, &json) {
                 Ok(body) if is_emptied(&body) => {}
                 Ok(FactoryBody::DirectorAction(action)) => all.push(action),
@@ -2568,8 +2592,11 @@ struct Covered {
 }
 
 impl Covered {
-    fn names(&mut self, tx: &Transaction<'_>, body: &FactoryBody) -> Result<bool, StoreError> {
-        let (place, answers) = match body {
+    fn names(&mut self, tx: &Transaction<'_>, record: &FactoryRecord) -> Result<bool, StoreError> {
+        let (place, answers) = match &record.body {
+            FactoryBody::DirectorAction(action) if outlives_its_summary(tx, action)? => {
+                return Ok(false);
+            }
             FactoryBody::DirectorEvent(event) => (&event.place, None),
             FactoryBody::DirectorMessage(message) => (&message.place, None),
             FactoryBody::DirectorReply(reply) => (&reply.place, Some(reply.message)),
@@ -2664,6 +2691,44 @@ fn is_covered(tx: &Transaction<'_>, entry: &str) -> Result<bool, StoreError> {
         .exists([entry])?)
 }
 
+type ActionRow = (String, i64, String);
+
+fn action_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ActionRow> {
+    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+}
+
+fn outlives_its_summary(tx: &Transaction<'_>, action: &DirectorAction) -> Result<bool, StoreError> {
+    let DirectorAct::Comment { repo, issue, .. } = &action.act else {
+        return Ok(false);
+    };
+    Ok(!closed_by_the_director_after(tx, action, repo, *issue)?)
+}
+
+fn closed_by_the_director_after(
+    tx: &Transaction<'_>,
+    comment: &DirectorAction,
+    repo: &str,
+    issue: IssueKey,
+) -> Result<bool, StoreError> {
+    let order = |action: &DirectorAction| (action.reply.seq, action.reply.by, action.index);
+    let rows = tx
+        .prepare_cached(DIRECTOR_ACTIONS_ON)?
+        .query_map(
+            params![repo.to_ascii_lowercase(), issue.to_string()],
+            action_row,
+        )?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows.iter().any(|(id, _, json)| {
+        matches!(
+            decode_row("director_action", id, json),
+            Ok(FactoryBody::DirectorAction(action))
+                if matches!(action.act, DirectorAct::Close { .. })
+                    && action.state == DirectorActionState::Done
+                    && order(&action) > order(comment)
+        )
+    }))
+}
+
 fn emptied(body: FactoryBody) -> FactoryBody {
     match body {
         FactoryBody::DirectorEvent(event) => FactoryBody::DirectorEvent(DirectorEvent {
@@ -2693,6 +2758,7 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             at: String::new(),
             act: DirectorAct::Unknown,
             before: None,
+            releases: Vec::new(),
             result: None,
             state: DirectorActionState::Later,
             ..action
@@ -2735,10 +2801,20 @@ fn discard_covered(tx: &Transaction<'_>) -> Result<(), StoreError> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     rows.sort_by_key(|(kind, ..)| kind != "director_message");
+    let mut held = Vec::new();
     for (kind, id, owner, version, json, newest) in rows {
         let Ok(body) = decode_row(&kind, &id, &json) else {
             continue;
         };
+        let outlives = match &body {
+            FactoryBody::DirectorAction(action) => outlives_its_summary(tx, action)?,
+            _ => false,
+        };
+        if !outlives {
+            held.push((kind, id, owner, version, body, newest));
+        }
+    }
+    for (kind, id, owner, version, body, newest) in held {
         match &body {
             FactoryBody::DirectorMessage(message) => cover(tx, &message.id.0.to_string())?,
             FactoryBody::DirectorReply(reply)
@@ -2882,7 +2958,7 @@ fn apply_factory_in_tx(
         Some((_, held_version)) if version <= *held_version => return Ok(Applied::Stale),
         _ => {}
     }
-    if covered.names(tx, &record.body)? {
+    if covered.names(tx, record)? {
         keep_refused(tx, record, held.is_some(), covered)?;
         return Ok(Applied::Stale);
     }
@@ -6525,16 +6601,17 @@ mod settle_from_foundry {
 #[cfg(test)]
 mod hand_off {
     use foundry_proto::director_thread::{
-        DirectorAct, DirectorAction, DirectorActionState, DirectorAnswer, DirectorEvent,
-        DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorReply, DirectorSaved,
-        DirectorSummary, DirectorWork,
+        CloseReason, DirectorAct, DirectorAction, DirectorActionState, DirectorAnswer,
+        DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorReply,
+        DirectorSaved, DirectorSummary, DirectorWork,
     };
-    use foundry_proto::factory::{FactoryBody, FactoryRecord};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, IssueKey};
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::Stamp;
     use tempfile::TempDir;
     use uuid::Uuid;
 
+    use super::counted;
     use crate::store::{Applied, Store};
 
     const AT: &str = "2026-12-22T09:00:00.000Z";
@@ -6616,6 +6693,7 @@ mod hand_off {
                 reason: "the secret of an action".into(),
             },
             before: Some("the secret before an action".into()),
+            releases: vec!["the secret/released#3".into()],
             result: Some("the secret result of an action".into()),
             state,
         })
@@ -6720,6 +6798,262 @@ mod hand_off {
                 store.director_thread().unwrap(),
                 [message(place(1, 1), 7), FactoryBody::DirectorReply(plain)]
             );
+        }
+
+        fn comment(reply: Stamp, id: u128, state: DirectorActionState) -> FactoryBody {
+            let FactoryBody::DirectorAction(plain) = action(reply, id, state) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorAction(DirectorAction {
+                act: DirectorAct::Comment {
+                    repo: "original-solutions/foundry".into(),
+                    issue: 12.into(),
+                    text: "Keep the old name.".into(),
+                },
+                ..plain
+            })
+        }
+
+        #[test]
+        fn a_comment_is_kept_when_a_summary_covers_its_message_so_a_later_build_still_reads_it() {
+            let (_dir, mut store) = open();
+            put(&mut store, 1, 1, message(place(1, 1), 7));
+            put(&mut store, 1, 2, reply(place(2, 1), 7));
+            let first = comment(place(2, 1), 7, DirectorActionState::Done);
+            put(&mut store, 1, 3, first.clone());
+            put(&mut store, 1, 4, message(place(9, 1), 9));
+            put(
+                &mut store,
+                2,
+                1,
+                summary(place(3, 2), vec![place(1, 1), place(2, 1)]),
+            );
+            let late = comment(place(2, 1), 7, DirectorActionState::Asked);
+            put(&mut store, 3, 1, late.clone());
+            let kept: Vec<_> = store
+                .director_actions()
+                .unwrap()
+                .into_iter()
+                .map(FactoryBody::DirectorAction)
+                .collect();
+            assert_eq!(kept, [late, first]);
+        }
+
+        const FOUNDRY: &str = "original-solutions/foundry";
+
+        fn acted(
+            reply: Stamp,
+            index: u32,
+            act: DirectorAct,
+            state: DirectorActionState,
+        ) -> FactoryBody {
+            let FactoryBody::DirectorAction(plain) = action(reply, 7, state) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorAction(DirectorAction {
+                index,
+                act,
+                ..plain
+            })
+        }
+
+        fn comment_on(repo: &str, issue: IssueKey) -> DirectorAct {
+            DirectorAct::Comment {
+                repo: repo.into(),
+                issue,
+                text: "Keep the old name.".into(),
+            }
+        }
+
+        fn close_of(repo: &str, issue: IssueKey) -> DirectorAct {
+            DirectorAct::Close {
+                repo: repo.into(),
+                issue,
+                reason: CloseReason::NotNeeded,
+                other: None,
+                why: Some("It was built.".into()),
+            }
+        }
+
+        fn texts(store: &Store) -> usize {
+            stored_text(store).matches("Keep the old name.").count()
+        }
+
+        #[test]
+        fn the_actions_on_an_issue_are_read_without_reading_any_other() {
+            let (_dir, mut store) = open();
+            let linear: IssueKey = "ENG-12".parse().unwrap();
+            let done = DirectorActionState::Done;
+            let mine = acted(
+                place(1, 1),
+                0,
+                comment_on("Original-Solutions/Foundry", 12.into()),
+                done.clone(),
+            );
+            let asked = acted(
+                place(1, 1),
+                0,
+                comment_on(FOUNDRY, 12.into()),
+                DirectorActionState::Asked,
+            );
+            let keyed = acted(place(2, 1), 0, comment_on(FOUNDRY, linear), done.clone());
+            put(&mut store, 1, 1, mine.clone());
+            put(&mut store, 2, 2, asked.clone());
+            put(&mut store, 1, 3, keyed.clone());
+            put(
+                &mut store,
+                1,
+                4,
+                acted(
+                    place(3, 1),
+                    0,
+                    comment_on(FOUNDRY, 120.into()),
+                    done.clone(),
+                ),
+            );
+            put(
+                &mut store,
+                1,
+                5,
+                acted(
+                    place(4, 1),
+                    0,
+                    comment_on("other/foundry", 12.into()),
+                    done.clone(),
+                ),
+            );
+            put(&mut store, 1, 6, action(place(5, 1), 8, done));
+            store
+                .db
+                .conn()
+                .execute(
+                    "INSERT INTO factory_records (kind, id, owner, version, record)
+                     VALUES ('director_action', 'bad', ?1, 7, 'not json')",
+                    [machine(1).to_string()],
+                )
+                .unwrap();
+            let before = counted::read();
+            let on = |repo: &str, issue| -> Vec<_> {
+                store
+                    .director_actions_on(repo, issue)
+                    .unwrap()
+                    .into_iter()
+                    .map(FactoryBody::DirectorAction)
+                    .collect()
+            };
+            assert_eq!(on("original-solutions/FOUNDRY", 12.into()), [mine, asked]);
+            assert_eq!(counted::read() - before, 2);
+            assert_eq!(on(FOUNDRY, linear), [keyed]);
+            assert_eq!(on(FOUNDRY, 1.into()), []);
+        }
+
+        #[test]
+        fn a_covered_comment_goes_once_a_later_close_of_its_issue_is_done() {
+            let done = DirectorActionState::Done;
+            let close = |at, index, repo: &str, issue: u64, state| {
+                acted(at, index, close_of(repo, issue.into()), state)
+            };
+            for (name, record, kept) in [
+                (
+                    "closed",
+                    close(
+                        place(5, 1),
+                        0,
+                        "Original-Solutions/Foundry",
+                        12,
+                        done.clone(),
+                    ),
+                    0,
+                ),
+                (
+                    "closed in the same reply",
+                    close(place(2, 1), 2, FOUNDRY, 12, done.clone()),
+                    0,
+                ),
+                (
+                    "closed before in the same reply",
+                    close(place(2, 1), 0, FOUNDRY, 12, done.clone()),
+                    1,
+                ),
+                (
+                    "closed before",
+                    close(place(1, 1), 0, FOUNDRY, 12, done.clone()),
+                    1,
+                ),
+                (
+                    "not known closed",
+                    close(place(5, 1), 0, FOUNDRY, 12, DirectorActionState::Asked),
+                    1,
+                ),
+                (
+                    "another issue",
+                    close(place(5, 1), 0, FOUNDRY, 13, done.clone()),
+                    1,
+                ),
+                (
+                    "another repo",
+                    close(place(5, 1), 0, "other/foundry", 12, done.clone()),
+                    1,
+                ),
+            ] {
+                let (_dir, mut store) = open();
+                let said = acted(place(2, 1), 1, comment_on(FOUNDRY, 12.into()), done.clone());
+                put(&mut store, 1, 1, said);
+                put(&mut store, 1, 2, record);
+                put(&mut store, 1, 3, message(place(9, 1), 9));
+                assert_eq!(texts(&store), 1, "{name}, uncovered");
+                put(
+                    &mut store,
+                    2,
+                    1,
+                    summary(place(10, 2), vec![place(2, 1), place(5, 1)]),
+                );
+                assert_eq!(texts(&store), kept, "{name}");
+            }
+        }
+
+        #[test]
+        fn a_covered_comment_whose_issue_closes_later_goes_with_the_next_summary() {
+            let (_dir, mut store) = open();
+            let done = DirectorActionState::Done;
+            put(
+                &mut store,
+                1,
+                1,
+                acted(place(2, 1), 0, comment_on(FOUNDRY, 12.into()), done.clone()),
+            );
+            put(&mut store, 2, 1, summary(place(3, 2), vec![place(2, 1)]));
+            put(
+                &mut store,
+                1,
+                2,
+                acted(place(5, 1), 0, close_of(FOUNDRY, 12.into()), done),
+            );
+            put(&mut store, 1, 3, message(place(9, 1), 9));
+            assert_eq!(texts(&store), 1);
+            put(&mut store, 2, 2, summary(place(10, 2), vec![place(5, 1)]));
+            assert_eq!(texts(&store), 0);
+        }
+
+        #[test]
+        fn a_covered_comment_that_arrives_after_its_issue_closed_is_not_stored() {
+            let (_dir, mut store) = open();
+            let done = DirectorActionState::Done;
+            put(
+                &mut store,
+                1,
+                1,
+                acted(place(5, 1), 0, close_of(FOUNDRY, 12.into()), done.clone()),
+            );
+            put(&mut store, 2, 1, summary(place(6, 2), vec![place(2, 1)]));
+            put(&mut store, 3, 1, message(place(9, 3), 9));
+            put(
+                &mut store,
+                3,
+                2,
+                acted(place(2, 1), 0, comment_on(FOUNDRY, 12.into()), done),
+            );
+            assert_eq!(texts(&store), 0);
         }
 
         #[test]

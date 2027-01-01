@@ -1936,6 +1936,31 @@ fn an_issue_with_no_blockers_has_no_open_blockers() {
 }
 
 #[test]
+fn the_open_issues_an_issue_blocks_keep_their_repo_and_leave_out_the_closed() {
+    let fake = FakeTracker::answering([Answer::ok(format!(
+        "[{},{}][{}]",
+        blocker_row(13, "open", "rawphp/softfac"),
+        blocker_row(12, "closed", "rawphp/softfac"),
+        blocker_row(7, "open", "acme/widgets")
+    ))]);
+    assert_eq!(
+        open_blocked(&fake, REPO, 14).unwrap(),
+        vec![
+            open_blocker(13, "rawphp/softfac"),
+            open_blocker(7, "acme/widgets")
+        ]
+    );
+    assert_eq!(
+        fake.calls(),
+        vec![args(&[
+            "api",
+            "repos/rawphp/softfac/issues/14/dependencies/blocking",
+            "--paginate",
+        ])]
+    );
+}
+
+#[test]
 fn a_closed_blocker_is_resolved_whatever_closed_it() {
     let fake = FakeTracker::answering([Answer::ok(format!(
         "[{},{}]",
@@ -6713,6 +6738,19 @@ fn a_decision_comment_is_the_factorys_own_and_answers_nothing() {
     );
     assert!(is_factory_comment(&format!("settle F1: x\n\n{marker}")));
     assert!(!is_factory_comment("foundry-decision"));
+}
+
+#[test]
+fn a_comment_the_director_wrote_for_a_person_is_the_factorys_own_and_is_never_an_instructors() {
+    let marker = crate::factory::director_comments::marker("1-a-0").unwrap();
+    let body = format!("Leave it.\n\n{marker}");
+    assert!(is_factory_comment(&body));
+    assert!(!is_instructor_comment(
+        "rawphp",
+        "User",
+        &body,
+        &["rawphp".to_owned()]
+    ));
 }
 
 #[test]

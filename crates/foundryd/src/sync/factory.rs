@@ -37,9 +37,9 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE,
-    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE,
+    NEWER_KINDS_SINCE, NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -97,11 +97,12 @@ pub(super) async fn versions(inner: &Inner, carries: u16) -> BTreeMap<MachineId,
 }
 
 fn held_back(carries: u16) -> Vec<&'static str> {
-    HELD_BACK
-        .iter()
-        .filter(|&&(_, since)| since > carries)
-        .map(|&(kind, _)| kind)
-        .collect()
+    let mut kinds: Vec<_> = kinds_since()
+        .filter(|&(_, since)| since > carries)
+        .map(|(kind, _)| kind)
+        .collect();
+    kinds.dedup();
+    kinds
 }
 
 #[derive(Default)]
@@ -159,10 +160,15 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
+const NEWER_OF_A_KIND: [(&str, u16); 1] = [("director_action", DIRECTOR_COMMENTS_SINCE)];
+
+fn kinds_since() -> impl Iterator<Item = (&'static str, u16)> {
+    HELD_BACK.into_iter().chain(NEWER_OF_A_KIND)
+}
+
 fn owed(speak: u16) -> Option<u16> {
-    HELD_BACK
-        .iter()
-        .map(|&(_, since)| since)
+    kinds_since()
+        .map(|(_, since)| since)
         .filter(|&since| since <= speak)
         .max()
 }
@@ -331,11 +337,11 @@ impl Cursor {
     }
 
     fn again(asked: NewerKinds, speak: u16) -> Self {
-        let kinds = HELD_BACK
-            .iter()
-            .filter(|&&(_, since)| asked.done < since && since <= speak)
-            .map(|&(kind, _)| kind)
+        let mut kinds: Vec<_> = kinds_since()
+            .filter(|&(_, since)| asked.done < since && since <= speak)
+            .map(|(kind, _)| kind)
             .collect();
+        kinds.dedup();
         Self {
             more: true,
             only: Some(Only {
@@ -2199,10 +2205,40 @@ mod tests {
                     at: "2026-12-31T09:00:00.000Z".into(),
                     act: DirectorAct::Unknown,
                     before: None,
+                    releases: Vec::new(),
                     result: None,
                     state: DirectorActionState::Asked,
                 }),
             }
+        }
+
+        fn comment(owner: MachineId, version: u64) -> FactoryRecord {
+            let mut record = action(owner, version);
+            if let FactoryBody::DirectorAction(action) = &mut record.body {
+                action.index = 1;
+                action.act = DirectorAct::Comment {
+                    repo: "original-solutions/foundry".into(),
+                    issue: 12.into(),
+                    text: "Keep the old name.".into(),
+                };
+            }
+            record
+        }
+
+        #[tokio::test]
+        async fn a_link_that_knows_the_first_actions_only_is_sent_no_comment() {
+            let data = tempfile::tempdir().unwrap();
+            let mut store = Store::open(data.path().join("foundry.db")).unwrap();
+            let me = MachineId::random();
+            for record in [action(me, 1), comment(me, 2)] {
+                assert_eq!(store.apply_factory(&record, me).unwrap(), Applied::Stored);
+            }
+            let peers = Peers::new(me, Arc::new(Mutex::new(store)), Arc::new(NoDial));
+            assert_eq!(sent_to(&peers, DIRECTOR_ACTS_SINCE).await, (vec![1], 2));
+            assert_eq!(
+                sent_to(&peers, DIRECTOR_COMMENTS_SINCE).await,
+                (vec![1, 2], 2)
+            );
         }
 
         #[tokio::test]
@@ -2341,15 +2377,16 @@ mod tests {
                 ["queue"]
             );
             assert_eq!(kinds(RUN_ANSWER_SINCE, PROTOCOL), ["director_action"]);
-            assert!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL).is_empty());
+            assert_eq!(kinds(DIRECTOR_ACTS_SINCE, PROTOCOL), ["director_action"]);
+            assert!(kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
             for (done, newer) in [
-                (DIRECTOR_ACTS_SINCE - 1, true),
-                (DIRECTOR_ACTS_SINCE, false),
+                (DIRECTOR_COMMENTS_SINCE - 1, true),
+                (DIRECTOR_COMMENTS_SINCE, false),
             ] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)

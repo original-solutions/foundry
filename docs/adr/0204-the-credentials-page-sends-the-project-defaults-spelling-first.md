@@ -1,6 +1,6 @@
 # 204. The Credentials page sends the project default's spelling first
 
-Status: accepted, 2027-01-01
+Status: accepted, 2027-01-01. Superseded in part by [205](0205-a-github-token-is-found-whatever-letter-case-its-login-is-written-in.md): a machine no longer looks a token up by its exact spelling only, so a machine that holds one spelling needs no steps to add the other. How it stores a token, and the page's order, stand.
 
 ## Context
 

@@ -32,6 +32,10 @@ use crate::factory::{Leased, github_repo};
 use crate::lock::lock;
 use crate::store::{Store, StoreError};
 
+mod director;
+
+pub(super) use director::{issue_director_close, issue_director_comment};
+
 fn merges_through_its_queue(
     settings: &SharedSettings,
     repo: &str,
@@ -320,10 +324,7 @@ async fn issue_state_label_here(
                     "issue {issue} is closed, so the label was not set"
                 )));
             }
-            if let Some(taken) = [LifecycleState::Triage, LifecycleState::Building]
-                .into_iter()
-                .find(|state| now.labels.iter().any(|label| label == state.label()))
-            {
+            if let Some(taken) = taken(&now.labels) {
                 return Ok(Some(format!(
                     "the issue carries {}, so a run of it is live and the label was not set",
                     taken.label()
@@ -345,6 +346,12 @@ async fn issue_state_label_here(
     let mut done = Map::new();
     done.insert("label".to_owned(), Value::from(state.label()));
     view.answer_made(Value::Object(done)).await
+}
+
+fn taken(labels: &[String]) -> Option<LifecycleState> {
+    [LifecycleState::Triage, LifecycleState::Building]
+        .into_iter()
+        .find(|state| labels.iter().any(|label| label == state.label()))
 }
 
 fn last_approval(

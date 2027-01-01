@@ -1136,6 +1136,52 @@ mod tests {
         assert!(!data.path().join(ASKPASS).exists());
     }
 
+    mod a_login_in_another_case {
+        use super::*;
+
+        #[test]
+        fn the_token_held_under_the_other_spelling_is_the_one_used() {
+            let data = tempfile::tempdir().unwrap();
+            let secrets = secrets_with("FM_BOT", TOKEN);
+            let auth = GitAuth::for_login(&secrets, "fm_bot", data.path()).unwrap();
+            assert!(auth.token == TOKEN, "git is given another token");
+            let usable = usable_token(&secrets, "fm_bot").unwrap();
+            assert!(usable.as_deref() == Some(TOKEN), "no usable token");
+        }
+
+        #[test]
+        fn another_login_is_still_refused() {
+            let data = tempfile::tempdir().unwrap();
+            let secrets = secrets_with("FM_BOT", TOKEN);
+            let error = GitAuth::for_login(&secrets, "octocat", data.path()).unwrap_err();
+            assert!(
+                matches!(&error, NoToken::Unset { login } if login == "octocat"),
+                "{error:?}"
+            );
+            assert!(usable_token(&secrets, "octocat").unwrap().is_none());
+        }
+
+        #[test]
+        fn the_first_login_listed_is_used_though_it_is_held_in_another_case() {
+            let secrets = secrets_with("FM_BOT", TOKEN);
+            let other = format!("{TOKEN}-of-octocat");
+            secrets.set("github:octocat", &other).unwrap();
+            let first = |logins: [&str; 2]| {
+                let login = first_login_with_token(&secrets, &logins.map(str::to_owned))
+                    .unwrap()
+                    .unwrap();
+                let token = usable_token(&secrets, &login).unwrap();
+                (login, token)
+            };
+            let (login, token) = first(["fm_bot", "octocat"]);
+            assert_eq!(login, "fm_bot");
+            assert!(token.as_deref() == Some(TOKEN), "another login's token");
+            let (login, token) = first(["octocat", "fm_bot"]);
+            assert_eq!(login, "octocat");
+            assert!(token.as_deref() == Some(&*other), "another login's token");
+        }
+    }
+
     /// A store whose every read fails.
     struct Unreadable;
 

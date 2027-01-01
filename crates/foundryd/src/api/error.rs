@@ -8,6 +8,7 @@ use foundry_proto::ids::{SessionId, WorkspaceId};
 use serde::Serialize;
 
 use crate::coordinator::CoordinatorError;
+use crate::factory::director_thread::acts::NO_LEASE;
 use crate::factory::held::SANDBOX_REFUSED;
 use crate::placement::Refusal;
 use crate::secrets::redact;
@@ -26,6 +27,7 @@ pub(super) enum ApiError {
     Store(StoreError),
     Rejected(StatusCode, String),
     MayHaveRun(StatusCode, String),
+    NoLease(String),
     Refused {
         status: StatusCode,
         message: String,
@@ -195,6 +197,7 @@ impl ApiError {
             Self::Rejected(status, message) | Self::MayHaveRun(status, message) => {
                 (*status, message.clone())
             }
+            Self::NoLease(message) => (StatusCode::CONFLICT, message.clone()),
             Self::Refused {
                 status, message, ..
             } => (*status, message.clone()),
@@ -209,6 +212,7 @@ impl ApiError {
             }
             Self::Session(SessionError::Sandbox(_)) => (Some(SANDBOX_REFUSED.to_owned()), None),
             Self::MayHaveRun(..) => (Some("may_have_run".to_owned()), None),
+            Self::NoLease(..) => (Some(NO_LEASE.to_owned()), None),
             Self::Refused {
                 field: Some(field), ..
             } => (None, Some(field.clone())),
@@ -392,6 +396,10 @@ mod typed_refusal {
             (
                 ApiError::MayHaveRun(StatusCode::BAD_GATEWAY, "it may have run".into()),
                 said("it may have run", Some("may_have_run"), None),
+            ),
+            (
+                ApiError::NoLease("no machine holds it".into()),
+                said("no machine holds it", Some("no_lease"), None),
             ),
             (
                 ApiError::Refused {

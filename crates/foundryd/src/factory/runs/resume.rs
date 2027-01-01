@@ -2319,7 +2319,11 @@ fn owed_resume(
             with_launch: gate_failure_unsent_back(events).map(sent_back),
         },
         || owing.base_merge(),
-        |merged| launch_message(ctx, run, events, seen, branch, &owing, merged),
+        |merged| {
+            super::director_says::give_at_launch(ctx, run)?;
+            let events = &ctx.ledger.read(run)?;
+            launch_message(ctx, run, events, seen, branch, &owing, merged)
+        },
     )?;
     resume_step(ctx, run, at, k, step)
 }

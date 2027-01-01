@@ -6380,6 +6380,125 @@ mod the_launch {
             assert_eq!(sent, vec![directed(None, &person())]);
         }
 
+        mod a_comment_of_the_director_s {
+            use foundry_proto::director_thread::DirectorActionState as ActionState;
+
+            use super::*;
+
+            const SAID: &str = "Leave the old endpoint in place.";
+
+            fn told(rig: &Rig, seq: u64, text: &str) -> String {
+                rig.ctx()
+                    .director
+                    .keep_comment(REPO, ISSUE, seq, text, ActionState::Done)
+            }
+
+            fn forwarded(rig: &Rig, run: &RunId) -> Vec<String> {
+                rig.ledger
+                    .read(run)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|event| event.event == "comment_forwarded")
+                    .map(|event| event.data["comment_id"].as_str().unwrap().to_owned())
+                    .collect()
+            }
+
+            fn whole(message: &Message) -> String {
+                format!(
+                    "{}\n{}",
+                    message.line,
+                    message.body.clone().unwrap_or_default()
+                )
+            }
+
+            fn retried() -> (Rig, RunId) {
+                let rig = rig_stopped(Outcome::Stuck, State::Stuck);
+                recorded(&rig, stuck_retry(), "Make it faster");
+                drafted(&rig, retry());
+                readied(&rig, 2, DirectorDecision::Director);
+                let run = accepted(&rig);
+                (rig, run)
+            }
+
+            #[test]
+            fn is_in_a_later_attempt_s_launch_and_recorded_as_given() {
+                let (mut rig, run) = retried();
+                let id = told(&rig, 1, SAID);
+                let message = whole(&launched(&mut rig, &run));
+                for said in [
+                    SAID,
+                    "The factory's Director commented on this issue for a person's message.",
+                    "It never overrides the issue body or an instructor's comment",
+                    "FACTORY-STOP: needs-info",
+                ] {
+                    assert!(message.contains(said), "{said}: {message}");
+                }
+                assert_eq!(forwarded(&rig, &run), [id]);
+            }
+
+            #[test]
+            fn follows_the_answer_an_earlier_attempt_was_given() {
+                let mut rig = needs_info_rig();
+                answered(&rig, 2, sent(&rig));
+                told(&rig, 1, SAID);
+                let run = accepted(&rig);
+                let message = whole(&launched(&mut rig, &run));
+                let answer = message.find(ANSWER).unwrap();
+                let comment = message.find(SAID).unwrap();
+                assert!(answer < comment, "{message}");
+            }
+
+            #[test]
+            fn that_was_not_posted_leaves_the_launch_as_it_was() {
+                let (mut rig, run) = retried();
+                rig.ctx()
+                    .director
+                    .keep_comment(REPO, ISSUE, 1, SAID, ActionState::Asked);
+                assert_eq!(launched(&mut rig, &run), launch_message());
+                assert!(forwarded(&rig, &run).is_empty());
+            }
+
+            #[test]
+            fn is_said_again_in_the_same_words_when_the_launch_is_asked_for_again() {
+                let (mut rig, run) = retried();
+                let id = told(&rig, 1, SAID);
+                let first = launched(&mut rig, &run);
+                told(&rig, 2, "Added since.");
+                rig.view = StoreView::builder()
+                    .online(rig.machine)
+                    .workspace(workspace_record(rig.machine, ws_id(), "fac/8-2"))
+                    .session(session_record(
+                        rig.machine,
+                        session(),
+                        ws_id(),
+                        SessionState::Idle,
+                    ))
+                    .build();
+                rig.worker.on_send(Ok(0));
+                assert_eq!(pass(&rig, &run), StartStep::Resent { session: session() });
+                let sent: Vec<Message> = calls(&rig)
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        Call::Send { message, .. } => Some(message),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(sent, vec![first]);
+                assert_eq!(forwarded(&rig, &run), [id]);
+            }
+
+            #[test]
+            fn that_does_not_fit_beside_the_others_waits_for_the_running_session() {
+                let (mut rig, run) = retried();
+                let first = told(&rig, 1, &"a".repeat(12_000));
+                told(&rig, 2, &"b".repeat(12_000));
+                let message = whole(&launched(&mut rig, &run));
+                assert!(message.contains(&"a".repeat(12_000)));
+                assert!(!message.contains(&"b".repeat(12_000)));
+                assert_eq!(forwarded(&rig, &run), [first]);
+            }
+        }
+
         #[test]
         fn a_stuck_retry_is_accepted_and_its_launch_carries_no_paragraph() {
             let mut rig = rig_stopped(Outcome::Stuck, State::Stuck);
