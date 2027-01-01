@@ -2120,8 +2120,11 @@ async fn apply(
     let seat = matches!(live.provider, Provider::Codex | Provider::Grok);
     let records_it = {
         let body = live.body.lock().await;
-        let first_of_a_review = body.review.is_some() && body.conversation.is_none();
-        seat || body.run.is_some() || first_of_a_review
+        let kept_review = body
+            .review
+            .as_ref()
+            .is_some_and(|review| review.pull_request.is_some());
+        seat || body.run.is_some() || (kept_review && body.conversation.is_none())
     };
     let captured = match &said.prompted {
         Some(prompted) if factory && records_it => Some((

@@ -65,7 +65,7 @@ pub struct TryArgs {
     #[arg(
         long,
         value_name = "NUMBER",
-        help = "The pull request's number. Once this review finishes, the sessions of its earlier reviews are deleted"
+        help = "The pull request's number. This review's sessions can then be resumed for 7 days, and once it finishes those of its earlier reviews are deleted"
     )]
     pull_request: Option<u64>,
     #[arg(

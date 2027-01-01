@@ -4197,7 +4197,9 @@ AGENT --script "$steps" "$@" | tee "$seen.out"
         }
 
         fn trying_from(&mut self, base: &str, more: &[&str]) -> Command {
-            self.fixture.start();
+            if self.fixture.daemon.is_none() {
+                self.fixture.start();
+            }
             let repo = self.src.to_str().unwrap().to_owned();
             let mut args = vec![
                 "review-round",

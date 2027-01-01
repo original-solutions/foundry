@@ -9,6 +9,7 @@ Foundry deletes no transcript, because they belong to Claude Code, which removes
 ## Decision
 
 - **The exception.** Foundry deletes the transcript of a session the built-in Review Gate started, and of no other. The mark is `review` on the session's record, which only the review's start and a Resume of such a session write. It goes when a later review of the pull request finished, when a later one started and its own review was incomplete or stopped, 7 days after the session ended, or when a person forgets the session. A forgotten session's record is gone, so nothing could find its transcript later.
+- **A review with no pull request keeps nothing.** `review-round try` can run without `--pull-request`. No later review could replace such a one, so Foundry captures no conversation for its sessions: they cannot be resumed, and their transcripts stay with Claude Code.
 - **Rounds order reviews.** A review takes the next round of its pull request from the records the machine holds, deleted ones included. Two machines that review one pull request before their records meet can take the same round. The workspace's id then breaks the tie, the same way on both.
 - **One conversation for each session.** A review's session records the conversation of its first prompt only. A `/clear` by a person starts another transcript. Foundry does not delete that one: Claude Code does, after its 30 days.
 - **What is deleted is checked first, on open folders.** The path is resolved one step at a time, from the `projects` folder of the account the session ran on, without following a link. The file must be plain, have one link, be named for the conversation and carry its id inside. It is unlinked from the folder that was opened, after a last look that it is still the file that was read. A transcript that another session's record names is left. What is left is logged with the session's id and the reason, and never with its path.
@@ -27,4 +28,5 @@ Foundry deletes no transcript, because they belong to Claude Code, which removes
 - `crates/foundry-proto/src/record.rs`: `ReviewSession`, `ReviewOutcome`
 - `crates/foundryd/src/sessions/reviews.rs`: `next_round`, `expire_reviews`, `remove_transcript`
 - `crates/foundryd/src/sessions/transcripts.rs`: `remove`
+- `crates/foundryd/src/plain_file.rs`: `remove_same`
 - `crates/foundryd/src/workspaces/mod.rs`: `restore_at`
