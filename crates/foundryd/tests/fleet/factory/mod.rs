@@ -1591,6 +1591,7 @@ impl Machine {
                 hide,
             ))
         });
+        api.secrets = Some(secrets.clone());
         api.relay = relay.clone();
         if let Some(relay) = &relay {
             peers.serve_relay(relay.clone());
