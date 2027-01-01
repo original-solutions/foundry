@@ -143,10 +143,16 @@ pub fn cannot_answer(
     if models.len() < 2 {
         return Some("it needs at least two members on different models".to_owned());
     }
-    let list = wanted(members);
-    ready_on(&list, settings, view)
-        .is_empty()
-        .then(|| not_ready(&list, settings, view).unwrap_or_default())
+    not_ready(&wanted(members), settings, view)
+}
+
+pub fn members_lack(
+    members: &[CouncilSeat],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    cannot_answer(members, settings, view)
+        .map(|missing| format!("The council cannot answer questions: {missing}."))
 }
 
 pub fn cannot_advise(
@@ -154,8 +160,8 @@ pub fn cannot_advise(
     settings: &SharedSettings,
     view: &dyn FleetView,
 ) -> Option<String> {
-    if let Some(missing) = cannot_answer(&council.members, settings, view) {
-        return Some(format!("The council cannot answer questions: {missing}."));
+    if let Some(missing) = members_lack(&council.members, settings, view) {
+        return Some(missing);
     }
     let seats = wanted(council.seats().iter().map(|held| &held.seat));
     not_ready(&seats, settings, view)

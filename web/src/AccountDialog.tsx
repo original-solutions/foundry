@@ -1,17 +1,22 @@
 import { Dialog, DropdownMenu } from "radix-ui";
 import { createContext, useContext, useId, type ComponentProps, type ReactNode } from "react";
-import { CheckIcon, LineChevronIcon } from "./accountIcons";
+import { CheckIcon, LineChevronIcon, XIcon } from "./accountIcons";
 import { MD, useMediaQuery } from "./media";
 
 export const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border) outline-solid";
 export const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-(--set-accent-text)";
-const shell = `absolute inset-0 z-50 flex flex-col overflow-hidden bg-(--set-bg) font-flow leading-[normal] md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[calc(100dvh-32px)] md:max-w-[calc(100vw-32px)] md:-translate-x-1/2 md:translate-y-[round(up,-50%,1px)] md:rounded-[14px] md:bg-(--set-card) ${shadow} ${outlined}`;
-const button = `flex h-[34px] shrink-0 items-center justify-center rounded-md px-3 text-[13px] font-semibold whitespace-nowrap disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] max-md:text-[14px] ${focusRing}`;
-const plainLook = `${button} bg-(--set-card) text-(--set-text) ${outlined}`;
+const shell = `absolute inset-0 z-50 flex flex-col overflow-hidden bg-(--set-bg) font-flow leading-[normal] md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[calc(100dvh-32px)] md:max-w-[calc(100vw-32px)] md:-translate-x-1/2 md:translate-y-[round(up,-50%,1px)] md:rounded-[14px] md:bg-(--set-card) ${outlined}`;
+const anyButton = `flex shrink-0 items-center justify-center px-3 text-[13px] font-semibold whitespace-nowrap disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] max-md:text-[14px] ${focusRing}`;
+const button = `${anyButton} h-[34px] rounded-md`;
+const compactButton = `${anyButton} h-[35px] rounded-[7px] pb-px`;
+const plain = `bg-(--set-card) text-(--set-text) ${outlined}`;
+const plainLook = `${button} ${plain}`;
 export const cancelButton = `${plainLook} min-w-[106px] max-md:flex-[158]`;
 export const primaryButton = `${button} min-w-[160px] bg-(--set-accent) text-(--set-on-accent) max-md:flex-[190]`;
+export const compactCancelButton = `${compactButton} ${plain} min-w-[94px] max-md:flex-[158]`;
+export const compactPrimaryButton = `${compactButton} bg-(--set-accent) text-(--set-on-accent) max-md:flex-[190] md:min-w-[154px]`;
 export const otherButton = `${plainLook} w-[246px] max-md:w-full`;
 export const codeButton = `${otherButton} justify-self-start max-md:mt-4 md:col-span-2`;
 export const body = "min-h-0 px-4 max-md:flex max-md:flex-1 max-md:flex-col max-md:overflow-y-auto max-md:pb-8 md:grid md:grid-cols-2 md:content-start md:gap-x-6 md:overflow-y-auto md:px-[30px]";
@@ -27,20 +32,47 @@ export const usePhone = () => !useMediaQuery(MD, true);
 
 export const BackTo = createContext("Back");
 
+const looks = {
+  form: {
+    frame: shadow,
+    back: "h-[50px] px-[13px] pb-2",
+    head: "px-[17px] pt-3 md:mx-[30px] md:border-b md:border-(--set-border) md:px-0 md:pt-[26px] md:pb-[22px]",
+    title: "text-[26px] font-normal md:pr-12 md:text-[23px]",
+    words: "mt-[15px] -mb-[3px] text-[14px] leading-[19px] md:mt-[9px] md:mb-0 md:leading-[17px] md:font-medium",
+    close: `top-6 right-[-2px] h-[34px] w-8 bg-(--set-card) text-[13px] font-semibold text-(--set-text) ${outlined}`,
+    mark: "×",
+    foot: "bg-(--set-card) max-md:bg-transparent md:sticky md:bottom-0 mt-[29px] gap-3 pt-[23px] pb-[23px] max-md:mt-8 max-md:gap-2.5 max-md:p-0 md:mb-px",
+  },
+  compact: {
+    frame: "shadow-[0_14px_50px_var(--set-shadow)]",
+    back: "h-[33px] px-[13px]",
+    head: "px-4 pt-5 md:px-[26px] md:pt-[23px]",
+    title: "text-[26px] leading-8 font-normal md:text-[22px] md:leading-[27px] md:font-semibold",
+    words: "mt-3.5 ml-0.5 max-w-[352px] text-[14px] leading-[19px] md:mt-3 md:ml-0 md:max-w-none md:text-[13px] md:leading-4 md:font-medium",
+    close: "top-7 right-[29px] text-(--set-muted)",
+    mark: <XIcon size={19} />,
+    foot: "mt-[34px] gap-[13px] pt-[21px] pb-[21px] max-md:mt-3 max-md:gap-2.5 max-md:p-0 md:px-[26px]",
+  },
+};
+
+type Look = keyof typeof looks;
+
 interface ShellProps extends Omit<ComponentProps<typeof Dialog.Content>, "title"> {
   title: string;
   words?: ReactNode;
   closable?: boolean;
   width?: string;
+  look?: Look;
 }
 
-export function Shell({ title, words, closable = true, width = "md:w-[680px]", children, ...content }: ShellProps) {
+export function Shell({ title, words, closable = true, width = "md:w-[680px]", look = "form", children, ...content }: ShellProps) {
   const phone = usePhone();
   const back = useContext(BackTo);
+  const at = looks[look];
   return (
-    <Dialog.Content {...(words === undefined ? { "aria-describedby": undefined } : {})} {...content} className={`${shell} ${width}`}>
+    <Dialog.Content {...(words === undefined ? { "aria-describedby": undefined } : {})} {...content} className={`${shell} ${at.frame} ${width}`}>
       {phone && (
-        <div className="flex h-[50px] shrink-0 items-end px-[13px] pb-2">
+        <div className={`flex shrink-0 items-end ${at.back}`}>
           {closable && (
             <Dialog.Close className={`flex items-center gap-[3px] rounded-md text-[14px] font-semibold text-(--set-accent-text) ${focusRing}`}>
               <LineChevronIcon to="left" size={20} />
@@ -49,12 +81,12 @@ export function Shell({ title, words, closable = true, width = "md:w-[680px]", c
           )}
         </div>
       )}
-      <div className="relative shrink-0 px-[17px] pt-3 md:mx-[30px] md:border-b md:border-(--set-border) md:px-0 md:pt-[26px] md:pb-[22px]">
-        <Dialog.Title className="text-[26px] font-normal text-(--set-text) md:pr-12 md:text-[23px]">{title}</Dialog.Title>
-        {words !== undefined && <Dialog.Description className="mt-[15px] -mb-[3px] text-[14px] leading-[19px] text-(--set-muted) md:mt-[9px] md:mb-0 md:leading-[17px] md:font-medium">{words}</Dialog.Description>}
+      <div className={`relative shrink-0 ${at.head}`}>
+        <Dialog.Title className={`text-(--set-text) ${at.title}`}>{title}</Dialog.Title>
+        {words !== undefined && <Dialog.Description className={`text-(--set-muted) ${at.words}`}>{words}</Dialog.Description>}
         {!phone && closable && (
-          <Dialog.Close aria-label="Close" className={`absolute top-6 right-[-2px] flex h-[34px] w-8 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold text-(--set-text) ${outlined} ${focusRing}`}>
-            ×
+          <Dialog.Close aria-label="Close" className={`absolute flex items-center justify-center rounded-md ${at.close} ${focusRing}`}>
+            {at.mark}
           </Dialog.Close>
         )}
       </div>
@@ -63,8 +95,8 @@ export function Shell({ title, words, closable = true, width = "md:w-[680px]", c
   );
 }
 
-export function Foot({ children }: { children: ReactNode }) {
-  return <div className={`${whole} mt-[29px] flex shrink-0 flex-wrap items-center justify-end gap-3 border-(--set-border) bg-(--set-card) pt-[23px] pb-[23px] max-md:mt-8 max-md:gap-2.5 max-md:bg-transparent max-md:p-0 md:sticky md:bottom-0 md:mb-px md:border-t`}>{children}</div>;
+export function Foot({ look = "form", children }: { look?: Look; children: ReactNode }) {
+  return <div className={`${whole} flex shrink-0 flex-wrap items-center justify-end border-(--set-border) md:border-t ${looks[look].foot}`}>{children}</div>;
 }
 
 export function Field({ label, value, onChange, type = "text", readOnly, placeholder, half }: { label: string; value: string; onChange: (value: string) => void; type?: "text" | "url" | "password"; readOnly?: boolean; placeholder?: string; half?: boolean }) {

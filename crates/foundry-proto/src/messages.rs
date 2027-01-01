@@ -129,7 +129,6 @@ pub const CODEX_BUILDS_OPEN_SINCE: u16 = 80;
 pub const PROJECT_MODEL_SINCE: u16 = 81;
 pub const PROJECT_DEFAULTS_SINCE: u16 = 82;
 pub const FLEET_LIMITS_SINCE: u16 = 83;
-pub const TRACKERS_SINCE: u16 = 84;
 pub const BUILDER_SINCE: u16 = 85;
 pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
 pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
@@ -1589,10 +1588,6 @@ mod tests {
                 skipped: Vec::new(),
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
-                trackers: None,
-                checks: Vec::new(),
-                checks_unable: None,
-                scripts: Vec::new(),
             },
         };
         assert_eq!(serde_json::from_str::<UiMessage>(&line).unwrap(), message);
@@ -2394,17 +2389,6 @@ mod fleet_limits {
 }
 
 #[cfg(test)]
-mod trackers {
-    use super::*;
-
-    #[test]
-    fn a_projects_tracker_is_newer_than_the_fleets_limits() {
-        assert_eq!(TRACKERS_SINCE, FLEET_LIMITS_SINCE + 1);
-        const { assert!(PROTOCOL >= TRACKERS_SINCE) };
-    }
-}
-
-#[cfg(test)]
 mod issue_keys {
     use super::*;
 
@@ -2434,8 +2418,8 @@ mod project_builder {
     use crate::settings::{Overwritten, SettingKey, SettingValue, Stamp};
 
     #[test]
-    fn a_projects_builder_is_newer_than_its_tracker() {
-        assert_eq!(BUILDER_SINCE, TRACKERS_SINCE + 1);
+    fn a_projects_builder_is_newer_than_the_fleets_limits() {
+        assert_eq!(BUILDER_SINCE, FLEET_LIMITS_SINCE + 2);
         const { assert!(PROTOCOL >= BUILDER_SINCE) };
     }
 

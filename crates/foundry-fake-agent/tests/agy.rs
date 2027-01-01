@@ -574,6 +574,24 @@ mod steps {
     use super::*;
 
     #[test]
+    fn a_shell_step_runs_its_command_in_the_shell_agy_runs_commands_with() {
+        let agy = Agy::new("shell");
+        let output = agy.session("[shell: 'echo \"$0 saw $HOME\"']", &[], "");
+        assert_ok(&output);
+        let shell = if cfg!(target_os = "macos") {
+            "zsh"
+        } else {
+            "bash"
+        };
+        let line = format!("{shell} saw {}", agy.text("h"));
+        assert!(stdout(&output).lines().any(|shown| shown == line));
+
+        let failed = agy.session("[shell: 'exit 3', print: after]", &[], "");
+        assert!(!failed.status.success());
+        assert!(!stdout(&failed).contains("after"));
+    }
+
+    #[test]
     fn an_approval_is_pending_until_the_person_answers_it() {
         let agy = Agy::new("approval").sign_in();
         let script = agy.script("[wait_prompt, approval: ls, cancel]");

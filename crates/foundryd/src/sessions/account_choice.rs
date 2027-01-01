@@ -109,7 +109,7 @@ fn after_turn(
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     SignedOut,
-    GrokSignedOut,
+    NamedSignedOut,
     DefaultSignedOut,
     AtLimit,
     Failed,
@@ -125,7 +125,7 @@ pub enum Refusal {
 impl Refusal {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::SignedOut | Self::GrokSignedOut | Self::DefaultSignedOut => "account_signed_out",
+            Self::SignedOut | Self::NamedSignedOut | Self::DefaultSignedOut => "account_signed_out",
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
@@ -142,7 +142,7 @@ impl Refusal {
             Self::SignedOut => format!(
                 "{email} is signed out on {machine}. Sign in again from Settings › AI accounts, or pick another account."
             ),
-            Self::GrokSignedOut => format!("{email} is signed out on {machine}."),
+            Self::NamedSignedOut => format!("{email} is signed out on {machine}."),
             Self::DefaultSignedOut | Self::DefaultChanged => format!(
                 "{email} is not signed in as Claude Code's default login on {machine}, which this session runs on. Run `claude auth login` there as the user foundryd runs as, or start a new session."
             ),
@@ -157,6 +157,9 @@ impl Refusal {
             ),
             Self::NoAccount(Provider::Codex) => format!("No Codex account is on {machine}."),
             Self::NoAccount(Provider::Grok) => format!("No Grok account on {machine}."),
+            Self::NoAccount(Provider::Antigravity) => {
+                format!("No Antigravity account on {machine}.")
+            }
             Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
             Self::Gone => format!(
                 "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
@@ -318,9 +321,21 @@ pub(crate) fn grok_seat_account<'a>(
     Ok(record)
 }
 
+async fn check_antigravity(held: &Held, agy: &[String], record: &AccountRecord) -> Option<bool> {
+    let signed_in = account_signed_in(agy, &record.directory).await;
+    let login = match signed_in {
+        Some(true) => Ok(()),
+        Some(false) => Err(LoggedOut::NotLoggedIn),
+        None => Err(LoggedOut::Unchecked),
+    };
+    held.settle(record.id, labelled_answer(&record.identity, login))
+        .await;
+    signed_in
+}
+
 fn grok_judged(record: &AccountRecord, try_again: bool) -> Result<(), Refusal> {
     judged(record, try_again).map_err(|refusal| match refusal {
-        Refusal::SignedOut => Refusal::GrokSignedOut,
+        Refusal::SignedOut => Refusal::NamedSignedOut,
         other => other,
     })
 }
@@ -973,23 +988,76 @@ impl Login {
         })
     }
 
+    pub(super) async fn choose_antigravity(
+        &self,
+        pick: &IdentityKey,
+    ) -> Result<SessionAccount, SessionError> {
+        let none = Refusal::NoAccount(Provider::Antigravity);
+        let Some(held) = self.held.get() else {
+            return Err(none.refused("", "this machine"));
+        };
+        let signed_in = self.look_at_antigravity(held, pick).await;
+        let (records, settings) = held.read().await?;
+        let machine = machine_name(&settings, held.me);
+        let on = Some(pick);
+        let record = chosen(&records, &settings, held.me, Provider::Antigravity, on)
+            .ok_or_else(|| none.refused("", &machine))?;
+        if signed_in == Some(false) || record.status == AccountStatus::SignedOut {
+            return Err(Refusal::NamedSignedOut.refused(&record.email, &machine));
+        }
+        Ok(SessionAccount {
+            identity: record.identity.clone(),
+            directory: record.directory.clone(),
+            past_gateway: false,
+        })
+    }
+
+    pub(super) async fn resume_antigravity(
+        &self,
+        account: &SessionAccount,
+    ) -> Result<(), SessionError> {
+        let Some(held) = self.held.get() else {
+            return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
+        };
+        let signed_in = self.look_at_antigravity(held, &account.identity).await;
+        Self::resumable_on(held, Provider::Antigravity, account, signed_in).await
+    }
+
+    async fn look_at_antigravity(&self, held: &Held, only: &IdentityKey) -> Option<bool> {
+        let agy = self.agy.get()?;
+        let accounts = held.accounts_of(Provider::Antigravity).await;
+        let record = accounts.iter().find(|record| record.identity == *only)?;
+        check_antigravity(held, agy, record).await
+    }
+
     pub(super) async fn resume_grok(&self, account: &SessionAccount) -> Result<(), SessionError> {
         let Some(held) = self.held.get() else {
             return Err(Refusal::Removed.refused(account.identity.email(), "this machine"));
         };
         held.look_at_grok(Some(&account.identity)).await?;
+        Self::resumable_on(held, Provider::Grok, account, None).await
+    }
+
+    async fn resumable_on(
+        held: &Held,
+        provider: Provider,
+        account: &SessionAccount,
+        signed_in: Option<bool>,
+    ) -> Result<(), SessionError> {
         let (records, settings) = held.read().await?;
         let on_record = records.iter().find(|record| {
             record.owner == held.me
-                && record.provider == Provider::Grok
+                && record.provider == provider
                 && record.identity == account.identity
                 && record.directory == account.directory
         });
-        let refusal = barred(&settings, Provider::Grok, &account.identity).or_else(|| {
-            match on_record.filter(|record| startable(held.me, Provider::Grok)(record)) {
+        let refusal = barred(&settings, provider, &account.identity).or_else(|| {
+            match on_record.filter(|record| startable(held.me, provider)(record)) {
                 None => Some(Refusal::Removed),
-                Some(record) if record.status == AccountStatus::SignedOut => {
-                    Some(Refusal::GrokSignedOut)
+                Some(record)
+                    if signed_in == Some(false) || record.status == AccountStatus::SignedOut =>
+                {
+                    Some(Refusal::NamedSignedOut)
                 }
                 Some(_) => None,
             }
@@ -1169,13 +1237,7 @@ impl Login {
         }
         if let Some(agy) = self.agy.get() {
             for record in held.accounts_of(Provider::Antigravity).await {
-                let login = match account_signed_in(agy, &record.directory).await {
-                    Some(true) => Ok(()),
-                    Some(false) => Err(LoggedOut::NotLoggedIn),
-                    None => Err(LoggedOut::Unchecked),
-                };
-                let answer = labelled_answer(&record.identity, login);
-                held.settle(record.id, answer).await;
+                check_antigravity(held, agy, &record).await;
             }
         }
         held.check_grok().await;

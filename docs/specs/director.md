@@ -4,7 +4,7 @@ Product: Foundry. A change to P2's stops. When a run ends `needs-info`, a fresh 
 
 Status: approved 2026-12-18, version 6. Drafted by Claude from Tom's brief in chat, against `main` at `2cd1517f2`. Reviewed by the council over five rounds on 2026-12-18 (claude, gemini, grok, astra and glmu): approve with changes, and version 5 has the changes. One dissent stands, on `session-stuck` stops (see "Where the council stands"). Approved by Tom on 2026-12-18. Checked against `main` at `15dce0bf3` before the cut: version 6 writes what that check found into the rows it corrects, and changes no decision (see "Checked against the code, 2026-12-18"). See [docs/specs/README.md](README.md) for build status.
 
-Amended on 2026-12-31. Tom decided that the Director is a plugin, and a built-in one ([plugins.md](plugins.md), PL15). It ships in Foundry's binary and cannot be installed or removed. Settings → Plugins lists it as built in, and Settings → Director sits under Intelligence in the menu that [plugins.md](plugins.md#settings) gives, at the same address. Nothing else in this spec changes.
+Amended on 2026-12-31. The Director ships in Foundry's binary. Settings → Director sits under Intelligence in the menu that [P3-settings.md](P3-settings.md) gives, at the same address. Nothing else in this spec changes.
 
 ## Why
 

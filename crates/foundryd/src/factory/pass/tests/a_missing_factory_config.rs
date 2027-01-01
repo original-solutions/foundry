@@ -144,7 +144,7 @@ fn a_status_that_does_not_hold_the_lease_does_not_say_it() {
     rig.pass();
     assert!(rig.status().config_missing);
     rig.guard = Box::new(Lost);
-    rig.lease = LeaseState::Unknown { reason: "x".into() };
+    rig.lease = LeaseState::Unknown { reason: "x" };
     rig.pass();
     assert!(!rig.status().holds);
     assert!(!rig.status().config_missing);

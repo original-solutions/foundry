@@ -969,10 +969,6 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         skipped: Vec::new(),
         unheard: Vec::new(),
         cli_updates: Vec::new(),
-        trackers: None,
-        checks: Vec::new(),
-        checks_unable: None,
-        scripts: Vec::new(),
     }
 }
 
@@ -5899,25 +5895,6 @@ async fn a_carried_call_naming_another_machine_is_421_and_stores_nothing() {
     }
     assert_eq!(daemon.held("github:octocat"), None);
     assert_eq!(daemon.held("github-default"), None);
-}
-
-#[tokio::test]
-async fn a_projects_tracker_token_is_stored_and_is_in_no_answer_and_no_log_line() {
-    const NAME: &str = "tracker:00000000-0000-0000-0000-0000000000c7";
-    let daemon = Daemon::new(TURN).await;
-    let logged = Logged::default();
-    let _capture = logged.capture();
-    let body = secret(NAME, "lin_unique-tracker-mark");
-    let reply = daemon
-        .settings(&daemon.store_path("secrets"), &body, false)
-        .await;
-    assert!((200..300).contains(&reply.status), "{}", reply.body);
-    assert_eq!(
-        daemon.held(NAME).as_deref(),
-        Some("lin_unique-tracker-mark")
-    );
-    assert!(!reply.body.contains("unique"), "{}", reply.body);
-    assert!(!logged.text().contains("unique"), "{}", logged.text());
 }
 
 #[tokio::test]

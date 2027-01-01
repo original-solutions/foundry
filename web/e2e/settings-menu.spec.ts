@@ -12,6 +12,12 @@ const pages = [
   { group: "Personal", path: "/settings/browser", name: "This browser" },
 ] as const;
 
+const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
+const titles = ["Operations", "Intelligence", "Integrations", "Personal"];
+
+const listed = (scope: Locator) =>
+  scope.evaluate((element) => [...element.querySelectorAll('p, a[href^="/settings"]:not(li a)')].map((node) => (node.matches("a") ? node.querySelector("span")!.firstChild!.textContent : node.textContent)));
+
 const looks = {
   light: {
     menu: "#ffffffff",
@@ -156,3 +162,22 @@ for (const theme of ["light", "dark"] as const) {
     });
   });
 }
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  test("the categories keep the menu's order in the row and in All settings", async ({ page }) => {
+    await page.goto(url("/settings/integrations/vims"));
+    expect(await listed(menu(page))).toEqual(order);
+    for (const title of titles) await expect(menu(page).getByText(title, { exact: true })).toBeHidden();
+
+    await page.getByRole("button", { name: "All settings" }).click();
+    const dialog = page.getByRole("dialog", { name: "All settings" });
+    await expect(dialog).toBeVisible();
+    expect((await listed(dialog)).slice(-order.length)).toEqual(order);
+    for (const title of titles) await expect(dialog.getByText(title, { exact: true })).toBeVisible();
+
+    await dialog.getByRole("link", { name: /^Council/ }).click();
+    await expect(page).toHaveURL(/\/settings\/council$/);
+  });
+});

@@ -326,6 +326,35 @@ mod answering {
     }
 
     #[test]
+    fn a_codex_member_on_a_chatgpt_plan_cannot_answer_and_is_named() {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Codex)]));
+        let plan = fleet.account(mac, Provider::Codex, "plan@b.dev", AccountStatus::Ready);
+        let key = fleet.of_kind(
+            mac,
+            Provider::Codex,
+            AccountKind::ApiKey,
+            "key@b.dev",
+            AccountStatus::Ready,
+        );
+        let missing = |account| {
+            members_lack(
+                &[claude("opus"), with(codex("gpt-5.5"), account)],
+                &fleet.settings,
+                &fleet.view(),
+            )
+        };
+        assert_eq!(
+            missing(&plan).as_deref(),
+            Some(
+                "The council cannot answer questions: plan@b.dev is a ChatGPT plan, and a Codex \
+                 seat needs an OpenAI API key or an endpoint."
+            )
+        );
+        assert_eq!(missing(&key), None);
+    }
+
+    #[test]
     fn members_on_different_models_cannot_answer_while_they_are_not_ready() {
         assert!(!one_machine().answers(&[claude("opus"), codex("gpt-5.5")]));
     }
