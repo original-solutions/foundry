@@ -238,6 +238,22 @@ describe("the Codex sign-in with a device code", () => {
     expect(sent(fake)).toEqual([request]);
   });
 
+  it.each([DEVICE, BROWSER])("sends nothing more while the request from %s is not answered", async (name) => {
+    let answer: (response: Response) => void = () => undefined;
+    const held = new Promise<Response>((resolve) => {
+      answer = resolve;
+    });
+    const fake = await form({ ...pending, "POST /api/machines/:id/accounts/sign-in": () => held });
+    press(name);
+    await waitFor(() => expect([button(DEVICE).disabled, button(BROWSER).disabled]).toEqual([true, true]));
+    expect(pressedByEnter("Label")?.disabled).toBe(true);
+    press(DEVICE);
+    press(BROWSER);
+    await act(async () => answer(json(200, { sign_in: "s1", terminal: "t1" })));
+    await screen.findByTestId("sign-in-terminal-modal");
+    expect(sent(fake)).toHaveLength(1);
+  });
+
   it("presses the device code on Enter, and nothing while the form is not ready", async () => {
     const fake = await form();
     type("Label", "");

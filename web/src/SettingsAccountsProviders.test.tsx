@@ -289,6 +289,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     await page([codex("w5", "Work", { status: "signed_out" })], undefined, report);
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
+    expect(document.activeElement).toBe(accountField("Machine"));
     expect(chosen()).toEqual([]);
     expect(start().disabled).toBe(true);
     expect(radio("name-w4").tabIndex).toBe(0);
