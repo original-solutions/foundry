@@ -2791,6 +2791,10 @@ factory:
             let Some(selection) = command.strip_prefix("cargo nextest run ") else {
                 return false;
             };
+            if let Some(built) = selection.strip_suffix(" --no-run") {
+                let build = format!("cargo nextest archive {built} --archive-file ");
+                return runs.iter().any(|run| run.starts_with(&build));
+            }
             let build = format!("cargo nextest archive {selection} --archive-file ");
             runs.iter()
                 .filter_map(|run| run.strip_prefix(&build))
