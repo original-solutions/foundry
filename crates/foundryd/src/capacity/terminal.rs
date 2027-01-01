@@ -282,6 +282,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_empty_cargo_home_is_the_one_in_the_home() {
+        let held = Held::new();
+        held.put("user/.cargo/config.toml", NAMED);
+        assert!(!held.inherited(CARGO_HOME, "").ours().await);
+    }
+
+    #[tokio::test]
     async fn a_wrapper_in_the_folder_or_one_above_keeps_ours_out() {
         for name in ["config", "config.toml"] {
             for folder in ["work/project/crate", "work/project", "work", "."] {
