@@ -3383,6 +3383,8 @@ chmod 755 "$bin/grok"
             std::fs::create_dir(dir.path().join("data")).unwrap();
             let node = built(dir.path()).await;
             assert_eq!(node.sessions.agy(), ["agy".to_owned()]);
+            let login = node.sessions.login();
+            assert_eq!(login.agy(), Some(["agy".to_owned()].as_slice()));
 
             let other = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
             std::fs::create_dir(other.path().join("data")).unwrap();
@@ -3394,6 +3396,7 @@ chmod 755 "$bin/grok"
             let home = other.path();
             let node = built_with(home, home.join("foundry-holder"), None, seams).await;
             assert_eq!(node.sessions.agy(), named);
+            assert_eq!(node.sessions.login().agy(), Some(named.as_slice()));
         }
 
         #[tokio::test]

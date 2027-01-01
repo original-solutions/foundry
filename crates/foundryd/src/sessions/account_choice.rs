@@ -673,6 +673,11 @@ impl Login {
         let _ = self.agy.set(agy);
     }
 
+    #[cfg(test)]
+    pub(crate) fn agy(&self) -> Option<&[String]> {
+        self.agy.get().map(Vec::as_slice)
+    }
+
     pub fn set_codex(&self, codex: Vec<String>) {
         let _ = self.codex.set(codex);
     }
