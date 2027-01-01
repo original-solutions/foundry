@@ -30,10 +30,10 @@ export interface Comparison {
   timeout?: number;
 }
 
-export function settingsTest({ frames, folder = "settings-design", api, snapshot, now }: { frames: string[]; folder?: string; api: Api; snapshot: Snapshot; now: number }) {
+export function settingsTest({ frames, folder = "settings-design", api, snapshot, events = [], now }: { frames: string[]; folder?: string; api: Api; snapshot: Snapshot; events?: unknown[]; now: number }) {
   const test = base.extend<{ guard: Guard }>({
     guard: async ({ page }, provide) => {
-      const guard = await own(page, { pages: themedPages(path.join(specs, folder), frames), answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...api }), events: [snapshot] });
+      const guard = await own(page, { pages: themedPages(path.join(specs, folder), frames), answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...api }), events: [snapshot, ...events] });
       await provide(guard);
       guard.check();
     },
