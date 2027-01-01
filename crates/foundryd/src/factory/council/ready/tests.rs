@@ -745,3 +745,55 @@ mod advising {
         assert_eq!(missing(&fleet, &council), None);
     }
 }
+
+mod a_plan_needs_a_worker_that_takes_it {
+    use foundry_proto::messages::CODEX_PLANS_SINCE;
+
+    use super::*;
+
+    const OLD: u16 = CODEX_PLANS_SINCE - 1;
+
+    fn missing_on_an_older_machine(
+        kind: AccountKind,
+        status: AccountStatus,
+        names_it: bool,
+    ) -> Vec<String> {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
+        let account = fleet.of_kind(mac, Provider::Codex, kind, "ours", status);
+        let seat = match names_it {
+            true => with(codex("gpt-5.5"), &account),
+            false => codex("gpt-5.5"),
+        };
+        let view = fleet.view();
+        let wanted = wanted(&[seat]);
+        assert!(missing_on(&wanted, &fleet.settings, &view, mac).is_empty());
+        missing_on(&wanted, &fleet.settings, &view.speaking(mac, OLD), mac)
+    }
+
+    #[test]
+    fn a_seat_on_a_plan_is_missing_from_an_older_machine() {
+        for status in [AccountStatus::Ready, AccountStatus::AtLimit] {
+            for names_it in [false, true] {
+                assert_eq!(
+                    missing_on_an_older_machine(AccountKind::Subscription, status, names_it),
+                    [format!("speaks protocol {OLD}, below CODEX_PLANS_SINCE")],
+                    "{status:?} {names_it}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_seat_on_a_key_or_an_endpoint_still_runs_there() {
+        for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
+            for names_it in [false, true] {
+                assert_eq!(
+                    missing_on_an_older_machine(kind, AccountStatus::Ready, names_it),
+                    Vec::<String>::new(),
+                    "{kind:?} {names_it}"
+                );
+            }
+        }
+    }
+}

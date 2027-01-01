@@ -208,9 +208,13 @@ fn chosen<'a>(
     provider: Provider,
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
-    first_usable(records, settings, me, provider, |record| {
-        pick.is_none_or(|pick| *pick == record.identity)
-    })
+    usable(records, settings, me, provider)
+        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
+        .min_by_key(|record| {
+            let at = place(settings, provider, &record.identity);
+            let by_key = !record.kind.is_subscription();
+            (at.is_none(), at, by_key, record.identity.clone())
+        })
 }
 
 pub(crate) fn factory_candidate<'a>(
@@ -232,24 +236,6 @@ pub(crate) fn usable<'a, 's>(
         .iter()
         .filter(move |record| startable(me, provider)(record))
         .filter(move |record| barred(settings, provider, &record.identity).is_none())
-}
-
-fn first_usable<'a>(
-    records: &'a [AccountRecord],
-    settings: &SharedSettings,
-    me: MachineId,
-    provider: Provider,
-    takes: impl Fn(&AccountRecord) -> bool,
-) -> Option<&'a AccountRecord> {
-    let mut usable: Vec<&AccountRecord> = usable(records, settings, me, provider)
-        .filter(|record| takes(record))
-        .collect();
-    usable.sort_by_key(|record| {
-        let at = place(settings, provider, &record.identity);
-        let by_key = !record.kind.is_subscription();
-        (at.is_none(), at, by_key, record.identity.clone())
-    });
-    usable.first().copied()
 }
 
 fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(), Refusal> {

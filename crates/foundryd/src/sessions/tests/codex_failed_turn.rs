@@ -623,6 +623,23 @@ mod on_a_plan {
     }
 
     #[tokio::test]
+    async fn a_vendors_usage_limit_of_a_minute_does_not_fail_a_key_or_an_endpoint() {
+        let error = "unexpected status 429 Too Many Requests: usage limit of 60 requests per minute reached, try again in 20 seconds";
+        for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
+            let (f, id, key) = on_an_account(kind, Runs::Build, AccountStatus::Ready).await;
+            post(&f, id, &payload(PROMPT)).await;
+            post(&f, id, &failed(error)).await;
+
+            assert_eq!(
+                turn(&f, id, 1).await,
+                failed_turn("server_error"),
+                "{kind:?}"
+            );
+            assert_eq!(held(&f, &key).status, AccountStatus::Ready, "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_failed_plan_refuses_a_person_until_a_turn_they_start_by_trying_again_completes() {
         let (f, id, plan) = plan(Runs::Manual, AccountStatus::Failed).await;
         assert_eq!(held(&f, &plan).status, AccountStatus::Failed);

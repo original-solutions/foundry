@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = ANTIGRAVITY_ACCOUNTS_SINCE;
+pub const PROTOCOL: u16 = CODEX_PLANS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -144,6 +144,8 @@ pub const COUNCIL_GATE_SINCE: u16 = 95;
 pub const PROJECT_LOGIN_SINCE: u16 = 96;
 pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
+
+pub const CODEX_PLANS_SINCE: u16 = 99;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2605,6 +2607,7 @@ mod antigravity_accounts {
     #[test]
     fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
         assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
-        assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
+        assert_eq!(CODEX_PLANS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
+        assert_eq!(PROTOCOL, CODEX_PLANS_SINCE);
     }
 }

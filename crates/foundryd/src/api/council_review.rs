@@ -1649,8 +1649,12 @@ mod live_codex_account {
         }
 
         async fn ready(&self) -> Result<(), Refused> {
+            self.ready_on(None).await
+        }
+
+        async fn ready_on(&self, account: Option<IdentityKey>) -> Result<(), Refused> {
             LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
-                .provider_ready(Provider::Codex, None)
+                .provider_ready(Provider::Codex, account)
                 .await
         }
     }
@@ -1700,6 +1704,18 @@ mod live_codex_account {
                 "No Codex account is on this machine.".into()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn a_named_account_is_the_one_checked_whatever_the_first_is() {
+        let machine = Machine::new().await;
+        let first = machine.account(AccountKind::ApiKey, "first", AccountStatus::Failed);
+        let named = machine.account(AccountKind::ApiKey, "named", AccountStatus::Ready);
+        machine.ordered(vec![first.clone(), named.clone()]);
+
+        assert_eq!(machine.ready_on(Some(named)).await, Ok(()));
+        assert!(machine.ready_on(Some(first)).await.is_err());
+        assert!(machine.ready().await.is_err());
     }
 
     #[tokio::test]

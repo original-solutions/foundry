@@ -223,3 +223,65 @@ fn a_machine_that_does_not_report_it_can_run_a_build_is_passed_over_with_a_reaso
         );
     }
 }
+
+mod a_plan_needs_a_worker_that_takes_it {
+    use foundry_proto::messages::CODEX_PLANS_SINCE;
+
+    use super::*;
+
+    const OLD: u16 = CODEX_PLANS_SINCE - 1;
+
+    fn plan(mac: MachineId) -> AccountRecord {
+        account(mac, AccountKind::Subscription, "plan", AccountStatus::Ready)
+    }
+
+    fn below() -> String {
+        format!("mac: speaks protocol {OLD}, below CODEX_PLANS_SINCE")
+    }
+
+    fn built(view: &StoreView, settings: &SharedSettings) -> Result<MachineId, Vec<String>> {
+        placed(view, settings, Provider::Codex, Need::Run)
+    }
+
+    #[test]
+    fn an_older_machine_is_passed_over_with_a_reason() {
+        let mac = MachineId::random();
+        let settings = named(SharedSettings::default(), &[(mac, "mac")]);
+        let view = view(&[(mac, without_claude(Some(able())))], [plan(mac)]);
+
+        assert_eq!(built(&view, &settings), Ok(mac));
+        assert_eq!(
+            built(&view.speaking(mac, OLD), &settings),
+            Err(vec![below()])
+        );
+    }
+
+    #[test]
+    fn a_machine_that_takes_a_plan_gets_the_build_an_older_one_cannot() {
+        let (mac, other) = (MachineId::random(), MachineId::random());
+        let settings = named(SharedSettings::default(), &[(mac, "mac"), (other, "other")]);
+        let machines = [mac, other].map(|machine| (machine, without_claude(Some(able()))));
+        let view = view(&machines, [plan(mac), plan(other)]).speaking(mac, OLD);
+
+        assert_eq!(built(&view, &settings), Ok(other));
+    }
+
+    #[test]
+    fn an_older_machine_still_builds_on_the_key_it_would_choose() {
+        for (order, expected) in [
+            (["ours", "plan"], None),
+            (["plan", "ours"], Some(vec![below()])),
+        ] {
+            let mac = MachineId::random();
+            let settings = named(ordered(SharedSettings::default(), &order), &[(mac, "mac")]);
+            let accounts = [plan(mac), key(mac, "ours", AccountStatus::Ready)];
+            let view = view(&[(mac, without_claude(Some(able())))], accounts).speaking(mac, OLD);
+
+            assert_eq!(
+                built(&view, &settings),
+                expected.map_or(Ok(mac), Err),
+                "{order:?}"
+            );
+        }
+    }
+}

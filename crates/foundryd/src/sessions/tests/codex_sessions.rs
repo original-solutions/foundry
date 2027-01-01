@@ -662,6 +662,7 @@ mod seats {
 
     use foundry_proto::settings::CouncilLens;
 
+    use super::super::codex_accounts::{codex as codex_account, held_codex, put_first};
     use super::*;
     use crate::factory::council::{SEAT_LINE, follow_up_line};
     use crate::factory::messages::Message;
@@ -684,20 +685,54 @@ mod seats {
         }
     }
 
-    async fn start_seat(c: &Codex, first: Message) -> Result<SessionId, SessionError> {
-        let start = CouncilStart {
+    fn starts(account: Option<IdentityKey>) -> CouncilStart {
+        CouncilStart {
             provider: Provider::Codex,
             project: ProjectId::random(),
             lens: CouncilLens::Correctness,
             label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
-            account: None,
+            account,
             added: None,
-        };
+        }
+    }
+
+    async fn start_seat(c: &Codex, first: Message) -> Result<SessionId, SessionError> {
         c.f.sessions
-            .start_council_session(c.workspace, c.f.worktree.path(), start, first)
+            .start_council_session(c.workspace, c.f.worktree.path(), starts(None), first)
             .await
+    }
+
+    #[tokio::test]
+    async fn each_seat_runs_on_the_account_it_names_with_that_accounts_login() {
+        let mut f = Fixture::new(SCRIPT).await;
+        held_codex(&mut f, None);
+        served(&mut f).await;
+        let plan = codex_account(&f, "plan", AccountKind::Subscription, AccountStatus::Ready);
+        let key = codex_account(&f, "ours", AccountKind::ApiKey, AccountStatus::Ready);
+        put_first(&f, &plan);
+        assert_ne!(plan.directory, key.directory);
+
+        for (named, given) in [
+            (&key, "FOUNDRY_PROVIDER_KEY=a-stored-key"),
+            (&plan, "FOUNDRY_PROVIDER_KEY unset"),
+        ] {
+            let start = starts(Some(named.identity.clone()));
+            let id = f
+                .sessions
+                .start_council_session(WorkspaceId::random(), f.worktree.path(), start, brief())
+                .await
+                .unwrap();
+
+            let shown = seen(&f, id).await;
+            let home = format!("CODEX_HOME={}", named.directory);
+            assert!(shown.contains(&home), "{} {shown}", named.email);
+            assert!(shown.contains(given), "{} {shown}", named.email);
+            let account = f.record(id).unwrap().body.account.unwrap();
+            assert_eq!(account.identity, named.identity);
+            assert_eq!(account.directory, named.directory);
+        }
     }
 
     fn brief() -> Message {

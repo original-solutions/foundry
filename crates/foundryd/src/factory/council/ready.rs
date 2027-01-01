@@ -8,7 +8,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SharedSettings};
 
 use crate::factory::placing::{
-    agent_reason, claude_code_reason, no_factory_account, sandbox_reason,
+    agent_reason, claude_code_reason, no_factory_account, plan_below, sandbox_reason,
 };
 use crate::factory::worker::{CouncilSeatStart, FleetView, Target};
 use crate::sessions::account_choice;
@@ -172,6 +172,7 @@ fn asked_model(member: &CouncilSeat, factory: &FactorySettings) -> (Provider, St
 struct On<'a> {
     id: MachineId,
     held: &'a MachineHeld,
+    view: &'a dyn FleetView,
     accounts: &'a [AccountRecord],
     settings: &'a SharedSettings,
 }
@@ -181,6 +182,7 @@ impl<'a> On<'a> {
         Some(Self {
             id,
             held: view.held(Target::Machine(id))?,
+            view,
             accounts: view.accounts(),
             settings,
         })
@@ -189,10 +191,13 @@ impl<'a> On<'a> {
     fn missing(&self, entry: &Wanted) -> Option<String> {
         self.cannot_run(entry.provider)
             .or_else(|| match &entry.account {
-                Some(identity) => self
-                    .named(entry.provider, identity)
-                    .is_none()
-                    .then(|| format!("{} is not signed in", self.called(identity))),
+                Some(identity) => match self.named(entry.provider, identity) {
+                    None => Some(format!("{} is not signed in", self.called(identity))),
+                    Some(account) if entry.provider == Provider::Codex => {
+                        plan_below(self.view, self.id, account)
+                    }
+                    Some(_) => None,
+                },
                 None => self.no_account(entry.provider),
             })
     }
@@ -226,8 +231,10 @@ impl<'a> On<'a> {
                 .next()
                 .is_none()
                 .then(|| "no Grok account is signed in".to_owned()),
-            Provider::Codex => no_factory_account(self.accounts, self.settings, self.id)
-                .filter(|_| !candidate().is_some_and(signed_in)),
+            Provider::Codex => match candidate() {
+                Some(account) if signed_in(account) => plan_below(self.view, self.id, account),
+                _ => no_factory_account(self.view, self.settings, self.id),
+            },
             Provider::Claude => (!self.has_a_gateway()
                 && !self.starts_unnamed()
                 && !candidate().is_some_and(signed_in))
