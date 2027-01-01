@@ -138,7 +138,8 @@ pub const ISSUE_KEYS_SINCE: u16 = 89;
 pub const QUEUE_NOTE_SINCE: u16 = 90;
 pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
-pub const COUNCIL_GATE_SINCE: u16 = 93;
+pub const REVIEW_PERSONAS_SINCE: u16 = 93;
+pub const COUNCIL_GATE_SINCE: u16 = 94;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2550,12 +2551,22 @@ mod login_case {
 }
 
 #[cfg(test)]
+mod review_personas {
+    use super::*;
+
+    #[test]
+    fn the_review_personas_came_after_a_login_in_any_letter_case() {
+        assert_eq!(REVIEW_PERSONAS_SINCE, LOGIN_CASE_SINCE + 1);
+    }
+}
+
+#[cfg(test)]
 mod council_gate {
     use super::*;
 
     #[test]
     fn the_councils_gate_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_GATE_SINCE, LOGIN_CASE_SINCE + 1);
+        assert_eq!(COUNCIL_GATE_SINCE, REVIEW_PERSONAS_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_GATE_SINCE);
     }
 }
