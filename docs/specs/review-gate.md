@@ -2,7 +2,7 @@
 
 Product: Foundry. Foundry reviews a pull request itself, with personas a person can switch off and rewrite in Settings. This replaces the review-gate checkout that [P2b-review-stage.md](P2b-review-stage.md) runs.
 
-Status: draft, version 4, awaiting Tom's approval. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
+Status: draft, version 5, awaiting Tom's approval. Read by the council in four rounds (Claude, Gemini, Grok, Codex and GLMu; GLMu missed the first). On version 4, four approved it as written, and Codex asked for four more rules with nothing blocking. Version 5 adds those, and two small ones the others offered. Written by Claude on 2027-01-01 from Tom's direction in chat. Version 2 answers the council's first round and adds Tom's decisions of that day: each persona has its own session, a pull request keeps the sessions of its last finished review, and a review can be started by hand. Versions 3 and 4 answer the second and third. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -58,16 +58,16 @@ A review runs in a workspace at the pull request's pushed head, on any machine t
 3. **The checker** gets the same material, every finding, and the earlier ones that are fixed, or settled on lines that have changed since, with their ids. With no new finding and none open, it does not run.
 4. **The result.** A new finding is numbered `f<n>` after the highest id the pull request has used. A defect that was raised before keeps its id, also when it moved, was reworded or had been fixed. When two open findings turn out to be one, the lower id stays.
 
-Every piece of text from the pull request, the issue or the repo sits between tags that end in a random mark, drawn for each review.
+Every piece of text from the pull request, the issue or the repo sits between tags that end in a random mark, drawn for each review. It is too long to guess, and another is drawn when the material holds it.
 
 **Which personas.** A review uses the engine, personas and prompts as they were when it started, retries included. A machine that cannot run them refuses the review, and never falls back to other ones. A machine that does not know a persona that is on refuses too. Personas in `.review.md` run beside them, whatever Settings says, and its `## Test integrity` section turns test integrity on for that repo. An earlier finding is checked again even when its persona is now off.
 
 **What the checker may do.** Foundry holds it to these rules in code:
 
 - Every finding it was given comes back exactly once. It adds none.
-- A drop quotes the code that prevents the defect, or the sentence of the issue that asks for exactly this. Only a drop as settled needs no quote: it names a finding that Foundry still lists as settled in this review, and that has a site at the lines the settled one names. A lowered severity and a `fixed` have a quote too. Foundry looks each one up, word for word: code in that file at the head, the issue's words in its body or in an instructor's comment, never in the pull request's own text. When the quote is not there, the finding stays as it was.
+- A drop quotes the code that prevents the defect, or the sentence of the issue that asks for exactly this. Only a drop as settled needs no quote: it names a finding that Foundry still lists as settled in this review, and that has a site at the lines the settled one names. A lowered severity and a `fixed` have a quote too. Foundry looks each one up, word for word: code in that file at the head, the issue's words in its body or in an instructor's comment, never in the pull request's own text. A quote is at least one whole line with more than brackets in it. A `fixed` may quote lines the change removed instead: Foundry checks that they were at the last reviewed head and are gone from that file. When the quote is not there, the finding stays as it was.
 - It may raise a severity, and lower a blocker to an action. It may not lower anything to a nit. Joined findings take the highest severity among them, and keep every site and each one's title and scenario, in the comment and in what the builder gets.
-- A finding is `fixed` only when all that was joined into it is. One that any other finding, new or open, was joined to in this review is open, whatever the checker says.
+- A finding is `fixed` only when all that was joined into it is, with a quote for each. One that any other finding, new or open, was joined to in this review is open, whatever the checker says.
 
 **The score** comes from the open findings of a complete review, the first row that fits. A nit never changes it, and never goes to the builder.
 
@@ -178,7 +178,7 @@ The new prompts have not been measured yet. The built-in review replaces the old
 - 10 later heads of pull requests that had an open finding: five where it was fixed and five where it was not;
 - then 10 merged pull requests that no earlier run used, chosen the same way before any run. The prompts do not change any more once this set starts, and every other set is run with those same prompts before its bar is read.
 
-Each finding a persona gave, before the checker, and each of the old review's is marked real or wrong by someone who is not told which review it came from: the council, with a sample checked by Tom. What happened to it later is evidence and not the answer. A nit does not count, and neither does a finding that is only about docs. The built-in review is ready when, on the 20 and again on the last 10 alone:
+Each finding a persona gave, before the checker, and each of the old review's is marked real or wrong by someone who is not told which review it came from: the council, with a sample checked by Tom. What happened to it later is evidence and not the answer. Reports of one defect count once. The reviews are given only what the issue, its comments and the review state held at that head. Bars 1 to 3 are read from what each review reports in the end, and bar 4 from what the personas gave the checker. A nit does not count, and neither does a finding that is only about docs. The built-in review is ready when, on the 20 and again on the last 10 alone:
 
 1. it finds every blocker that was fixed;
 2. it finds at least as many real defects as the old one in total;
@@ -211,7 +211,7 @@ With the fake agent, and no model calls:
 - A pull request whose `.gitattributes`, diff driver, symlink or replace ref would hide a change still shows it in the patch. One with the base merged in, and a rebased one, show only its own change.
 - A tag, an answer or an order planted in the diff, the issue or a file is not read as Foundry's own.
 - One failed answer is asked again. Two make the review `incomplete`, with nothing posted.
-- A checker that leaves a finding out, gives one twice or adds one is not readable. One whose quote is not found, or is found only in the pull request's text, drops, lowers and fixes nothing.
+- A checker that leaves a finding out, gives one twice or adds one is not readable. One whose quote is not found, or is found only in the pull request's text, drops, lowers and fixes nothing. A defect fixed by deleting its file can be marked fixed.
 - Each row of the score table. A nit alone scores 5.
 - A state block that the Python program wrote, with open, fixed and settled findings, is read, and the next review goes on from it with the same ids. A block written here passes `posted_pass`, and the Python program goes on from it, checked by hand in both directions.
 - The existing tests of `gating`, `resume`, `feedback` and `ruling` pass with the built-in review on, unedited except where they name the review session or its report.
@@ -234,4 +234,4 @@ By hand: a contract test that the real `claude` runs a persona with only the thr
 8. **The review on the Flow page.** The line and its personas. After 4, 5 and 6.
 9. **Review now.** The route, the hand-over for each state, the hold on the queue and the buttons. After 8.
 10. **Proof.** The runs, `proof.md`, and any prompt it changes. By hand. After 1.
-11. **The switch-over.** Tom turns the switch on. After 4, 7, 8 and 10, and 20 foundry pull requests reviewed with it on, and once every listed machine speaks `BUILT_IN_REVIEW_SINCE` and no Python review or retry of one is left, one issue removes the Python calls, `MachineHeld.review`, `built_in` and its switch, and the exception in `AGENTS.md`. Its pull request names the last release the fleet can go back to.
+11. **The switch-over.** Tom turns the switch on. After 4, 7, 8 and 10, and 20 foundry pull requests reviewed with it on, and once every listed machine speaks `BUILT_IN_REVIEW_SINCE` and no Python review or retry of one is left, one issue removes the Python calls, `MachineHeld.review`, `built_in` and its switch, and the exception in `AGENTS.md`. It raises a constant of its own: while a listed machine is at it, turning the built-in review off is refused, and it joins only a fleet that has it on. Its pull request names the last release the fleet can go back to.
