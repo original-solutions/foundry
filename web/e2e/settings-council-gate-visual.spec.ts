@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator, type Page } from "@playwright/test";
-import { compareSettings, openSettings, settingsTest, themes, type Comparison, type Theme } from "./settings-visual";
+import { compareSettings, openReference, openSettings, settingsTest, themes, type Comparison, type Theme } from "./settings-visual";
 import { settle, type Api, type Guard, type Snapshot } from "./visual";
 
 interface Account {
@@ -21,6 +21,7 @@ interface Fixture {
 const fixture = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/council.json"), "utf8")) as Fixture;
 const references = path.resolve(import.meta.dirname, "../../docs/specs/council-decisions");
 const WIDE = ["gate-setup", "gate-off", "gate-on", "unassigned-lens", "pending-seat", "four-seats", "council", "add-seat", "accounts-menu", "models-menu", "seat-chosen", "add-lens"];
+const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const GATE = "/settings/council-gate";
 const COUNCIL_LINE = "Enable shadow reviews alongside Review Gate. Council can already vote on questions.";
 
@@ -235,3 +236,124 @@ for (const theme of themes) {
       }));
   });
 }
+
+test.describe("on a phone", () => {
+  const SLACK = 3;
+  const TITLE = "Council Review Gate";
+  const SEAT = { drawn: "Factory (opus) · high", app: "Factory (opus)" };
+
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  type Places = Record<string, { x: number; y: number }>;
+  type Spot = string | { drawn: string; app: string };
+
+  const placed = (scope: Locator, anchor: string): Promise<Places> =>
+    scope.evaluate((root, first) => {
+      const found: [string, DOMRect][] = [];
+      const seen = new Map<string, number>();
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const start = walk.currentNode;
+        while (walk.currentNode.nextSibling?.nodeType === Node.TEXT_NODE) walk.nextNode();
+        const range = document.createRange();
+        range.setStartBefore(start);
+        range.setEndAfter(walk.currentNode);
+        const text = range.toString().trim().replace(/\s+/g, " ");
+        if (!text || !range.getBoundingClientRect().width || start.parentElement?.closest("option")) continue;
+        const nth = (seen.get(text) ?? 0) + 1;
+        seen.set(text, nth);
+        found.push([nth === 1 ? text : `${text} (${nth})`, range.getBoundingClientRect()]);
+      }
+      const middle = (box: DOMRect) => box.top + box.height / 2;
+      const from = middle(found.find(([text]) => text === first)![1]);
+      return Object.fromEntries(found.map(([text, box]) => [text, { x: box.left, y: middle(box) - from }]));
+    }, anchor);
+
+  async function follows(page: Page, guard: Guard, theme: Theme, frame: string, anchor: string, spots: Spot[], open: () => Promise<Locator>) {
+    await openReference(page, guard, theme, frame, "Page");
+    const drawn = await placed(page.locator("body"), anchor);
+    const app = await placed(await open(), anchor);
+    for (const spot of spots) {
+      const { drawn: picture, app: shown } = typeof spot === "string" ? { drawn: spot, app: spot } : spot;
+      const [want, got] = [drawn[picture], app[shown]];
+      expect(want, `${picture} in the picture`).toBeDefined();
+      expect(got, `${shown} in the app`).toBeDefined();
+      expect.soft(Math.abs(got!.x - want!.x), `how far ${shown} is from its place across: ${got!.x} for ${want!.x}`).toBeLessThanOrEqual(SLACK);
+      expect.soft(Math.abs(got!.y - want!.y), `how far ${shown} is from its place down: ${got!.y} for ${want!.y}`).toBeLessThanOrEqual(SLACK);
+    }
+  }
+
+  const sideways = (page: Page) => page.evaluate(() => [...document.querySelectorAll(":not(nav)")].filter((node) => node.scrollWidth > node.clientWidth && ["auto", "scroll"].includes(getComputedStyle(node).overflowX)).length + Math.max(0, document.documentElement.scrollWidth - innerWidth));
+
+  async function openGate(page: Page, guard: Guard, theme: Theme): Promise<Locator> {
+    await openSettings(page, guard, theme, GATE);
+    await expect(page.getByRole("switch", { name: TITLE })).toBeVisible();
+    return page.getByRole("main");
+  }
+
+  const INTRO = ["Shadow review", "Each seat reviews the PR independently. Review Gate makes the final decision."];
+  const LENS_LINES = ["Correctness", "Does it work, and is it tested?", "Shipping risk", "What could break? How hard is it to undo?", "Intent", "Does it do only what the issue asked?"];
+
+  const states: { frame: string; stored: object; spots: Spot[] }[] = [
+    { frame: "mobile-gate-setup", stored: { members: [] }, spots: [...INTRO, "Set up Council to enable review.", "Off", "Set up Council", "How reviews work", ...LENS_LINES] },
+    { frame: "mobile-gate-off", stored: {}, spots: [...INTRO, "Council is ready for review.", "Off", "How reviews work", ...LENS_LINES] },
+    {
+      frame: "mobile-gate-on",
+      stored: gate,
+      spots: [
+        ...INTRO,
+        "Findings never block a PR.",
+        "On",
+        "All seats use Claude",
+        "3 independent reviews",
+        "A second provider may catch issues these seats miss.",
+        "Review seats",
+        "Add seat +",
+        "01",
+        "02",
+        "03",
+        SEAT,
+        "Claude · Work",
+        "Claude · Work (2)",
+        "Claude · Work (3)",
+        "Review lenses",
+        "Add lens",
+        "Add seat",
+        "Council members",
+        ...LENS_LINES,
+        "Correctness (2)",
+        "Shipping risk (2)",
+        "Intent (2)",
+        "1 seat",
+        "1 seat (3)",
+      ],
+    },
+  ];
+
+  for (const theme of themes) {
+    for (const { frame, stored, spots } of states) {
+      test.describe(`${theme} ${frame}`, () => {
+        test.use({ snapshot: council(stored) });
+        test("the page follows its picture with no sideways scroll", async ({ page, guard }) => {
+          await follows(page, guard, theme, frame, TITLE, spots, () => openGate(page, guard, theme));
+          expect(await sideways(page), "parts that scroll sideways").toBe(0);
+          await page.screenshot({ path: path.join(renders, `phone-${frame}-${theme}.png`), fullPage: true });
+        });
+      });
+    }
+
+    test(`${theme}: the Add lens dialog follows its picture with no sideways scroll`, async ({ page, guard }) => {
+      const spots = ["Define the question each reviewer using this lens should answer.", "Lens name", "Review question", "Assign one or more seats to use this lens in a review. You can give different seats the same lens.", "Cancel", "Add lens (2)"];
+      await follows(page, guard, theme, "mobile-add-lens", "Add lens", spots, async () => {
+        await openGate(page, guard, theme);
+        await page.getByRole("button", { name: "Add lens", exact: true }).click();
+        const dialog = page.getByTestId("lens-dialog");
+        await expect(dialog).toBeVisible();
+        await settle(page, guard);
+        return dialog;
+      });
+      expect(await sideways(page), "parts that scroll sideways").toBe(0);
+      await page.screenshot({ path: path.join(renders, `phone-add-lens-${theme}.png`) });
+    });
+  }
+});
