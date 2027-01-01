@@ -1,4 +1,4 @@
-use foundry_proto::record::ReviewSession;
+use foundry_proto::record::{ReviewOutcome, ReviewSession};
 
 use super::factory_resume::resume_of;
 use super::*;
@@ -143,4 +143,67 @@ async fn a_review_session_whose_workspace_has_no_record_is_not_resumed() {
         refused.to_string().contains("workspace has no record"),
         "{refused}"
     );
+}
+
+mod what_it_keeps {
+    use super::*;
+
+    const CLEARED: &str = r"
+- hook: {event: SessionStart, session_id: conv-a, transcript_path: /t/conv-a.jsonl}
+- hook: {event: UserPromptSubmit, session_id: conv-a, transcript_path: /t/conv-a.jsonl, prompt: go}
+- hook: {event: Stop, session_id: conv-a, transcript_path: /t/conv-a.jsonl, last_assistant_message: done}
+- hook: {event: SessionEnd, reason: clear, session_id: conv-a, transcript_path: /t/conv-a.jsonl}
+- hook: {event: SessionStart, source: clear, session_id: conv-b, transcript_path: /t/conv-b.jsonl}
+- hook: {event: UserPromptSubmit, session_id: conv-b, transcript_path: /t/conv-b.jsonl, prompt: again}
+- hook: {event: Stop, session_id: conv-b, transcript_path: /t/conv-b.jsonl, last_assistant_message: done again}
+- print: asked again
+- sleep_ms: 600000
+";
+
+    async fn kept_after_a_clear(review: ReviewSession) -> (Option<String>, Option<String>) {
+        let f = Fx::new(CLEARED).await;
+        let id = started(&f, ProjectId::random(), review).await;
+        f.shown(id, |t| t.contains("asked again")).await;
+        until("both answers to be taken", || {
+            f.turn_of(id).is_some_and(|counts| counts.turn == 2)
+        })
+        .await;
+        let body = recorded(&f, id);
+        (body.conversation, body.transcript)
+    }
+
+    #[tokio::test]
+    async fn the_conversation_of_its_first_prompt_stays_after_a_clear() {
+        assert_eq!(
+            kept_after_a_clear(of("security")).await,
+            (Some("conv-a".into()), Some("/t/conv-a.jsonl".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_review_that_names_no_pull_request_keeps_no_conversation() {
+        let unnamed = ReviewSession {
+            pull_request: None,
+            ..of("security")
+        };
+        assert_eq!(kept_after_a_clear(unnamed).await, (None, None));
+    }
+
+    #[tokio::test]
+    async fn an_open_session_of_a_review_that_broke_off_is_marked_incomplete_and_ended() {
+        let f = Fx::new(CLEARED).await;
+        let id = started(&f, ProjectId::random(), of("security")).await;
+        f.shown(id, |t| t.contains("asked again")).await;
+        let body = recorded(&f, id);
+        assert!(!body.state.is_ended(), "{:?}", body.state);
+        assert_eq!(body.review.unwrap().outcome, None);
+
+        f.sessions.expire_settled().await;
+
+        until("the session to end as one of an incomplete review", || {
+            let body = recorded(&f, id);
+            body.state.is_ended() && body.review.unwrap().outcome == Some(ReviewOutcome::Incomplete)
+        })
+        .await;
+    }
 }

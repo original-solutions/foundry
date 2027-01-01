@@ -4652,5 +4652,74 @@ fi
             assert_eq!(resumed.review, persona.review);
             assert_eq!(resumed.conversation, persona.conversation);
         }
+
+        fn incomplete_sessions(repo: &Repo, round: u32) -> Vec<Session> {
+            wait_for("the incomplete review's sessions to settle", || {
+                let held = of_round(repo, round);
+                let whole = !held.is_empty()
+                    && held.iter().all(|body| {
+                        body.state.is_ended()
+                            && body.review.as_ref().unwrap().outcome
+                                == Some(ReviewOutcome::Incomplete)
+                    });
+                whole.then_some(held)
+            })
+        }
+
+        #[test]
+        fn an_incomplete_review_and_a_stopped_one_leave_the_last_finished_reviews_sessions() {
+            let mut repo = resumable("action");
+            let mut kept = raised("The total is wrong", "action");
+            kept["from"] = json!(["n1"]);
+            repo.answers(
+                "The checker",
+                &json!({"keep": [kept], "drop": [], "open": []}),
+            );
+            let asked = ["--persona", "security", "--pull-request", "7"];
+            let out = repo.tried(&asked);
+            printed(&out, &repo);
+            let finished = settled(&repo, 1);
+            let still_there = |repo: &Repo| {
+                assert_eq!(settled(repo, 1), finished);
+                assert!(
+                    finished.iter().all(|(_, file)| file.exists()),
+                    "{finished:?}"
+                );
+            };
+
+            repo.answers("Security", &json!({"findings": 3}));
+            fs::write(repo.answers.join("again"), "").unwrap();
+            let out = repo.tried(&asked);
+            let text = incomplete(&out, &repo);
+            assert!(text.contains("its answer could not be read"), "{text}");
+            incomplete_sessions(&repo, 2);
+            still_there(&repo);
+
+            fs::write(repo.answers.join("silent"), "").unwrap();
+            let trying = repo
+                .trying(&asked)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let workspace = wait_for("the third review's persona to be asked", || {
+                of_round(&repo, 3)
+                    .into_iter()
+                    .find(|body| body.conversation.is_some())
+                    .map(|body| body.workspace)
+            });
+            still_there(&repo);
+            let (status, body) = repo.fixture.call(
+                "POST",
+                &format!("/api/workspaces/{workspace}/archive"),
+                Some(json!({"force": true})),
+            );
+            assert!((200..300).contains(&status), "{status}: {body}");
+            let out = trying.wait_with_output().unwrap();
+            let text = incomplete(&out, &repo);
+            assert!(text.contains("the review was stopped"), "{text}");
+            incomplete_sessions(&repo, 3);
+            still_there(&repo);
+        }
     }
 }
