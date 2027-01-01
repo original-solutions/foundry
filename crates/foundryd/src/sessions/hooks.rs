@@ -459,13 +459,8 @@ pub(super) async fn answered(
     let session = live.id;
     let on_codex_for_the_factory =
         live.provider == Provider::Codex && lock(&inner.factory).marks.contains_key(&live.id);
-    let on_a_plan = {
-        let body = live.body.lock().await;
-        let account = body.account.as_ref();
-        account.is_some_and(|account| !account.identity.is_key())
-    };
     let failed = on_codex_for_the_factory
-        .then(|| codex_failed_turn(&payload, on_a_plan))
+        .then(|| codex_failed_turn(&payload, live.on_a_plan))
         .flatten();
     let turn_failed = failed.is_some();
     let payload = failed.unwrap_or(payload);
