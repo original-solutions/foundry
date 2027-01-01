@@ -5750,6 +5750,10 @@ mod rig {
             assert_eq!(over(&[stop(1, false), managed(2)]), None);
             assert_eq!(over(&[managed(1)]), None);
             assert_eq!(over(&[stop(1, false)]), None);
+            let more = json!({"rootConversationId": "above", "fullyIdle": true});
+            let of_a_sub_agent = hook(2, "Stop", more);
+            assert!(of_a_sub_agent.of_a_sub_agent());
+            assert_eq!(over(&[managed(1), of_a_sub_agent]), None);
         }
 
         #[test]
@@ -5792,6 +5796,13 @@ mod rig {
             assert_eq!(judged, "passed");
             assert!(shown.contains("went on: true"), "{shown}");
             assert!(shown.contains("at its end: false"), "{shown}");
+            let broken = busy.replace("NO_TOOL_CALL", "ERROR");
+            let (judged, shown) = told(begins, &broken);
+            assert!(
+                unsettled(&judged) && judged.contains("ended with an error"),
+                "{judged}"
+            );
+            assert!(!shown.contains("went on"), "{shown}");
         }
 
         fn judge(tool: &str, seen: &Seen, changed: Option<&str>) -> String {
