@@ -3256,6 +3256,7 @@ fn vims_status(project: ProjectId, holder: MachineId) -> FactoryStatus {
         director_token_missing: vec![],
         app_to_install: None,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }

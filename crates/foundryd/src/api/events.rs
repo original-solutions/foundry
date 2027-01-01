@@ -981,6 +981,7 @@ mod factory_events {
             director_token_missing: vec![],
             app_to_install: None,
             runs_unlisted: false,
+            config_missing: false,
             queue: None,
         }
     }

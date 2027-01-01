@@ -219,6 +219,7 @@ fn empty_factory_status(project: ProjectId, pass: u64) -> FactoryStatus {
         director_token_missing: vec![],
         app_to_install: None,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }

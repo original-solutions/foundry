@@ -449,6 +449,7 @@ pub(crate) fn status() -> FactoryStatus {
         director_token_missing: vec![],
         app_to_install: None,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -2174,6 +2175,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     director_token_missing: vec![],
                     app_to_install: None,
                     runs_unlisted: false,
+                    config_missing: false,
                     queue: None,
                 }),
             },
@@ -4268,6 +4270,22 @@ mod runs_unlisted {
     #[test]
     fn a_status_written_before_the_field_is_written_back_as_it_was() {
         assert_eq!(serde_json::to_string(&before()).unwrap(), BEFORE);
+    }
+
+    #[test]
+    fn a_missing_config_round_trips_and_a_status_written_before_the_field_has_none() {
+        assert!(!before().config_missing);
+        let written = serde_json::to_value(before()).unwrap();
+        assert!(written.get("config_missing").is_none());
+        let status = FactoryStatus {
+            config_missing: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        assert_eq!(
+            serde_json::to_value(&status).unwrap()["config_missing"],
+            true
+        );
     }
 
     #[test]

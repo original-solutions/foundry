@@ -120,6 +120,7 @@ pub struct PassResults {
     pub queue: Option<QueueLine>,
     pub config_refused: bool,
     pub runs_unlisted: bool,
+    pub config_missing: bool,
 }
 
 impl PassResults {
@@ -148,6 +149,7 @@ impl PassResults {
             queue: None,
             config_refused: false,
             runs_unlisted: false,
+            config_missing: false,
         }
     }
 }
@@ -179,6 +181,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         queue,
         config_refused: _,
         runs_unlisted,
+        config_missing,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -208,6 +211,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         director_token_missing,
         queue,
         runs_unlisted,
+        config_missing,
     }
 }
 
@@ -247,6 +251,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         director_token_missing: Vec::new(),
         app_to_install: None,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -843,6 +848,7 @@ mod tests {
             owner_ignored: true,
             config_refused: false,
             runs_unlisted: false,
+            config_missing: false,
             ready: ready.clone(),
             feedback_waiting: feedback_waiting.clone(),
             runs: runs.clone(),
@@ -888,6 +894,7 @@ mod tests {
                 director_token_missing: vec![run(12)],
                 app_to_install: None,
                 runs_unlisted: false,
+                config_missing: false,
                 queue: None,
             }
         );
@@ -984,6 +991,7 @@ mod tests {
                 director_token_missing: vec![],
                 app_to_install: None,
                 runs_unlisted: false,
+                config_missing: false,
                 queue: None,
             }
         );
