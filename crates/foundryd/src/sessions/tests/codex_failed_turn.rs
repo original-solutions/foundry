@@ -597,6 +597,7 @@ mod on_a_plan {
 
     const AT_THE_PLANS_LIMIT: &str =
         "You've hit your usage limit. Upgrade to Pro, or try again at 5:04 PM.";
+    const A_LIMIT_OF_A_MINUTE: &str = "unexpected status 429 Too Many Requests: usage limit of 60 requests per minute reached, try again in 20 seconds";
 
     async fn plan(runs: Runs, status: AccountStatus) -> (Fixture, SessionId, AccountRecord) {
         on_an_account(AccountKind::Subscription, runs, status).await
@@ -623,12 +624,41 @@ mod on_a_plan {
     }
 
     #[tokio::test]
+    async fn a_usage_limit_is_still_read_only_on_a_plan_in_a_build_taken_up_after_a_restart() {
+        for (kind, error, api_error, status) in [
+            (
+                AccountKind::Subscription,
+                AT_THE_PLANS_LIMIT,
+                "billing_error",
+                AccountStatus::Failed,
+            ),
+            (
+                AccountKind::ApiKey,
+                A_LIMIT_OF_A_MINUTE,
+                "server_error",
+                AccountStatus::Ready,
+            ),
+        ] {
+            let (mut f, id, account) = on_an_account(kind, Runs::Build, AccountStatus::Ready).await;
+            held_codex(&mut f, None);
+            f.sessions.adopt().await;
+            served(&mut f).await;
+            mark(&f, id, Runs::Build);
+
+            post(&f, id, &payload(PROMPT)).await;
+            assert_eq!(post(&f, id, &failed(error)).await, SessionState::Idle);
+
+            assert_eq!(turn(&f, id, 1).await, failed_turn(api_error), "{kind:?}");
+            assert_eq!(held(&f, &account).status, status, "{kind:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn a_vendors_usage_limit_of_a_minute_does_not_fail_a_key_or_an_endpoint() {
-        let error = "unexpected status 429 Too Many Requests: usage limit of 60 requests per minute reached, try again in 20 seconds";
         for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
             let (f, id, key) = on_an_account(kind, Runs::Build, AccountStatus::Ready).await;
             post(&f, id, &payload(PROMPT)).await;
-            post(&f, id, &failed(error)).await;
+            post(&f, id, &failed(A_LIMIT_OF_A_MINUTE)).await;
 
             assert_eq!(
                 turn(&f, id, 1).await,

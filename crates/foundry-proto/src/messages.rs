@@ -2605,8 +2605,17 @@ mod antigravity_accounts {
     use super::*;
 
     #[test]
-    fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
+    fn an_added_antigravity_account_follows_the_directors_message() {
         assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
+    }
+}
+
+#[cfg(test)]
+mod codex_plans {
+    use super::*;
+
+    #[test]
+    fn a_plan_that_pays_for_factory_work_is_the_newest_thing_this_build_speaks() {
         assert_eq!(CODEX_PLANS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
         assert_eq!(PROTOCOL, CODEX_PLANS_SINCE);
     }
