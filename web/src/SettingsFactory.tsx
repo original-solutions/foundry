@@ -147,7 +147,7 @@ export const SettingsFactory: FC<PageProps> = ({ state, machines, here }) => {
 function RelatedSettings() {
   const id = useId();
   return (
-    <nav aria-labelledby={id} className="order-7 border-(--set-border) md:border-t md:pt-3.5 xl:order-none">
+    <section aria-labelledby={id} className="order-7 border-(--set-border) md:border-t md:pt-3.5 xl:order-none">
       <h3 id={id} className="px-0.5 text-sm leading-[normal] font-semibold text-(--set-text) max-md:text-[17px] max-md:font-normal">
         Related settings
       </h3>
@@ -166,7 +166,7 @@ function RelatedSettings() {
           </li>
         ))}
       </ul>
-    </nav>
+    </section>
   );
 }
 

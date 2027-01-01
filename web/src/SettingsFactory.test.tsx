@@ -606,7 +606,7 @@ describe("SettingsFactory", () => {
   });
 
   describe("Related settings", () => {
-    const related = () => screen.getByRole("navigation", { name: "Related settings" });
+    const related = () => screen.getByRole("region", { name: "Related settings" });
 
     it("links to the projects and the machines, and to no Review Gate page while Settings has none", async () => {
       await show();
