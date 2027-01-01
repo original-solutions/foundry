@@ -28,23 +28,23 @@ export interface RightNow {
 }
 
 export function rightNow(statuses: (FactoryStatus | undefined)[]): RightNow {
-  const building = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true && r.holds_gate !== true);
-  const staying = building.filter((r) => r.stop_requested !== true);
+  const held = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true && r.holds_gate !== true);
+  const staying = held.filter((r) => r.stop_requested !== true);
   const ready = statuses.flatMap((s) => (s ? upNext(s) : []));
   const blocked = ready.filter(readyBlocked).length;
   const minutes = staying.reduce((sum, r) => sum + r.minutes_used, 0);
   return {
     ...slotCounts(statuses),
-    building: building.length,
+    building: staying.length,
     buildMinutes: staying.length > 0 ? Math.round(minutes / staying.length) : undefined,
-    freeing: building.length - staying.length,
+    freeing: held.length - staying.length,
     waiting: ready.length - blocked,
     blocked,
   };
 }
 
-export function slotRoom(maxRuns: number, machines: Pick<MachineView, "listed" | "status" | "limits">[], hosted: boolean): number {
-  const caps = machines.flatMap((m) => (m.listed && m.status !== "offline" ? [m.limits?.max_sessions ?? NO_MAX_SESSIONS] : []));
+export function slotRoom(maxRuns: number, machines: Pick<MachineView, "listed" | "status" | "limits" | "paused">[], hosted: boolean): number {
+  const caps = machines.flatMap((m) => (m.listed && m.status !== "offline" ? [m.paused ? 0 : (m.limits?.max_sessions ?? NO_MAX_SESSIONS)] : []));
   if (hosted || caps.length === 0 || caps.includes(NO_MAX_SESSIONS)) return maxRuns;
   return Math.min(maxRuns, caps.reduce((sum, cap) => sum + cap, 0));
 }

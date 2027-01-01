@@ -124,7 +124,7 @@ describe("rightNow", () => {
   it("counts a run asked to stop as freeing up only while it holds a slot and no gate", () => {
     const stop = { stop_requested: true };
     const now = rightNow([status([run(1), run(2, stop), run(3, { ...stop, holds_gate: true }), run(4, { ...stop, holds_slot: false })])]);
-    expect(now).toMatchObject({ runs: 3, building: 2, freeing: 1 });
+    expect(now).toMatchObject({ runs: 3, building: 1, freeing: 1 });
   });
 });
 
@@ -144,6 +144,12 @@ describe("slotRoom", () => {
 
   it("leaves out a machine that is offline or not in the fleet", () => {
     expect(slotRoom(20, [machine(10), machine(6, { status: "offline" }), machine(3, { listed: false })], false)).toBe(10);
+  });
+
+  it("gives a paused machine no room, whatever its own limit", () => {
+    expect(slotRoom(20, [machine(6), machine(10, { paused: true })], false)).toBe(6);
+    expect(slotRoom(20, [machine(6), machine(undefined, { paused: true })], false)).toBe(6);
+    expect(slotRoom(20, [machine(undefined, { paused: true })], false)).toBe(0);
   });
 
   it("is Runs at once when no machine is known, one has no limit, or builds can go to Vims", () => {
