@@ -34,12 +34,12 @@ export interface Comparison {
   timeout?: number;
 }
 
-export function settingsTest({ frames, api: drawnApi, snapshot: drawnSnapshot, now, references = SETTINGS_DESIGN }: { frames: string[]; api: Api; snapshot: Snapshot; now: number; references?: string }) {
+export function settingsTest({ frames, api: drawnApi, snapshot: drawnSnapshot, events = [], now, references = SETTINGS_DESIGN }: { frames: string[]; api: Api; snapshot: Snapshot; events?: unknown[]; now: number; references?: string }) {
   const test = base.extend<{ api: Api; snapshot: Snapshot; guard: Guard }>({
     api: [drawnApi, { option: true }],
     snapshot: [drawnSnapshot, { option: true }],
     guard: async ({ page, api, snapshot }, provide) => {
-      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot] });
+      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot, ...events] });
       await provide(guard);
       guard.check();
     },
