@@ -28,9 +28,9 @@ const summary = (seq: number): DirectorThreadEntry => ({
 const threadOf = (...entries: DirectorThreadEntry[]): Routes => ({ "GET /api/director/thread": () => json(200, { entries, paused: false } satisfies DirectorThreadList) });
 const workIs = (status: number, body: DirectorWorkShown | { error: string; reason?: string }): Routes => ({ "POST /api/machines/:id/director/work": () => json(status, body) });
 
-async function openPage(routes: Routes) {
+async function openPage(routes: Routes, fleet: Parameters<typeof DirectorPage>[0]["machines"] = machines) {
   const daemon = fakeDaemon(routes);
-  const view = await renderApp(<DirectorPage machines={machines} connected />, "/director");
+  const view = await renderApp(<DirectorPage machines={fleet} connected />, "/director");
   return { ...daemon, ...view };
 }
 
@@ -574,6 +574,30 @@ describe("DirectorPage actions", () => {
     const links = shown.map((line) => within(line).getByRole("link").getAttribute("href"));
     expect(links[0]).toBe(`/?card=${run(12, 2)}`);
     expect(links[4]).toBe("https://github.com/acme/foundry/issues/16");
+  });
+
+  it("shows a message to a session with a link to its terminal, what was sent, and the session's answer", async () => {
+    const [live, gone] = ["5b1f0c7e-0000-4000-8000-000000000001", "7c2a1d8f-0000-4000-8000-000000000002"];
+    await openPage(
+      threadOf(
+        said(1, asked, "Ask them."),
+        acted({
+          actions: [
+            { act: { do: "message", session: live, text: "Which port?", answer: true }, result: "Port **7000**.\n\nIt is `free`.", state: "done" },
+            { act: { do: "message", session: gone, text: "Go on." }, state: "refused", reason: "No live session has that id." },
+          ],
+        }),
+      ),
+      [{ id: OTHER, name: "laptop", workspaces: [{ sessions: [{ id: live, name: "Fix the port", terminal: "t9" }] }] }],
+    );
+    const shown = await lines();
+    expect(shown.map((line) => line.textContent)).toEqual(["Message a sessionFix the portDoneWhich port?Port 7000.It is free.", "Message a session7c2a1d8fRefused: No live session has that id.Go on."]);
+    expect(within(shown[0]).getByRole("link").getAttribute("href")).toBe("/terminals/t9");
+    const answer = within(shown[0]).getByRole("blockquote", { name: "The session's answer" });
+    expect(answer.querySelector("strong")?.textContent).toBe("7000");
+    expect(answer.querySelector("code")?.textContent).toBe("free");
+    expect(within(shown[1]).queryByRole("link")).toBeNull();
+    expect(within(shown[1]).queryByRole("blockquote")).toBeNull();
   });
 
   it("shows a comment's text, and a close's reason with the issues it named and released as links", async () => {

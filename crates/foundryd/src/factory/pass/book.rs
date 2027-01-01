@@ -1154,6 +1154,7 @@ mod codex_seats {
                             },
                             build: AgentCan::default(),
                             signed_in: None,
+                            accounts: false,
                         }],
                         ..Default::default()
                     },

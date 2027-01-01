@@ -8,6 +8,7 @@ use serde_yaml_ng::Value as Yaml;
 
 use super::{Quiet, new_session_id, read_prompt, say, send, set_flag, set_once, signed_in};
 
+const TOKEN_FILE: &str = "antigravity-oauth-token-unified";
 const VERSION: &str = "1.6.4";
 const DEFAULT_MODEL: &str = "gemini-4-neon-low";
 const MODELS: [(&str, &str); 3] = [
@@ -214,6 +215,7 @@ fn sign_in(home: &Path) -> Result<(), String> {
     let path = home.join(super::STATUS_FILE);
     std::fs::create_dir_all(home)
         .and_then(|()| std::fs::write(&path, "{\"loggedIn\": true}"))
+        .and_then(|()| std::fs::write(home.join(TOKEN_FILE), "a fake sign-in"))
         .map_err(|e| format!("cannot write {}: {e}", path.display()))
 }
 

@@ -148,7 +148,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     expect(within(dialog()).getByText("A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.")).toBeDefined();
     expect(dialog().textContent).not.toContain("claude auth login");
     pick("name-w5");
-    const go = () => within(dialog()).getByRole("button", { name: "Open terminal" }) as HTMLButtonElement;
+    const go = () => within(dialog()).getByRole("button", { name: "Use this computer's browser" }) as HTMLButtonElement;
     const device = () => within(dialog()).getByRole("button", { name: "Sign in with a device code" }) as HTMLButtonElement;
     expect([go().disabled, device().disabled]).toEqual([true, true]);
     type("Label", "   ");
@@ -162,7 +162,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     expect(await screen.findByText("Signed in as Work on name-w5.")).toBeDefined();
   });
 
-  it("sends device_auth from the second button", async () => {
+  it("sends device_auth from the device code button", async () => {
     const fake = daemon();
     await page();
     openForm("Codex", "Sign-in");
@@ -179,7 +179,7 @@ describe("SettingsAccounts Codex sign-in", () => {
     openForm("Codex", "Sign-in");
     type("Label", "Work");
     pick("name-w5");
-    press("Open terminal");
+    press("Sign in with a device code");
     expect((await within(dialog()).findByRole("alert")).textContent).toBe("Foundry could not reach the rest of the fleet. Try again.");
     expect(screen.queryByTestId("sign-in-terminal-modal")).toBeNull();
   });
@@ -193,12 +193,13 @@ describe("SettingsAccounts Codex sign-in", () => {
     expect(within(row("Work")).getByText(line)).toBeDefined();
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
+    expect(document.activeElement?.textContent).toBe("Sign in with a device code");
     expect(within(dialog()).queryByLabelText("Label")).toBeNull();
     expect(within(dialog()).queryByRole("button", { name: /^Provider/ })).toBeNull();
     expect(isPicked(accountOption("name-w5"))).toBe(true);
-    press("Open terminal");
+    press("Sign in with a device code");
     await screen.findByTestId("sign-in-terminal-modal");
-    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work" }]]);
+    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work", device_auth: true }]]);
   });
 
   it("offers no Sign in again on a ready Codex sign-in, a failed Claude one, or any key", async () => {
@@ -214,9 +215,9 @@ describe("SettingsAccounts Codex sign-in", () => {
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in on another machine" }));
     expect(isOff(accountOption("name-w4"))).toBe(true);
     pick("name-mac");
-    press("Open terminal");
+    press("Sign in with a device code");
     await screen.findByTestId("sign-in-terminal-modal");
-    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/mac/accounts/sign-in", { provider: "codex", label: "Work" }]]);
+    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/mac/accounts/sign-in", { provider: "codex", label: "Work", device_auth: true }]]);
   });
 });
 
@@ -233,7 +234,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
   const radio = accountOption;
   const chosen = () => pickedIn("Machine").map(optionName);
   const reads = (name: string) => [radio(name).textContent, isOff(radio(name))];
-  const start = () => within(dialog()).getByRole<HTMLButtonElement>("button", { name: "Open terminal" });
+  const start = () => within(dialog()).getByRole<HTMLButtonElement>("button", { name: "Sign in with a device code" });
 
   it("shows it as Codex not installed in Add account, and a click does not choose it", async () => {
     const fake = daemon();
@@ -250,7 +251,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     expect(chosen()).toEqual([]);
     expect(start().disabled).toBe(true);
     pick("name-mac");
-    press("Open terminal");
+    press("Sign in with a device code");
     await screen.findByTestId("sign-in-terminal-modal");
     expect(bodies(fake, "/sign-in").map(([url]) => url)).toEqual(["/api/machines/mac/accounts/sign-in"]);
   });
@@ -288,6 +289,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     await page([codex("w5", "Work", { status: "signed_out" })], undefined, report);
     fireEvent.click(within(row("Work")).getByRole("button", { name: "Sign in again" }));
     expect(within(dialog()).getByRole("heading", { name: "Sign in as Work" })).toBeDefined();
+    expect(document.activeElement).toBe(accountField("Machine"));
     expect(chosen()).toEqual([]);
     expect(start().disabled).toBe(true);
     expect(radio("name-w4").tabIndex).toBe(0);
@@ -329,7 +331,7 @@ describe("SettingsAccounts Codex sign-in on an older machine without Codex", () 
     expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "claude" }]]);
   });
 
-  it.each(["Open terminal", "Sign in with a device code"])("shows the machine's own refusal after %s", async (button) => {
+  it.each(["Use this computer's browser", "Sign in with a device code"])("shows the machine's own refusal after %s", async (button) => {
     const words = "the sign-in could not start; see the daemon log";
     daemon({ "POST /api/machines/:id/accounts/sign-in": () => json(500, { error: words }) });
     await page([], undefined, report);
@@ -367,9 +369,9 @@ describe("SettingsAccounts Codex sign-in on a machine that installs Codex", () =
     ]);
     pick("name-w5");
     expect(chosen()).toEqual(["name-w5"]);
-    press("Open terminal");
+    press("Sign in with a device code");
     await screen.findByTestId("sign-in-terminal-modal");
-    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work" }]]);
+    expect(bodies(fake, "/sign-in")).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "codex", label: "Work", device_auth: true }]]);
   });
 
   it("says so in Sign in on another machine, and the sign-in starts there with a device code", async () => {

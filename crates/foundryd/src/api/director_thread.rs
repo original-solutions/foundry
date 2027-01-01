@@ -151,7 +151,9 @@ async fn message(
                 | CallError::Older(_)
                 | CallError::Down(_),
             ) => Err(not_reached()),
-            Err(unsure @ (CallError::Lost(_) | CallError::Refused(_))) => Ok(not_carried(&unsure)),
+            Err(unsure @ (CallError::Lost(_) | CallError::Unread(_) | CallError::Refused(_))) => {
+                Ok(not_carried(&unsure))
+            }
         };
     }
     let id = DirectorMessageId(Uuid::new_v4());
@@ -1226,7 +1228,7 @@ mod tests {
                             0 => vec!["acme/app#6".into()],
                             _ => Vec::new(),
                         },
-                        result: None,
+                        result: (index == 0).then(|| "It has stopped.".into()),
                         state,
                     }));
                 }
@@ -1238,7 +1240,7 @@ mod tests {
                 assert_eq!(
                     reply["actions"],
                     json!([
-                        { "act": act(1), "state": "done", "releases": ["acme/app#6"] },
+                        { "act": act(1), "state": "done", "releases": ["acme/app#6"], "result": "It has stopped." },
                         { "act": act(2), "state": "refused", "reason": "the run is not live" },
                         {
                             "act": act(3),

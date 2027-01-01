@@ -13,6 +13,7 @@ fn agent(provider: Provider, seat: AgentCan) -> AgentHeld {
         seat,
         build: AgentCan::default(),
         signed_in: Some(true),
+        accounts: false,
     }
 }
 

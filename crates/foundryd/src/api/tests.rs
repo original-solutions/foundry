@@ -197,12 +197,35 @@ impl Daemon {
             keyless,
             gh,
             Some("http://127.0.0.1:9/gateway"),
+            Arc::new(github_sign_in_routes::Offline),
+        )
+        .await
+    }
+
+    async fn with_github(github: Arc<dyn crate::github_http::Http>) -> Self {
+        Self::start_with_url(
+            TURN,
+            built("foundry-holder"),
+            &[],
+            false,
+            None,
+            None,
+            github,
         )
         .await
     }
 
     async fn without_install_url() -> Self {
-        Self::start_with_url(TURN, built("foundry-holder"), &[], false, None, None).await
+        Self::start_with_url(
+            TURN,
+            built("foundry-holder"),
+            &[],
+            false,
+            None,
+            None,
+            Arc::new(github_sign_in_routes::Offline),
+        )
+        .await
     }
 
     async fn start_with_url(
@@ -212,6 +235,7 @@ impl Daemon {
         keyless: bool,
         gh: Option<&Path>,
         gateway_url: Option<&str>,
+        github: Arc<dyn crate::github_http::Http>,
     ) -> Self {
         // A Unix socket path is at most about 100 bytes, which the system's own temporary
         // folder on macOS would take most of.
@@ -270,7 +294,7 @@ impl Daemon {
                 tailscale: None,
                 stop: Some(crate::sync::call::Stop::new(|| {})),
                 gh: gh.map(Path::to_path_buf),
-                github: Some(Arc::new(github_sign_in_routes::Offline)),
+                github: Some(github),
             },
         })
         .await
@@ -3316,6 +3340,8 @@ mod built_rig {
             ("GET", "/api/factory".to_owned()),
             ("POST", format!("/api/machines/{me}/accounts/sign-in")),
             ("POST", format!("/api/machines/{me}/github/sign-in")),
+            ("POST", format!("/api/machines/{me}/github/repos")),
+            ("POST", format!("/api/machines/{me}/github/repo-config")),
             ("POST", "/share".to_owned()),
         ];
         for (method, path) in &routes {
@@ -4109,6 +4135,16 @@ async fn a_commit_that_is_no_full_commit_id_is_unprocessable() {
 #[tokio::test]
 async fn a_commit_the_remote_does_not_have_is_unprocessable() {
     assert_answered(WorkspaceError::UnknownCommitId("a".repeat(40)), 422).await;
+}
+
+#[tokio::test]
+async fn a_checkout_that_cannot_be_read_is_unprocessable() {
+    let unread = WorkspaceError::CheckoutUnread {
+        sha: "a".repeat(40),
+        checkout: "/work/foundry".into(),
+        why: "the fetch from the checkout failed".into(),
+    };
+    assert_answered(unread, 422).await;
 }
 
 #[tokio::test]
@@ -6407,6 +6443,8 @@ mod compile_queue;
 
 mod github_sign_in_routes;
 
+mod github_repos_routes;
+
 mod review_session;
 
 mod arbiter_host;
@@ -6804,6 +6842,8 @@ mod factory_resume_by_comment;
 
 mod council_seat;
 
+mod dropped_review_try;
+
 mod skill_placement {
     use foundry_proto::factory::{HubSkill, MachineHeld};
 
@@ -6992,7 +7032,7 @@ mod antigravity {
         assert_eq!(reply.status, 400, "{}", reply.body);
         assert_eq!(
             reply.json()["error"],
-            r#"the body must be exactly {"provider": "antigravity"}"#
+            "Antigravity accounts are not open in this Foundry yet."
         );
         assert!(!daemon.data.path().join("accounts").exists());
     }

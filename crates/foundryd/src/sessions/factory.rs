@@ -32,7 +32,7 @@ use futures::future::BoxFuture;
 use super::message::Message;
 use super::{
     Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, grok, has_ended, lock,
-    turns,
+    told, turns,
 };
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
@@ -1967,11 +1967,38 @@ impl Sessions {
             effort: start.effort,
         };
         let kind = GateKind::council(provider, start.project, account);
+        self.start_named(workspace, worktree, &name, start, first, kind)
+            .await
+    }
+
+    pub async fn start_seat(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        provider: Provider,
+        name: &str,
+        start: GateStart,
+        first: Message,
+    ) -> Result<SessionId, SessionError> {
+        let kind = GateKind::council(provider, start.project, None);
+        self.start_named(workspace, worktree, name, start, first, kind)
+            .await
+    }
+
+    async fn start_named(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        name: &str,
+        start: GateStart,
+        first: Message,
+        kind: GateKind,
+    ) -> Result<SessionId, SessionError> {
         let seat = self
             .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
-        if let Err(error) = self.rename(seat, &name).await {
-            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a council seat could not be named");
+        if let Err(error) = self.rename(seat, name).await {
+            tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a review session or a council seat could not be named");
         }
         Ok(seat)
     }
@@ -2004,6 +2031,17 @@ impl Sessions {
             return 0;
         }
         all_refusals_in(&folder(&self.inner.dir, session))
+    }
+
+    pub async fn seat_idle(&self, session: SessionId) -> bool {
+        if !lock(&self.inner.factory).marks.contains_key(&session) {
+            return false;
+        }
+        let Some(live) = self.inner.live(session) else {
+            return false;
+        };
+        let body = live.body.lock().await;
+        self.inner.is_live(&live) && body.state == SessionState::Idle
     }
 
     pub async fn end_factory_session(&self, session: SessionId) -> Result<(), SessionError> {
@@ -2573,7 +2611,7 @@ impl Inner {
         };
         let keys = bytes::Bytes::from(claude::typed_prompt(&line));
         // A file of a send that was not typed stays: the sweeper removes it with the folder.
-        match self.terminals.input(body.terminal, keys).await {
+        match self.terminals.prompt(body.terminal, keys).await {
             Ok(()) => Ok(prompts),
             Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => {
                 Err(SendRefused::NoSuchSession)
@@ -2701,11 +2739,12 @@ impl Inner {
                 ended.retain(|(id, _)| *id != session);
             }
         }
-        let data = self.data.clone();
+        let (data, dir, now) = (self.data.clone(), self.dir.clone(), self.wall_now());
         let ended: Vec<(SessionId, WorkspaceId)> = blocking(move || {
             ended
                 .into_iter()
                 .filter(|(id, _)| !crate::skills::folder(&data, *id).exists())
+                .filter(|(id, _)| !told::holds_open(&dir, *id, now))
                 .collect()
         })
         .await

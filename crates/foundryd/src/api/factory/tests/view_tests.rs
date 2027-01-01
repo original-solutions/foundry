@@ -450,6 +450,7 @@ fn holding(generation: u64, pass: u64) -> FactoryStatus {
         council: None,
         config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }

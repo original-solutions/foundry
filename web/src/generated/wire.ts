@@ -14,7 +14,7 @@ export type AddedLens = { id: LensId, name: string, question: string, };
 
 export type AgentCan = { can?: boolean, why?: string, account_only?: boolean, };
 
-export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, signed_in?: boolean, };
+export type AgentHeld = { provider: Provider, version?: string, models?: Array<AgentHeldModel>, seat?: AgentCan, build?: AgentCan, signed_in?: boolean, accounts?: boolean, };
 
 export type AgentHeldModel = { model: string, efforts?: Array<string>, };
 
@@ -68,7 +68,7 @@ export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
-export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "queue_note", repo: string, note: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
 
 export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, releases?: Array<string>, result?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
@@ -104,7 +104,7 @@ export type EpochMs = number;
 
 export type FactorySettings = { paused: boolean, poll_seconds: number, feedback_seconds: number, max_runs: number, max_gates: number, model: string, effort: string, pool?: PoolMode, codex?: AgentModel, project_defaults?: ProjectDefaults, };
 
-export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, app_to_install?: string, council?: CouncilRole, config_unread?: boolean, runs_unlisted?: boolean, };
+export type FactoryStatus = { project: ProjectId, pass: number, holds: boolean, generation: number, not_holding: NotHolding | null, idle: string | null, owner_ignored: boolean, ready: Array<WithParts<Waiting>>, feedback_waiting: Array<WithParts<Waiting>>, runs: Array<WithParts<LiveRun>>, held_up: Array<WithParts<HeldUp>>, gate_infra: Array<RunId>, finished: Array<WithParts<FinishedRun>>, foreign: Array<ForeignClaim>, to_remove?: Array<HostWorkspace>, credential: ActingAs | null, pool?: PoolLine, typical_minutes?: number, typical_build_minutes?: number, typical_ready_minutes?: number, unreadable?: Array<RunId>, gate_infra_detail?: Array<GateInfraDetail>, director_token_missing?: Array<RunId>, queue?: QueueLine, app_to_install?: string, council?: CouncilRole, config_unread?: boolean, runs_unlisted?: boolean, config_missing?: boolean, };
 
 export type FinishedRun = { run: RunId, title: string, outcome: RunOutcome, pr_end: PrEnd | null, pr_url: string | null, };
 

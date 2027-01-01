@@ -121,6 +121,7 @@ pub struct PassResults {
     pub council: Option<CouncilRole>,
     pub config_unread: bool,
     pub runs_unlisted: bool,
+    pub config_missing: bool,
 }
 
 impl PassResults {
@@ -150,6 +151,7 @@ impl PassResults {
             council: None,
             config_unread: false,
             runs_unlisted: false,
+            config_missing: false,
         }
     }
 }
@@ -182,6 +184,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         council,
         config_unread,
         runs_unlisted,
+        config_missing,
     } = results;
     finished.truncate(FINISHED_KEPT);
     FactoryStatus {
@@ -213,6 +216,7 @@ pub fn build(results: PassResults) -> FactoryStatus {
         council,
         config_unread,
         runs_unlisted,
+        config_missing,
     }
 }
 
@@ -254,6 +258,7 @@ pub fn not_holding(project: ProjectId, why: NotHolding) -> FactoryStatus {
         council: None,
         config_unread: false,
         runs_unlisted: false,
+        config_missing: false,
         queue: None,
     }
 }
@@ -851,6 +856,7 @@ mod tests {
             council: None,
             config_unread: false,
             runs_unlisted: false,
+            config_missing: false,
             ready: ready.clone(),
             feedback_waiting: feedback_waiting.clone(),
             runs: runs.clone(),
@@ -898,6 +904,7 @@ mod tests {
                 council: None,
                 config_unread: false,
                 runs_unlisted: false,
+                config_missing: false,
                 queue: None,
             }
         );
@@ -996,6 +1003,7 @@ mod tests {
                 council: None,
                 config_unread: false,
                 runs_unlisted: false,
+                config_missing: false,
                 queue: None,
             }
         );

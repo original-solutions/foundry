@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = PROJECT_LOGIN_SINCE;
+pub const PROTOCOL: u16 = ANTIGRAVITY_ACCOUNTS_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -142,6 +142,8 @@ pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
 pub const COUNCIL_GATE_SINCE: u16 = 95;
 pub const PROJECT_LOGIN_SINCE: u16 = 96;
+pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
+pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2582,5 +2584,27 @@ mod project_login {
     fn a_projects_github_login_follows_the_councils_gate() {
         assert_eq!(PROJECT_LOGIN_SINCE, COUNCIL_GATE_SINCE + 1);
         const { assert!(PROTOCOL >= PROJECT_LOGIN_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod director_message {
+    use super::*;
+
+    #[test]
+    fn the_directors_message_follows_a_projects_github_login() {
+        assert_eq!(DIRECTOR_MESSAGE_SINCE, PROJECT_LOGIN_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_MESSAGE_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod antigravity_accounts {
+    use super::*;
+
+    #[test]
+    fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
+        assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }

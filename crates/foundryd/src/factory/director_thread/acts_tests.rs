@@ -469,6 +469,7 @@ mod reading_the_list {
             "close",
             "comment",
             "label",
+            "message",
             "queue_note",
             "resume",
             "retry",

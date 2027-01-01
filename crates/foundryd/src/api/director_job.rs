@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::factory::{Sent, one_word, read_fields, start_refused};
 use super::session_job::write_new;
 use super::{Api, ApiError, blocking, carry, error, on_store, unprocessable};
+use crate::factory::director_thread::message::{MessageAsk, MessageRead, marked};
 use crate::factory::director_thread::sessions::{
     LastMessages, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadStart, ThreadState,
     ThreadTranscript, conversation_folder, thread_folder,
@@ -24,6 +25,7 @@ use crate::secrets::redact;
 use crate::sessions::factory::{
     SendRefused, ThreadLook, ThreadSessionKind, ThreadSessionStart, ThreadStanding,
 };
+use crate::sessions::told::{Heard, Tell};
 use crate::tail::tail_bytes;
 
 const WORKSPACE: &str = "workspace";
@@ -342,6 +344,42 @@ pub(super) async fn last_messages(
     })
     .await?;
     Ok(Json(LastMessages { messages }).into_response())
+}
+
+pub(super) async fn message(
+    api: &Api,
+    machine: MachineId,
+    body: &Bytes,
+) -> Result<Response, ApiError> {
+    let ask: MessageAsk = read_fields(body, "key, session and text")?;
+    if machine != api.peers.me() {
+        return Ok(carry::misdirected(machine));
+    }
+    let heard = api
+        .sessions
+        .tell(Tell {
+            key: ask.key,
+            session: ask.session,
+            text: marked(&ask.text),
+            answer: ask.answer,
+            send: ask.send,
+        })
+        .await
+        .map_err(|error| failed(error.to_string()))?;
+    let read = match heard {
+        Heard::Waiting(reason) => MessageRead::Waiting { reason },
+        Heard::Typed => MessageRead::Typed,
+        Heard::Sent => MessageRead::Sent,
+        Heard::Answered(text) => {
+            let hide = api.sessions.hides();
+            let text = blocking(move || end_of(&hide(&text))).await?;
+            MessageRead::Answered { text }
+        }
+        Heard::Refused(reason) => MessageRead::Refused { reason },
+        Heard::Dropped => MessageRead::Dropped,
+        Heard::Unsure(reason) => MessageRead::Unsure { reason },
+    };
+    Ok(Json(read).into_response())
 }
 
 fn end_of(text: &str) -> String {
@@ -965,6 +1003,45 @@ mod director_thread {
                 end_of(&format!("12345{whole}")),
                 format!("[the first 5 bytes are left out]\n{whole}")
             );
+        }
+    }
+
+    mod message {
+        use super::*;
+
+        fn ask(session: SessionId) -> Value {
+            json!({"key": "k-1-0", "session": session, "text": "Rebase it.", "send": true})
+        }
+
+        #[tokio::test]
+        async fn the_director_s_own_session_is_refused_in_the_answer_s_body() {
+            let f = Fx::new(TURN).await;
+            let session = f.started(conversation(&[("note-1.txt", "one")])).await;
+            f.until_rest(&session, 1).await;
+            let (status, said) = f.call("message", ask(session.session)).await;
+            assert_eq!(status, 200, "{said}");
+            let said: Value = serde_json::from_str(&said).unwrap();
+            assert_eq!(said["state"], "refused", "{said}");
+            assert!(!said["reason"].as_str().unwrap().is_empty(), "{said}");
+        }
+
+        #[tokio::test]
+        async fn a_call_that_names_no_session_is_not_taken() {
+            let f = Fx::new(TURN).await;
+            let (status, said) = f.call("message", json!({"key": "k-1-0"})).await;
+            assert_eq!(status, 422, "{said}");
+        }
+
+        #[tokio::test]
+        async fn another_machine_s_call_is_not_answered_here() {
+            let f = Fx::new(TURN).await;
+            let path = format!(
+                "/api/machines/{}/director-thread/message",
+                MachineId::random()
+            );
+            let body = ask(SessionId::random()).to_string();
+            let answer = factory::call(&f.api, &path, body.as_bytes()).await;
+            assert!(answer.is_err() || answer.unwrap().status != 200);
         }
     }
 
