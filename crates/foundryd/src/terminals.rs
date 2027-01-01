@@ -54,6 +54,11 @@ const START_WITHIN: Duration = Duration::from_secs(30);
 const BUSY_TRIES: u32 = 3;
 const BUSY_RETRY: Duration = Duration::from_millis(100);
 
+#[cfg(not(test))]
+const QUEUE_TAKEN_WITHIN: Duration = Duration::from_secs(10);
+#[cfg(test)]
+const QUEUE_TAKEN_WITHIN: Duration = Duration::from_millis(250);
+
 #[derive(Debug, thiserror::Error)]
 pub enum TerminalError {
     #[error("terminal {0} is not a live terminal of this machine")]
@@ -711,7 +716,26 @@ impl Terminals {
     }
 
     pub async fn settled(&self, id: TerminalId) {
-        self.with_draft(id, Draft::settled, None).await.ok();
+        let Ok(entry) = self.inner.entry(id) else {
+            return;
+        };
+        let Some(rest) = entry.draft.lock().await.settled() else {
+            return;
+        };
+        let (inner, entry) = (Arc::downgrade(&self.inner), Arc::downgrade(&entry));
+        tokio::spawn(async move {
+            tokio::time::sleep(QUEUE_TAKEN_WITHIN).await;
+            if let (Some(inner), Some(entry)) = (inner.upgrade(), entry.upgrade()) {
+                let mut draft = entry.draft.lock().await;
+                inner
+                    .note_draft(&entry, &mut draft, |draft| draft.rested(rest))
+                    .await;
+            }
+        });
+    }
+
+    pub async fn roused(&self, id: TerminalId) {
+        self.with_draft(id, Draft::roused, None).await.ok();
     }
 
     async fn with_draft(
@@ -4046,6 +4070,34 @@ mod tests {
             assert!(terminals.claim(id).await.unwrap().is_none());
             terminals.prompted(id).await;
             assert!(terminals.claim(id).await.unwrap().is_some());
+        }
+
+        #[tokio::test]
+        async fn a_line_still_queued_keeps_a_claim_away_until_the_session_has_rested() {
+            let setup = Setup::new();
+            let (terminals, _) = setup.daemon();
+            let id = setup.start(&terminals, "cat").await;
+            let lines = Typed::Input(Bytes::from_static(b"one\rtwo\r"));
+            terminals.type_into(id, None, lines).await.unwrap();
+            terminals.prompted(id).await;
+            assert!(terminals.claim(id).await.unwrap().is_none());
+
+            terminals.settled(id).await;
+            terminals.roused(id).await;
+            tokio::time::sleep(QUEUE_TAKEN_WITHIN * 2).await;
+            assert!(terminals.claim(id).await.unwrap().is_none());
+            assert!(!terminals.inner.clear(id).exists());
+
+            terminals.settled(id).await;
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while terminals.claim(id).await.unwrap().is_none() {
+                assert!(
+                    Instant::now() < deadline,
+                    "the queued line is never dropped"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            assert!(terminals.inner.clear(id).exists());
         }
 
         #[tokio::test]

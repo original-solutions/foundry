@@ -34,6 +34,7 @@ const ENDED_UNANSWERED: &str = "The session ended before it answered.";
 const HALF_TYPED: &str = "A person has typed into the session and not sent it yet.";
 const NOT_A_PROMPT: &str =
     "A person sent the session a line it has not taken as a prompt, such as a slash command.";
+const QUEUED: &str = "A line sent to the session may still be waiting for its turn.";
 const UNSEEN: &str = "Foundry cannot tell whether a line is half typed in the session. The next prompt typed in it settles that.";
 const NOT_READY: &str = "The session is still starting.";
 const ONE_AT_A_TIME: &str = "The session has not taken an earlier message yet.";
@@ -263,7 +264,8 @@ fn half_typed(held: Held) -> &'static str {
     match held {
         Held::Sent => NOT_A_PROMPT,
         Held::Unseen => UNSEEN,
-        Held::Clear | Held::Typed | Held::SentThenTyped => HALF_TYPED,
+        Held::Clear => QUEUED,
+        Held::Typed | Held::SentThenTyped => HALF_TYPED,
     }
 }
 

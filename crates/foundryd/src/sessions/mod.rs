@@ -2695,6 +2695,9 @@ impl Inner {
             };
             let moved = next != body.state;
             let asks = moved && next == SessionState::WaitingForYou;
+            if moved && body.state == SessionState::Idle {
+                self.terminals.roused(body.terminal).await;
+            }
             if asks {
                 self.terminals.asking(body.terminal).await;
             } else if moved && body.state == SessionState::WaitingForYou {

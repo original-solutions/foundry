@@ -1,4 +1,4 @@
-use super::{Draft, Held};
+use super::{Draft, Held, Line};
 
 fn after(chunks: &[&[u8]]) -> Held {
     let mut draft = Draft::default();
@@ -6,6 +6,12 @@ fn after(chunks: &[&[u8]]) -> Held {
         draft.typed(chunk);
     }
     draft.held
+}
+
+fn rest(draft: &mut Draft) {
+    if let Some(turn) = draft.settled() {
+        draft.rested(turn);
+    }
 }
 
 #[test]
@@ -245,7 +251,7 @@ fn a_command_entered_after_a_line_outlasts_that_lines_prompt() {
         draft.typed(b"one\r");
         draft.typed(command);
         assert_eq!(held_after_each(&mut draft, 1), [Held::Sent], "{command:?}");
-        draft.settled();
+        rest(&mut draft);
         assert_eq!(draft.held, Held::Sent);
         draft.typed(b"two\r");
         assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
@@ -319,6 +325,8 @@ fn a_new_conversation_ends_the_hold_of_the_command_that_began_it_and_no_other() 
         draft.typed(b"/resume\r");
         draft.typed(choice);
         draft.handled();
+        assert_eq!(draft.held, Held::Clear, "{choice:?}");
+        rest(&mut draft);
         assert!(draft.is_clear(), "{choice:?}");
     }
 
@@ -330,19 +338,129 @@ fn a_new_conversation_ends_the_hold_of_the_command_that_began_it_and_no_other() 
 }
 
 #[test]
-fn lines_taken_as_one_prompt_hold_back_nothing_once_the_turn_ends() {
+fn lines_taken_as_one_prompt_hold_back_nothing_once_the_session_rests() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.typed(b"three\r");
+    draft.prompted();
+    assert!(!draft.is_clear());
+    rest(&mut draft);
+    assert!(draft.is_clear());
+    draft.typed(b"/model\r");
+    assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
+
+    draft.typed(b"one\r");
+    rest(&mut draft);
+    assert_eq!(draft.held, Held::Sent, "its prompt is still to come");
+}
+
+#[test]
+fn a_line_still_queued_at_a_turns_end_is_held_until_its_own_prompt() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.prompted();
+    let turn = draft.settled();
+    assert_eq!(draft.held, Held::Clear);
+    assert!(!draft.is_clear(), "the next prompt is the second line's");
+    draft.prompted();
+    assert!(draft.is_clear());
+
+    draft.typed(b"three\r");
+    draft.rested(turn.unwrap());
+    assert_eq!(draft.held, Held::Sent);
+    draft.prompted();
+    assert!(draft.is_clear());
+}
+
+#[test]
+fn a_command_behind_a_line_still_queued_at_a_turns_end_outlasts_that_lines_prompt() {
     let mut draft = Draft::default();
     draft.typed(b"one\r");
     draft.typed(b"two\r");
     draft.typed(b"three\r");
     draft.prompted();
     draft.settled();
+    draft.prompted();
     draft.typed(b"/model\r");
-    assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
+    draft.prompted();
+    assert_eq!(draft.held, Held::Sent);
+}
 
+#[test]
+fn lines_taken_as_one_prompt_do_not_lengthen_the_hold_of_a_command_behind_them() {
+    let mut draft = Draft::default();
     draft.typed(b"one\r");
-    draft.settled();
-    assert_eq!(draft.held, Held::Sent, "its prompt is still to come");
+    draft.typed(b"two\r");
+    draft.typed(b"three\r");
+    draft.typed(b"/model\r");
+    draft.prompted();
+    rest(&mut draft);
+    assert_eq!(held_after_each(&mut draft, 1), [Held::Clear]);
+    assert!(draft.is_clear());
+}
+
+#[test]
+fn a_rest_drops_only_the_lines_entered_before_it() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.prompted();
+    let turn = draft.settled().unwrap();
+    draft.typed(b"three\r");
+    draft.typed(b"/model\r");
+    draft.rested(turn);
+    assert_eq!(
+        held_after_each(&mut draft, 2),
+        [Held::Sent, Held::Clear],
+        "the third line's own prompt does not end the command's hold"
+    );
+
+    draft.typed(b"/clear\r");
+    draft.typed(b"four\r");
+    let turn = draft.settled().unwrap();
+    draft.handled();
+    draft.typed(b"five\r");
+    draft.typed(b"/model\r");
+    draft.rested(turn);
+    assert_eq!(held_after_each(&mut draft, 1), [Held::Sent]);
+}
+
+#[test]
+fn a_session_that_goes_on_before_it_rests_keeps_its_queued_lines() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"two\r");
+    draft.prompted();
+    let turn = draft.settled().unwrap();
+    draft.roused();
+    draft.rested(turn);
+    assert!(!draft.is_clear());
+    let again = draft.settled().unwrap();
+    draft.rested(turn);
+    assert!(!draft.is_clear(), "the first turn's rest was broken");
+    draft.rested(again);
+    assert!(draft.is_clear());
+}
+
+#[test]
+fn a_dialogs_enter_keeps_what_was_typed_before_the_dialog_as_it_was() {
+    let mut draft = Draft::default();
+    draft.typed(b"one\r");
+    draft.typed(b"/mo");
+    draft.asking();
+    draft.typed(b"\r");
+    draft.typed(b"del\r");
+    draft.prompted();
+    assert_eq!(draft.held, Held::Sent);
+
+    let mut draft = Draft::default();
+    draft.typed(b"/mo");
+    draft.asking();
+    draft.typed(b"\r");
+    draft.typed(b"del\r");
+    assert_eq!(draft.waiting, [Line::Command]);
 }
 
 #[test]

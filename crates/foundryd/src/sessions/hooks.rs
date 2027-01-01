@@ -323,6 +323,7 @@ impl Inner {
         }
         if read.taken {
             self.terminals.prompted(body.terminal).await;
+            self.settle_if_idle(body).await;
         }
         if read.conversation.is_some() {
             self.trail_prompts(body, read.prompts, at).await?;
@@ -333,6 +334,12 @@ impl Inner {
             live.harvesting.turn_ended(job);
         }
         Ok(())
+    }
+
+    async fn settle_if_idle(&self, body: &Session) {
+        if body.state == SessionState::Idle {
+            self.terminals.settled(body.terminal).await;
+        }
     }
 
     async fn trail_prompts(
@@ -2166,8 +2173,9 @@ async fn apply(
                     let terminal = live.body.lock().await.terminal;
                     inner.terminals.prompted(terminal).await;
                 } else if ran_command {
-                    let terminal = live.body.lock().await.terminal;
-                    inner.terminals.handled(terminal).await;
+                    let body = live.body.lock().await;
+                    inner.terminals.handled(body.terminal).await;
+                    inner.settle_if_idle(&body).await;
                 }
                 return StatusCode::NO_CONTENT;
             }

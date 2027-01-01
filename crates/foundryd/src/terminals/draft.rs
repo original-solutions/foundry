@@ -36,6 +36,8 @@ pub(super) struct Draft {
     pasting: bool,
     escaped: bool,
     asked: Option<Held>,
+    resting: Option<usize>,
+    rests: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +64,7 @@ impl Draft {
     }
 
     pub(super) fn is_clear(&self) -> bool {
-        self.held == Held::Clear
+        self.held == Held::Clear && self.waiting.is_empty()
     }
 
     pub(super) fn asking(&mut self) {
@@ -76,6 +78,7 @@ impl Draft {
     pub(super) fn prompted(&mut self) {
         self.pasting = false;
         self.asked = None;
+        self.resting = None;
         let taken = self
             .waiting
             .iter()
@@ -105,6 +108,9 @@ impl Draft {
                 .take_while(|line| **line == Line::Unknown)
                 .count();
             self.waiting.drain(..=at + chosen);
+            self.resting = self
+                .resting
+                .map(|lines| lines.saturating_sub(at + chosen + 1));
         }
         self.release();
     }
@@ -120,10 +126,40 @@ impl Draft {
         };
     }
 
-    pub(super) fn settled(&mut self) {
-        if matches!(self.held, Held::Clear | Held::Typed) {
-            self.waiting.clear();
+    pub(super) fn settled(&mut self) -> Option<u64> {
+        if self.waiting.is_empty() {
+            return None;
         }
+        self.rests += 1;
+        self.resting = Some(self.waiting.len());
+        Some(self.rests)
+    }
+
+    pub(super) fn roused(&mut self) {
+        self.resting = None;
+    }
+
+    pub(super) fn rested(&mut self, rest: u64) {
+        if self.rests != rest {
+            return;
+        }
+        let Some(lines) = self.resting.take() else {
+            return;
+        };
+        let ahead = self
+            .waiting
+            .iter()
+            .position(|line| !matches!(line, Line::BeforeThis | Line::Prompt));
+        let leftover = match (ahead, self.held) {
+            (Some(ahead), _) => ahead.min(lines),
+            (None, Held::Clear | Held::Typed) => lines,
+            (None, _) => return,
+        };
+        let mut at = 0;
+        self.waiting.retain(|line| {
+            at += 1;
+            at > leftover || *line != Line::Prompt
+        });
     }
 
     pub(super) fn sent(&mut self) {

@@ -519,6 +519,15 @@ async fn lines_an_agent_took_as_one_prompt_do_not_lengthen_a_later_slash_command
     typed(&f, id, "two\r").await;
     f.shown(id, |seen| seen.contains("both taken")).await;
     idle(&f, id).await;
+    let terminal = f.terminal_of(id);
+    let deadline = Instant::now() + WAIT;
+    while f.terminals.claim(terminal).await.unwrap().is_none() {
+        assert!(
+            Instant::now() < deadline,
+            "the second line is never dropped"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     typed(&f, id, "/model\r").await;
     f.shown(id, |seen| seen.contains("LINE=\"/model\"")).await;
     assert!(matches!(tell(&f, &ask).await, Heard::Waiting(_)));

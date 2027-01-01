@@ -1423,6 +1423,41 @@ mod told {
     }
 
     #[tokio::test]
+    async fn lines_taken_as_one_prompt_hold_nothing_back_once_one_read_has_it_and_its_stop() {
+        let mut agy = Agy::new(
+            "- wait_prompt
+- stop: {last_assistant_message: Ready.}
+- wait_prompt
+- wait_line: two
+- stop: {last_assistant_message: Both.}
+- wait_prompt
+- wait_line: never
+",
+        )
+        .await;
+        let id = typed_into(&agy).await;
+        agy.loses_posts().await;
+        let terminal = agy.f.record(id).unwrap().body.terminal;
+        for line in ["one\r", "two\r"] {
+            let line = crate::terminals::Typed::Input(Bytes::from_static(line.as_bytes()));
+            let typed = agy.f.terminals.type_into(terminal, None, line);
+            typed.await.unwrap();
+        }
+        agy.journaled(id, "Both.").await;
+        assert_eq!(agy.count(id, StepKind::Done), 1);
+
+        let live = agy.f.sessions.inner.live(id).unwrap();
+        agy.f.sessions.inner.read_journal(&live).await.unwrap();
+
+        let deadline = Instant::now() + WAIT;
+        while let waits @ Heard::Waiting(_) = tell(&agy, id).await {
+            assert!(Instant::now() < deadline, "held back: {waits:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        agy.printed(id, "PROMPT=\"Which port?\"").await;
+    }
+
+    #[tokio::test]
     async fn an_answer_only_the_journal_holds_is_read_after_a_restart() {
         let mut agy = Agy::new(ANSWERS).await;
         let id = typed_into(&agy).await;
