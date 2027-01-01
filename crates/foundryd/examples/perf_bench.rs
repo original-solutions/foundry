@@ -359,6 +359,7 @@ fn build_heavy_fleet(
                     builder: String::new(),
                     plain: false,
                     council_gate: None,
+                    director_responses: Default::default(),
                 },
             );
         }
@@ -1370,6 +1371,7 @@ async fn bench_s4_workspace_create(scale: usize) -> BenchResult {
             builder: String::new(),
             plain: false,
             council_gate: None,
+            director_responses: Default::default(),
         },
     );
     raw_store.apply_settings(settings).expect("apply settings");

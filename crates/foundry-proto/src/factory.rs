@@ -12,7 +12,7 @@ use crate::director_thread::{
 };
 use crate::ids::{AccountId, MachineId, ProjectId, SessionId, WorkspaceId};
 use crate::script::HeldScript;
-use crate::settings::{CouncilGate, NeedsInfoMode, Stamp, StuckRetryMode};
+use crate::settings::{CouncilGate, DirectorResponses, NeedsInfoMode, Stamp, StuckRetryMode};
 use crate::state::SessionState;
 use crate::tracker::TrackerConnection;
 
@@ -2872,6 +2872,7 @@ pub struct ProjectFactory {
     pub follows: Follows,
     pub tracker: Option<TrackerConnection>,
     pub council_gate: Option<CouncilGate>,
+    pub director_responses: DirectorResponses,
     pub legacy_login: bool,
     pub plain: bool,
 }
@@ -2900,6 +2901,7 @@ impl PartialEq for ProjectFactory {
             follows,
             tracker,
             council_gate,
+            director_responses,
             legacy_login: _,
             plain: _,
         } = self;
@@ -2918,6 +2920,7 @@ impl PartialEq for ProjectFactory {
             && *follows == other.follows
             && *tracker == other.tracker
             && *council_gate == other.council_gate
+            && *director_responses == other.director_responses
     }
 }
 
@@ -2928,6 +2931,14 @@ impl ProjectFactory {
     const KNOWN_NEEDS: [&'static str; 1] = [Self::BUILDER];
     pub const TRACKER: &'static str = "tracker";
     pub const TRACKER_TICKETS: &'static str = "tracker_tickets";
+    pub const RESPONSE_NEEDS_INFO: &'static str = "director_responses.needs_info";
+    pub const RESPONSE_STUCK_RETRY: &'static str = "director_responses.stuck_retry";
+    pub const RESPONSE_DISPUTED_FINDING: &'static str = "director_responses.disputed_finding";
+    pub const RESPONSES: [&'static str; 3] = [
+        Self::RESPONSE_NEEDS_INFO,
+        Self::RESPONSE_STUCK_RETRY,
+        Self::RESPONSE_DISPUTED_FINDING,
+    ];
 
     pub fn queue(&self) -> ProjectQueue {
         ProjectQueue {
@@ -2974,6 +2985,28 @@ impl ProjectFactory {
             }
             _ => Some(held),
         }
+    }
+
+    pub fn responses_with(&self, sent: &ProjectFactory, fields: &[String]) -> DirectorResponses {
+        let from = |name: &str| {
+            if fields.iter().any(|field| field == name) {
+                sent.director_responses
+            } else {
+                self.director_responses
+            }
+        };
+        DirectorResponses {
+            needs_info: from(Self::RESPONSE_NEEDS_INFO).needs_info,
+            stuck_retry: from(Self::RESPONSE_STUCK_RETRY).stuck_retry,
+            disputed_finding: from(Self::RESPONSE_DISPUTED_FINDING).disputed_finding,
+        }
+    }
+
+    pub fn sets_response(&self, next: DirectorResponses) -> bool {
+        let was = self.director_responses;
+        (next.needs_info.is_some() && next.needs_info != was.needs_info)
+            || (next.stuck_retry.is_some() && next.stuck_retry != was.stuck_retry)
+            || (next.disputed_finding.is_some() && next.disputed_finding != was.disputed_finding)
     }
 
     pub fn first_login(&self) -> &str {
@@ -3036,6 +3069,7 @@ struct ProjectFactoryRead {
     needs: Option<Needs>,
     tracker: Option<TrackerConnection>,
     council_gate: Option<CouncilGate>,
+    director_responses: DirectorResponses,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -3104,6 +3138,12 @@ struct ProjectFactoryWrite<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     council_gate: Option<CouncilGate>,
+    #[serde(skip_serializing_if = "DirectorResponses::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<DirectorResponses>")
+    )]
+    director_responses: DirectorResponses,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
@@ -3141,6 +3181,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             },
             tracker: read.tracker,
             council_gate: read.council_gate,
+            director_responses: read.director_responses,
             legacy_login: false,
             plain: false,
         }
@@ -3188,6 +3229,7 @@ impl Serialize for ProjectFactory {
             needs,
             tracker: self.tracker.as_ref(),
             council_gate: self.council_gate,
+            director_responses: self.director_responses,
         }
         .serialize(serializer)
     }

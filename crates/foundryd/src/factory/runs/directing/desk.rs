@@ -1046,6 +1046,7 @@ impl Counter<'_> {
             hide.clone(),
         );
         let records = ledger.director_records();
+        let director = settings.director_of(watched.project);
         let desk = Desk {
             project: watched.project,
             repo: &watched.repo,
@@ -1054,7 +1055,7 @@ impl Counter<'_> {
             guard: &*guard,
             tracker: &tracker,
             records: &records,
-            settings: &settings.director,
+            settings: &director,
             instructors: &instructors,
             authors: authors(
                 FactoryIdentity {

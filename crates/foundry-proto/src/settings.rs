@@ -13,8 +13,10 @@ use crate::hex::Hex;
 use crate::ids::{LensId, LessonId, MachineId, ProjectId, ScheduleId, SessionId, SkillId};
 use crate::units::{Bytes, EpochMs};
 
+mod director_responses;
 mod review_gate;
 
+pub use director_responses::{DirectorResponses, ProjectNeedsInfo};
 pub use review_gate::{
     PersonaChange, PersonaEdit, PromptChange, PromptText, ReviewGateChange, ReviewGateSettings,
 };
@@ -65,6 +67,12 @@ pub struct SharedSettings {
         ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
     )]
     pub tracker_stamps: BTreeMap<ProjectId, Stamp>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
+    )]
+    pub director_stamps: BTreeMap<ProjectId, Stamp>,
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(
         any(test, feature = "ts"),
@@ -264,7 +272,7 @@ impl NeedsInfoMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum StuckRetryMode {
@@ -285,7 +293,7 @@ impl StuckRetryMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum DisputedFindingMode {
@@ -1408,6 +1416,7 @@ impl SharedSettings {
                 self.project_factory.clear();
                 self.own_stamps.clear();
                 self.tracker_stamps.clear();
+                self.director_stamps.clear();
             }
             Family::Host => {
                 self.host.clear();

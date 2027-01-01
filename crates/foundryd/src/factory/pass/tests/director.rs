@@ -2436,6 +2436,7 @@ mod session {
         }
     }
 
+    mod a_projects_own_responses;
     mod codex_builds;
     mod director_thread;
 }
@@ -4865,6 +4866,7 @@ mod sending {
             assert_eq!(rig.hub.labels(5), vec!["factory:stuck".to_string()]);
         }
 
+        mod a_projects_own_responses;
         mod an_issue_whose_pull_request_merged;
 
         mod guarding_a_resumed_run {
@@ -6111,6 +6113,57 @@ mod sending {
             assert_eq!(hand.posts(), 1);
             assert_eq!(record(&rig, &run).unwrap().state, readied());
             assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+        }
+
+        mod a_projects_own_responses {
+            use super::*;
+            use foundry_proto::settings::{DirectorResponses, ProjectNeedsInfo};
+
+            fn store_words(rig: &Rig, mine: ProjectNeedsInfo, theirs: ProjectNeedsInfo) {
+                let mut store = rig.store.lock().unwrap();
+                let mut settings = store.settings().unwrap();
+                for (project, word) in [(project_id(), mine), (other_project(), theirs)] {
+                    settings
+                        .project_factory
+                        .entry(project)
+                        .or_default()
+                        .director_responses = DirectorResponses {
+                        needs_info: Some(word),
+                        ..Default::default()
+                    };
+                }
+                settings.seq += 1;
+                assert!(store.apply_settings(settings).unwrap());
+            }
+
+            #[test]
+            fn a_send_at_the_counter_follows_the_project_s_own_word_not_the_fleet_s() {
+                use ProjectNeedsInfo::{Draft, Off};
+                for fleet in [NeedsInfoMode::Draft, NeedsInfoMode::Off] {
+                    for (mine, theirs) in [(Draft, Off), (Off, Draft)] {
+                        let mut rig = Rig::new();
+                        let (run, hand) = counted(&mut rig);
+                        {
+                            let mut store = rig.store.lock().unwrap();
+                            let mut settings = store.settings().unwrap();
+                            settings.director.needs_info = fleet;
+                            settings.seq += 1;
+                            assert!(store.apply_settings(settings).unwrap());
+                        }
+                        store_words(&rig, mine, theirs);
+
+                        let sent = act(&rig, &hand, Asked::Send { name: "laptop" }, At::default());
+
+                        if mine == Draft {
+                            assert_eq!(sent, Ok(()), "{fleet:?}");
+                            assert_eq!(hand.posts(), 1, "{fleet:?}");
+                        } else {
+                            assert_eq!(sent, Err(Refused::Conflict(KIND_OFF.into())), "{fleet:?}");
+                            untouched(&rig, &run, &hand);
+                        }
+                    }
+                }
+            }
         }
 
         #[test]
