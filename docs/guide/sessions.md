@@ -46,7 +46,9 @@ Press **+**, then choose:
 
 **New task** and **New session** start on Claude. When the machine the session runs on has no Claude account and no gateway, they start on another agent. That agent is the first of Codex, Antigravity and Grok that is installed on that machine and can start. Codex and Grok need an account there that is not disabled, signed out or failed. Antigravity needs its own sign-in. Codex and Antigravity also need models Foundry could read. When none of them can start, the form stays on Claude.
 
-An agent you pick stays picked, and so does the account it was picked with.
+On a machine other than the one serving the page, a Claude login that does not say whose it is counts as no Claude account, so pick **Claude** by hand there.
+
+An agent you pick stays picked, and so does the account it was picked with, while the machine has that account and it is not disabled. When a Codex account you picked with is later signed out or failed, Foundry refuses the start and does not move to another account by itself. In **New task**, click **Codex** again to use an account there that is not signed out or failed. In **New session**, pick one under **Account**.
 
 ### What a Claude session does without asking
 
@@ -65,7 +67,7 @@ Codex runs on a machine you name, when you pick it or when [the form starts on i
 
 1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has Codex, the list has **Claude** and **Codex** at its side. When it does not, it says `Codex is not installed on <machine>.` The dialog opens on Claude, except as [Which agent the form starts on](#which-agent-the-form-starts-on) says.
 2. Click **Codex**, then pick a model and an effort. When Foundry could not read the machine's Codex models, type the model's name instead. With no effort picked it reads **auto** and Codex uses its own.
-3. In **New session**, check **Account**. It names the account and what pays for it: **Subscription**, **API key** or **Endpoint**. With nothing picked, the first account in the **Codex** list that is not disabled and is on that machine is used. When that one cannot start, Foundry refuses the start and never moves on to the next. When that machine has no Claude account and no gateway, the form itself names the first of those accounts that is not signed out or failed. A Codex session never uses the machine's gateway.
+3. In **New session**, check **Account**. It names the account and what pays for it: **Subscription**, **API key** or **Endpoint**. With nothing picked, the first account in the **Codex** list that is not disabled and is on that machine is used. When that one cannot start, Foundry refuses the start and never moves on to the next. When the form starts on another agent than Claude, as [Which agent the form starts on](#which-agent-the-form-starts-on) says, it names the first of those accounts that is not signed out or failed. A Codex session never uses the machine's gateway.
 4. Press **Start session**, or **Start** in **New task**.
 
 What is different from a Claude session:
