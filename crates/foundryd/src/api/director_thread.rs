@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::director_thread::{
-    DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent, DirectorEventKind,
-    DirectorMessageId, DirectorReply, DirectorWork,
+    CouncilAsked, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
+    DirectorEventKind, DirectorMessageId, DirectorReply, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, IssueKey, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -260,6 +260,9 @@ struct DirectorReplyEntry {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     follow_up: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    decision: bool,
 }
 
 #[derive(Serialize)]
@@ -274,6 +277,9 @@ struct DirectorActionLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    council: Option<CouncilAsked>,
 }
 
 fn none_left(left: &u32) -> bool {
@@ -287,14 +293,19 @@ fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionL
             act: act.clone(),
             releases: results.releases(reply, index).to_vec(),
             result: results.said(reply, index).map(str::to_owned),
-            state: match state {
-                DirectorActionState::Later => DirectorActionState::Unknown {
-                    reason: LATER_STATE.to_owned(),
-                },
-                known => known.clone(),
-            },
+            council: results.council(reply, index).cloned(),
+            state: known(state),
         })
         .collect()
+}
+
+pub(super) fn known(state: &DirectorActionState) -> DirectorActionState {
+    match state {
+        DirectorActionState::Later => DirectorActionState::Unknown {
+            reason: LATER_STATE.to_owned(),
+        },
+        known => known.clone(),
+    }
 }
 
 #[derive(Serialize)]
@@ -403,6 +414,7 @@ fn entries(
                     actions,
                     left: reply.left,
                     follow_up: reply.follow_up,
+                    decision: reply.decision.is_some(),
                     answer: reply.answer,
                     work: reply.work.map(|work| work.machine),
                 }))
