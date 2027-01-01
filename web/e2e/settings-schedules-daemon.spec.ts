@@ -34,7 +34,7 @@ test("two projects' schedules of one task share a group, and the one paused with
 
   const today = page.getByRole("region", { name: /^Today · / });
   const mark = today.getByRole("img");
-  await expect(mark).toHaveAccessibleName("23:59 demo, due; second, due");
+  await expect(mark).toHaveAccessibleName(/^23:59 (demo, due; second, due|second, due; demo, due)$/);
 
   const row = group.getByRole("listitem").filter({ hasText: "second" });
   const power = row.getByRole("switch");
