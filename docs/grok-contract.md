@@ -102,8 +102,8 @@ The `Build` tests settle whether Grok can be held as a factory build (`docs/spec
 
 | Question | Tests | Account | Model calls |
 |----------|-------|---------|-------------|
-| U3 | the seven whose names end in `_shim` or `comes_back` or `come_back` | none | none |
-| U5 | `the_model_is_offered_`, `a_file_tool_`, `the_mcp_tools_`, `a_refused_call_` and `a_background_commands_output_` | none | none |
+| U3 | `every_command_goes_through_the_shim`, `background_commands_go_through_the_shim`, `hooks_go_through_the_shim`, `a_hook_line_reaches_the_shim_as_it_was_written`, `a_commands_output_and_exit_code_come_back`, `a_cancel_ends_the_command_and_comes_back` and `a_command_of_more_than_ten_seconds_comes_back` | none | none |
+| U5 | `the_model_is_offered_the_command_tool_only`, `a_file_tool_asked_for_by_name_reaches_nothing_outside_the_worktree`, `the_mcp_tools_read_nothing_outside_the_worktree`, `a_refused_call_prints_its_hook_events` and `a_background_commands_output_can_still_be_read` | none | none |
 | U7 | `a_turn_completes_through_the_room_proxy` | the prepared folder | 1 |
 | U7 | `a_conversation_resumes_through_the_room_proxy` | the prepared folder | 2 |
 | U7 | `a_token_refresh_writes_only_in_the_account_folder` | the prepared folder | 1 |
