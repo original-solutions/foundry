@@ -23,7 +23,7 @@ If a sign-in fails, its dialog stays open and says why.
 
 ![Step 2, Sign in to GitHub, open under a ticked step 1, with Sign in with GitHub and the link Use a repo address instead](images/getting-started-github.png)
 
-Once the fleet has a project, step 3 is ticked and the task box opens whether or not you have signed in to GitHub. You can do that later in [Settings](settings.md#what-a-machine-keeps). Claude is different: while this machine has no Claude account and no gateway, step 1 stays open, unless Codex, Antigravity or Grok can start here. Then the task box opens on that agent, and step 1 says you can sign in later. To start a task on another machine meanwhile, press **New task** in the top bar.
+Once the fleet has a project, step 3 is ticked and the task box opens whether or not you have signed in to GitHub. You can do that later in [Settings](settings.md#what-a-machine-keeps). Claude is different: while this machine has no Claude account and no gateway, step 1 stays open, unless Codex, Antigravity or Grok can start here. Then the task box opens on that agent, and step 1 says you can sign in later. Until Foundry has read this machine's Claude sign-in, the task box is open and step 1 reads `Checking the Claude sign-in on this machine…`. If the sign-in could not be checked, step 1 stays unticked and says why. To start a task on another machine meanwhile, press **New task** in the top bar.
 
 ### With no project yet
 

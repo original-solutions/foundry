@@ -169,6 +169,16 @@ test("a task started on the fresh app runs the fake agent's session steps on the
   }
 });
 
+async function hold(page: Page, url: string): Promise<() => void> {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  await page.route(url, async (route) => {
+    if (route.request().method() === "POST") await held;
+    await route.continue();
+  });
+  return release;
+}
+
 test("signed out of both, the four steps end in a Working session on the picked repo whose first prompt is the setup task", async ({ page, request }) => {
   const current = (n: number) => expect(steps(page).nth(n)).toHaveAttribute("aria-current", "step", { timeout: 60_000 });
   try {
@@ -193,9 +203,22 @@ test("signed out of both, the four steps end in a Working session on the picked 
     await expect(search).toBeFocused();
     await expect(steps(page).nth(2).getByRole("option")).toHaveText(["first-run/shopPrivate", "first-run/blank", "first-run-labs/site", `${LONG.owner}/${LONG.name}Private`]);
     await expectFitsAPhone(page);
+    await page.route("**/github/repo-config", (route) => route.fulfill({ json: { state: "empty" } }), { times: 1 });
     await search.fill(LONG.name);
     await search.press("Enter");
+    await expect(steps(page).nth(2)).toContainText(`${LONG.name} has no commits yet. Push one, then pick it again.`);
+    await expectFitsAPhone(page);
+    const releaseAdd = await hold(page, "**/api/projects");
+    const releaseDownload = await hold(page, "**/api/projects/*/download");
+    await search.fill(LONG.name);
+    await search.press("Enter");
+    await expect(steps(page).nth(2).getByText(`Adding ${LONG.name} to the fleet…`)).toBeVisible();
+    await expectFitsAPhone(page);
+    releaseAdd();
     await current(3);
+    await expect(steps(page).nth(2).getByText(`Downloading ${LONG.name}…`)).toBeVisible();
+    await expectFitsAPhone(page);
+    releaseDownload();
     await expect(steps(page).nth(2)).toContainText(`https://github.com/${LONG.owner}/${LONG.name}`);
     await expect(steps(page).nth(2).getByRole("status")).toHaveCount(0, { timeout: 60_000 });
     await expectFitsAPhone(page);
