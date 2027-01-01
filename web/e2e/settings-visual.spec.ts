@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, type Locator } from "@playwright/test";
-import { compareSettings, MAX_DIFF_PIXELS, openReference, settingsTest, themes, type Comparison } from "./settings-visual";
+import { compareSettings, leaveOut, MAX_DIFF_PIXELS, openReference, settingsTest, themes, type Comparison } from "./settings-visual";
 import { THRESHOLD, type Api, type Snapshot } from "./visual";
 
 const FRAME = "factory";
@@ -49,6 +49,17 @@ for (const theme of themes) {
       await expect(without({ remove: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
       await expect(without({ remove: ["Nav Sub"] })).rejects.toThrow(/Nav Sub: 8/);
       await expect(without({ blank: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
+      await expect(without({ blank: ["Nav Sub[9]"] })).rejects.toThrow(/Nav Sub\[9\]: 8/);
+    });
+
+    test("a number picks one of several layers that share a name", async ({ page, guard }) => {
+      const drawn = await openReference(page, guard, theme, FRAME);
+      const layers = page.locator('[data-pencil-name="Nav Sub"]');
+      await expect(layers).toHaveCount(8);
+      const words = await layers.allTextContents();
+      expect(await leaveOut(page, { remove: ["Nav Sub[2]"] })).toEqual([]);
+      expect(await layers.allTextContents()).toEqual(words.filter((_, at) => at !== 1));
+      await expect(drawn).toBeVisible();
     });
 
     test("a page larger than the window is compared in a window its pane fills", async ({ page, guard }) => {

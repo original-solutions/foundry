@@ -53,7 +53,7 @@ describe("Settings, AI accounts, Antigravity", () => {
     await page();
     const shown = await section();
     expect(within(shown).getByRole("heading", { level: 3 }).textContent).toBe("Antigravity");
-    expect(within(shown).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings  →"]);
+    expect(within(shown).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings →"]);
   });
 
   it("has no button but Sign in", async () => {
@@ -115,7 +115,7 @@ describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
     ["it is offline", since(INSTALL_CLI_SINCE), ["bare"]],
   ] as const)("links to the machine's settings while %s", async (_, protocols, offline) => {
     await page(protocols, true, [...offline]);
-    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings  →"]);
+    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings →"]);
   });
 });
 

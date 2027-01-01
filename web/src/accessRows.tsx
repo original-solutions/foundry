@@ -35,9 +35,11 @@ export function useGrokLines({ state, machines, here, setAdding, ask, focusAdd }
       setRefused((known) => ({ ...known, [id]: error.message }));
     },
   });
-  const rows = machines
-    .flatMap(({ id, name }) => grokAccounts(state.accounts, id).map((account) => ({ account, name })))
-    .sort((a, b) => a.account.email.localeCompare(b.account.email) || a.name.localeCompare(b.name));
+  const rows = machines.flatMap(({ id, name }) =>
+    grokAccounts(state.accounts, id)
+      .map((account) => ({ account, name }))
+      .sort((a, b) => a.account.email.localeCompare(b.account.email)),
+  );
   useEffect(() => {
     const gone = [...leaving.current].filter((id) => !rows.some(({ account }) => account.id === id));
     for (const id of gone) leaving.current.delete(id);

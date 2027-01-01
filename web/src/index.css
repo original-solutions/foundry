@@ -245,6 +245,7 @@ body {
   --set-accent-row: color-mix(in oklab, var(--set-accent) 7%, var(--set-card));
   --set-accent-mark: color-mix(in oklab, var(--set-accent) 14%, var(--set-card));
   --set-rail: color-mix(in oklab, var(--set-accent-text) 70%, var(--set-card));
+  --set-route: #9FBC6A;
   --set-on-accent: var(--flow-on-accent);
   --set-scrim: #00000070;
   --set-backdrop: #00000099;
@@ -284,6 +285,7 @@ body {
   --set-accent-row: color-mix(in oklab, var(--set-accent) 7%, var(--set-card));
   --set-accent-mark: color-mix(in oklab, var(--set-accent) 14%, var(--set-card));
   --set-rail: color-mix(in oklab, var(--set-accent-text) 70%, var(--set-card));
+  --set-route: #688338;
   --set-on-accent: #0E0F11;
   --set-scrim: #0E0F1129;
   --set-backdrop: #0E0F1166;

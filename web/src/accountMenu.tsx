@@ -136,16 +136,16 @@ export function Legend({ rows, machines }: { rows: TableRow[]; machines: number 
   const present = new Set(rows.flatMap((row) => row.cells.map((cell) => cell.state)));
   const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
   return (
-    <div data-testid="account-legend" className="flex min-h-[34px] w-full items-center justify-between gap-3">
+    <div data-testid="account-legend" className="flex min-h-[34px] w-full items-start pt-[3px] justify-between gap-3">
       <ul className="flex flex-wrap items-center pl-px">
         {[...keyed, ...keyedWhilePresent.filter((state) => present.has(state))].map((state) => (
-          <li key={state} className={`flex items-center gap-[7px] ${keyWidth[state] ?? "w-[120px]"}`}>
+          <li key={state} className={`flex items-start gap-[7px] ${keyWidth[state] ?? "w-[120px]"}`}>
             <CellMark state={state} />
-            <span className="text-[12px] font-medium whitespace-nowrap text-(--set-muted)">{stateWords[state]}</span>
+            <span className="pt-[5px] text-[12px] font-medium whitespace-nowrap text-(--set-muted)">{stateWords[state]}</span>
           </li>
         ))}
       </ul>
-      <p className="w-[197px] text-[12px] font-medium whitespace-nowrap text-(--set-muted)">{`${count(rows.length, "account")} across ${count(machines, "machine")}`}</p>
+      <p className="w-[197px] pt-[5px] text-[12px] font-medium whitespace-nowrap text-(--set-muted)">{`${count(rows.length, "account")} across ${count(machines, "machine")}`}</p>
     </div>
   );
 }

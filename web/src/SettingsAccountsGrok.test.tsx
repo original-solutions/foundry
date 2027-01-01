@@ -81,9 +81,9 @@ describe("Settings, AI accounts, Grok", () => {
     await page();
     expect((await section()).getByRole("heading", { level: 3 }).textContent).toBe("Grok");
     expect((await rows()).map((row) => row.textContent)).toEqual([
-      "Homename-w4   ·   FailedRemoveSign in again",
-      "workname-w4   ·   Signed inRemoveSign in again",
-      "workname-w5   ·   Signed outRemoveSign in",
+      "Homename-w4 · FailedRemoveSign in again",
+      "workname-w4 · Signed inRemoveSign in again",
+      "workname-w5 · Signed outRemoveSign in",
     ]);
   });
 
@@ -141,14 +141,14 @@ describe("Settings, AI accounts, Grok", () => {
     expect((await section()).getAllByRole("alert")).toHaveLength(1);
   });
 
-  it("puts the keyboard on Account priority once a removed account leaves the list", async () => {
+  it("puts the keyboard on Add account once a removed account leaves the list", async () => {
     const { reads } = fakeDaemon({ "POST /api/machines/w5/accounts/w5%2Fwork/remove": () => json(200, {}) });
     await page();
     await removeRow("workname-w5");
     await waitFor(() => expect(posts(reads)).toHaveLength(1));
     act(() => sync(held.filter((account) => account.id !== "w5/work")));
     expect(await rows()).toHaveLength(2);
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("link", { name: /Account priority/ })));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "+ Add account" })));
   });
 
   it("does not move the keyboard for an account whose Remove was refused", async () => {

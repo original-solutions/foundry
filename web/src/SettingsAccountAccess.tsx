@@ -8,7 +8,7 @@ import { providerLabel } from "./accounts";
 import { LockedReason } from "./SettingsFactory";
 import type { PageProps } from "./SettingsRow";
 
-const look = `flex h-[34px] shrink-0 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold whitespace-pre text-(--set-text) aria-disabled:opacity-50 ${outlined}`;
+const look = `flex h-[34px] shrink-0 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold whitespace-nowrap text-(--set-text) aria-disabled:opacity-50 ${outlined}`;
 
 function RowAction({ wide, className = "", ...rest }: { wide?: boolean } & ComponentProps<"button">) {
   return <button type="button" {...rest} className={`${look} ${wide ? "w-[180px]" : "px-4"} ${className}`} />;
@@ -18,7 +18,7 @@ function Card({ title, help, empty, label, children }: { title: string; help: st
   const heading = useId();
   return (
     <section aria-labelledby={heading} className={`flex min-w-0 flex-col rounded-[10px] bg-(--set-card) px-6 pb-5 ${outlined}`}>
-      <div className="flex min-h-[84px] flex-col gap-[5px] border-b border-(--set-border) pt-[21px] pb-3">
+      <div className="flex min-h-[84px] flex-col gap-1.5 border-b border-(--set-border) pt-[21px] pb-3">
         <h3 id={heading} className="text-[17px] font-semibold text-(--set-text)">
           {title}
         </h3>
@@ -37,10 +37,10 @@ function Card({ title, help, empty, label, children }: { title: string; help: st
 
 const row = "flex min-h-[69px] items-start gap-2.5 border-b border-(--set-border) pb-2.5";
 const name = "truncate text-[15px] font-semibold text-(--set-text)";
-const detail = "text-[13px] whitespace-pre-wrap text-(--set-muted)";
+const detail = "text-[13px] text-(--set-muted)";
 
 function Words({ children }: { children: ReactNode }) {
-  return <div className="flex min-w-0 flex-1 flex-col gap-[7px] pt-[13px]">{children}</div>;
+  return <div className="flex min-w-0 flex-1 flex-col gap-1.5 pt-3">{children}</div>;
 }
 
 const Older = ({ children }: { children: ReactNode }) => <p className="w-[220px] pt-3.5 text-[12px] leading-[17px] text-(--set-muted)">{children}</p>;
@@ -53,13 +53,13 @@ function GrokRow({ line }: { line: GrokLine }) {
         <span title={account.email} className={name}>
           {account.email}
         </span>
-        <span className={detail}>{`${machine}   ·   ${status}`}</span>
+        <span className={detail}>{`${machine} · ${status}`}</span>
         {refused && <Refusal message={refused} className="" />}
       </Words>
       {older ? (
         <Older>{older}</Older>
       ) : (
-        <div className="flex gap-2.5 pt-[17px]">
+        <div className="flex gap-2.5 pt-4">
           <RowAction onClick={(e) => line.askRemove(e.currentTarget)}>
             Remove
           </RowAction>
@@ -77,22 +77,23 @@ function AccountRow({ accounts, line }: { accounts: Accounts; line: AccessLine }
   return (
     <li className={row} {...(on ? ordered.dropTarget(identity.identity) : {})}>
       <Words>
-        <div className="flex min-w-0 text-[15px] font-semibold whitespace-pre text-(--set-text)">
+        <div className="truncate text-[15px] font-semibold text-(--set-text)">
           {on ? (
-            <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`shrink-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${focusRing}`}>
-              ⠿
-            </button>
+            <span className="relative has-[[aria-disabled=true]]:opacity-50">
+              <span aria-hidden="true">⠿</span>
+              <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`absolute inset-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default ${focusRing}`} />
+            </span>
           ) : (
-            <span className="invisible shrink-0">⠿</span>
+            <span className="invisible">⠿</span>
           )}
-          <span className="shrink-0">{`   ${position}    `}</span>
-          <span data-testid="access-account" title={identity.email} className="min-w-0 truncate">{`${providerLabel(provider)}   /   ${identity.email}`}</span>
+          {` ${position} `}
+          <span data-testid="access-account" title={identity.email}>{`${providerLabel(provider)} / ${identity.email}`}</span>
         </div>
         <span data-testid="access-detail" className={detail}>
-          {line.detail.join("    ·    ")}
+          {line.detail.join(" · ")}
         </span>
       </Words>
-      <div className="flex items-center gap-2.5 pt-[17px]">
+      <div className="flex items-center gap-2.5 pt-4">
         <RowAction aria-disabled={accounts.held || undefined} title={accounts.reason} onClick={(e) => !accounts.held && ordered.askRemove(identity, e.currentTarget)}>
           Remove
         </RowAction>
@@ -113,20 +114,19 @@ function Desktop({ accounts }: { accounts: Accounts }) {
   const grok = useGrokLines(accounts);
   const antigravity = antigravityLines(accounts);
   const lines = accessLines(accounts);
-  const { refusal, reason, holdAdd } = accounts;
+  const { refusal, reason, holdAdd, setAdding } = accounts;
   return (
     <div className="flex min-w-0 flex-1 flex-col">
       <div className="flex min-h-[100px] items-start gap-4 pb-5">
         <div className="flex min-w-0 flex-1 flex-col gap-2.5">
           <h2 className="text-[24px] text-(--set-text)">Account access</h2>
-          <p className="text-[14px] font-medium whitespace-pre-wrap text-(--set-muted)">{"AI accounts    /    Sign-in methods and machine-specific provider access."}</p>
+          <p className="text-[14px] font-medium text-(--set-muted)">AI accounts / Sign-in methods and machine-specific provider access.</p>
         </div>
         <Link
           to="/settings/$category"
           params={{ category: "accounts" }}
-          ref={holdAdd}
           className={`${look} mt-2.5 mr-0.5 w-[208px]`}>
-          {"Account priority  →"}
+          Account priority →
         </Link>
       </div>
       <div className="flex flex-wrap items-stretch gap-[21px]">
@@ -148,7 +148,7 @@ function Desktop({ accounts }: { accounts: Accounts }) {
                   <span className={detail}>{status}</span>
                 </Words>
                 {older && <Older>{older}</Older>}
-                <div className="pt-[17px]">
+                <div className="pt-4">
                   {signIn && (
                     <RowAction wide onClick={signIn}>
                       Sign in
@@ -156,7 +156,7 @@ function Desktop({ accounts }: { accounts: Accounts }) {
                   )}
                   {settings && (
                     <Link to="/settings/machines/$machine" params={{ machine: id }} className={`${look} w-[180px]`}>
-                      {"Machine settings  →"}
+                      Machine settings →
                     </Link>
                   )}
                 </div>
@@ -174,6 +174,13 @@ function Desktop({ accounts }: { accounts: Accounts }) {
           ))}
         </Card>
       </div>
+      <button
+        ref={holdAdd}
+        type="button"
+        onClick={() => setAdding({})}
+        className={`mt-[50px] flex h-[34px] w-[183px] shrink-0 items-center justify-center rounded-md bg-(--set-accent) text-[13px] font-semibold text-(--set-on-accent) ${focusRing}`}>
+        + Add account
+      </button>
     </div>
   );
 }

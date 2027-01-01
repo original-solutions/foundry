@@ -79,7 +79,7 @@ function Connectors({ rows }: { rows: TableRow[] }) {
       {lines.map(({ column, top, bottom }) => (
         <span
           key={`${column} ${bottom}`}
-          className="absolute w-[1.5px] bg-[repeating-linear-gradient(to_bottom,var(--set-rail)_0_3px,transparent_3px_5px)]"
+          className="absolute w-[1.5px] bg-[repeating-linear-gradient(to_bottom,var(--set-route)_0_3px,transparent_3px_5px)]"
           style={{ left: LEAD - 150 + 50 + COLUMN * column, top: top * ROW + 45, height: (bottom - top) * ROW - 27 }}
         />
       ))}
@@ -98,14 +98,14 @@ function Row({ accounts, row, position, ordered }: { accounts: Accounts; row: Ta
             <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`absolute top-[22px] left-2.5 flex cursor-grab rounded text-(--set-muted) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${focusRing}`}>
               <GripIcon />
             </button>
-            <span data-testid="account-position" className="absolute top-[22px] left-[34px] text-[12px] font-medium text-(--set-muted)">
+            <span data-testid="account-position" className="absolute top-[22px] left-[34px] font-flow-mono text-[12px] font-medium text-(--set-muted)">
               {position}
             </span>
           </>
         ) : (
           <PersonIcon className="absolute top-[22px] left-[30px] text-(--set-muted)" />
         )}
-        <div className="absolute inset-y-0 right-2 left-[58px] flex flex-col justify-center gap-px">
+        <div className="absolute inset-y-0 right-2 left-[58px] flex flex-col justify-center gap-px pb-[3px]">
           <span data-testid="account-email" title={row.name} className="truncate text-[14px] font-semibold text-(--set-text)">
             {row.name}
           </span>
@@ -136,20 +136,20 @@ function Section({ accounts, label, count, rows, ordered, onAdd, sessionDefault,
     <section aria-labelledby={heading} className={`relative flex ${sessionDefault ? "min-h-[150px]" : "min-h-[120px]"}`}>
       <span aria-hidden="true" className="absolute inset-x-0 top-0 z-[21] h-px bg-(--set-border)" />
       <div className="sticky left-0 z-20 w-[150px] shrink-0 bg-(--set-card)">
-        <h3 id={heading} className="absolute top-[18px] left-[18px] text-[15px] font-semibold text-(--set-text)">
+        <h3 id={heading} className="absolute top-[19px] left-[18px] text-[15px] font-semibold text-(--set-text)">
           {label}
         </h3>
         <p className="absolute top-[43px] left-[18px] text-[12px] font-medium text-(--set-muted)">{count}</p>
         {onAdd && (
           <button type="button" aria-label={`Add account for ${label}`} onClick={onAdd} className={`absolute top-[69px] left-4 flex items-center gap-[5px] rounded text-[12px] font-semibold whitespace-nowrap text-(--set-accent-text) ${focusRing}`}>
-            <ProviderPlusIcon />
+            <ProviderPlusIcon className="relative top-px" />
             <span>Add account</span>
           </button>
         )}
         {sessionDefault && (
-          <p title={sessionDefault} className="absolute top-[113px] left-[18px] flex items-center gap-4 text-[12px] font-semibold whitespace-nowrap text-(--set-accent-text)">
+          <p title={sessionDefault} className="absolute top-[113px] left-[18px] flex items-end gap-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-accent-text)">
             <span>Session default</span>
-            <SmallNoteIcon />
+            <SmallNoteIcon className="text-(--set-muted)" />
           </p>
         )}
       </div>
@@ -171,10 +171,11 @@ export function AccountTable({ accounts, claude, codex, antigravity, sessionDefa
   const columns = columnsOf(accounts.machines);
   const many = (n: number) => `${n} account${n === 1 ? "" : "s"}`;
   return (
-    <div data-testid="account-table" className={`w-full overflow-hidden rounded-[11px] bg-(--set-card) ${outlined}`}>
+    <div data-testid="account-table" className="relative w-full overflow-hidden rounded-[11px] bg-(--set-card) pb-0.5">
+      <span aria-hidden="true" className={`pointer-events-none absolute inset-0 z-30 rounded-[11px] ${outlined}`} />
       <div className="scroll-pr-[57px] scroll-pl-[336px] overflow-x-auto">
         <div style={{ minWidth: LEAD + COLUMN * columns.length + 57 }}>
-          <div className="flex h-[50px] bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">
+          <div className="flex h-[50px] bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)">
             <span className="sticky left-0 z-20 w-[150px] shrink-0 bg-(--set-raised) pt-[17px] pl-[18px]">Provider</span>
             <span className="sticky left-[150px] z-10 w-[186px] shrink-0 bg-(--set-raised) pt-[17px] pl-3.5">Account</span>
             {columns.map((machine) => (
@@ -182,7 +183,7 @@ export function AccountTable({ accounts, claude, codex, antigravity, sessionDefa
                 key={machine.id}
                 data-testid="machine-column"
                 title={machine.status === "offline" ? `${machine.name} is offline` : machine.name}
-                className={`w-[101px] shrink-0 truncate px-1 pt-[18px] text-center font-flow-mono text-[11px] ${machine.status === "offline" ? "opacity-50" : ""}`}>
+                className={`w-[101px] shrink-0 truncate px-1 pt-[17px] text-center font-flow-mono text-[11px] ${machine.status === "offline" ? "opacity-50" : ""}`}>
                 {machine.name}
               </span>
             ))}

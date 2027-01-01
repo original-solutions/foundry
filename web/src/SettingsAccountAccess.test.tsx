@@ -47,6 +47,12 @@ describe("Account access", () => {
     expect(screen.getByRole("link", { name: /Account priority/ }).getAttribute("href")).toBe("/settings/accounts");
   });
 
+  it("adds an account from the button under the cards", async () => {
+    await page([]);
+    fireEvent.click(screen.getByRole("button", { name: "+ Add account" }));
+    expect(await screen.findByRole("dialog", { name: "Sign in to Claude" })).toBeTruthy();
+  });
+
   it("lists each Claude and Codex account in its order, with the disabled ones after the enabled of their provider", async () => {
     await page([record("claude", "w4", "home"), record("claude", "w4", "work"), record("claude", "w5", "work"), record("claude", "w4", "off"), record("codex", "w4", "team", { kind: "api_key", identity: "key/team" })], { shared: claudeOrder(["off", "work", "home"], ["off"]) });
     expect(rows("Claude and Codex").map((li) => within(li).getByTestId("access-account").textContent?.replace(/\s+/g, " "))).toEqual(["Claude / work", "Claude / home", "Claude / off", "Codex / team"]);

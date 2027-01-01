@@ -25,7 +25,7 @@ export function ProviderControl({ accounts, phone }: { accounts: Accounts; phone
       <DropdownMenu.Root>
         <DropdownMenu.Trigger asChild onPointerDown={ignoreWhile(held)} onKeyDown={ignoreWhile(held, menuKeys)}>
           <button type="button" aria-disabled={held || undefined} aria-labelledby={`${id}-label ${id}-value`} className={control}>
-            <span id={`${id}-value`} className="flex-1 truncate">
+            <span id={`${id}-value`} className="mb-px flex-1 truncate">
               {providerLabel(defaults.provider)}
             </span>
             <Chevron className="text-(--set-muted)" />
@@ -60,7 +60,7 @@ export function ModelControl({ accounts, phone }: { accounts: Accounts; phone?: 
         disabled={held}
         trigger={() => (
           <button type="button" aria-disabled={held || undefined} aria-labelledby={`${id}-label ${id}-value`} className={control}>
-            <span id={`${id}-value`} className="flex-1 truncate">
+            <span id={`${id}-value`} className="mb-px flex-1 truncate">
               {defaults.model}
             </span>
             <Chevron className="text-(--set-muted)" />
@@ -89,7 +89,7 @@ export function EffortControl({ accounts }: { accounts: Accounts }) {
         onKeyDown={ignoreWhile(held, menuKeys)}
         onMouseDown={ignoreWhile(held)}
         icon={ChevronDownIcon}
-        className={`h-10 w-full rounded-[7px] bg-(--set-card) text-[14px] font-medium text-(--set-text) ${outlined}`}
+        className={`h-10 w-full rounded-[7px] bg-(--set-card) px-[3px] text-[14px] font-medium text-(--set-text) ${outlined}`}
       />
       {odd(defaults.effort) && <p className="text-[11px] text-(--set-warn)">{effortHelp(defaults.effort)}</p>}
     </div>
@@ -125,10 +125,10 @@ const band: CSSProperties = { backgroundColor: "var(--set-raised)" };
 
 function Route() {
   return (
-    <span aria-hidden="true" className="relative mb-[11px] h-6 w-11 shrink-0 self-end @max-[860px]:hidden">
-      <span className="absolute top-[11px] left-0 h-0.5 w-3.5 bg-(--set-rail)" />
+    <span aria-hidden="true" className="relative mb-3 h-6 w-11 shrink-0 self-end @max-[860px]:hidden">
+      <span className="absolute top-[11px] left-0 h-0.5 w-3.5 bg-(--set-route)" />
       <span className="absolute top-2 left-[18px] size-2 rounded-full bg-(--set-accent)" />
-      <span className="absolute top-[11px] left-[30px] h-0.5 w-3.5 bg-(--set-rail)" />
+      <span className="absolute top-[11px] left-[30px] h-0.5 w-3.5 bg-(--set-route)" />
     </span>
   );
 }
@@ -137,7 +137,7 @@ export function DefaultsBand({ accounts }: { accounts: Accounts }) {
   return (
     <section aria-labelledby="session-defaults" className="@container w-full">
       <div style={band} className={`flex min-h-28 w-full items-start rounded-[11px] px-[22px] py-[22px] @max-[860px]:flex-col @max-[860px]:items-stretch @max-[860px]:gap-4 ${outlined}`}>
-        <div className="flex w-[254px] shrink-0 flex-col gap-[7px] pt-2.5 @max-[860px]:pt-0">
+        <div className="flex w-[254px] shrink-0 flex-col gap-2 pt-2.5 @max-[860px]:pt-0">
           <h3 id="session-defaults" className="text-[17px] font-semibold text-(--set-text)">
             Session defaults
           </h3>
