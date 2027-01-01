@@ -107,7 +107,7 @@ export interface Parent {
   hash?: string;
 }
 
-const backLook = "flex h-full min-w-0 items-start gap-[3px] pt-[14px] pr-3 pl-[13px] font-flow text-[14px] leading-[17px] font-semibold text-(--set-accent-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
+export const backLook = "flex h-full min-w-0 items-start gap-[3px] pt-[14px] pr-3 pl-[13px] font-flow text-[14px] leading-[17px] font-semibold text-(--set-accent-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
 
 const besideLook = "flex h-full shrink-0 items-start pt-[15px] pr-[22px] pl-4 text-(--set-muted) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
 
@@ -119,7 +119,7 @@ function SlidersIcon() {
   );
 }
 
-function BackTo({ children }: { children: string }) {
+export function BackTo({ children }: { children: string }) {
   return (
     <>
       <LineChevronIcon to="left" size={20} />
@@ -130,9 +130,9 @@ function BackTo({ children }: { children: string }) {
 
 export function SettingsBack({ groups, where, parent }: { groups: NavGroup[]; where: Where; parent: Parent | undefined }) {
   return (
-    <div data-testid="settings-back" className="flex h-8 shrink-0 justify-between min-[720px]:hidden">
+    <div id="settings-back" data-testid="settings-back" className="flex h-8 shrink-0 justify-between min-[720px]:hidden">
       {parent && (
-        <Link to={parent.to} params={parent.params} hash={parent.hash} className={backLook}>
+        <Link to={parent.to} params={parent.params} hash={parent.hash} className={`${backLook} [:has(>[data-own-back])>&]:hidden`}>
           <BackTo>{parent.label}</BackTo>
         </Link>
       )}
