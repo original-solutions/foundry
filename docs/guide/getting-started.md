@@ -31,7 +31,7 @@ Once the fleet has a project, step 3 is ticked and the task box opens whether or
 
 ![Step 3, Pick a repo, with the list open: a search field over three repos, the first marked Private, and the link Use a repo address instead under it](images/getting-started-repo.png)
 
-Picking a repo adds it as a project that uses that login, and opens the task step. Foundry downloads the repo while you write the task: step 3 reads **Downloading you/shop…** until it is done. If the download fails, step 3 says why and offers **Try again**, and the project stays. A repo with no commits is not added: push one, then pick it again. If the list cannot be read, its reason shows with **Try again**.
+Picking a repo adds it as a project that uses that login, and opens the task step. Foundry downloads the repo while you write the task: step 3 reads **Downloading shop…** until it is done. If the download fails, step 3 says why and offers **Try again**, and the project stays. A repo with no commits is not added: push one, then pick it again. If the list cannot be read, its reason shows with **Try again**.
 
 When the repo has no [`.dw/config.yml`](../install.md#check-a-dwconfigyml-before-it-merges) with a `factory` block, the task box already holds a task that asks Claude to write one and open a pull request with it. Edit it, or replace it with a task of your own. Nothing starts until you press **Start**.
 

@@ -61,7 +61,7 @@ Record: what the row read, whether each dialog closed by itself, and any sign-in
 ## C3 Project
 
 1. **Pick the repo.** Under **Pick a repo**, open **Choose a repo**, type part of the test repo's name in **Search by owner or name** and press `Enter` on it. If it is not in the list, note what the line under the list says, then press **Use a repo address instead** and paste `https://github.com/<owner>/<repo>`.
-2. **Check it arrived.** The step gets a tick with the project's face and repo, and **Start your first task** opens without waiting for the download. The step reads `Downloading <owner>/<repo>…` until the download is done. A refusal or a failed download says why, and a failed download offers **Try again**.
+2. **Check it arrived.** The step gets a tick with the project's face and repo, and **Start your first task** opens without waiting for the download. The step reads `Downloading <repo>…` until the download is done. A refusal or a failed download says why, and a failed download offers **Try again**.
 
 Passes when: a repo picked from the list on the first-run screen, or given there by its address, is added as an `https://github.com/` project, and the task step opens on it
 
