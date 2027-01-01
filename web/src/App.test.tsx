@@ -1519,7 +1519,7 @@ describe("App", () => {
       expect(within(nav).queryByRole("link", { name: "← Board" })).toBeNull();
       expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
       expect(screen.getByRole("heading", { name: "Factory" })).toBeDefined();
-      expect(await within(nav).findByText(/3 runs at once/)).toBeDefined();
+      expect(await within(nav).findByText(/3 runs/)).toBeDefined();
       expect(within(nav).getByRole("link", { name: /^Factory/ }).getAttribute("aria-current")).toBe("page");
       expect(within(nav).getByRole("link", { name: /^Projects/ }).textContent).toContain("1 project · factory on 0");
       expect(within(nav).getByRole("link", { name: /^This browser/ }).textContent).toContain("notifications · system · keys");
@@ -1530,7 +1530,7 @@ describe("App", () => {
       expect(await screen.findByRole("spinbutton", { name: "Runs at once" })).toBeDefined();
     });
 
-    it("scrolls the open category into sight in the nav, as a phone's row of categories cuts the last ones off", async () => {
+    it("scrolls the open category into sight in the menu, as a short window cuts the last ones off", async () => {
       daemonActions(factoryIs(fleetFactory));
       const scrolled: Element[] = [];
       Element.prototype.scrollIntoView = function (this: Element) {
@@ -1547,7 +1547,7 @@ describe("App", () => {
       }
     });
 
-    it("lists each machine under Machines, linked to its page, with a chip", async () => {
+    it("counts the machines on Machines and badges the one that is offline, listing none of them", async () => {
       daemonActions(factoryIs(fleetFactory));
       await open("/settings/machines", {
         ...live,
@@ -1556,11 +1556,8 @@ describe("App", () => {
         online: [ME],
       });
       const nav = await screen.findByRole("navigation", { name: "Settings" });
-      const laptop = await within(nav).findByRole("link", { name: /laptop/ });
-      expect(laptop.getAttribute("href")).toBe(`/settings/machines/${OTHER}`);
-      expect(laptop.textContent).toContain("offline");
-      expect(within(nav).getByRole("link", { name: /studio/ }).textContent).toContain("coordinator");
-      expect(within(nav).getByRole("link", { name: /^Machines/ }).textContent).toContain("2 machines · 1 offline");
+      expect((await within(nav).findByRole("link", { name: /^Machines/ })).textContent).toBe("Machines1 offline2 machines");
+      expect(within(nav).queryByRole("link", { name: /laptop|studio/ })).toBeNull();
     });
 
     it("shows the Projects page, and the Machines page and a machine's page with their controls", async () => {
@@ -1679,12 +1676,12 @@ describe("App", () => {
       answer("GET /api/factory", () => json(200, { ...fleetFactory, settings: { ...fleetFactory.settings, max_runs: 4 } }));
       act(() => events.deliver(JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 99 }) })));
       await waitFor(() => expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("4"));
-      await waitFor(() => expect(nav().textContent).toContain("4 runs at once"));
+      await waitFor(() => expect(nav().textContent).toContain("4 runs"));
 
       answer("GET /api/factory", () => json(200, { ...fleetFactory, settings: { ...fleetFactory.settings, max_runs: 6 } }));
       act(() => events.deliver(JSON.stringify({ type: "factory_status", protocol: 5, status: heldStatus(2) })));
       await waitFor(() => expect((screen.getByRole("spinbutton", { name: "Runs at once" }) as HTMLInputElement).value).toBe("6"));
-      await waitFor(() => expect(nav().textContent).toContain("6 runs at once"));
+      await waitFor(() => expect(nav().textContent).toContain("6 runs"));
     });
 
     it("does not render the board at /settings, for a fleet that has workspaces", async () => {
@@ -1709,7 +1706,7 @@ describe("App", () => {
       daemonActions(factoryIs(fleetFactory));
       await open("/settings", live);
       const nav = await screen.findByRole("navigation", { name: "Settings" });
-      const line = "opus · high effort · 3 runs at once · 2 gates at once · looks every 30s · feedback every 300s";
+      const line = "opus · high · 3 runs · 2 gates";
       await waitFor(() => expect(within(nav).getByRole("link", { name: /^Factory/ }).querySelector("[title]")?.getAttribute("title")).toBe(line));
     });
 
@@ -1781,7 +1778,7 @@ describe("App", () => {
         const links = within(nav).getAllByRole("link").map((l) => l.textContent ?? "");
         expect(links.findIndex((t) => t.startsWith("Director"))).toBe(links.findIndex((t) => t.startsWith("Skills")) + 1);
         const director = within(nav).getByRole("link", { name: /^Director/ });
-        expect(director.textContent).toContain("needs info: off · retry: off · disputed: off · 1 answer per issue");
+        expect(director.textContent).toContain("running");
         fireEvent.click(director);
         await waitFor(() => expect(pathname(r)).toBe("/settings/director"));
         expect(await screen.findByRole("heading", { name: "Director" })).toBeDefined();

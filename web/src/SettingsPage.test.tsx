@@ -30,7 +30,7 @@ describe("SettingsPage integrations", () => {
     const vims = within(nav()).getByRole("link", { name: /Vims/ });
     expect(vims.getAttribute("aria-current")).toBe("page");
     expect(vims.getAttribute("href")).toBe("/settings/integrations/vims");
-    expect(vims.textContent).toMatch(/^Vims\s*tomkaczocha · 8 vCPU$/);
+    expect(vims.textContent).toMatch(/^Vims\s*8 vCPU$/);
   });
 
   it("treats /settings/plugins like any other address there is no page for", async () => {
@@ -79,8 +79,43 @@ describe("SettingsPage integrations", () => {
   });
 });
 
-describe("SettingsPage on a phone's tab row", () => {
-  it("scrolls the open entry into view on a page under it, where its own list is hidden, and marks it open", async () => {
+describe("SettingsPage's way back on a phone", () => {
+  const machines: MachineView[] = [{ id: "m1", name: "studio", listed: true, status: "online", sample: null, workspaces: [] }];
+  async function back(path: string) {
+    mockFetch(json(200, overview), json(200, overview), json(200, overview), json(200, overview));
+    const view = await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects: [{ id: "p1", name: "demo", repo: "o/demo" }] } as never) }, machines })} />, path);
+    return { ...view, row: screen.getByTestId("settings-back") };
+  }
+
+  it.each(["/settings", "/settings/factory", "/settings/browser", "/settings/integrations/vims"])("goes back to the list of all settings from %s, in place of the row of categories", async (path) => {
+    const { row } = await back(path);
+    expect(row.textContent).toBe("Settings");
+    expect(within(row).queryByRole("link")).toBeNull();
+    fireEvent.click(within(row).getByRole("button", { name: "All settings" }));
+    expect(within(await screen.findByRole("dialog", { name: "All settings" })).getAllByRole("link")).toHaveLength(12);
+    expect(nav().className.split(" ")).toContain("max-[719px]:hidden");
+  });
+
+  it.each([
+    ["/settings/machines/m1", "All machines", "/settings/machines"],
+    ["/settings/projects/p1", "All projects", "/settings/projects"],
+    ["/settings/watching", "This browser", "/settings/browser"],
+  ])("goes back to its parent from %s, and keeps every category two presses away", async (path, label, href) => {
+    const { row } = await back(path);
+    const links = within(row).getAllByRole("link");
+    expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([[label, href]]);
+    fireEvent.click(within(row).getByRole("button", { name: "All settings" }));
+    expect(await screen.findByRole("dialog", { name: "All settings" })).toBeDefined();
+  });
+
+  it("is a phone's control: hidden beside the menu on a wide screen", async () => {
+    const { row } = await back("/settings/factory");
+    expect(row.className.split(" ")).toContain("min-[720px]:hidden");
+  });
+});
+
+describe("SettingsPage's menu on a page under an entry", () => {
+  it("scrolls the parent entry into view and marks it open", async () => {
     const scrolled: Element[] = [];
     const had = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
     Element.prototype.scrollIntoView = function (this: Element) {
@@ -92,8 +127,7 @@ describe("SettingsPage on a phone's tab row", () => {
       await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings() }, machines })} />, "/settings/machines/m1");
       const entry = within(nav()).getByRole("link", { name: /^Machines/ });
       expect(scrolled).toContain(entry);
-      expect(entry.className.split(" ")).toContain("max-[719px]:bg-(--group-wash)");
-      expect(entry.querySelector("span")!.className.split(" ")).toContain("max-[719px]:text-(--group)");
+      expect(entry.getAttribute("aria-current")).toBe("page");
     } finally {
       if (had) Object.defineProperty(Element.prototype, "scrollIntoView", had);
       else delete (Element.prototype as Partial<Element>).scrollIntoView;
@@ -118,16 +152,15 @@ describe("SettingsPage's All settings on a phone", () => {
     return { ...view, sheet: await screen.findByRole("dialog", { name: "All settings" }) };
   }
 
-  it("opens every category in a dialog with what it holds now, the machines with their chips and the group names, the open page marked", async () => {
+  it("opens every category in a dialog with what it holds now and the group names, the open page marked", async () => {
     const { sheet } = await phone("/settings/browser");
     const links = within(sheet).getAllByRole("link");
     const row = document.querySelector<HTMLElement>('nav[aria-label="Settings"]')!;
     expect(links.map((l) => l.getAttribute("href"))).toEqual([...row.querySelectorAll("a")].map((l) => l.getAttribute("href")));
     expect([...sheet.querySelectorAll("p.uppercase")].map((p) => p.textContent)).toEqual(["Operations", "Intelligence", "Integrations", "Personal"]);
-    expect(within(sheet).getByRole("link", { name: /^Machines/ }).textContent).toContain("2 machines · 1 offline");
-    expect(within(sheet).getByRole("link", { name: /^build-box/ }).textContent).toContain("offline");
-    expect(within(sheet).getByRole("link", { name: /^studio/ }).textContent).toContain("coordinator");
-    expect(within(sheet).getByRole("link", { name: /^Vims/ }).textContent).toContain("tomkaczocha · 8 vCPU");
+    expect(within(sheet).getByRole("link", { name: "Machines 1 offline 2 machines · Vims" })).toBeDefined();
+    expect(within(sheet).queryByRole("link", { name: /build-box|studio/ })).toBeNull();
+    expect(within(sheet).getByRole("link", { name: /^Vims/ }).textContent).toContain("8 vCPU");
     const open = within(sheet).getByRole("link", { name: /^This browser/ });
     expect(open.getAttribute("aria-current")).toBe("page");
     await waitFor(() => expect(document.activeElement).toBe(open));
@@ -135,16 +168,11 @@ describe("SettingsPage's All settings on a phone", () => {
     for (const element of [sheet, ...sheet.querySelectorAll("[class]")]) expect(element.getAttribute("class") ?? "").not.toMatch(/(^|\s)hidden(\s|$)/);
   });
 
-  it("opens the page picked in the dialog, even a machine's, and closes the dialog", async () => {
+  it("opens the page picked in the dialog, and closes the dialog", async () => {
     const { sheet, router } = await phone("/settings/factory");
-    fireEvent.click(within(sheet).getByRole("link", { name: /^build-box/ }));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/machines/m2"));
+    fireEvent.click(within(sheet).getByRole("link", { name: /^Machines/ }));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/settings/machines"));
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "All settings" })).toBeNull());
-  });
-
-  it("is a phone's control: hidden beside the nav column on a wide screen", async () => {
-    await at("/settings/factory");
-    expect(screen.getByRole("button", { name: "All settings" }).className.split(" ")).toContain("min-[720px]:hidden");
   });
 });
 
@@ -163,21 +191,20 @@ describe("SettingsPage AI accounts", () => {
     const entry = within(nav()).getByRole("link", { name: /^AI accounts/ });
     expect(entry.getAttribute("aria-current")).toBe("page");
     expect(entry.getAttribute("data-testid")).toBe("ai-accounts-nav-item");
-    expect(entry.textContent).toContain("Claude · 2 accounts · 1 at limit");
+    expect(entry.textContent).toBe("AI accounts1 at limitClaude");
     expect(screen.getByRole("heading", { name: "AI accounts" })).toBeDefined();
     expect(screen.getByTestId("settings-main").textContent).toContain("alex@acme.dev");
   });
 });
 
 describe("SettingsPage AI accounts nav palette", () => {
-  it("draws every nav entry and sub-list in the Settings palette, not the neutral one", async () => {
+  it("draws every nav entry in the Settings palette, not the neutral one", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
     const state = { ...emptyState, synced: true, settings: settings({ host: { vims: { kind: "vims", login: "tomkaczocha", vcpu_limit: 8 } } }) };
     const sample = { load_per_core: 0.1, free_memory: 1, free_disk: 1, sessions: 0, update_refused: null, version: null, update_ready: null };
     const machines = [{ id: "w4", name: "foundry-w4", listed: true, status: "online" as const, sample, workspaces: [] }];
     await renderApp(<SettingsPage {...pageProps({ state, machines })} />, "/settings/integrations/vims");
-    const sublists = within(nav()).getAllByRole("list");
-    expect(sublists).toHaveLength(1);
+    expect(within(nav()).queryAllByRole("list")).toHaveLength(0);
     const classes = [nav(), ...nav().querySelectorAll("*")].map((element) => element.getAttribute("class") ?? "");
     expect(classes.filter((c) => /neutral-/.test(c))).toEqual([]);
   });
@@ -198,12 +225,12 @@ describe("SettingsPage's menu look", () => {
     }
   });
 
-  it("marks a machine's row, not the Machines entry, while that machine's page is open", async () => {
+  it("lists no machine under Machines, and marks Machines while a machine's page is open", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
     const machines: MachineView[] = ["studio", "build-box"].map((name, i) => ({ id: `m${i + 1}`, name, listed: true, status: "online", sample: null, workspaces: [] }));
     await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings() }, machines })} />, "/settings/machines/m2");
     const washed = [...nav().querySelectorAll("a")].filter((a) => a.className.split(" ").includes("bg-(--group-wash)"));
-    expect(washed.map((a) => a.textContent)).toEqual(["build-box"]);
+    expect(washed.map((a) => a.textContent)).toEqual(["Machines2 machines"]);
     expect(washed[0]!.getAttribute("aria-current")).toBe("page");
   });
 
@@ -233,9 +260,55 @@ describe("SettingsPage schedules", () => {
     expect(links.indexOf("/settings/schedules")).toBe(links.indexOf("/settings/projects") + 1);
     const entry = within(nav()).getByRole("link", { name: /^Schedules/ });
     expect(entry.getAttribute("aria-current")).toBe("page");
-    expect(entry.textContent).toContain("2 schedules · 1 paused");
+    expect(entry.textContent).toBe("Schedules1 paused2 daily");
     expect(screen.getByRole("heading", { name: "Schedules" })).toBeDefined();
     expect(await screen.findByRole("listitem", { name: "Bump the deps" })).toBeDefined();
+  });
+});
+
+describe("SettingsPage's next scheduled run", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("says when the next schedule that is not paused runs, from the same read the Schedules page makes", async () => {
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse("2027-01-01T20:00:00Z") });
+    const one = (id: string, paused: boolean) => ({ id, project: "p1", base: "", name: id, model: "opus", prompt: id, when: { every: "day" as const, hour: 8, minute: 0 }, zone: "UTC", paused, armed: 0, fired: null });
+    const schedules = { s1: one("s1", false), s2: one("s2", false), s3: one("s3", true) };
+    const next = { s1: "2027-01-02T09:00:00Z", s2: "2027-01-02T08:00:00Z", s3: "2027-01-02T07:00:00Z" };
+    const fetched = vi.fn(async (url: string) => (url === "/api/schedules" ? json(200, { schedules: Object.values(schedules).map((s) => ({ ...s, next: Date.parse(next[s.id as keyof typeof next]) })) }) : json(200, overview)));
+    vi.stubGlobal("fetch", fetched);
+    await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ schedules }) } })} />, "/settings/factory");
+    await waitFor(() => expect(within(nav()).getByRole("link", { name: /^Schedules/ }).textContent).toBe("Schedules1 paused3 daily · next 08:00 tomorrow"));
+  });
+
+  it("asks for no schedules while there are none", async () => {
+    const fetched = vi.fn(async () => json(200, overview));
+    vi.stubGlobal("fetch", fetched);
+    await at("/settings/factory");
+    expect(fetched.mock.calls.flat()).not.toContain("/api/schedules");
+  });
+});
+
+describe("SettingsPage's stopped projects", () => {
+  const status = (project: string, over: object) => ({ project, pass: 3, holds: true, generation: 7, not_holding: null, idle: null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "app" }, ...over });
+  const project = (id: string, over: object) => ({ id, name: id, factory: { on: true, logins: ["tom"], login: "tom", paused: false, priority: "normal" }, writer: ME, status: status(id, over) });
+  const projects = ["p1", "p2"].map((id) => ({ id, name: id, repo: `o/${id}` }));
+
+  async function entry(...listed: object[]) {
+    const read = { ...overview, projects: listed };
+    mockFetch(json(200, read), json(200, read), json(200, read), json(200, read));
+    await renderApp(<SettingsPage {...pageProps({ state: { ...emptyState, synced: true, settings: settings({ projects } as never) } })} />, "/settings/browser");
+    return within(nav()).getByRole("link", { name: /^Projects/ });
+  }
+
+  it("counts a project whose factory has a problem that stops it", async () => {
+    const link = await entry(project("p1", { owner_ignored: true }), project("p2", {}));
+    await waitFor(() => expect(link.textContent).toContain("2 projects · 1 stopped"));
+    expect(within(link).getByTitle("1 stopped").textContent).toContain("1");
+  });
+
+  it("does not count a project that only signs in as a person", async () => {
+    const link = await entry(project("p1", { owner_ignored: true }), project("p2", { credential: { kind: "login", login: "tom" } }));
+    await waitFor(() => expect(link.textContent).toContain("2 projects · 1 stopped"));
   });
 });
 
@@ -255,13 +328,14 @@ describe("SettingsPage skills", () => {
     expect(screen.queryByRole("button", { name: "Add skills" })).toBeNull();
   });
 
-  it("adds every held lesson, exported ones too, to the Skills summary", async () => {
+  it("badges Skills with every held lesson, exported ones too, and says what the count is", async () => {
     mockFetch(json(200, overview), json(200, overview), json(200, overview), json(200, overview));
     const lesson = (id: string, exported: boolean) => ({ id, skill: "a", text: "- t", session: "s", project: null, at: 1, exported });
     const held = { m1: { logins: [], skill: false, default: null, gateway: null, vims: null, hub: [{ name: "a", description: "d" }] } };
     const state = { ...emptyState, synced: true, held, settings: settings({ lessons: { l1: lesson("l1", false), l2: lesson("l2", false), l3: lesson("l3", true) } }) };
     await renderApp(<SettingsPage {...pageProps({ state })} />, "/settings/factory");
-    expect(within(nav()).getByRole("link", { name: /^Skills/ }).textContent).toContain("1 skill · 3 new lessons");
+    const skills = within(nav()).getByRole("link", { name: "Skills 3 new lessons 1 skill" });
+    expect(within(skills).getByTitle("3 new lessons").textContent).toContain("3 new");
   });
 
   it("reads None for Skills when no machine has a hub", async () => {
