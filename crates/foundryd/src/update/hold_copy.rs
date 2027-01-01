@@ -1,20 +1,97 @@
-use std::io;
+use std::fs::{self, File};
+use std::io::{self, BufReader, Read};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 
-fn put(_home: &Path, _exe: &Path) -> io::Result<()> {
-    Ok(())
+use nix::errno::Errno;
+use nix::sys::signal::kill;
+use nix::unistd::Pid;
+
+use crate::home::{BIN, HOLD, hold_copy};
+
+const MODE: u32 = 0o755;
+const NEW: &str = ".new";
+
+pub(crate) fn put(home: &Path, exe: &Path) -> io::Result<()> {
+    let folder = home.join(BIN);
+    fs::create_dir_all(&folder)?;
+    remove_unfinished(&folder);
+    let copy = hold_copy(home);
+    if is_copy_of(&copy, exe)? {
+        return Ok(());
+    }
+    let new = folder.join(format!("{HOLD}.{}{NEW}", std::process::id()));
+    let put = write_copy(exe, &new).and_then(|()| fs::rename(&new, &copy));
+    if put.is_err() {
+        let _ = fs::remove_file(&new);
+    }
+    put
+}
+
+fn write_copy(exe: &Path, new: &Path) -> io::Result<()> {
+    crate::removal::gone(fs::remove_file(new))?;
+    fs::copy(exe, new)?;
+    fs::set_permissions(new, fs::Permissions::from_mode(MODE))?;
+    File::open(new)?.sync_all()
+}
+
+fn is_copy_of(copy: &Path, exe: &Path) -> io::Result<bool> {
+    let Ok(held) = fs::symlink_metadata(copy) else {
+        return Ok(false);
+    };
+    let usable = held.is_file() && held.permissions().mode() & 0o777 == MODE;
+    if !usable || held.len() != fs::metadata(exe)?.len() {
+        return Ok(false);
+    }
+    same_bytes(File::open(copy)?, File::open(exe)?)
+}
+
+fn same_bytes(one: File, other: File) -> io::Result<bool> {
+    let (mut one, mut other) = (BufReader::new(one), BufReader::new(other));
+    let (mut a, mut b) = (vec![0; 1 << 16], vec![0; 1 << 16]);
+    loop {
+        let read = one.read(&mut a)?;
+        if read == 0 {
+            return Ok(other.read(&mut b[..1])? == 0);
+        }
+        match other.read_exact(&mut b[..read]) {
+            Ok(()) if a[..read] == b[..read] => {}
+            Ok(()) => return Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    }
+}
+
+fn remove_unfinished(folder: &Path) {
+    let Ok(entries) = fs::read_dir(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let ended = name
+            .to_str()
+            .and_then(|name| {
+                name.strip_prefix(HOLD)?
+                    .strip_prefix('.')?
+                    .strip_suffix(NEW)
+            })
+            .and_then(|pid| pid.parse::<i32>().ok())
+            .is_some_and(|pid| kill(Pid::from_raw(pid), None) == Err(Errno::ESRCH));
+        if ended {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs::{self, File};
-    use std::io::{BufRead as _, BufReader, Write as _};
-    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+    use std::io::{BufRead as _, Write as _};
+    use std::os::unix::fs::{MetadataExt as _, symlink};
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
 
     use super::*;
-    use crate::home::{BIN, HOLD, hold_copy};
 
     fn home_with(text: &str) -> (tempfile::TempDir, PathBuf) {
         let home = tempfile::tempdir().unwrap();

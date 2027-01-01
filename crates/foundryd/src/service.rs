@@ -451,7 +451,11 @@ fn placed_note(home: &Path, version: &str, refused: Option<&str>) -> String {
 /// then places this version. Returns the tag a go-back left refused.
 fn stage(home: &Path, exe: &Path, version: &str) -> Result<Option<String>, ServiceError> {
     make_home(home).map_err(|error| ServiceError::Home(error.to_string()))?;
-    Ok(place(home, exe, version)?)
+    let refused = place(home, exe, version)?;
+    update::put_hold_copy(home, &home.join("versions").join(version).join("foundryd")).map_err(
+        update::io_error("cannot put the copy that Rust compiles wait behind"),
+    )?;
+    Ok(refused)
 }
 
 fn prepare(

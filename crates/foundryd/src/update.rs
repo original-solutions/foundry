@@ -36,6 +36,8 @@ use serde::{Deserialize, Serialize};
 use crate::clock::SystemClock;
 use crate::process;
 
+pub(crate) use hold_copy::put as put_hold_copy;
+
 /// The repository the releases are read from.
 const REPO: &str = "original-solutions/foundry";
 
@@ -521,6 +523,11 @@ fn starting_with(home: &Path, exe: &Path, running: &str, arm: impl FnOnce()) -> 
         Ok(Begin::Run { watch }) => {
             if watch {
                 arm();
+            }
+            if let Err(error) = put_hold_copy(home, exe) {
+                tracing::error!(
+                    "the copy of this version that Rust compiles wait behind was not put in place: {error}"
+                );
             }
             true
         }
