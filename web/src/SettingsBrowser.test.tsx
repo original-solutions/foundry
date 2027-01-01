@@ -36,6 +36,12 @@ describe("SettingsBrowser", () => {
     expect(calls.filter((c) => c.method === "POST")).toEqual([]);
   });
 
+  it("says what each key does in the page's words", async () => {
+    await show();
+    const keyboard = within(screen.getByRole("region", { name: "Keyboard" }));
+    for (const words of ["Jump to anything, or give Claude a new task", "Next terminal that needs you", "Open a terminal beside this one", "Find in the open terminal", "Settings", "Close what's on top", "Every key, in a sheet"]) expect(keyboard.getByText(words)).toBeDefined();
+  });
+
   it("passes on the sheet of every key to All shortcuts", async () => {
     await show();
     fireEvent.click(screen.getByRole("button", { name: "All shortcuts →" }));
