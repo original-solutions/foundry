@@ -45,6 +45,7 @@ fn project(n: u128, name: &str) -> Project {
         id: ProjectId(uuid::Uuid::from_u128(n)),
         name: name.into(),
         repo: format!("https://example.invalid/{n}.git"),
+        login: None,
     }
 }
 

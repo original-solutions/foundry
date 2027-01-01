@@ -45,9 +45,8 @@
 //! workspaces start again.
 //!
 //! The fetch uses a login's token ([`crate::git_auth::GitAuth`]): none carried, the factory's
-//! while it is on; one carried, while the factory or host naming it is on, any other refused. It
-//! must read no config, objects or refs other code can write. The clone, shared with every
-//! worktree, never gets the token. A create's token fetch, under the project's lock, writes an
+//! while it is on, else the project's own login when its token is held here, else git runs as it
+//! does here; one carried, while the factory or host naming it is on, any other refused. It must read no config, objects or refs other code can write. The clone, shared with every worktree, never gets the token. A create's token fetch, under the project's lock, writes an
 //! empty bare repo at `<data dir>/fetches/<project>.git` (no hook, a fixed `config`), runs git
 //! with `GIT_DIR` and `GIT_COMMON_DIR` set to it after the token's hardening, and `ls-remote`s:
 //! when the clone has refs and each equals the listed one, it downloads nothing. Else it downloads
@@ -117,17 +116,20 @@ use foundry_proto::record::{AnyRecord, Record, Workspace};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
+use self::access::{Access, Credential};
 use crate::clock::Clock;
-use crate::git_auth::{GitAuth, NoToken};
+use crate::git_auth::NoToken;
 use crate::lock::lock;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 
+mod access;
 mod archive;
 mod changes;
 mod cleanups;
 mod create;
+mod download;
 mod git;
 mod merge_base;
 mod pr;
@@ -140,6 +142,7 @@ mod tests;
 pub mod tidy;
 mod writable;
 
+pub(crate) use access::manual_login;
 pub use changes::{Changes, Commit, FileChange, FileStatus};
 pub(crate) use merge_base::CLOSED_FOLDERS;
 pub use merge_base::{BaseMerge, BaseMergeRefused};
@@ -265,24 +268,14 @@ struct Fetched {
     landed: BTreeMap<String, String>,
 }
 
-fn factory_logins(
-    settings: &foundry_proto::settings::SharedSettings,
-    project: ProjectId,
-) -> Option<Vec<String>> {
-    settings
-        .project_factory
-        .get(&project)
-        .filter(|f| f.on)
-        .map(|f| f.logins.clone())
-}
-
 fn carried_logins(
     settings: &foundry_proto::settings::SharedSettings,
     project: ProjectId,
+    me: MachineId,
     login: Option<String>,
-) -> Result<Option<Vec<String>>, WorkspaceError> {
+) -> Result<Credential, WorkspaceError> {
     let Some(login) = login else {
-        return Ok(factory_logins(settings, project));
+        return Ok(Credential::of(settings, project, me));
     };
     let factory = settings
         .project_factory
@@ -293,7 +286,7 @@ fn carried_logins(
         .get(&project)
         .is_some_and(|host| host.on && host.login == login);
     if factory || host {
-        Ok(Some(vec![login]))
+        Ok(Credential::Logins(vec![login]))
     } else {
         Err(WorkspaceError::LoginRefused(login))
     }
@@ -862,6 +855,7 @@ struct Inner {
     review_program: PathBuf,
     clock: Arc<dyn Clock>,
     fetched: Mutex<HashMap<ProjectId, Fetched>>,
+    downloads: Mutex<HashMap<ProjectId, download::Downloading>>,
     failing: Mutex<HashSet<ProjectId>>,
     ahead: Mutex<HashSet<ProjectId>>,
     ahead_slots: tokio::sync::Semaphore,
@@ -931,6 +925,7 @@ impl Workspaces {
                 review_program: std::env::current_exe().unwrap_or_else(|_| "foundryd".into()),
                 clock: crate::clock::system(),
                 fetched: Mutex::default(),
+                downloads: Mutex::default(),
                 failing: Mutex::default(),
                 ahead: Mutex::default(),
                 ahead_slots: tokio::sync::Semaphore::new(FETCH_AHEAD_AT_ONCE),
@@ -947,17 +942,28 @@ impl Workspaces {
         project: ProjectId,
         added: &foundry_proto::settings::SharedSettings,
     ) -> RepoRead {
-        let logins = factory_logins(added, project);
-        let unread = match &logins {
-            Some(logins) => RepoRead::NotByLogin(logins.join(", ")),
-            None => RepoRead::NotByGit,
+        let credential = Credential::of(added, project, self.inner.me);
+        let until = tokio::time::Instant::now() + self.inner.read_within;
+        let login = match &credential {
+            Credential::Logins(logins) => Some(logins.join(", ")),
+            Credential::Project { login, .. } => Some(login.clone()),
+            Credential::Machine => None,
+        };
+        let unread = login.map_or(RepoRead::NotByGit, RepoRead::NotByLogin);
+        let Ok(Ok(access)) = tokio::time::timeout_at(until, self.inner.access(credential)).await
+        else {
+            return unread;
+        };
+        let unread = if access.is_some() {
+            unread
+        } else {
+            RepoRead::NotByGit
         };
         let Some(repo) = added.project(project).map(|p| p.repo.clone()) else {
             return unread;
         };
-        let until = tokio::time::Instant::now() + self.inner.read_within;
         let inner = self.inner.clone();
-        let check = tokio::spawn(async move { inner.can_read(&repo, logins, until).await });
+        let check = tokio::spawn(async move { inner.can_read(&repo, access, until).await });
         match tokio::time::timeout_at(until, check).await {
             Ok(Ok(true)) => RepoRead::Read,
             _ => unread,
@@ -1482,16 +1488,19 @@ impl Inner {
         &self,
         project: ProjectId,
         login: Option<String>,
-    ) -> Result<(String, Option<Vec<String>>), WorkspaceError> {
-        let (repo, logins) = self
+    ) -> Result<(String, Credential), WorkspaceError> {
+        let me = self.me;
+        let (repo, credential) = self
             .with_store(move |store| {
                 let settings = store.settings_shared()?;
-                let logins = carried_logins(&settings, project, login);
-                Ok(settings.project(project).map(|p| (p.repo.clone(), logins)))
+                let credential = carried_logins(&settings, project, me, login);
+                Ok(settings
+                    .project(project)
+                    .map(|p| (p.repo.clone(), credential)))
             })
             .await?
             .ok_or(WorkspaceError::UnknownProject(project))?;
-        Ok((repo, logins?))
+        Ok((repo, credential?))
     }
 
     async fn fetch_unless_held(&self, project: ProjectId, sha: &str) -> Result<(), WorkspaceError> {
@@ -1501,17 +1510,14 @@ impl Inner {
         if tokio::fs::try_exists(&clone).await? && inner.rev(&clone, &commit).await?.is_some() {
             return Ok(());
         }
-        let (repo, logins) = inner.source_of(project, None).await?;
+        let (repo, credential) = inner.source_of(project, None).await?;
         let lock = inner.lock(project);
         let _held = lock.lock().await;
         let clone = inner.clone_for(project, &repo).await?;
         if inner.rev(&clone, &commit).await?.is_some() {
             return Ok(());
         }
-        let auth = match logins {
-            Some(logins) => Some(inner.auth(logins).await?),
-            None => None,
-        };
+        let auth = inner.access(credential).await?;
         let started = inner.clock.now();
         let landed = inner.fetch(project, &repo, &clone, auth.as_ref()).await?;
         inner.record_fetch(project, &repo, started, None, landed);
@@ -1522,13 +1528,14 @@ impl Inner {
     }
 
     async fn fetch_ahead_round(self: &Arc<Self>) -> Vec<tokio::task::JoinHandle<()>> {
+        let me = self.me;
         let projects = match self
-            .with_store(|store| {
+            .with_store(move |store| {
                 let settings = store.settings()?;
                 Ok(settings
                     .projects
                     .iter()
-                    .map(|p| (p.id, p.repo.clone(), factory_logins(&settings, p.id)))
+                    .map(|p| (p.id, p.repo.clone(), Credential::of(&settings, p.id, me)))
                     .collect::<Vec<_>>())
             })
             .await
@@ -1541,7 +1548,7 @@ impl Inner {
         };
         let mut tasks = Vec::new();
         let mut cloned = HashSet::new();
-        for (project, repo, logins) in projects {
+        for (project, repo, credential) in projects {
             let clone = self.clone_path(project);
             if !matches!(tokio::fs::try_exists(&clone).await, Ok(true)) {
                 continue;
@@ -1553,7 +1560,7 @@ impl Inner {
             let inner = self.clone();
             tasks.push(tokio::spawn(async move {
                 let slot = inner.ahead_slots.acquire().await;
-                let fetched = inner.fetch_ahead_of(project, &repo, &clone, logins).await;
+                let fetched = inner.fetch_ahead_of(project, &repo, &clone, credential).await;
                 drop(slot);
                 match fetched {
                     Ok(()) => {
@@ -1601,12 +1608,9 @@ impl Inner {
         project: ProjectId,
         repo: &str,
         clone: &Path,
-        logins: Option<Vec<String>>,
+        credential: Credential,
     ) -> Result<(), WorkspaceError> {
-        let auth = match logins {
-            Some(logins) => Some(self.auth(logins).await?),
-            None => None,
-        };
+        let auth = self.access(credential).await?;
         if self.origin_url(clone).await? != repo {
             return Ok(());
         }
@@ -1719,7 +1723,7 @@ impl Inner {
         project: ProjectId,
         repo: &str,
         clone: &Path,
-        auth: Option<&GitAuth>,
+        auth: Option<&Access>,
     ) -> Result<String, WorkspaceError> {
         let branch = self.default_branch(project, repo, clone, auth).await?;
         let now = self.clock.now();
@@ -2090,6 +2094,7 @@ mod factory_project {
                         .join("remote.git")
                         .to_string_lossy()
                         .into_owned(),
+                    login: None,
                 });
                 assert!(store.apply_settings(settings).unwrap());
             }

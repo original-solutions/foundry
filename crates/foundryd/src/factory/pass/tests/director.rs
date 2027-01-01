@@ -6052,6 +6052,7 @@ mod sending {
                 id: project_id(),
                 name: "softfac".into(),
                 repo: format!("https://github.com/{REPO}"),
+                login: None,
             });
             settings
                 .project_factory

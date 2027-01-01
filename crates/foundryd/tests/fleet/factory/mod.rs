@@ -1073,6 +1073,7 @@ impl Harness {
                     id: project,
                     name: "widgets".into(),
                     repo: format!("https://github.com/{REPO}.git"),
+                    login: None,
                 });
             }
             if on_vims {
