@@ -12,7 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::director_thread::{
-    CouncilAsked, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
+    CouncilAsked, CouncilPlace, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
     DirectorEventKind, DirectorMessageId, DirectorReply, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, IssueKey, Provider, RunId};
@@ -260,9 +260,9 @@ struct DirectorReplyEntry {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     follow_up: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
-    decision: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    decision: Option<CouncilPlace>,
 }
 
 #[derive(Serialize)]
@@ -414,7 +414,7 @@ fn entries(
                     actions,
                     left: reply.left,
                     follow_up: reply.follow_up,
-                    decision: reply.decision.is_some(),
+                    decision: reply.decision,
                     answer: reply.answer,
                     work: reply.work.map(|work| work.machine),
                 }))
@@ -1350,7 +1350,10 @@ mod tests {
                     })
                 );
                 assert_eq!(entries[1].get("decision"), None);
-                assert_eq!(entries[2]["decision"], true);
+                assert_eq!(
+                    entries[2]["decision"],
+                    json!({ "reply": { "seq": place.seq, "by": place.by }, "index": 0 })
+                );
             }
         }
 

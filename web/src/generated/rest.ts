@@ -1,4 +1,4 @@
-import type { AnswerFailure, AnswerKind, AwaySettings, CouncilAsked, CouncilSettings, CouncilVote, Day, DirectorAct, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilAsked, CouncilPlace, CouncilSettings, CouncilVote, Day, DirectorAct, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
@@ -78,7 +78,7 @@ export type DirectorProposalSaved = { saved: boolean, };
 
 export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
 
-export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, actions?: Array<DirectorActionLine>, left?: number, follow_up?: boolean, decision?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, actions?: Array<DirectorActionLine>, left?: number, follow_up?: boolean, decision?: CouncilPlace, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorResponsesAsk = { needs_info?: string, stuck_retry?: string, disputed_finding?: string, };
 

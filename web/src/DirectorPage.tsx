@@ -7,7 +7,7 @@ import { DirectorProposals } from "./DirectorProposals";
 import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
 import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
-import type { DirectorAct, RulingEnd } from "./generated/wire";
+import type { CouncilPlace, DirectorAct, RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
 import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
@@ -66,7 +66,7 @@ export function DirectorPage({ machines, connected }: Props) {
               const key = keyOf(entry);
               return (
                 <li key={key} className="py-4 first:pt-0">
-                  <ThreadEntry entry={entry} machines={machines} open={open === key} onToggle={() => setOpen(open === key ? undefined : key)}>
+                  <ThreadEntry entry={entry} entries={entries} machines={machines} open={open === key} onToggle={() => setOpen(open === key ? undefined : key)}>
                     {entry.kind === "message" && waiting.has(entry.id) && <Waiting list={thread.data} id={entry.id} />}
                     {entry === newest && <DirectorProposals summary={newest} />}
                   </ThreadEntry>
@@ -92,8 +92,8 @@ function moves(entries: Entry[] | undefined): boolean {
   if (waitingIn(entries).size > 0) return true;
   const replies = (entries ?? []).filter((entry) => entry.kind === "reply");
   const told = new Set(replies.filter((reply) => reply.follow_up).map((reply) => reply.message));
-  const acted = new Set(replies.filter((reply) => reply.decision).map((reply) => reply.message));
-  if (replies.some(({ message, actions = [] }) => !acted.has(message) && actions.some(({ council }) => council?.decided !== undefined))) return true;
+  const acted = new Set(replies.flatMap(({ decision }) => (decision ? [placeOf(decision.reply, decision.index)] : [])));
+  if (replies.some(({ stamp, actions = [] }) => actions.some(({ council }, index) => council?.decided !== undefined && !acted.has(placeOf(stamp, index))))) return true;
   return replies.some(({ message, follow_up, actions = [] }) => actions.some(({ state }) => state === "asked" || (state !== "done" && !follow_up && !told.has(message))));
 }
 
@@ -189,13 +189,21 @@ function SendAgain({ text }: { text: string }) {
 
 const keyOf = ({ stamp }: Entry) => `${stamp.seq}:${stamp.by}`;
 
-function ThreadEntry({ entry, machines, open, onToggle, children }: { entry: Entry; machines: Props["machines"]; open: boolean; onToggle: () => void; children?: ReactNode }) {
+const placeOf = ({ seq, by }: Entry["stamp"], index: number) => `${seq}:${by}:${index}`;
+
+function questionOf({ reply: { seq, by }, index }: CouncilPlace, entries: Entry[]): string | undefined {
+  const reply = entries.find(({ kind, stamp }) => kind === "reply" && stamp.seq === seq && stamp.by === by);
+  const act = reply?.kind === "reply" ? reply.actions?.[index]?.act : undefined;
+  return act?.do === "council" ? act.question : undefined;
+}
+
+function ThreadEntry({ entry, entries, machines, open, onToggle, children }: { entry: Entry; entries: Entry[]; machines: Props["machines"]; open: boolean; onToggle: () => void; children?: ReactNode }) {
   const title = useId();
   return (
     <article aria-labelledby={title} className="flex flex-col gap-2">
       <header className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-xs text-neutral-400">
         <h2 id={title} className="text-sm font-medium text-neutral-100">
-          {titleOf(entry)}
+          {titleOf(entry, entries)}
         </h2>
         {entry.kind === "event" && <About entry={entry} />}
         <time dateTime={entry.at} className="tabular-nums sm:ml-auto">
@@ -474,9 +482,16 @@ const ends: Record<RulingEnd, string> = {
   unknown: "Ruling ended",
 };
 
-function titleOf(entry: Entry): string {
+function replyTitle({ follow_up, decision }: DirectorReplyEntry, entries: Entry[]): string {
+  if (follow_up) return "What the Director's actions did";
+  if (!decision) return "The Director's reply";
+  const question = questionOf(decision, entries);
+  return `What the Director did with the council's decision${question === undefined ? "" : ` on: ${question}`}`;
+}
+
+function titleOf(entry: Entry, entries: Entry[]): string {
   if (entry.kind === "message") return "Message to the Director";
-  if (entry.kind === "reply") return entry.follow_up ? "What the Director's actions did" : entry.decision ? "What the Director did with the council's decision" : "The Director's reply";
+  if (entry.kind === "reply") return replyTitle(entry, entries);
   if (entry.kind === "summary") return "Summary";
   const { event } = entry;
   if (event.kind === "ruling_ended") return ends[event.answer ?? "unknown"];

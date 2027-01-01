@@ -778,14 +778,26 @@ describe("DirectorPage council", () => {
     expect(screen.queryByText(/Release Manager/)).toBeNull();
   });
 
-  it("titles the turn that acts on a decision, and the one that says what it did", async () => {
-    await openPage(threadOf(said(1, asked, "Tidy up."), acted(2, { actions: [agreed] }), acted(3, { decision: true }), acted(4, { decision: true, follow_up: true })));
-    expect((await screen.findAllByRole("heading", { level: 2 })).slice(1).map((title) => title.textContent)).toEqual(["The Director's reply", "What the Director did with the council's decision", "What the Director's actions did"]);
+  const other = { ...agreed, act: { ...council, question: "Is #13 still wanted?" } };
+  const decision = (seq: number, index: number) => ({ reply: { seq, by: ME }, index });
+
+  it("titles the turn that acts on a decision with its question, and the one that says what it did", async () => {
+    const replies = [acted(2, { actions: [agreed, other] }), acted(3, { decision: decision(2, 0) }), acted(4, { decision: decision(2, 1) }), acted(5, { decision: decision(2, 1), follow_up: true }), acted(6, { decision: decision(99, 0) })];
+    await openPage(threadOf(said(1, asked, "Tidy up."), ...replies));
+    expect((await screen.findAllByRole("heading", { level: 2 })).slice(1).map((title) => title.textContent)).toEqual([
+      "The Director's reply",
+      "What the Director did with the council's decision on: Is #12 still wanted?",
+      "What the Director did with the council's decision on: Is #13 still wanted?",
+      "What the Director's actions did",
+      "What the Director did with the council's decision",
+    ]);
   });
 
   it.each([
     ["the council has decided and the Director has not acted on it", [acted(2, { actions: [agreed] })], true],
-    ["the Director has acted on it", [acted(2, { actions: [agreed] }), acted(3, { decision: true })], false],
+    ["the Director has acted on it", [acted(2, { actions: [agreed] }), acted(3, { decision: decision(2, 0) })], false],
+    ["the Director has acted on one of two decisions", [acted(2, { actions: [agreed, other] }), acted(3, { decision: decision(2, 0) })], true],
+    ["the Director has acted on both decisions", [acted(2, { actions: [agreed, other] }), acted(3, { decision: decision(2, 0) }), acted(4, { decision: decision(2, 1) })], false],
   ] satisfies [string, DirectorThreadEntry[], boolean][])("reads the thread every 3 seconds only while something is to come: %s", async (_, replies, fast) => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { reads } = await openPage(threadOf(said(1, asked, "Tidy up."), ...replies));
