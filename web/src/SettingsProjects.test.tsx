@@ -3194,6 +3194,14 @@ describe("SettingsProjects: a project's runs", () => {
       await show({ factory, machines, held: { m1: held(["os-factory"]), m2: held([]) } }, "demo");
       expect(line().textContent).toBe("os-factory · held on personal-mac · not on studio-mini");
     });
+
+    it("says the machine holds the login when it holds it only in another letter case", async () => {
+      const bot = { p1: { ...factory.p1, logins: ["fm_bot"], login: "fm_bot" } };
+      await show({ factory: bot, machines: [machine("m1", "personal-mac")], held: { m1: held(["FM_BOT"]) } }, "demo");
+      expect(line().textContent).toBe("held on 1/1 machines");
+      expect(line().getAttribute("title")).toBe("fm_bot");
+      expect(line().className).not.toContain("text-(--set-warn)");
+    });
   });
 
   describe("the Director login's coverage line", () => {
@@ -3215,6 +3223,13 @@ describe("SettingsProjects: a project's runs", () => {
       await show({ factory: on(DIR), machines: three("m1"), held: { m1: held([DIR]), m2: held([DIR]), m3: held([]) } }, "demo");
       const line = directorLine("demo")!;
       expect(line.textContent).toBe(`${DIR} · held on personal-mac, studio-mini · not on build-box`);
+      expect(line.className).not.toContain("text-(--set-warn)");
+    });
+
+    it("is not amber when the acting coordinator holds the login only in another letter case", async () => {
+      await show({ factory: on(DIR), machines: three("m1"), held: { m1: held(["FM-Director"]), m2: held([]), m3: held([]) } }, "demo");
+      const line = directorLine("demo")!;
+      expect(line.textContent).toBe(`${DIR} · held on personal-mac · not on studio-mini, build-box`);
       expect(line.className).not.toContain("text-(--set-warn)");
     });
 
