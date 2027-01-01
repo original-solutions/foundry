@@ -1555,6 +1555,9 @@ impl Machine {
         );
         if codex {
             sessions.login().hold(me, store.clone(), None);
+            sessions
+                .login()
+                .set_codex(codex::command(&agent, scripts, marks));
             codex::sign_in(me, &store, &secrets, home.path());
         }
         if let Some(persona) = persona {

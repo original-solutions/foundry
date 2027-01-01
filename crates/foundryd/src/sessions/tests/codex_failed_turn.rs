@@ -626,8 +626,9 @@ mod on_a_plan {
     async fn a_failed_plan_refuses_a_person_until_a_turn_they_start_by_trying_again_completes() {
         let (f, id, plan) = plan(Runs::Manual, AccountStatus::Failed).await;
         assert_eq!(held(&f, &plan).status, AccountStatus::Failed);
-        let refused = refusal(&f, on_codex(Some(&plan))).await;
-        assert_eq!(refused.1, "account_turn_failed");
+        let (reason, said) = refusal(&f, on_codex(Some(&plan))).await;
+        assert_eq!(reason, "account_turn_failed");
+        assert!(said.contains("Try again"), "{said}");
 
         post(&f, id, &payload(PROMPT)).await;
         assert_eq!(held(&f, &plan).status, AccountStatus::Failed);
