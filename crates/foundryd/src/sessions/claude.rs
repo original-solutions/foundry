@@ -1601,11 +1601,11 @@ const MERGE_TRIES: usize = 3;
 
 /// Marks `worktree` as trusted in Claude Code's state file: `projects.<worktree>.
 /// hasTrustDialogAccepted` is `true`. Without it Claude Code asks, with "No, exit" the default.
-///
-/// The mark stays after the session ends: a worktree is used by session after session.
-///
+/// The same write sets the top-level `hasCompletedOnboarding` to `true`, for the whole file and
+/// over a `false`. Without it Claude Code stops at its first-run setup, before `SessionStart`.
+/// Both marks stay after the session ends: a worktree is used by session after session.
 /// The key is the canonical path of `worktree`, which Claude Code looks up. A file that already
-/// trusts the folder is not written at all, as Claude Code rewrites it all the time. Otherwise
+/// has both marks is not written at all, as Claude Code rewrites it all the time. Otherwise
 /// every other key stays, and the file is replaced by a rename so Claude Code never reads half
 /// of it; a symlinked file has its target replaced and stays a link. A file that is not JSON,
 /// or whose `projects` or entry is not an object, is an error and is left alone. The error
@@ -1661,8 +1661,10 @@ fn mark_trusted_with(
         path: claude_json.to_path_buf(),
         reason,
     };
-    let trusted =
-        |state: &Value| state["projects"][key]["hasTrustDialogAccepted"] == Value::Bool(true);
+    let marked = |state: &Value| {
+        state["hasCompletedOnboarding"] == Value::Bool(true)
+            && state["projects"][key]["hasTrustDialogAccepted"] == Value::Bool(true)
+    };
 
     // A symlink is followed to the file it names, so the link stays.
     let target = match std::fs::canonicalize(claude_json) {
@@ -1688,7 +1690,10 @@ fn mark_trusted_with(
     for attempt in 1..=MERGE_TRIES {
         let meta_before = std::fs::metadata(&target).ok().map(|m| FileStamp::of(&m));
         let Some(bytes) = read()? else {
-            let state = json!({"projects": {key: {"hasTrustDialogAccepted": true}}});
+            let state = json!({
+                "hasCompletedOnboarding": true,
+                "projects": {key: {"hasTrustDialogAccepted": true}}
+            });
             return create_private(&target, state.to_string().as_bytes())
                 .map_err(write_err("create"));
         };
@@ -1700,7 +1705,7 @@ fn mark_trusted_with(
                 e.column()
             ))
         })?;
-        if trusted(&state) {
+        if marked(&state) {
             if let Some(stamp) = meta_before
                 && std::fs::metadata(&target)
                     .ok()
@@ -1717,6 +1722,7 @@ fn mark_trusted_with(
         let root = state
             .as_object_mut()
             .ok_or_else(|| unusable("the top level is not an object".into()))?;
+        root.insert("hasCompletedOnboarding".into(), Value::Bool(true));
         let projects = root
             .entry("projects")
             .or_insert_with(|| json!({}))

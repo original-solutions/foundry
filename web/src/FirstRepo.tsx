@@ -1,10 +1,12 @@
 import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import { inlineField, primaryButton } from "./Modal";
-import { addProject, newId } from "./projectApi";
+import { addProject, newId, repoUnread } from "./projectApi";
+import { Words } from "./AddAccount";
+import { repoAddress } from "./repoAddress";
 
 export function repoName(repo: string): string {
-  const last = repo.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
+  const last = repoAddress(repo).replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
   return last.replace(/\.git$/i, "");
 }
 
@@ -15,16 +17,18 @@ export function FirstRepo({ onAdded }: { onAdded: (id: string) => void }) {
   const add = useMutation({ mutationFn: addProject, onSuccess: onAdded });
   const chosen = name.trim() || repoName(repo);
   const sent = add.isPending || add.isSuccess;
+  const unread = repoUnread(add.error);
   const ready = repo.trim() !== "" && chosen !== "" && !sent;
   const typed = (set: (value: string) => void) => (value: string) => {
     pendingId.current = null;
+    if (add.isError) add.reset();
     set(value);
   };
   const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!ready) return;
     pendingId.current ??= newId();
-    add.mutate({ name: chosen, repo: repo.trim(), id: pendingId.current });
+    add.mutate({ name: chosen, repo: repo.trim(), id: pendingId.current, anyway: unread });
   };
 
   return (
@@ -56,7 +60,7 @@ export function FirstRepo({ onAdded }: { onAdded: (id: string) => void }) {
             />
           </label>
           <button type="submit" disabled={!ready} className={`${primaryButton} ml-auto px-3 py-1`}>
-            Add
+            {unread ? "Add anyway" : "Add"}
           </button>
         </div>
       </div>
@@ -65,7 +69,7 @@ export function FirstRepo({ onAdded }: { onAdded: (id: string) => void }) {
       </p>
       {add.isError && (
         <p role="alert" className="px-1 text-sm text-red-400">
-          {add.error.message}
+          <Words>{add.error.message}</Words>
         </p>
       )}
     </form>

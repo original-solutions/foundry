@@ -1,8 +1,9 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import type { Project } from "./api";
 import { button, dangerButton, field, inlineField, primaryButton } from "./Modal";
-import { addProject, newId, type Removal, type Renaming } from "./projectApi";
+import { Words } from "./AddAccount";
+import { addProject, newId, repoUnread, type Removal, type Renaming } from "./projectApi";
 
 export function RemoveButtons({ project, removal }: { project: Project; removal: Removal }) {
   const { confirming, setConfirming, remove } = removal;
@@ -87,6 +88,8 @@ export function AddProjectForm({
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
   const pendingId = useRef<string | null>(null);
+  const asking = useRef<AbortController | null>(null);
+  useEffect(() => () => asking.current?.abort(), []);
   const add = useMutation({
     mutationFn: addProject,
     onSuccess: (id) => {
@@ -96,6 +99,7 @@ export function AddProjectForm({
       onAdded(id);
     },
   });
+  const unread = repoUnread(add.error);
   const ready = name.trim() !== "" && repo.trim() !== "" && !add.isPending;
 
   const typed = (set: (value: string) => void) => (value: string) => {
@@ -108,7 +112,8 @@ export function AddProjectForm({
     event.preventDefault();
     if (!ready) return;
     pendingId.current ??= newId();
-    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current });
+    asking.current = new AbortController();
+    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current, anyway: unread, signal: asking.current.signal });
   };
 
   return (
@@ -116,7 +121,7 @@ export function AddProjectForm({
       {heading}
       <label className="block text-xs text-(--set-muted)">
         Name
-        <input ref={nameRef} name="name" autoComplete="off" spellCheck={false} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
+        <input ref={nameRef} name="name" autoComplete="off" spellCheck={false} disabled={add.isPending} value={name} onChange={(e) => typed(setName)(e.target.value)} placeholder="foundry" className={field} />
       </label>
       <label className="block text-xs text-(--set-muted)">
         Repo URL
@@ -124,21 +129,25 @@ export function AddProjectForm({
           name="repo"
           autoComplete="off"
           spellCheck={false}
+          disabled={add.isPending}
           value={repo}
           onChange={(e) => typed(setRepo)(e.target.value)}
           placeholder="https://github.com/org/repo"
           className={`${field} font-mono`}
         />
       </label>
+      <p aria-live="polite" className="min-h-4 text-xs text-(--set-muted)">
+        {add.isPending && `Adding ${name.trim()} to the fleet…`}
+      </p>
       {add.isError && (
         <p role="alert" className="text-xs text-(--set-err)">
-          {add.error.message}
+          <Words>{add.error.message}</Words>
         </p>
       )}
       <div className="flex justify-end gap-2">
         {children}
         <button type="submit" disabled={!ready} className={primaryButton}>
-          Add
+          {unread ? "Add anyway" : "Add"}
         </button>
       </div>
     </form>

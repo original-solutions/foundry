@@ -25,7 +25,7 @@ Under the top bar, a line says how the factory's run slots are used, such as "SL
 - `claims paused`, or `claims paused in` the projects whose claims are paused.
 - `model pool` and its state, when a project's model pool is spent or has no accounts.
 
-On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when the factory may not use it, and `offline` when it is offline. The bars of an offline machine are outlines, since nobody can say how its runs are doing. A project on Vims adds a `vims` group.
+On the right, each machine has its name and one bar for each run it holds. A machine with none shows its name alone, `paused` when its session limit is 0 or, once a project's factory or its **Overflow to Vims** is on, when it holds no GitHub login, and `offline` when it is offline. The bars of an offline machine are outlines, since nobody can say how its runs are doing. A project on Vims adds a `vims` group.
 
 ### See what each slot is doing
 

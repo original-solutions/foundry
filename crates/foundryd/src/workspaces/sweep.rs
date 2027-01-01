@@ -7,8 +7,8 @@ use std::time::Duration;
 use foundry_proto::ids::{ProjectId, WorkspaceId};
 
 use super::{
-    FILES, Inner, Listed, READS, REMOVING, WorkspaceError, Workspaces, delete_in_background, fold,
-    same_folder,
+    CHECKS, FILES, Inner, Listed, READS, REMOVING, WorkspaceError, Workspaces,
+    delete_in_background, fold, same_folder,
 };
 
 #[derive(PartialEq, Eq)]
@@ -22,6 +22,7 @@ impl Inner {
     pub(super) async fn sweep(self: &Arc<Self>, within: Duration) -> Result<(), WorkspaceError> {
         let deadline = tokio::time::Instant::now() + within;
         self.delete_left_reads().await;
+        self.delete_left_checks().await;
         let workspaces = Workspaces {
             inner: Arc::clone(self),
         };
@@ -341,6 +342,17 @@ impl Inner {
         tokio::fs::create_dir_all(self.data.join(REMOVING)).await?;
         tokio::fs::rename(folder, &aside).await?;
         Ok(aside)
+    }
+
+    async fn delete_left_checks(&self) {
+        let Ok(mut entries) = tokio::fs::read_dir(self.data.join("fetches")).await else {
+            return;
+        };
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            if entry.file_name().to_string_lossy().starts_with(CHECKS) {
+                self.drop_fetch_repo(&entry.path()).await;
+            }
+        }
     }
 
     async fn delete_left_reads(&self) {

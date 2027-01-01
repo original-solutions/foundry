@@ -41,7 +41,7 @@ A new fleet has no projects, so the first-run screen starts one step earlier: **
 
 ![The first-run screen with no project: step 1 asks for the repo, with a repo address typed and the name it suggests, shop, greyed in the named field; step 2 waits](images/getting-started-no-project.png)
 
-1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. If the daemon refuses, a red line says why and what you typed stays. For a private repo, git on the machine needs a login that can read it, such as the one `gh auth login` makes for the user `foundryd` runs as.
+1. **Which repo should Claude work in?** Paste the repo's address, such as `https://github.com/you/shop`. For a repo on GitHub, `you/shop` or the address of any page inside the repo works too: Foundry saves it as `https://github.com/you/shop`. The factory takes only `https://github.com/<owner>/<repo>` URLs, as [Turn a project's factory on](factory.md#turn-a-projects-factory-on) says, so use that form for a repo the factory will build from. Foundry names the project from it (`shop`) and shows the name in the **named** field; type over it to choose another. Press **Add** or `Enter`. Foundry first checks that this machine can read the repo, the way a task will: with git's own login, or, for a GitHub repo while the **Factory** default is **Enabled**, with the default GitHub login's token alone. If it cannot, a red line says so and the button reads **Add anyway**: fix the address, or press it to add the repo as it is, such as a private one that only another machine can read. If the daemon refuses, a red line says why and what you typed stays. For a private repo read with git's own login, git on the machine needs one that can read it, such as the one `gh auth login` makes for the user `foundryd` runs as.
 2. **What should Claude work on?** Once the project arrives, step 1 gets a tick with the project's face and repo, and the task box opens here with your cursor in it and the new project picked. From here it works as described above.
 
 To add more projects later, use **Projects** in the task box.
@@ -177,7 +177,7 @@ A project is a repo and a name, shared by every machine in the fleet. A machine 
 
 ![The Projects dialog listing two projects with their repos, and the Name and Repo URL fields to add one](images/getting-started-projects.png)
 
-- **Add a project.** Fill in **Name** and **Repo URL** and press **Add**. The new project shows up in the task box and is picked for you. If the daemon refuses, a red line under the form says why, and what you typed stays.
+- **Add a project.** Fill in **Name** and **Repo URL** and press **Add**. Foundry checks the repo first, as on the first-run screen, and offers **Add anyway** when this machine cannot read it. The new project shows up in the task box and is picked for you. If the daemon refuses, a red line under the form says why, and what you typed stays.
 - **Remove a project.** Press **Remove** beside it, then **Remove from every machine** to confirm. **Cancel** backs out. Foundry refuses while a live workspace made from the project exists, and says so beside the project.
 - **Close** leaves the dialog and clears anything half typed.
 

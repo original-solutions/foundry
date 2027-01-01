@@ -95,12 +95,14 @@ test("the fresh machine holds no gateway key and has no gateway URL", async ({ r
   await expect.poll(gateway, { timeout: 60_000 }).toEqual({ key: false, management: false });
 });
 
-test("adding an https://github.com/ repo on the first-run list marks that step done and moves on to the task", async ({ page, request }) => {
+test("a repo git cannot read is added only on Add anyway, then that step is done and the task opens", async ({ page, request }) => {
   try {
     await page.goto(`${process.env.FOUNDRY_E2E_URL}/`);
     const repo = steps(page).nth(0);
     await repo.getByRole("textbox", { name: "Repo URL" }).fill("https://github.com/you/shop");
     await repo.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(repo.getByRole("alert")).toContainText("Foundry could not read that repo from this machine.", { timeout: 20_000 });
+    await repo.getByRole("button", { name: "Add anyway", exact: true }).click();
 
     await expect(repo.getByRole("heading", { name: "Which repo should Claude work in? (done)", exact: true })).toBeVisible();
     await expect(repo).toContainText("shop");

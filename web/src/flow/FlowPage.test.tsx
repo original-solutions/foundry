@@ -553,7 +553,7 @@ describe("slots strip", () => {
       machine("m4", "foundry-ci-box", { limits: { max_sessions: 0, max_load_per_core: 1, min_free_disk: 0 } }),
     ];
     const held = { m1: bot, m2: bot, m3: { ...bot, logins: [] }, m4: bot };
-    await showFlow(fleet({ factory, held }, { machines }));
+    await showFlow(fleet({ factory, held, settings: settings({ project_factory: { p1: { on: true, paused: false, logins: ["bot"], login: "bot", priority: "normal" } } }) }, { machines }));
     const groups = within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem");
     expect(groups.map((g) => g.textContent)).toEqual(["w1", "trilogyoffline", "personalpaused", "cipaused"]);
     expect(groups.map((g) => g.querySelectorAll("[data-slot-bar]").length)).toEqual([2, 0, 1, 0]);
@@ -565,6 +565,26 @@ describe("slots strip", () => {
       "personal is paused for the factory: it holds no GitHub login. Tasks you start still run here.",
       "foundry-ci-box is paused: its session limit is 0.",
     ]);
+  });
+
+  it("does not call a machine with no GitHub login paused while no project's factory is on", async () => {
+    const machines = [machine("m1", "studio"), machine("m2", "rack", { limits: { max_sessions: 0, max_load_per_core: 1, min_free_disk: 0 } })];
+    const none = { ...bot, logins: [] };
+    await showFlow(fleet({ held: { m1: none, m2: none }, factory: { p1: status("p1", { ready: [ready(10)] }) } }, { machines }));
+    const groups = within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem");
+    expect(groups.map((g) => g.textContent)).toEqual(["studio", "rackpaused"]);
+    expect(groups.map((g) => g.getAttribute("title"))).toEqual(["studio", "rack is paused: its session limit is 0."]);
+    fireEvent.click(within(strip()).getByRole("button", { name: /^SLOTS/ }));
+    const idle = within(screen.getByRole("list", { name: "Machines with no run" })).getAllByRole("listitem");
+    expect(idle.map((row) => row.textContent)).toEqual(["studio is online", "rack is paused: its session limit is 0."]);
+  });
+
+  it("calls a machine with no GitHub login paused while a project has only Overflow to Vims on", async () => {
+    const onVims = settings({ project_host: { p1: { on: true, paused: false, login: "bot", kind: "vims", template: "t", gate_template: "g" } } });
+    await showFlow(fleet({ held: { m1: { ...bot, logins: [] } }, factory: { p1: status("p1", { ready: [ready(10)] }) }, settings: onVims }, { machines: [machine("m1", "studio")] }));
+    expect(within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem")[0].textContent).toBe("studiopaused");
+    fireEvent.click(within(strip()).getByRole("button", { name: /^SLOTS/ }));
+    expect(within(screen.getByRole("list", { name: "Machines with no run" })).getByText(/^studio is paused for the factory/)).toBeDefined();
   });
 
   it("adds a vims group for a project on Vims, counting its runs on a host that hold a slot", async () => {
