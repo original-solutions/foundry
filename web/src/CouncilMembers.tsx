@@ -3,7 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { Dialog, Popover } from "radix-ui";
 import { useId, useRef, useState, type ReactNode } from "react";
 import { ChevronIcon, PlusIcon } from "./accountIcons";
-import { outlined, scrim } from "./AddAccount";
+import { outlined } from "./AddAccount";
 import { get, post, refused } from "./api";
 import { ArrowUpRightIcon, ArrowUpRightSmallIcon, ChevronRightIcon, CloseIcon, NoteIcon, SavedIcon, ShieldIcon, TrashIcon, VoteIcon, YesIcon } from "./councilIcons";
 import type { CouncilMembers as Checked, CouncilSaved } from "./generated/rest";
@@ -49,7 +49,7 @@ function Chosen({ value, choices, onChange, disabled, className, ...labels }: La
   const shown = choices.some((c) => c.value === value) ? choices : [...choices, { value, text: value }];
   return (
     <div className={`relative ${className} ${disabled ? "opacity-50" : ""}`}>
-      <select {...labels} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="h-full w-full min-w-0 appearance-none truncate rounded-[inherit] bg-transparent pr-8 pl-3 text-(--set-text) disabled:cursor-not-allowed">
+      <select {...labels} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value)} className="h-full w-full min-w-0 appearance-none truncate rounded-[inherit] bg-transparent pt-px pr-8 pl-3 text-(--set-text) disabled:cursor-not-allowed">
         {shown.map((c) => (
           <option key={c.value} value={c.value}>
             {c.text}
@@ -90,7 +90,7 @@ function ModelField({ texts, state, machines, factoryModel, onChange, disabled, 
         disabled={disabled}
         trigger={() => (
           <button {...labels} type="button" disabled={disabled} className={`relative flex w-full items-center pr-8 pl-3 text-left text-(--set-text) disabled:opacity-50 ${className}`}>
-            <span className="truncate">{texts.model || factorys(factoryModel)}</span>
+            <span className="truncate leading-4">{texts.model || factorys(factoryModel)}</span>
             <ChevronIcon className="absolute top-1/2 right-[11px] -translate-y-1/2 text-(--set-muted)" />
           </button>
         )}
@@ -148,87 +148,89 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
     setTexts(next);
   };
   const { factoryModel, factoryEffort, ...on } = fleet;
-  const part = { ...on, texts, onChange: change, disabled: pending, className: `${rowBox} ${phoneBox}` };
+  const part = { ...on, texts, onChange: change, disabled: pending, className: `${rowBox} ${phoneBox} [&>select]:pt-0` };
   const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:font-normal max-md:text-(--set-muted)";
   const listed = texts.account !== "" && offeredModels(texts, fleet.state, fleet.machines).length > 0;
   const accounts = (
-    <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? "flex items-center gap-1.5 text-[12px] font-semibold text-(--set-accent-text)" : `mt-6 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card}`}>
+    <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? "mr-[5px] -mt-px flex items-center gap-2.5 text-[12px] font-semibold text-(--set-accent-text)" : `mt-6 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card}`}>
       {roomy ? "AI accounts" : "Manage AI accounts"}
-      {roomy ? <ArrowUpRightSmallIcon /> : <ChevronRightIcon className="text-(--set-muted)" />}
+      {roomy ? <ArrowUpRightSmallIcon className="-mt-px" /> : <ChevronRightIcon className="text-(--set-muted)" />}
     </Link>
   );
   return (
     <Dialog.Root open onOpenChange={(open) => !open && !pending && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className={`${scrim} fixed`} />
+        <Dialog.Overlay className="absolute inset-0 z-50 bg-(--set-backdrop)" />
         <Dialog.Content
           {...returnFocus}
           data-testid="member-dialog"
-          className={`fixed z-50 flex flex-col overflow-y-auto bg-(--set-card) font-flow leading-[normal] ${roomy ? `top-1/2 left-1/2 max-h-[calc(100dvh-32px)] w-[564px] max-w-[calc(100vw-32px)] -translate-x-1/2 -translate-y-1/2 rounded-[14px] shadow-[0_14px_50px_#00000099] ${outlined}` : "inset-0 bg-(--set-bg) px-4 pt-4 pb-6"}`}
+          className={`absolute inset-0 z-50 flex flex-col overflow-hidden font-flow leading-[normal] ${roomy ? `m-auto h-fit max-h-[calc(100dvh-32px)] w-[564px] max-w-[calc(100vw-32px)] rounded-[14px] bg-(--set-card) shadow-[0_14px_50px_#00000099] ${outlined}` : "bg-(--set-bg)"}`}
         >
-          {!roomy && <Dialog.Close className="self-start text-[14px] font-semibold text-(--set-accent-text)">‹ Council</Dialog.Close>}
-          <div className="flex items-start justify-between md:px-[26px] md:pt-[23px]">
-            <Dialog.Title className="text-[22px] leading-[27px] font-semibold text-(--set-text) max-md:mt-4 max-md:text-[26px] max-md:leading-8 max-md:font-normal">{title}</Dialog.Title>
-            {roomy && (
-              <Dialog.Close aria-label="Close" className="mt-[5px] text-(--set-muted)">
-                <CloseIcon />
-              </Dialog.Close>
-            )}
-          </div>
-          <div className="flex flex-col md:px-[26px]">
-            <Dialog.Description className="mt-3 text-[13px] leading-4 font-medium text-(--set-muted) max-md:text-[14px] max-md:leading-[19px] max-md:font-normal">This member votes on every question sent to Council.</Dialog.Description>
-            <div className="mt-[34px] flex items-center justify-between max-md:mt-6">
-              <span id={`${id}-agent`} className={label}>
-                Agent & connected account
-              </span>
-              {roomy && accounts}
-            </div>
-            <div className="mt-2.5">
-              <AgentField {...part} aria-labelledby={`${id}-agent`} />
-            </div>
-            <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-5 md:grid-cols-2">
-              <div className="flex min-w-0 flex-col gap-2.5">
-                <span id={`${id}-model`} className={`truncate ${label}`}>
-                  Model on {memberName(texts, fleet.state.accounts)}
-                </span>
-                <ModelField {...part} factoryModel={factoryModel} aria-labelledby={`${id}-model`} />
-              </div>
-              <div className="flex min-w-0 flex-col gap-2.5">
-                <span id={`${id}-effort`} className={label}>
-                  Effort
-                </span>
-                <EffortField {...part} factoryEffort={factoryEffort} aria-labelledby={`${id}-effort`} />
-              </div>
-            </div>
-            <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:text-[14px] max-md:font-normal`}>
-              {listed && (
-                <>
-                  <NoteIcon className="shrink-0 max-md:hidden" />
-                  Only models available on this account are listed.
-                </>
+          <div className="flex min-h-0 grow flex-col overflow-y-auto max-md:px-4 max-md:pt-4 max-md:pb-6">
+            {!roomy && <Dialog.Close className="self-start text-[14px] font-semibold text-(--set-accent-text)">‹ Council</Dialog.Close>}
+            <div className="flex items-start justify-between md:px-[26px] md:pt-[23px]">
+              <Dialog.Title className="text-[22px] leading-[27px] font-semibold text-(--set-text) max-md:mt-4 max-md:text-[26px] max-md:leading-8 max-md:font-normal">{title}</Dialog.Title>
+              {roomy && (
+                <Dialog.Close aria-label="Close" className="mt-[5px] mr-[3px] text-(--set-muted)">
+                  <CloseIcon />
+                </Dialog.Close>
               )}
-            </p>
-            {(missing ?? problem) && <Alert className="mt-3">{missing ?? problem}</Alert>}
-            {!roomy && accounts}
-          </div>
-          <div className="mt-[34px] flex items-center justify-end gap-[13px] border-t border-(--set-border) pt-[21px] pb-[21px] text-[13px] font-semibold max-md:mt-auto max-md:gap-2.5 max-md:border-0 max-md:text-[14px] md:px-[26px]">
-            {member && (
-              <button type="button" disabled={pending} onClick={onRemove} className="mr-auto text-red-400 disabled:opacity-50">
-                Remove member
+            </div>
+            <div className="flex flex-col md:px-[26px]">
+              <Dialog.Description className="mt-3 text-[13px] leading-4 font-medium text-(--set-muted) max-md:text-[14px] max-md:leading-[19px] max-md:font-normal">This member votes on every question sent to Council.</Dialog.Description>
+              <div className="mt-[34px] flex items-center justify-between max-md:mt-6">
+                <span id={`${id}-agent`} className={label}>
+                  Agent & connected account
+                </span>
+                {roomy && accounts}
+              </div>
+              <div className="mt-2.5">
+                <AgentField {...part} aria-labelledby={`${id}-agent`} />
+              </div>
+              <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-5 md:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-2.5">
+                  <span id={`${id}-model`} className={`truncate ${label}`}>
+                    Model on {memberName(texts, fleet.state.accounts)}
+                  </span>
+                  <ModelField {...part} factoryModel={factoryModel} aria-labelledby={`${id}-model`} />
+                </div>
+                <div className="flex min-w-0 flex-col gap-2.5">
+                  <span id={`${id}-effort`} className={label}>
+                    Effort
+                  </span>
+                  <EffortField {...part} factoryEffort={factoryEffort} aria-labelledby={`${id}-effort`} />
+                </div>
+              </div>
+              <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:text-[14px] max-md:font-normal`}>
+                {listed && (
+                  <>
+                    <NoteIcon className="relative top-px shrink-0 max-md:hidden" />
+                    Only models available on this account are listed.
+                  </>
+                )}
+              </p>
+              {(missing ?? problem) && <Alert className="mt-3">{missing ?? problem}</Alert>}
+              {!roomy && accounts}
+            </div>
+            <div className="mt-[34px] flex items-center justify-end gap-[13px] border-t border-(--set-border) pt-[21px] pb-[21px] text-[13px] font-semibold max-md:mt-auto max-md:gap-2.5 max-md:border-0 max-md:text-[14px] md:px-[26px]">
+              {member && (
+                <button type="button" disabled={pending} onClick={onRemove} className="mr-auto text-red-400 disabled:opacity-50">
+                  Remove member
+                </button>
+              )}
+              <Dialog.Close disabled={pending} className={`h-[35px] w-[94px] rounded-[7px] pb-px text-(--set-text) disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] ${member ? "" : "max-md:w-auto max-md:flex-[158]"} ${outlined}`}>Cancel</Dialog.Close>
+              <button
+                type="button"
+                disabled={pending}
+                onClick={() => {
+                  setAsked(true);
+                  if (!memberMissing(texts)) onSubmit(texts);
+                }}
+                className={`h-[35px] w-[154px] rounded-[7px] pb-px bg-(--set-accent) text-(--set-on-accent) disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] ${member ? "max-md:w-[124px]" : "max-md:w-auto max-md:flex-[190]"}`}
+              >
+                {member ? "Save member" : "Add member"}
               </button>
-            )}
-            <Dialog.Close disabled={pending} className={`h-[35px] w-[94px] rounded-[7px] text-(--set-text) disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] ${member ? "" : "max-md:w-auto max-md:flex-[158]"} ${outlined}`}>Cancel</Dialog.Close>
-            <button
-              type="button"
-              disabled={pending}
-              onClick={() => {
-                setAsked(true);
-                if (!memberMissing(texts)) onSubmit(texts);
-              }}
-              className={`h-[35px] w-[154px] rounded-[7px] bg-(--set-accent) text-(--set-on-accent) disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] ${member ? "max-md:w-[124px]" : "max-md:w-auto max-md:flex-[190]"}`}
-            >
-              {member ? "Save member" : "Add member"}
-            </button>
+            </div>
           </div>
         </Dialog.Content>
       </Dialog.Portal>
@@ -241,7 +243,7 @@ function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemo
   const part = { ...on, texts, onChange, disabled, className: rowBox };
   return (
     <li aria-label={`Member ${ordinal(at)}`} className={`${columns} min-h-[74px] border-t border-(--set-border) pt-[19px] pb-5`}>
-      <span className="ml-[22px] flex size-[34px] items-center justify-center rounded-full bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">{ordinal(at)}</span>
+      <span className="ml-[22px] flex size-[34px] items-center rounded-full pl-[9px] bg-(--set-raised) text-[12px] font-semibold text-(--set-text)">{ordinal(at)}</span>
       <div className="min-w-0 pr-[37px]">
         <AgentField {...part} aria-label="Agent & account" />
       </div>
@@ -251,7 +253,7 @@ function MemberRow({ at, fleet, texts, disabled, note, problem, onChange, onRemo
       <div className="min-w-0 pr-[88px]">
         <EffortField {...part} factoryEffort={factoryEffort} aria-label="Effort" />
       </div>
-      <button type="button" aria-label={`Remove ${memberName(texts, fleet.state.accounts)}`} disabled={disabled} onClick={onRemove} className="mt-0.5 -ml-2 size-[33px] p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50">
+      <button type="button" aria-label={`Remove ${memberName(texts, fleet.state.accounts)}`} disabled={disabled} onClick={onRemove} className="-ml-2 size-[33px] p-2 text-(--set-muted) hover:text-(--set-text) disabled:opacity-50">
         <TrashIcon />
       </button>
       {note && <p className="col-span-3 col-start-2 mt-2.5 text-[13px] leading-[18px] text-amber-300">{note}</p>}
@@ -293,7 +295,7 @@ function Example() {
             <li key={at} className="flex h-10 w-[166px] min-w-0 items-center gap-[7px] rounded-[7px] bg-(--set-raised) px-3">
               <span className={`flex-1 truncate ${small}`}>Member {ordinal(at)}</span>
               <YesIcon className="shrink-0 text-(--set-accent-text)" />
-              <span className="text-[13px] font-semibold text-(--set-accent-text)">Yes</span>
+              <span className="-mt-0.5 text-[13px] leading-4 font-semibold text-(--set-accent-text)">Yes</span>
             </li>
           ))}
         </ul>
@@ -302,8 +304,8 @@ function Example() {
         <p className="-mt-0.5 text-[13px] leading-4 font-semibold text-(--set-muted)">Council decision</p>
         <p className="mt-4 text-[19px] leading-[23px] font-semibold text-(--set-text)">{DECISION}</p>
         <p className={`mt-[11px] leading-4 ${small}`}>{REASON}</p>
-        <div className="mt-[38px] flex items-center gap-[22px]">
-          <span aria-hidden="true" className="flex h-3 min-w-0 max-w-[237px] flex-1 gap-1">
+        <div className="mt-[37px] flex items-center gap-[26px]">
+          <span aria-hidden="true" className="flex h-3 min-w-0 max-w-[233px] flex-1 gap-1">
             {[0, 1, 2].map((at) => (
               <span key={at} className="flex-1 rounded-[3px] bg-(--set-accent)" />
             ))}
@@ -451,7 +453,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
             {plural(members.length, "voting member")} · {plural(providers.length, "provider")}
           </p>
         </div>
-        <Link {...accountsLink} className={`mt-[17px] flex shrink-0 items-center gap-5 ${accentLink}`}>
+        <Link {...accountsLink} className={`mt-[17px] flex shrink-0 items-center gap-3.5 leading-4 ${accentLink}`}>
           Connected accounts
           <ArrowUpRightIcon />
         </Link>
@@ -459,7 +461,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
       <h2 className={`mt-[39px] ${heading}`}>Voting members</h2>
       <p className={`mt-[9px] leading-4 ${small}`}>Every member receives the same question and context.</p>
       <div data-testid="voting-roster" className={`mt-5 overflow-hidden rounded-[10px] pb-px ${card}`}>
-        <div aria-hidden="true" className={`${columns} h-[45px] items-center bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)`}>
+        <div aria-hidden="true" className={`${columns} h-[45px] items-center pt-px bg-(--set-raised) text-[12px] font-semibold text-(--set-muted)`}>
           <span className="pl-5">Member</span>
           <span>Agent & account</span>
           <span>Model</span>
@@ -552,7 +554,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         intro={narrow ? undefined : "Members vote independently on each question sent to Council. The decision goes back to whoever asked."}
         action={
           narrow ? undefined : (
-            <button type="button" disabled={locked} onClick={() => show({})} className={pageAction}>
+            <button type="button" disabled={locked} onClick={() => show({})} className={`${pageAction} pt-px`}>
               <PlusIcon />
               Add member
             </button>

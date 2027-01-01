@@ -247,6 +247,7 @@ body {
   --set-rail: color-mix(in oklab, var(--set-accent-text) 70%, var(--set-card));
   --set-on-accent: var(--flow-on-accent);
   --set-scrim: #00000070;
+  --set-backdrop: #00000099;
   --set-shadow: var(--flow-shadow);
   --set-menu: #14171C;
   --set-menu-text: #F5F7FA;
@@ -281,6 +282,7 @@ body {
   --set-rail: color-mix(in oklab, var(--set-accent-text) 70%, var(--set-card));
   --set-on-accent: #0E0F11;
   --set-scrim: #0E0F1129;
+  --set-backdrop: #0E0F1166;
   --set-shadow: #0E0F1126;
   --set-menu: #FFFFFF;
   --set-menu-text: #151B23;
