@@ -1698,7 +1698,11 @@ mod tests {
                 assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
                 assert!(worker(&path).is_none());
                 assert_eq!(body_limit(&path), BODY_LIMIT);
+                assert!(is_github_repos(&path), "{path}");
             }
+            assert!(!is_github_repos(&format!(
+                "/api/machines/{id}/github/default"
+            )));
             for other in [
                 "/api/machines/not-an-id/github/repos".to_owned(),
                 format!("/api/machines/{id}/github/repos/more"),
