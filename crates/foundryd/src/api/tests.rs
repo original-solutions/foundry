@@ -6727,6 +6727,8 @@ mod gateway_url;
 
 mod clearing_gateway_keys;
 
+mod host_tokens;
+
 mod login_in_another_case;
 
 mod login_underscore {

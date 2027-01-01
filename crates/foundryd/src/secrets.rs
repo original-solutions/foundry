@@ -4871,6 +4871,10 @@ mod login_case;
 mod login_underscore_tests;
 
 #[cfg(test)]
+#[path = "secrets/host_tokens_tests.rs"]
+mod host_tokens;
+
+#[cfg(test)]
 #[path = "secrets/notify_webhook_tests.rs"]
 mod notify_webhook;
 

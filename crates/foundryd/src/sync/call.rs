@@ -2002,6 +2002,75 @@ mod tests {
         }
     }
 
+    mod host_tokens {
+        use foundry_proto::factory::MachineHeld;
+
+        use super::*;
+
+        const ROUTES: [&str; 2] = ["secrets", "secrets/clear"];
+
+        fn held(record: &str) -> MachineHeld {
+            serde_json::from_str(record).unwrap()
+        }
+
+        async fn sent(record: Option<&str>, route: &str, body: &[u8]) -> bool {
+            let (me, old) = (MachineId::random(), MachineId::random());
+            let (_dir, peers, dialed) = listing(me, old);
+            holds(&peers, old, record.map(held));
+            peers.inner.heard_from(old);
+            let (link, _unread) = mpsc::channel(4);
+            let _open = peers
+                .inner
+                .opened(old, foundry_proto::messages::PROTOCOL, link);
+            let path = format!("/api/machines/{old}/{route}");
+            let answer = peers.call(old, &path, None, body).await;
+            let dialed = !lock(&dialed).is_empty();
+            match answer {
+                Err(CallError::Older(name)) => {
+                    assert_eq!(name, "peer");
+                    assert!(!dialed, "refused, yet dialled");
+                }
+                other => assert!(dialed, "neither refused nor dialled: {other:?}"),
+            }
+            dialed
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn none_is_sent_to_a_machine_whose_record_has_no_list_of_them() {
+            let older = r#"{"logins":[],"skill":true,"vims":false}"#;
+            for name in ["gitlab:alice", "bitbucket:acme", "service:git.test"] {
+                let body = serde_json::json!({"name": name, "value": "glpat"}).to_string();
+                for route in ROUTES {
+                    for record in [None, Some(older)] {
+                        assert!(
+                            !sent(record, route, body.as_bytes()).await,
+                            "{name} {route}"
+                        );
+                    }
+                }
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn one_is_sent_to_a_machine_that_lists_them_and_other_names_need_no_list() {
+            let lists = r#"{"logins":[],"skill":true,"service_tokens":[]}"#;
+            let older = r#"{"logins":[],"skill":true}"#;
+            let body = br#"{"name":"gitlab:alice","value":"glpat"}"#;
+            for route in ROUTES {
+                assert!(sent(Some(lists), route, body).await, "{route}");
+                let gateway = br#"{"name":"gateway","value":"sk"}"#;
+                assert!(sent(Some(older), route, gateway).await, "{route}");
+            }
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_store_whose_body_does_not_read_is_taken_for_one_of_them() {
+            let older = r#"{"logins":[],"skill":true,"vims":false}"#;
+            assert!(!sent(Some(older), "secrets", b"{").await);
+            assert!(sent(Some(older), "secrets/clear", b"{").await);
+        }
+    }
+
     mod gateway_url_clear {
         use foundry_proto::messages::ACCOUNTS_SINCE;
 
