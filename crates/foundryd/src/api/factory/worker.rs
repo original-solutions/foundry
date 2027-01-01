@@ -423,7 +423,10 @@ async fn agent_ready(
     if provider != Provider::Codex {
         return Ok(());
     }
-    sessions.codex_factory_ready().await.map_err(start_refused)
+    sessions
+        .codex_factory_ready(None)
+        .await
+        .map_err(start_refused)
 }
 
 async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, ApiError> {
@@ -831,7 +834,7 @@ async fn owned_here(api: &Api, id: WorkspaceId) -> Result<(), ApiError> {
 }
 
 fn check_seat(seat: &CouncilSeatStart, open: SeatsOpen) -> Result<(), ApiError> {
-    if !seat.lens.is_built_in() {
+    if !seat.knows_its_lens() {
         return Err(unprocessable(
             "a council seat names a lens this build does not know".to_owned(),
         ));
@@ -917,6 +920,7 @@ fn result_too_large() -> CouncilReviewRead {
     CouncilReviewRead::CouldNotRun {
         kind: CouncilNoRun::Unprepared,
         reason: "the council's result is too large to read back".to_owned(),
+        quoted: Some(String::new()),
         turn: None,
     }
 }

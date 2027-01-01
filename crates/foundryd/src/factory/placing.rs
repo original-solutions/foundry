@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use foundry_proto::factory::{
-    AccountStatus, AgentCan, AgentHeld, FactorySettings, HostKind, MachineHeld, ProjectFactory,
-    Provider, RunId,
+    AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, HostKind, MachineHeld,
+    ProjectFactory, Provider, RunId,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
@@ -39,6 +39,7 @@ use foundry_proto::record::{MachineSample, Record};
 use foundry_proto::settings::{Limits, SharedSettings};
 
 use crate::factory::config::Review;
+use crate::factory::council::ready::{self, Wanted, distinct};
 use crate::factory::gate;
 use crate::factory::held::SANDBOX_NOT_SAID;
 use crate::factory::ledger::list::{RunInfo, holds_slot};
@@ -146,6 +147,7 @@ pub struct For<'a> {
     codex_seats: Option<&'a SharedSettings>,
     grok_seats: Option<&'a SharedSettings>,
     antigravity_seats: Option<&'a SharedSettings>,
+    council: Option<(&'a SharedSettings, Vec<Wanted>)>,
     codex_build: Option<&'a SharedSettings>,
     builder: &'a str,
     floor: Floor,
@@ -161,6 +163,7 @@ impl<'a> For<'a> {
             codex_seats: None,
             grok_seats: None,
             antigravity_seats: None,
+            council: None,
             codex_build: None,
             builder: "",
             floor: Floor::Any,
@@ -195,6 +198,14 @@ impl<'a> For<'a> {
             grok_seats: on(Provider::Grok).then_some(settings),
             antigravity_seats: on(Provider::Antigravity).then_some(settings),
             ..self
+        }
+    }
+
+    pub fn ready_for(self, settings: &'a SharedSettings, seats: Vec<Wanted>) -> Self {
+        let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
+        For {
+            council: Some((settings, seats)),
+            ..self.seats_on(settings, &providers)
         }
     }
 
@@ -239,14 +250,20 @@ impl<'a> For<'a> {
         machine: MachineId,
         held: &MachineHeld,
         need: Need,
-    ) -> Vec<String> {
+    ) -> NotHeld {
         if !matches!(need, Need::Council | Need::Shadow) {
-            return Vec::new();
+            return NotHeld::default();
+        }
+        if let Some((settings, seats)) = &self.council {
+            return NotHeld {
+                missing: ready::missing_on(seats, settings, view, machine),
+                at_limit: ready::at_limit_on(seats, settings, view, machine),
+            };
         }
         let can = |agent: &AgentHeld| agent.seat.clone();
         let codex = self.codex_seats.and_then(|settings| {
             agent_reason(settings, machine, held, CODEX, can, "a Codex seat")
-                .or_else(|| no_factory_account(view, settings, machine))
+                .or_else(|| no_factory_account(view.accounts(), settings, machine))
         });
         let grok = self.grok_seats.and_then(|settings| {
             let agent = (Provider::Grok, "Grok");
@@ -256,7 +273,10 @@ impl<'a> For<'a> {
             let agent = (Provider::Antigravity, "Antigravity");
             agent_reason(settings, machine, held, agent, can, "an Antigravity seat")
         });
-        [codex, grok, antigravity].into_iter().flatten().collect()
+        NotHeld {
+            missing: [codex, grok, antigravity].into_iter().flatten().collect(),
+            at_limit: Vec::new(),
+        }
     }
 
     fn codex_build_reason(
@@ -269,7 +289,7 @@ impl<'a> For<'a> {
         let settings = self.codex_build.filter(|_| need == Need::Run)?;
         let can = |codex: &AgentHeld| codex.build.clone();
         agent_reason(settings, machine, held, CODEX, can, "a Codex build")
-            .or_else(|| no_factory_account(view, settings, machine))
+            .or_else(|| no_factory_account(view.accounts(), settings, machine))
     }
 
     pub fn only_allows(&self, machines: &[MachineId]) -> bool {
@@ -281,7 +301,7 @@ impl<'a> For<'a> {
 
 const CODEX: (Provider, &str) = (Provider::Codex, "Codex");
 
-fn agent_reason(
+pub(crate) fn agent_reason(
     settings: &SharedSettings,
     machine: MachineId,
     held: &MachineHeld,
@@ -527,6 +547,7 @@ pub struct Refused {
     pub gates: usize,
     pub all_gates: bool,
     pub unheard: bool,
+    pub at_limit: bool,
     pub reader: Reach,
     pub allowed: Allowed,
 }
@@ -536,6 +557,7 @@ impl Refused {
         self.busy
             || self.paused
             || self.unheard
+            || self.at_limit
             || self.reader == Reach::Away
             || self.allowed != Allowed::Any
     }
@@ -834,6 +856,7 @@ fn pick(
     let mut gate_kept: BTreeSet<MachineId> = BTreeSet::new();
     let mut held_back = false;
     let mut unheard = false;
+    let mut at_limit = false;
     for sample in &samples {
         let machine = sample.owner;
         let target = Target::Machine(machine);
@@ -862,9 +885,10 @@ fn pick(
             Vec::new()
         };
         if let Some(why) = why {
+            at_limit |= why.only_at_limit();
             refused.insert(
                 machine,
-                format!("{}: {why}", settings.machine_name(machine)),
+                format!("{}: {}", settings.machine_name(machine), why.text()),
             );
         } else if online && who.unheard(view.held(target), need) {
             refused.insert(machine, not_heard(&settings.machine_name(machine)));
@@ -982,6 +1006,7 @@ fn pick(
         busy,
         paused,
         unheard,
+        at_limit,
         reader: Reach::None,
         allowed: match allowed {
             Some(_) => Allowed::Waiting,
@@ -1100,7 +1125,41 @@ pub(in crate::factory) fn host_start_out(
     })
 }
 
-fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need) -> Option<String> {
+#[derive(Debug, Default)]
+struct NotHeld {
+    missing: Vec<String>,
+    at_limit: Vec<String>,
+}
+
+impl NotHeld {
+    fn is_empty(&self) -> bool {
+        self.missing.is_empty() && self.at_limit.is_empty()
+    }
+
+    fn only_at_limit(&self) -> bool {
+        self.missing.is_empty() && !self.at_limit.is_empty()
+    }
+
+    fn text(self) -> String {
+        distinct(self.missing.into_iter().chain(self.at_limit)).join(", ")
+    }
+}
+
+impl From<Vec<String>> for NotHeld {
+    fn from(missing: Vec<String>) -> Self {
+        Self {
+            missing,
+            at_limit: Vec::new(),
+        }
+    }
+}
+
+fn not_held(
+    view: &dyn FleetView,
+    machine: MachineId,
+    who: &For<'_>,
+    need: Need,
+) -> Option<NotHeld> {
     let target = Target::Machine(machine);
     let (held, speaks, login) = (view.held(target), view.protocol(target), who.login);
     if let Need::Thread { .. } = need {
@@ -1112,10 +1171,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
         .into_iter()
         .flatten()
         .collect();
-        return (!why.is_empty()).then(|| why.join(", "));
+        return (!why.is_empty()).then(|| why.into());
     }
     let Some(held) = held else {
-        return Some("has said nothing of the logins it holds (protocol 4)".to_owned());
+        let unsaid = "has said nothing of the logins it holds (protocol 4)".to_owned();
+        return Some(vec![unsaid].into());
     };
     let mut why = Vec::new();
     why.extend(no_token(held, speaks, login));
@@ -1165,7 +1225,8 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     if runs_claude {
         why.extend(claude_code_reason(held));
     }
-    why.extend(who.seat_reasons(view, machine, held, need));
+    let seats = who.seat_reasons(view, machine, held, need);
+    why.extend(seats.missing);
     why.extend(who.codex_build_reason(view, machine, held, need));
     if matches!(
         need,
@@ -1173,7 +1234,11 @@ fn not_held(view: &dyn FleetView, machine: MachineId, who: &For<'_>, need: Need)
     ) {
         why.extend(sandbox_reason(held));
     }
-    (!why.is_empty()).then(|| why.join(", "))
+    let why = NotHeld {
+        missing: why,
+        at_limit: seats.at_limit,
+    };
+    (!why.is_empty()).then_some(why)
 }
 
 pub fn cannot_run(
@@ -1182,7 +1247,7 @@ pub fn cannot_run(
     who: &For<'_>,
     machine: MachineId,
 ) -> Option<String> {
-    let why = not_held(view, machine, who, Need::Run)?;
+    let why = not_held(view, machine, who, Need::Run)?.text();
     Some(format!("{}: {why}", settings.machine_name(machine)))
 }
 
@@ -1198,16 +1263,15 @@ pub fn cannot_run_claude_code(
 pub fn seats_wait(view: &dyn FleetView, who: &For<'_>, machine: MachineId) -> Option<String> {
     let held = view.held(Target::Machine(machine))?;
     let reasons = who.seat_reasons(view, machine, held, Need::Council);
-    (!reasons.is_empty()).then(|| reasons.join(", "))
+    (!reasons.is_empty()).then(|| reasons.text())
 }
 
-fn no_factory_account(
-    view: &dyn FleetView,
+pub(crate) fn no_factory_account(
+    accounts: &[AccountRecord],
     settings: &SharedSettings,
     machine: MachineId,
 ) -> Option<String> {
-    let Some(account) = factory_candidate(view.accounts(), settings, machine, Provider::Codex)
-    else {
+    let Some(account) = factory_candidate(accounts, settings, machine, Provider::Codex) else {
         return Some("no OpenAI API key or endpoint".to_owned());
     };
     let status = match account.status {
@@ -1312,7 +1376,7 @@ mod tests {
         if let Some(speaks) = speaks {
             builder = builder.speaks(machine, speaks);
         }
-        super::not_held(&builder.build(), machine, &For::any(login), need)
+        super::not_held(&builder.build(), machine, &For::any(login), need).map(NotHeld::text)
     }
 
     fn sample(owner: MachineId, sessions: u32, load_per_core: f64) -> Record<MachineSample> {
@@ -3745,6 +3809,49 @@ mod tests {
             let view = view(&machines, accounts);
             for need in NEEDS {
                 assert_eq!(placed(&view, &settings, need), Ok(c), "{need:?}");
+            }
+        }
+
+        #[test]
+        fn a_council_goes_only_where_the_account_a_seat_names_is_signed_in() {
+            let (b, c) = (MachineId::random(), MachineId::random());
+            let settings = named(every(), &[(b, "b"), (c, "c")]);
+            let machines = [
+                (b, held(Some(able()), PASSING)),
+                (c, held(Some(able()), PASSING)),
+            ];
+            for (status, waits) in [
+                (AccountStatus::Ready, None),
+                (AccountStatus::SignedOut, Some("c: theirs is not signed in")),
+                (AccountStatus::AtLimit, Some("c: theirs is At limit")),
+            ] {
+                let theirs = key(c, "theirs", status);
+                let seats = vec![Wanted {
+                    provider: Provider::Codex,
+                    account: Some(theirs.identity.clone()),
+                }];
+                let view = view(&machines, [key(b, "first", AccountStatus::Ready), theirs]);
+                for need in NEEDS {
+                    let who = For::project(LOGIN, &settings, ProjectId::random())
+                        .ready_for(&settings, seats.clone());
+                    let placed =
+                        place_check(&view, &settings, who, need, &|_| 0, &ForGates::default());
+                    match waits {
+                        None => assert_eq!(placed.ok(), Some(c), "{need:?}"),
+                        Some(why) => {
+                            let refused = placed.unwrap_err();
+                            assert!(
+                                refused
+                                    .reasons
+                                    .contains(&"b: theirs is not signed in".to_owned())
+                                    && refused.reasons.contains(&why.to_owned()),
+                                "{:?}",
+                                refused.reasons
+                            );
+                            assert_eq!(refused.at_limit, status == AccountStatus::AtLimit);
+                        }
+                    }
+                }
             }
         }
 

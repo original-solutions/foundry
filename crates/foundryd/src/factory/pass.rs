@@ -308,6 +308,8 @@ pub const SNAPSHOT_CLAIM_AGE: Duration = Duration::from_secs(120);
 /// linked blocker or a named issue can close without moving it.
 pub const BLOCKERS_EVERY: Duration = Duration::from_secs(300);
 
+const UNLABELLED: &str = "nothing is claimed until the repo has every `factory:` label: ";
+
 /// What a ready issue waits for when the snapshot it was read from is older than
 /// [`SNAPSHOT_CLAIM_AGE`].
 pub const STALE_SNAPSHOT: &str = "the issues were read more than two minutes ago, so nothing is claimed until they are read again";
@@ -443,6 +445,7 @@ pub type IssuesRead = Arc<Mutex<Option<Arc<IssueSnapshot>>>>;
 pub struct Memo {
     issues: IssuesRead,
     refreshed: bool,
+    labels_exist: bool,
     /// The config read, and the commit of the default branch it was read at.
     config: Option<(String, Result<ProjectConfig, String>)>,
     /// Passes that failed in a row, and why the last one did.
@@ -823,7 +826,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
     // 1. The config, read again only when the default branch's head moved. A host's owed stops
     // and removals are carried on whatever the config read gave, while the lease is held.
     let config = match read_config(world, memo) {
-        Ok(config) => config,
+        Ok(config) => config.map(|config| config.with_gate(world.shared.council_gate(project))),
         Err(error) => {
             if world.guard.check().is_err() {
                 let_go(world, memo, ticket, pass);
@@ -920,7 +923,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         )),
     };
     match one.go() {
-        Ok(()) => {
+        Ok(unlabelled) => {
             let Pass {
                 mut results,
                 mut report,
@@ -934,10 +937,13 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 .host()
                 .and_then(|host| host.to_remove())
                 .unwrap_or_default();
-            memo.failures = 0;
-            memo.failed = None;
             memo.last = Some(results.clone());
             memo.online = Some(world.view_online());
+            if let Some(failure) = unlabelled {
+                return failed(world, memo, report, pass, failure);
+            }
+            memo.failures = 0;
+            memo.failed = None;
             write(world, &mut report, status::build(results));
             report
         }
@@ -1112,7 +1118,8 @@ fn failed(
         }
         results.config_unread = false;
         results.owner_ignored = config.owner_set;
-        results.council = config.review.council_role();
+        let gate = world.shared.council_gate(world.project.id);
+        results.council = config.clone().with_gate(gate).review.council_role();
     } else {
         results.config_unread = true;
         results.council = None;
@@ -1587,6 +1594,11 @@ impl<'a, 'w> Pass<'a, 'w> {
         context(self.world, self.ledger, self.settings, config, self.memo)
     }
 
+    fn config_of(&self, k: &Known) -> Result<ProjectConfig, RunError> {
+        let config = run_config(self.config, k.info.base.as_deref());
+        gating::with_its_reviewer(&self.ctx(self.config), &k.info.id, &k.events, config)
+    }
+
     fn note(&mut self, run: &RunId, said: impl Into<String>) {
         let said = said.into();
         if ["error: ", "the resume waits", START_WAITS]
@@ -1753,7 +1765,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok((moved, resumed))
     }
 
-    fn go(&mut self) -> Result<(), Ended> {
+    fn go(&mut self) -> Result<Option<Failure>, Ended> {
         let world = self.world;
         let mut known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
@@ -1783,6 +1795,7 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // The issues every listing below reads: one search a minute, or after a label write.
         self.refresh()?;
+        let unlabelled = self.ensure_labels()?;
         // What the run steps keep is for the unfinished runs only.
         lock(&self.memo.reads).retain(|run| known.iter().any(|k| k.info.id == *run));
 
@@ -1855,8 +1868,15 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             let pending = feedback::round_pending(&k.events);
             if pending || k.info.state == Some(State::PrOpen) {
+                let config = match self.config_of(k) {
+                    Ok(config) => config,
+                    Err(error) => {
+                        let said = ending(error)?;
+                        self.note(run, said);
+                        continue;
+                    }
+                };
                 if !pending && gating::pr_open_unfinished(&k.events) {
-                    let config = run_config(self.config, k.info.base.as_deref());
                     let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
                     let said = match self.gate(&ctx, run, false, None) {
                         Ok(said) => said,
@@ -1865,7 +1885,6 @@ impl<'a, 'w> Pass<'a, 'w> {
                     self.note(run, said);
                     continue;
                 }
-                let config = run_config(self.config, k.info.base.as_deref());
                 let next = {
                     let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
                     merging::next_step(&ctx, run, &k.events, &|| self.world.newest(), self.world.me)
@@ -1918,7 +1937,10 @@ impl<'a, 'w> Pass<'a, 'w> {
         // 6. The claims.
         world.book.prune(ticket, self.results.pass);
         let claims = booking(None);
-        self.claims(&known, &mut Reserved::sharing(&claims))?;
+        let held = unlabelled
+            .as_ref()
+            .map(|failure| world.tracker.hide(&format!("{UNLABELLED}{}", failure.text)));
+        self.claims(&known, &mut Reserved::sharing(&claims), held.as_deref())?;
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
@@ -1975,11 +1997,31 @@ impl<'a, 'w> Pass<'a, 'w> {
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
-        Ok(())
+        Ok(unlabelled)
     }
 
     fn ticket(&self) -> Ticket {
         self.ticket
+    }
+
+    fn ensure_labels(&mut self) -> Result<Option<Failure>, Ended> {
+        if self.memo.labels_exist {
+            return Ok(None);
+        }
+        let world = self.world;
+        if world.guard.check().is_err() {
+            return Err(Ended::Lost);
+        }
+        let created = match world.tracker.ensure_labels(&world.project.repo) {
+            Ok(created) => created,
+            Err(error) => return Ok(Some(error.into())),
+        };
+        if !created.is_empty() {
+            let names: Vec<_> = created.iter().map(|state| state.label()).collect();
+            tracing::info!(project = %world.project.id, "factory: created the labels {}", names.join(", "));
+        }
+        self.memo.labels_exist = true;
+        Ok(None)
     }
 
     /// Works `run`'s step with `step`. A run or feedback round whose create the host refused
@@ -2215,7 +2257,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         let world = self.world;
         let run = &k.info.id;
         let state = k.info.state;
-        let config = run_config(self.config, k.info.base.as_deref());
+        let config = self.config_of(k)?;
         let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         let gate_holds = k.info.pr_reported || k.seen.pass.is_some();
         // A session that may be at work on a machine cut off for 15 minutes is an interruption
@@ -2447,7 +2489,7 @@ impl<'a, 'w> Pass<'a, 'w> {
     /// given back when no round took it.
     fn feedback(&mut self, k: &Known, reserved: &mut Reserved<'_>) -> Result<String, RunError> {
         let run = &k.info.id;
-        let config = run_config(self.config, k.info.base.as_deref());
+        let config = self.config_of(k)?;
         let ctx = context(self.world, self.ledger, self.settings, &config, self.memo);
         if k.info.state == Some(State::PrOpen) {
             match stop::reconcile(&ctx, run)? {
@@ -2526,7 +2568,12 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// Step 6: ready issues claimed, `priority:high` ones first and each group oldest first,
     /// while a slot is free and placement has a machine.
-    fn claims(&mut self, known: &[Known], reserved: &mut Reserved<'_>) -> Result<(), Ended> {
+    fn claims(
+        &mut self,
+        known: &[Known],
+        reserved: &mut Reserved<'_>,
+        held: Option<&str>,
+    ) -> Result<(), Ended> {
         let book = self.world.book;
         let ticket = self.ticket();
         let max = self.settings.fleet.max_runs;
@@ -2648,6 +2695,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             if let Some(why) = &only_host {
                 wait(self, why.clone());
+                continue;
+            }
+            if let Some(why) = held {
+                wait(self, why.to_owned());
                 continue;
             }
             let vims = overflow
@@ -3859,6 +3910,8 @@ pub(crate) mod testing {
         /// number: a claim order the pass owes then cannot come from the fake's.
         pub(crate) search_newest_first: bool,
         pub(crate) hidden: Vec<String>,
+        pub(crate) missing_labels: std::collections::BTreeSet<String>,
+        pub(crate) other_spelling: Option<String>,
         pub(crate) tips: BTreeMap<String, String>,
         pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
         pub(crate) mergeable: BTreeMap<u64, String>,
@@ -4153,19 +4206,35 @@ pub(crate) mod testing {
                         .ok_or_else(|| Self::other(args, "no such issue"))?;
                     Ok(Self::issue_json(n, issue).to_string())
                 }
+                (Some("label"), Some("create")) => {
+                    let label = word(2).unwrap_or_default();
+                    if let Some(other) = &state.other_spelling
+                        && other.eq_ignore_ascii_case(label)
+                    {
+                        return Err(Self::other(args, &format!("label with name \"{label}\" already exists")));
+                    }
+                    state.missing_labels.remove(label);
+                    Ok(String::new())
+                }
                 (Some("issue"), Some("edit")) => {
                     let n = number(2).unwrap_or(0);
+                    let unknown = Self::flag_values(args, "--add-label")
+                        .into_iter()
+                        .find(|label| state.missing_labels.contains(label));
                     let issue = state
                         .issues
                         .get_mut(&n)
                         .ok_or_else(|| Self::other(args, "no such issue"))?;
                     for label in Self::flag_values(args, "--add-label") {
-                        if !issue.labels.contains(&label) {
+                        if unknown.is_none() && !issue.labels.contains(&label) {
                             issue.labels.push(label);
                         }
                     }
                     for label in Self::flag_values(args, "--remove-label") {
                         issue.labels.retain(|l| *l != label);
+                    }
+                    if let Some(label) = unknown {
+                        return Err(Self::other(args, &format!("'{label}' not found")));
                     }
                     for login in Self::flag_values(args, "--add-assignee") {
                         if !issue.assignees.contains(&login) {
@@ -4294,6 +4363,14 @@ pub(crate) mod testing {
                     let rest = path.strip_prefix(&format!("repos/{REPO}")).unwrap_or(path);
                     if rest.is_empty() {
                         return Ok(json!({"default_branch": "main"}).to_string());
+                    }
+                    if rest == "/labels?per_page=100" {
+                        let names = crate::factory::lifecycle::State::ALL
+                            .iter()
+                            .map(|state| state.label())
+                            .filter(|name| !state.missing_labels.contains(*name))
+                            .chain(state.other_spelling.as_deref());
+                        return Ok(Value::Array(names.map(|name| json!({"name": name})).collect()).to_string());
                     }
                     if rest == "/git/ref/heads/main" {
                         return Ok(json!({"object": {"sha": state.head, "type": "commit"}}).to_string());

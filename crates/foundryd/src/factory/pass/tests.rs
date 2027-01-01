@@ -409,6 +409,11 @@ fn builder_held() -> MachineHeld {
         logins: vec![LOGIN.into()],
         skill: true,
         sandbox: Some(true),
+        gateway: Some(foundry_proto::factory::GatewayKeys {
+            key: true,
+            management: false,
+            url: foundry_proto::factory::GatewayUrlSource::Stored,
+        }),
         ..Default::default()
     }
 }
@@ -671,6 +676,7 @@ fn waiting_reason(report: &PassReport, issue: u64) -> Option<String> {
 
 mod the_lease;
 
+mod a_repo_without_the_factory_labels;
 mod claiming_new_issues;
 
 mod a_repo_whose_config_is_read {

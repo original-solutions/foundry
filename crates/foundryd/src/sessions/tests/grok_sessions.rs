@@ -628,6 +628,7 @@ async fn a_resume_never_moves_to_another_account_or_another_folder() {
                 directory: folder.map_or(record.directory.clone(), |name| {
                     format!("{}-{name}", record.directory)
                 }),
+                past_gateway: false,
             }),
             ..grok.ended_on(&record)
         };
@@ -1130,6 +1131,8 @@ mod grok_seat {
                 label: "correctness".into(),
                 model: MODEL.into(),
                 effort: "high".into(),
+                account: None,
+                added: None,
             };
             let brief = Message::new(SEAT_LINE.to_owned(), BRIEF.to_owned());
             let f = &self.grok.f;
@@ -1325,11 +1328,11 @@ mod grok_seat {
         let gone = seats.grok.account("a", AccountStatus::Ready);
         std::fs::remove_file(Path::new(&gone.directory).join("auth.json")).unwrap();
 
-        let refused = seats.grok.f.sessions.grok_seat_ready().await;
+        let refused = seats.grok.f.sessions.grok_seat_ready(None).await;
 
         assert_eq!(account_refusal(refused).0, "account_signed_out");
         let signed_in = seats.grok.account("b", AccountStatus::Ready);
-        seats.grok.f.sessions.grok_seat_ready().await.unwrap();
+        seats.grok.f.sessions.grok_seat_ready(None).await.unwrap();
         let id = seats.try_start().await.unwrap();
         let body = seats.grok.f.record(id).unwrap().body;
         assert_eq!(
@@ -1348,7 +1351,7 @@ mod grok_seat {
                 .grok
                 .f
                 .sessions
-                .grok_seat_ready()
+                .grok_seat_ready(None)
                 .await
                 .unwrap_err()
                 .to_string(),
@@ -1358,11 +1361,11 @@ mod grok_seat {
         seats.grok.account("out", AccountStatus::SignedOut);
         let refused = account_refusal(seats.try_start().await);
         assert_eq!(refused.0, "account_signed_out");
-        assert!(seats.grok.f.sessions.grok_seat_ready().await.is_err());
+        assert!(seats.grok.f.sessions.grok_seat_ready(None).await.is_err());
         assert!(lock(&seats.grok.f.sessions.inner.live).is_empty());
 
         seats.grok.account("work", AccountStatus::Ready);
-        seats.grok.f.sessions.grok_seat_ready().await.unwrap();
+        seats.grok.f.sessions.grok_seat_ready(None).await.unwrap();
     }
 
     #[tokio::test]
@@ -1421,6 +1424,7 @@ mod grok_seat {
             hub: None,
             run: None,
             suite_elsewhere: false,
+            account: None,
         };
         let f = &seats.grok.f;
 

@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -6,20 +5,22 @@ use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
-use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_SEATS_OPEN, AgentModel, IdentityKey, Provider};
+use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{
     CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptCouncil, LensSeat, SeatAgent,
-    SettingKey, Stamp, is_effort,
+    SettingKey, SharedSettings, Stamp, is_effort,
 };
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use super::factory::{
-    COPY_WAIT, GATE_NOT_YET, codex_sent, copy_since, known_efforts, one_word, one_word_rule,
-    settings_after_save,
+    COPY_WAIT, codex_sent, copy_since, known_efforts, one_word, one_word_rule, settings_after_save,
 };
 use super::{ApiError, Body, on_store, unprocessable, unprocessable_field};
 use crate::coordinator::Coordinator;
+use crate::factory::council::ready::cannot_advise;
+use crate::factory::worker::StoreView;
 use crate::store::Store;
 
 mod lenses;
@@ -299,14 +300,19 @@ fn on_one_agent(
     Ok((stored.agent.clone().filter(|_| kept), codex))
 }
 
-fn take_account(name: &str, entry: &mut Map<String, Value>) -> Result<Option<String>, ApiError> {
+fn take_account(
+    name: &str,
+    entry: &mut Map<String, Value>,
+) -> Result<Option<IdentityKey>, ApiError> {
     match entry.remove("account") {
         None | Some(Value::Null) => Ok(None),
-        Some(Value::String(account)) => Ok(Some(account).filter(|account| !account.is_empty())),
-        Some(_) => Err(unprocessable_field(
-            "an account is the text that names it, or blank for none".to_owned(),
-            &format!("{name}_account"),
-        )),
+        Some(Value::String(account)) if account.is_empty() => Ok(None),
+        Some(account) => serde_json::from_value(account).map(Some).map_err(|_| {
+            unprocessable_field(
+                "an account is the text that names it, or blank for none".to_owned(),
+                &format!("{name}_account"),
+            )
+        }),
     }
 }
 
@@ -315,35 +321,19 @@ fn agent_of(seat: &CouncilSeat) -> Provider {
         .map_or(Provider::Claude, |(provider, ..)| provider)
 }
 
-fn refuse_account<'a>(
-    who: Who,
-    name: &str,
-    account: Option<&str>,
-    seat: &CouncilSeat,
+fn on_account<'a>(
+    account: Option<IdentityKey>,
+    seat: CouncilSeat,
     stored: impl Iterator<Item = &'a CouncilSeat>,
-) -> Result<(), ApiError> {
-    let Some(account) = account else {
-        return Ok(());
-    };
-    let agents: Vec<Provider> = stored
-        .filter(|held| {
-            held.account
-                .as_ref()
-                .is_some_and(|held| held.as_str() == account)
-        })
-        .map(agent_of)
-        .collect();
-    let agent_changed = !agents.is_empty() && !agents.contains(&agent_of(seat));
-    if agent_changed {
-        return Ok(());
-    }
-    Err(unprocessable_field(
-        format!(
-            "An account for one {} is not available in this version yet.",
-            who.noun()
-        ),
-        &format!("{name}_account"),
-    ))
+) -> CouncilSeat {
+    let account = account.filter(|account| {
+        let mut agents = stored
+            .filter(|held| held.account.as_ref() == Some(account))
+            .map(agent_of)
+            .peekable();
+        agents.peek().is_none() || agents.any(|agent| agent == agent_of(&seat))
+    });
+    CouncilSeat { account, ..seat }
 }
 
 fn refuse_an_older_page<'a>(
@@ -393,12 +383,8 @@ fn read_lens(
     sent: Option<&Value>,
     stored: &CouncilSettings,
 ) -> Result<CouncilLens, ApiError> {
-    let added = sent.is_some_and(|sent| lenses::held(stored, sent).is_some());
-    if added {
-        return Err(unprocessable_field(
-            "A seat on an added lens is not available in this version yet.".to_owned(),
-            &format!("{name}_lens"),
-        ));
+    if let Some(added) = sent.and_then(|sent| lenses::held(stored, sent)) {
+        return Ok(CouncilLens::Added(added.id));
     }
     CouncilLens::ALL
         .into_iter()
@@ -430,10 +416,12 @@ fn read_list(
     }
     let stored_seats = || stored.seats().iter().map(|held| &held.seat);
     refuse_an_older_page(Who::Seat, stored_seats(), entries.iter())?;
-    let mut held: BTreeMap<&'static str, Vec<&CouncilSeat>> = BTreeMap::new();
-    for lens in CouncilLens::ALL {
-        let on_lens = stored.seats().iter().filter(|held| held.lens == lens);
-        held.insert(lens.as_str(), on_lens.map(|held| &held.seat).collect());
+    let mut held: Vec<(CouncilLens, Vec<&CouncilSeat>)> = Vec::new();
+    for entry in stored.seats() {
+        match held.iter_mut().find(|(lens, _)| *lens == entry.lens) {
+            Some((_, seats)) => seats.push(&entry.seat),
+            None => held.push((entry.lens, vec![&entry.seat])),
+        }
     }
     let mut seats = Vec::with_capacity(entries.len());
     for (at, entry) in entries.iter().enumerate() {
@@ -446,9 +434,13 @@ fn read_list(
         let mut entry = entry.clone();
         let lens = read_lens(&name, entry.remove("lens").as_ref(), stored)?;
         let account = take_account(&name, &mut entry)?;
-        let held = held.entry(lens.as_str()).or_default();
+        let mut none = Vec::new();
+        let held = held
+            .iter_mut()
+            .find(|(held, _)| *held == lens)
+            .map_or(&mut none, |(_, seats)| seats);
         let seat = read_listed(Who::Seat, &name, entry, held, open)?;
-        refuse_account(Who::Seat, &name, account.as_deref(), &seat, stored_seats())?;
+        let seat = on_account(account, seat, stored_seats());
         seats.push(LensSeat { lens, seat });
     }
     Ok(CouncilSettings::of(seats))
@@ -482,9 +474,7 @@ fn read_members(
         let mut entry = entry.clone();
         let account = take_account(&name, &mut entry)?;
         let member = read_listed(Who::Member, &name, entry, &mut held, open)?;
-        let stored = stored.members.iter();
-        refuse_account(Who::Member, &name, account.as_deref(), &member, stored)?;
-        members.push(member);
+        members.push(on_account(account, member, stored.members.iter()));
     }
     Ok(members)
 }
@@ -494,7 +484,7 @@ fn read_gate(sent: &Value) -> Result<CouncilGate, ApiError> {
         Value::Null => return Ok(CouncilGate::Off),
         Value::String(gate) => match gate.as_str() {
             "" | "off" => return Ok(CouncilGate::Off),
-            "advises" => GATE_NOT_YET,
+            "advises" => return Ok(CouncilGate::Advises),
             "decides" => "The default cannot be Decides. Choose it on a project.",
             _ => "The council's gate is off, advises or decides.",
         },
@@ -534,7 +524,7 @@ fn read_each_lens(
             .find(|held| held.lens == lens)
             .map_or(&none, |held| &held.seat);
         let seat = read_seat(name, &entry, held, open)?;
-        refuse_account(Who::Seat, name, account.as_deref(), &seat, stored_seats())?;
+        let seat = on_account(account, seat, stored_seats());
         seats.push(LensSeat { lens, seat });
     }
     Ok(CouncilSettings::of(seats))
@@ -565,6 +555,21 @@ async fn as_stored(
     settings
 }
 
+pub(super) async fn refuse_until_ready(
+    store: &Arc<Mutex<Store>>,
+    me: MachineId,
+    council: &CouncilSettings,
+    settings: &SharedSettings,
+    field: &'static str,
+) -> Result<(), ApiError> {
+    let read = settings.clone();
+    let view = on_store(store, move |store| StoreView::read_ready(store, me, &read)).await?;
+    match cannot_advise(council, settings, &view) {
+        Some(missing) => Err(unprocessable_field(missing, field)),
+        None => Ok(()),
+    }
+}
+
 async fn save(
     State(held): State<Arc<Held>>,
     Body(sent): Body<Value>,
@@ -588,27 +593,36 @@ async fn save(
             "the council settings have no seat \"{key}\""
         )));
     }
-    let stored = on_store(&held.store, |store| store.settings())
-        .await?
-        .council;
+    let whole = on_store(&held.store, |store| store.settings()).await?;
+    let stored = &whole.council;
     let seats = match list {
-        Some(list) => Some(read_list(list, &stored, SeatsOpen::BUILT)?),
+        Some(list) => Some(read_list(list, stored, SeatsOpen::BUILT)?),
         None if left_out(&sent).seats => None,
-        None => Some(read_each_lens(&sent, &stored, SeatsOpen::BUILT)?),
+        None => Some(read_each_lens(&sent, stored, SeatsOpen::BUILT)?),
     };
     let keeps = left_out(&sent);
     let mut settings = seats.unwrap_or_default();
     if let Some(members) = sent.get("members") {
-        settings.members = read_members(members, &stored, SeatsOpen::BUILT)?;
+        settings.members = read_members(members, stored, SeatsOpen::BUILT)?;
     }
     if let Some(sent) = sent.get("lenses") {
-        settings.lenses = lenses::read(sent, &stored)?;
+        settings.lenses = lenses::read(sent, stored)?;
     }
     if let Some(gate) = sent.get("gate") {
         settings.gate = read_gate(gate)?;
     }
-    keeps.fill(&mut settings, &stored);
-    lenses::refuse_removing_a_used_one(&settings, &stored)?;
+    keeps.fill(&mut settings, stored);
+    lenses::refuse_removing_a_used_one(&settings, stored)?;
+    if settings.gate == CouncilGate::Advises && stored.gate != CouncilGate::Advises {
+        refuse_until_ready(
+            &held.store,
+            held.coordinator.me(),
+            &settings,
+            &whole,
+            "gate",
+        )
+        .await?;
+    }
     match held
         .coordinator
         .edit(Edit::SetCouncil {

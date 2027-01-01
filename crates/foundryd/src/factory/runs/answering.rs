@@ -429,7 +429,7 @@ impl Desk {
         }
         if watched.director.is_empty()
             && !self
-                .settles_read(watched, config.review)
+                .settles_read(watched, config.review_that_asks())
                 .map_err(NotPosting::Later)?
         {
             return Err(NotPosting::Cannot(NO_SETTLES_READER.into()));

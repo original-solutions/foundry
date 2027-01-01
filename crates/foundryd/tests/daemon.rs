@@ -2154,6 +2154,31 @@ mod claude_logged_out {
     }
 
     #[test]
+    fn a_daemon_signed_in_to_an_account_claude_does_not_name_says_so_in_its_held_record() {
+        let mut fixture = Fixture::new();
+        own_login(&mut fixture, true);
+        fixture.start();
+
+        let me = wait_for("this machine's id", || {
+            fixture
+                .state()?
+                .into_iter()
+                .find_map(|record| match record {
+                    AnyRecord::MachineSample(sample) => Some(sample.owner),
+                    _ => None,
+                })
+        });
+        wait_for("a held record with claude_unnamed", || {
+            Store::open(fixture.home.path().join("store.sqlite"))
+                .ok()?
+                .held(me)
+                .ok()??
+                .claude_unnamed
+                .then_some(())
+        });
+    }
+
+    #[test]
     fn a_daemon_with_a_gateway_url_never_checks_the_login_and_lists_no_such_item() {
         let mut fixture = Fixture::new();
         fixture.gateway_url = Some("http://gw.invalid:8317".into());
