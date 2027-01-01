@@ -229,6 +229,14 @@ test.describe("from the back link on a phone", () => {
     }
   });
 
+  test("a page under a category has the drawn icon for all settings at the right of its way back", async ({ page }) => {
+    await page.goto(url("/settings/watching"));
+    const row = page.getByTestId("settings-back");
+    await expect(row.getByRole("link", { name: "This browser" })).toBeVisible();
+    const drawn = { x: 350, width: 18, height: 18 };
+    expect(await row.getByRole("button", { name: "All settings" }).locator("svg").boundingBox()).toMatchObject(drawn);
+  });
+
   test("the keyboard alone opens a category from the back link", async ({ page }) => {
     await page.goto(url("/settings/factory"));
     await page.getByTestId("settings-back").getByRole("button", { name: "All settings" }).focus();

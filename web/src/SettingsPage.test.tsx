@@ -107,7 +107,10 @@ describe("SettingsPage's way back on a phone", () => {
     const { row } = await back(path);
     const links = within(row).getAllByRole("link");
     expect(links.map((l) => [l.textContent, l.getAttribute("href")])).toEqual([[label, href]]);
-    fireEvent.click(within(row).getByRole("button", { name: "All settings" }));
+    const all = within(row).getByRole("button", { name: "All settings" });
+    expect(all.textContent).toBe("");
+    expect(all.querySelectorAll("svg[aria-hidden]")).toHaveLength(1);
+    fireEvent.click(all);
     expect(await screen.findByRole("dialog", { name: "All settings" })).toBeDefined();
   });
 
