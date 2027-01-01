@@ -8,11 +8,13 @@ import { readFactory, stoppedCount, todoCount } from "./factoryReadout";
 import { projectSpot, readProject, useLanding } from "./landing";
 import { pollEvery } from "./poll";
 import { ProjectWorkflow } from "./ProjectWorkflow";
+import { useReviewGate } from "./reviewGateApi";
 import { listSchedules, nextOf, schedulesKey } from "./scheduleApi";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { SettingsAway } from "./SettingsAway";
 import { SettingsBrowser } from "./SettingsBrowser";
 import { SettingsCouncil } from "./SettingsCouncil";
+import { SettingsReviewGate } from "./SettingsReviewGate";
 import { SettingsCredentials } from "./SettingsCredentials";
 import { SettingsDirector } from "./SettingsDirector";
 import { SettingsFactory } from "./SettingsFactory";
@@ -60,12 +62,14 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
     placeholderData: (previous) => previous,
     refetchInterval: pollEvery(SCHEDULES_EVERY, scheduled),
   });
+  const { data: reviewGate } = useReviewGate(state.settings.seq);
   const now = useNow(SCHEDULES_EVERY);
 
   const groups = navEntries({
     factory: overview?.settings,
     director: state.settings.director,
     council: state.settings.council,
+    reviewGate,
     projects: state.settings.projects,
     machines,
     host: state.settings.host,
@@ -123,6 +127,8 @@ function PageFor({ category, machine, integration, project, watching, props }: {
       return <SettingsDirector {...props} />;
     case "council":
       return <SettingsCouncil {...props} />;
+    case "review-gate":
+      return <SettingsReviewGate {...props} />;
     case "projects":
       return project !== undefined ? <ProjectWorkflow {...props} projectId={project} /> : <SettingsProjects {...props} />;
     case "schedules":

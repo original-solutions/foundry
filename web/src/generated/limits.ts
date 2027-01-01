@@ -11,6 +11,7 @@ export const NO_MIN_FREE_DISK = 0;
 export const LOGIN_PATTERN = "^[\\-0-9A-Z_a-z]{1,39}$";
 export const LOGIN_RULE = "letters, digits, - and _, at most 39 characters";
 export const NO_RUN_SLOT = "no run slot is free";
+export const BUILT_IN_NOT_YET = "The built-in review cannot be turned on in this version yet.";
 export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e+308;
 export const MIN_PROTOCOL = 13;
 export const SCHEDULE_LIMIT_DEFAULT = 120;

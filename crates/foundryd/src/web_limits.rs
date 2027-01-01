@@ -22,6 +22,7 @@ use crate::api::files::MAX_FILE;
 use crate::factory::director_thread::acts::MOST_ACTIONS;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
+use crate::review_personas::BUILT_IN_NOT_YET;
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
 use crate::sessions::claude::ARBITER_MODEL;
@@ -56,6 +57,7 @@ fn build() -> String {
         ("LOGIN_PATTERN", None, json!(login)),
         ("LOGIN_RULE", None, json!(LOGIN_RULE)),
         ("NO_RUN_SLOT", None, json!(NO_SLOT)),
+        ("BUILT_IN_NOT_YET", None, json!(BUILT_IN_NOT_YET)),
         (
             "NO_MAX_LOAD_PER_CORE",
             None,
