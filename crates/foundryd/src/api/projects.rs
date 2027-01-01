@@ -325,6 +325,9 @@ pub(crate) struct FactoryConfig {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     arbiter_set: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
+    review_set: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(test, ts(optional, as = "Option<Vec<ConfigLimit>>"))]
     limits: Vec<ConfigLimit>,
@@ -566,6 +569,7 @@ fn read_at_tip(
                 head,
                 branch,
                 arbiter_set: false,
+                review_set: false,
                 limits: Vec::new(),
                 merge_notes: Vec::new(),
                 gate: None,
@@ -580,6 +584,7 @@ fn read_at_tip(
         branch,
         errors: Vec::new(),
         arbiter_set: false,
+        review_set: false,
         limits: Vec::new(),
         merge_notes: Vec::new(),
         gate: None,
@@ -588,6 +593,7 @@ fn read_at_tip(
     Ok(match config::parse_with_set_limits(&text) {
         Ok((config, set)) => FactoryConfig {
             arbiter_set: config.arbiter_set,
+            review_set: config.review_set,
             limits: limits_in_effect(&config.limits, &set),
             merge_notes: config.merge_notes.iter().map(ToString::to_string).collect(),
             gate: Some(ConfigGate {

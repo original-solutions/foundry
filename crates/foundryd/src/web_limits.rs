@@ -92,6 +92,7 @@ fn build() -> String {
             json!(COUNCIL_SETTINGS_SINCE),
         ),
         ("COUNCIL_MEMBERS_SINCE", None, json!(COUNCIL_MEMBERS_SINCE)),
+        ("COUNCIL_GATE_SINCE", None, json!(COUNCIL_GATE_SINCE)),
         ("AWAY_SINCE", None, json!(AWAY_SINCE)),
         ("STORAGE_SINCE", None, json!(STORAGE_SINCE)),
         ("AGENT_PROVIDERS_SINCE", None, json!(AGENT_PROVIDERS_SINCE)),
