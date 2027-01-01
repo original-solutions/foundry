@@ -1127,7 +1127,7 @@ mod grok_seat {
             let start = CouncilStart {
                 provider: Provider::Grok,
                 project: self.project,
-                lens: CouncilLens::Correctness,
+                lens: Some(CouncilLens::Correctness),
                 label: "correctness".into(),
                 model: MODEL.into(),
                 effort: "high".into(),

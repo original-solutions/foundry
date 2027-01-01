@@ -28,7 +28,7 @@ pub(super) fn council(project: ProjectId) -> CouncilStart {
     CouncilStart {
         provider: Provider::Claude,
         project,
-        lens: CouncilLens::Intent,
+        lens: Some(CouncilLens::Intent),
         label: "intent".into(),
         model: MODEL.into(),
         effort: EFFORT.into(),

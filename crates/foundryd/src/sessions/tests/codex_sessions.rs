@@ -605,7 +605,7 @@ mod seats {
         let start = CouncilStart {
             provider: Provider::Codex,
             project: ProjectId::random(),
-            lens: CouncilLens::Correctness,
+            lens: Some(CouncilLens::Correctness),
             label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),

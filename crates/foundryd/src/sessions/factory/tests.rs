@@ -4881,7 +4881,7 @@ mod sandbox {
                 CouncilStart {
                     provider: Provider::Claude,
                     project,
-                    lens: foundry_proto::settings::CouncilLens::Correctness,
+                    lens: Some(foundry_proto::settings::CouncilLens::Correctness),
                     label: "correctness".into(),
                     model: "opus".into(),
                     effort: EFFORT.into(),
@@ -5097,7 +5097,7 @@ mod credential_links {
                 CouncilStart {
                     provider: Provider::Claude,
                     project,
-                    lens: foundry_proto::settings::CouncilLens::Correctness,
+                    lens: Some(foundry_proto::settings::CouncilLens::Correctness),
                     label: "correctness".into(),
                     model: "opus".into(),
                     effort: EFFORT.into(),
@@ -6239,7 +6239,7 @@ mod seat_saved_output {
     async fn seat(f: &Fx) -> SessionId {
         let start = CouncilStart {
             project: ProjectId::random(),
-            lens: CouncilLens::Correctness,
+            lens: Some(CouncilLens::Correctness),
             label: "correctness".into(),
             provider: Provider::Claude,
             model: MODEL.into(),

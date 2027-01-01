@@ -577,7 +577,7 @@ fn seat(project: ProjectId) -> CouncilStart {
     CouncilStart {
         provider: Provider::Claude,
         project,
-        lens: CouncilLens::Correctness,
+        lens: Some(CouncilLens::Correctness),
         label: "correctness".into(),
         model: SEAT_MODEL.into(),
         effort: EFFORT.into(),
@@ -1197,7 +1197,7 @@ fn a_seat_with_its_model_and_effort_set_runs_on_both() {
     let start = CouncilStart::for_seat(project, CouncilLens::ShippingRisk, &settings);
 
     assert_eq!(start.project, project);
-    assert_eq!(start.lens, CouncilLens::ShippingRisk);
+    assert_eq!(start.lens, Some(CouncilLens::ShippingRisk));
     assert_eq!(
         (start.model.as_str(), start.effort.as_str()),
         ("sonnet", "low")
@@ -1223,7 +1223,7 @@ fn a_seat_with_only_a_model_takes_its_effort_from_the_factory() {
 
     let start = CouncilStart::for_seat(ProjectId::random(), CouncilLens::Intent, &settings);
 
-    assert_eq!(start.lens, CouncilLens::Intent);
+    assert_eq!(start.lens, Some(CouncilLens::Intent));
     assert_eq!(
         (start.model.as_str(), start.effort.as_str()),
         ("sonnet", "medium")

@@ -10,7 +10,7 @@ async fn a_gate_begin_where_a_seat_already_runs_starts_the_gate_session_and_neve
     let start = crate::sessions::factory::CouncilStart {
         provider: foundry_proto::factory::Provider::Claude,
         project,
-        lens: foundry_proto::settings::CouncilLens::Correctness,
+        lens: Some(foundry_proto::settings::CouncilLens::Correctness),
         label: "correctness".into(),
         model: MODEL.into(),
         effort: "high".into(),
@@ -151,7 +151,7 @@ mod seat_name {
         let workspace = daemon.create_workspace(project, "seat").await;
         let start = crate::sessions::factory::CouncilStart {
             project,
-            lens,
+            lens: Some(lens),
             label: label.into(),
             model: MODEL.into(),
             effort: "high".into(),

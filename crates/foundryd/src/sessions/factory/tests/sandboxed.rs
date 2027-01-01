@@ -92,7 +92,7 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
             let seat = CouncilStart {
                 provider: Provider::Claude,
                 project,
-                lens: CouncilLens::Correctness,
+                lens: Some(CouncilLens::Correctness),
                 label: "correctness".into(),
                 model: MODEL.into(),
                 effort: EFFORT.into(),
