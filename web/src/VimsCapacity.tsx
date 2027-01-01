@@ -2,7 +2,7 @@ import { useId } from "react";
 import { outlined } from "./AccountDialog";
 import { issueShown } from "./factory";
 import type { FleetState } from "./fleet";
-import { pooled, uncounted } from "./vimsUse";
+import { pooled, uncounted, vimsRunProjects } from "./vimsUse";
 
 const tones = ["bg-(--set-accent)", "bg-(--set-codex)", "bg-(--set-antigravity)", "bg-(--set-grok)", "bg-(--set-integrations)", "bg-(--set-personal)"];
 const counted = ["No", "One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight", "Nine", "Ten"];
@@ -18,8 +18,10 @@ function told(sizes: number[], inUse: number): string {
 function useOf(state: FleetState) {
   const statuses = state.factory ?? {};
   const { running, inUse, unsized, unreachable } = pooled(statuses, state.hostWorkspaces ?? []);
+  const unsaid = running.filter(({ on }) => on.power === "unknown").map(({ on }) => on.name);
   const unknown = [
-    ...uncounted(statuses, state.settings, unsized),
+    ...(state.factory ? uncounted(statuses, state.settings, unsized, vimsRunProjects(state.settings)) : ["Not heard from Foundry yet, so the vCPU in use is not known"]),
+    ...(unsaid.length > 0 ? [`Vims has not said whether ${unsaid.join(", ")} ${unsaid.length === 1 ? "is" : "are"} running, so the vCPU in use is not known`] : []),
     ...(unreachable ? ["Vims cannot be reached, so the vCPU in use is not known"] : []),
     ...(state.hostsWithheld ? ["Workspaces started by hand not listed yet, so they are not counted"] : []),
   ];

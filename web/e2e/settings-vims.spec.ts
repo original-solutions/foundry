@@ -85,6 +85,47 @@ for (const theme of themes) {
   });
 }
 
+for (const width of [1440, 390]) {
+  drawn(`a link reached with the keyboard shows its focus at ${width} wide`, async ({ page, guard }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const pane = await openSettings(page, guard, "dark", "/settings/integrations/vims");
+    await pane.getByLabel("Login", { exact: true }).focus();
+    const ring = (link: Locator, after = false) =>
+      link.evaluate((element, pseudo) => {
+        const style = getComputedStyle(element, pseudo ? "::after" : undefined);
+        return pseudo ? style.boxShadow : `${style.outlineStyle} ${style.outlineWidth}`;
+      }, after);
+    const token = pane.getByRole("list", { name: "Vims token on each machine" }).getByRole("link").first();
+    const before = await ring(token, width === 390);
+    for (let at = 0; at < 3; at += 1) await page.keyboard.press("Tab");
+    await expect(token).toBeFocused();
+    if (width === 390) expect(await ring(token, true)).not.toBe(before);
+    else expect(await ring(token)).toBe("solid 2px");
+    const overflow = pane.getByRole("link", { name: "Project overflow" });
+    await overflow.focus();
+    expect(await ring(overflow)).toBe("solid 2px");
+  });
+}
+
+drawn("at 390 wide a changed field is marked at its edge and its input stays in place", async ({ page, guard }) => {
+  await page.setViewportSize(PHONE);
+  const pane = await openSettings(page, guard, "dark", "/settings/integrations/vims");
+  const limit = pane.getByLabel("vCPU limit", { exact: true });
+  const edge = () =>
+    pane.locator('[data-land="vcpu_limit"]').evaluate((element) => {
+      const style = getComputedStyle(element);
+      return { width: style.borderLeftWidth, colour: style.borderLeftColor };
+    });
+  const before = { edge: await edge(), box: await limit.boundingBox() };
+  await limit.fill("12");
+  await expect.poll(async () => (await edge()).colour).not.toBe(before.edge.colour);
+  expect((await edge()).width).toBe("2px");
+  const after = (await limit.boundingBox())!;
+  expect(after.x).toBe(before.box!.x);
+  expect(after.width).toBe(before.box!.width);
+  expect(await fits(page)).toBe(true);
+});
+
 const over = settingsTest({
   frames: [],
   ...vimsPage(

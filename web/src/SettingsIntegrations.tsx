@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
-import { outlined } from "./AccountDialog";
+import { focusRing, outlined } from "./AccountDialog";
 import { ApiError, saveVimsHost, type VimsHost } from "./api";
 import type { MachineView } from "./fleet";
 import { integrationOf, vimsFields, vimsSettings, vimsTexts, type IntegrationId, type VimsTexts } from "./integrations";
@@ -11,6 +11,7 @@ import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { changeMark, Page, type PageProps } from "./SettingsRow";
 import { spotOn } from "./settingSpots";
+import { Switch } from "./Switch";
 import { VimsCapacity } from "./VimsCapacity";
 import { ChevronRightIcon } from "./workflowIcons";
 
@@ -28,7 +29,7 @@ const panel = `min-w-0 md:rounded-[10px] md:bg-(--set-card) md:px-6 md:pt-[21px]
 const onPhone = "max-md:rounded-xl max-md:bg-(--set-card) max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid";
 const heading = "text-[17px] leading-[normal] font-semibold text-(--set-text) max-md:px-0.5 max-md:font-normal";
 const under = "mt-1.5 text-[13px] leading-[normal] font-medium text-(--set-muted)";
-const button = `flex h-[34px] items-center justify-center rounded-md bg-(--set-card) text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) hover:bg-(--set-raised) ${outlined}`;
+const button = `flex h-[34px] items-center justify-center rounded-md bg-(--set-card) text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) hover:bg-(--set-raised) ${outlined} ${focusRing}`;
 
 const normal = (t: VimsTexts): VimsTexts => ({ login: t.login.trim(), vcpu_limit: t.vcpu_limit.trim(), relay: t.relay });
 
@@ -137,7 +138,7 @@ function VimsForm({ state, machines, here, title, intro }: FormProps) {
                   const control = `${id}-${key}`;
                   const note = refusals.find((r) => r.key === key);
                   const isStale = stale.includes(key);
-                  const described = `${control}-help ${control}-note`;
+                  const described = `${control}-help ${control}-about ${control}-note`;
                   return (
                     <HostRow
                       key={key}
@@ -158,25 +159,11 @@ function VimsForm({ state, machines, here, title, intro }: FormProps) {
                       }
                     >
                       {def.kind === "switch" ? (
-                        <span className="relative flex h-[26px] w-20 items-start justify-between">
-                          <input
-                            id={control}
-                            type="checkbox"
-                            aria-describedby={described}
-                            checked={values.relay}
-                            disabled={!access.editable}
-                            onChange={(e) => set("relay", e.target.checked)}
-                            className="peer absolute inset-0 z-10 m-0 size-full cursor-pointer opacity-0 disabled:cursor-not-allowed"
-                          />
-                          <span aria-hidden="true" className="mt-1 text-[14px] leading-[normal] font-semibold text-(--set-muted)">
+                        <span className="flex h-[26px] w-20 items-start justify-between">
+                          <label htmlFor={control} aria-hidden="true" className="mt-1 text-[14px] leading-[normal] font-semibold text-(--set-muted)">
                             {values.relay ? "On" : "Off"}
-                          </span>
-                          <span
-                            aria-hidden="true"
-                            className={`h-[26px] w-[46px] rounded-[13px] p-[3px] outline-1 outline-offset-[-0.5px] outline-solid peer-focus-visible:ring-2 peer-focus-visible:ring-(--set-accent-text) peer-disabled:opacity-50 ${values.relay ? "bg-(--set-accent) outline-(--set-accent)" : "bg-(--set-bg) outline-(--set-dim)"}`}
-                          >
-                            <span className={`block size-5 rounded-full ${values.relay ? "ml-5 bg-(--set-on-accent)" : "bg-(--set-muted)"}`} />
-                          </span>
+                          </label>
+                          <Switch id={control} label={def.name} describedBy={described} tone="solid" checked={values.relay} disabled={!access.editable} onChange={(on) => set("relay", on)} />
                         </span>
                       ) : (
                         <input
@@ -216,7 +203,7 @@ function VimsForm({ state, machines, here, title, intro }: FormProps) {
         <div role="note" aria-label="About these settings" className="mt-7 flex max-w-[760px] flex-col gap-1.5 px-px text-[13px] leading-[19px] text-(--set-muted) max-md:order-2 max-md:mt-6">
           <p>{intro}</p>
           {vimsFields.map((def) => (
-            <p key={def.key}>
+            <p key={def.key} id={`${id}-${def.key}-about`}>
               <span className="font-semibold text-(--set-text)">{def.name}</span> {def.help}
             </p>
           ))}
@@ -241,7 +228,7 @@ function HostRow({ name, label, control, changed, stale, note, children }: { nam
   const card = name === "relay";
   const line = "before:absolute before:top-0 before:right-0 before:left-3 before:h-px before:bg-(--set-border) max-md:before:hidden";
   const last = "md:after:absolute md:after:right-0 md:after:-bottom-px md:after:left-3 md:after:h-px md:after:bg-(--set-border)";
-  const phone = card ? `max-md:mt-4 max-md:min-h-[69px] max-md:pr-[15px] max-md:pl-[13px] max-md:pt-3 max-md:pb-[14px] ${onPhone}` : "max-md:mt-4 max-md:first:mt-0 max-md:border-l-0";
+  const phone = card ? `max-md:mt-4 max-md:min-h-[69px] max-md:pr-[15px] max-md:pl-[13px] max-md:pt-3 max-md:pb-[14px] ${onPhone}` : "max-md:mt-4 max-md:first:mt-0 max-md:-ml-2 max-md:pl-1.5";
   return (
     <div {...mark.attributes} data-land={name} className={`relative md:min-h-[69px] md:pb-[13px] md:-ml-3.5 md:pl-3 md:pt-[13px] ${line} ${card ? last : ""} ${phone} ${mark.className}`}>
       <div className={`flex items-start justify-between gap-4 ${card ? "" : "max-md:flex-col max-md:items-stretch max-md:gap-[7px]"}`}>
@@ -277,7 +264,7 @@ function TokenRow({ machine, held }: { machine: MachineView; held: boolean | nul
         params={{ machine: machine.id }}
         hash="vims"
         aria-label={`${missing ? "Set" : "Manage"} token on ${machine.name}`}
-        className="flex shrink-0 items-center text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) max-md:text-[14px] max-md:font-normal max-md:text-(--set-accent-text) max-md:after:absolute max-md:after:inset-0 max-md:focus-visible:outline-none max-md:focus-visible:after:rounded-md max-md:focus-visible:after:ring-2 max-md:focus-visible:after:ring-(--set-accent-text) md:mt-1 md:h-[34px] md:w-[180px] md:justify-center md:rounded-md md:bg-(--set-card) md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid md:hover:bg-(--set-raised)"
+        className="flex shrink-0 items-center text-[13px] leading-[normal] font-semibold whitespace-nowrap text-(--set-text) max-md:text-[14px] max-md:font-normal max-md:text-(--set-accent-text) max-md:after:absolute max-md:after:inset-0 max-md:focus-visible:outline-none max-md:focus-visible:after:rounded-md max-md:focus-visible:after:ring-2 max-md:focus-visible:after:ring-(--set-accent-text) md:mt-1 md:h-[34px] md:w-[180px] md:justify-center md:rounded-md md:bg-(--set-card) md:outline-1 md:outline-offset-[-0.5px] md:outline-(--set-border) md:outline-solid md:hover:bg-(--set-raised) md:focus-visible:outline-2 md:focus-visible:outline-(--set-accent-text)"
       >
         <span className={missing ? "" : "max-md:hidden"}>
           {missing ? "Set token" : "Manage"}

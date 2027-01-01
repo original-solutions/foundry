@@ -25,12 +25,16 @@ export const vimsProjects = (settings: SharedSettings) =>
     .filter(([, host]) => host?.on)
     .map(([id]) => id);
 
-export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings, unsized: string[]): string[] {
+export const vimsRunProjects = (settings: SharedSettings) =>
+  Object.entries(settings.project_host ?? {})
+    .filter(([id, host]) => host?.on || settings.project_factory?.[id]?.on)
+    .map(([id]) => id);
+
+export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings, unsized: string[], projects = vimsProjects(settings)): string[] {
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
-  const switchedOn = vimsProjects(settings);
-  const unheard = switchedOn.filter((id) => !statuses[id]).map(projectName);
-  const unheld = switchedOn.filter((id) => statuses[id] && !statuses[id].holds).map(projectName);
-  const unlisted = switchedOn.filter((id) => statuses[id]?.holds && statuses[id].runs_unlisted).map(projectName);
+  const unheard = projects.filter((id) => !statuses[id]).map(projectName);
+  const unheld = projects.filter((id) => statuses[id] && !statuses[id].holds).map(projectName);
+  const unlisted = projects.filter((id) => statuses[id]?.holds && statuses[id].runs_unlisted).map(projectName);
   const its = (names: string[]) => (names.length === 1 ? "its" : "their");
   return [
     ...(unheard.length > 0 ? [`No status yet from ${unheard.join(", ")}, so ${its(unheard)} workspaces are not counted`] : []),

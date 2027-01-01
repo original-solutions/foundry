@@ -47,6 +47,17 @@ describe("SettingsIntegrations", () => {
       expect(bar()).toBeNull();
     });
 
+    it.each([
+      ["Login", "Vims account for new runs", "The one GitHub login Vims runs act as."],
+      ["vCPU limit", "Maximum pool size", "Vims's account quota"],
+      ["Relay", "Route through the relay.", "Marks new claims on Vims as relay runs"],
+    ])("describes %s to a screen reader with its short help and its full one", async (label, short, full) => {
+      await show();
+      const told = screen.getByLabelText(label).getAttribute("aria-describedby")!.split(" ").map((id) => document.getElementById(id)!.textContent).join(" ");
+      expect(told).toContain(short);
+      expect(told).toContain(full);
+    });
+
     it("collects edits in the review bar, each as old → new, and a value put back leaves it", async () => {
       await show(vims({ login: "bot" }));
       type("Login", " bot ");
@@ -201,13 +212,29 @@ describe("SettingsIntegrations", () => {
 
     describe("relay", () => {
       const relay = () => screen.getByLabelText("Relay") as HTMLInputElement;
+      const word = () => within(row("Relay")).getByText(/^(On|Off)$/).textContent;
 
       it("shows relay off while host:vims leaves it out, and on when it is on", async () => {
         await show(vims());
-        expect(relay().type).toBe("checkbox");
+        expect(screen.getByRole("switch", { name: "Relay" })).toBe(relay());
         expect(relay().checked).toBe(false);
+        expect(word()).toBe("Off");
         await incoming(vims({ relay: true }));
         expect(relay().checked).toBe(true);
+        expect(word()).toBe("On");
+      });
+
+      it("turns relay on and off with Enter, and the word beside it follows a click or a key", async () => {
+        await show(vims());
+        fireEvent.click(relay());
+        expect(word()).toBe("On");
+        fireEvent.keyDown(relay(), { key: "Enter" });
+        expect(relay().checked).toBe(false);
+        expect(word()).toBe("Off");
+        expect(bar()).toBeNull();
+        fireEvent.keyDown(relay(), { key: "Enter" });
+        expect(word()).toBe("On");
+        expect(bar()!.textContent).toContain("1 change");
       });
 
       it("collects turning relay on in the review bar as off → on, and sends it with the rest", async () => {
@@ -323,6 +350,7 @@ describe("Pool capacity on the Vims page", () => {
     liveRun({ run: `o__demo__${issue}__1`, parts: { owner: "o", repo: "demo", issue, attempt: 1 }, host: { kind: "vims", workspace: workspaces[0]?.name ?? "", unreachable, workspaces } });
   const status = (runs: LiveRun[], over: Partial<FactoryStatus> = {}) => ({ p1: { ...factoryStatus("p1", {}).p1!, runs, ...over } });
   const manual = (name: string, over: Partial<ManualWorkspace> = {}): ManualWorkspace => ({ workspace: name, owner: "m1", name, project: "p1", branch: "main", source: "main", vcpu: 2, power: "running", ...over });
+  const left = (over: Partial<OnHost> = {}) => ({ kind: "vims" as const, run: "o__demo__2406__1", name: "b-2406", on_host: onHost("b-2406", over) });
   const two = [run(2406, [onHost("b-2406")]), run(2412, [onHost("b-2412")])];
 
   const open = (over: Partial<FleetState> = {}, limit = 8, on = true) =>
@@ -378,6 +406,46 @@ describe("Pool capacity on the Vims page", () => {
     expect(labels()).toEqual(["#2406 · 8 vCPU", "#2412 · 4 vCPU"]);
     const widths = within(card()).getAllByRole("listitem").map((li) => Math.round(parseFloat(li.style.flexBasis)));
     expect(widths).toEqual([67, 33]);
+  });
+
+  it("counts a workspace still to be removed after its run has ended, with its issue", async () => {
+    await open({ factory: status([], { to_remove: [left()] }) });
+    expect(within(card()).getByText("2 of 8 vCPU in use")).toBeDefined();
+    expect(labels()).toEqual(["#2406 · 2 vCPU", "Available 6 vCPU"]);
+  });
+
+  it("says the use is not known when Vims has not said whether a counted workspace is running", async () => {
+    await open({ factory: status([], { to_remove: [left({ power: "unknown" })] }) });
+    unknown("Vims has not said whether b-2406 is running, so the vCPU in use is not known");
+  });
+
+  it("says the use is not known before Foundry has answered, with no project switched on", async () => {
+    await open({ factory: undefined }, 8, false);
+    unknown("Not heard from Foundry yet, so the vCPU in use is not known");
+  });
+
+  describe("for a project that stopped overflowing and still builds", () => {
+    const stopped = (over: Partial<FleetState>, factoryOn = true) =>
+      open({ ...over, settings: settings({ host: { vims: vims() }, project_host: { p1: { ...projectHost, on: false } }, project_factory: { p1: { on: factoryOn, paused: false, logins: [], priority: "normal" } } }) });
+
+    it.each<[string, FleetState["factory"], string]>([
+      ["has not been heard from", {}, "No status yet from demo, so its workspaces are not counted"],
+      ["has no lease holder", status(two, { holds: false }), "No lease holder heard from for demo, so its workspaces are not counted"],
+      ["has its runs not listed", status([], { runs_unlisted: true }), "Runs not listed yet for demo, so some of its workspaces may not be counted"],
+    ])("says the use is not known when it %s", async (_, factory, why) => {
+      await stopped({ factory });
+      unknown(why);
+    });
+
+    it("still counts the runs that finish on Vims", async () => {
+      await stopped({ factory: status(two) });
+      expect(within(card()).getByText("4 of 8 vCPU in use")).toBeDefined();
+    });
+
+    it("does not wait for it once its factory is off too, when no Vims run can be left", async () => {
+      await stopped({ factory: {} }, false);
+      expect(within(card()).getByText("0 of 8 vCPU in use")).toBeDefined();
+    });
   });
 
   it("says the use is not known when a project on Vims has not been heard from", async () => {
