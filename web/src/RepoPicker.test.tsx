@@ -44,13 +44,21 @@ describe("the repo dropdown", () => {
     await show();
     await waitFor(() => expect(rows()).toHaveLength(3));
 
+    expect(screen.getByRole("status").textContent).toBe("3 repos");
     fireEvent.change(box(), { target: { value: "aCmE/bL" } });
     expect(rows()).toEqual(["Acme/BlogPrivate"]);
+    expect(screen.getByRole("status").textContent).toBe("1 repo");
     fireEvent.change(box(), { target: { value: "SHOP" } });
     expect(rows()).toEqual(["octo/shop"]);
     fireEvent.change(box(), { target: { value: "nope" } });
     expect(rows()).toEqual([]);
     expect(screen.getByRole("status").textContent).toBe("No repo matches “nope”.");
+  });
+
+  it("says when its logins can push to no repo", async () => {
+    fakeDaemon({ [REPOS]: () => json(200, { repos: [], next: null }) });
+    await show(["octo", "work"]);
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No repos octo or work can push to."));
   });
 
   it("moves with the arrow keys, round the ends, and picks with Enter", async () => {

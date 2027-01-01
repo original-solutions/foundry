@@ -67,7 +67,7 @@ export function RepoPicker({ machine, logins, busy, onPick, children }: { machin
       close();
     }
   };
-  const nothing = list.loading || list.errors.length > 0 ? undefined : wanted === "" ? `No repos ${logins.join(" or ")} can push to.` : `No repo matches “${query.trim()}”.`;
+  const nothing = list.loading || list.errors.length > 0 || shown.length > 0 ? undefined : wanted === "" ? `No repos ${logins.join(" or ")} can push to.` : `No repo matches “${query.trim()}”.`;
 
   return (
     <div className="space-y-2">
