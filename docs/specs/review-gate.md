@@ -135,6 +135,8 @@ The marker, the state block, the verdict line that `factory/review.rs` reads, an
 
 An edited prompt's text is never posted. Known secrets are hidden first, as everywhere.
 
+What the old state block cannot hold (the last line of a site, a finding's personas, each round's counts) is in a second hidden block, `foundry-review:more`, just before it. It counts only while it names the same round and head as the state block ([ADR 213](../adr/0213-the-built-in-review-keeps-the-python-program-s-comment-form.md)).
+
 ## Which machines can review
 
 Any machine that can run a Claude session and speaks `BUILT_IN_REVIEW_SINCE`, with a free gate slot and inside its limits. It need not be the one that built the pull request. A review by hand waits for a slot like any other, and goes before new issues are claimed. `MachineHeld.review` is not read. With the built-in review off, placement is as today.
