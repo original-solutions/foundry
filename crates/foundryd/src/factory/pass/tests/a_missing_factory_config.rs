@@ -1,6 +1,23 @@
 use super::*;
+use crate::factory::github::{Budget, Gh};
 
 const NO_BLOCK: &str = "tracker:\n  backend: do-work-io\n";
+
+struct Spent;
+
+impl Gh for Spent {
+    fn gh(&self, _: &[String]) -> Result<String, TrackerError> {
+        Err(TrackerError::Paused {
+            login: LOGIN.into(),
+            budget: Budget::Rest,
+            until: "2026-11-28T12:00:00.000Z".into(),
+        })
+    }
+
+    fn label_writes(&self, _: &str) -> u64 {
+        0
+    }
+}
 
 fn rig_with(config: &str) -> Rig {
     let rig = Rig::new();
@@ -107,6 +124,18 @@ fn a_failed_pass_keeps_it_while_it_keeps_the_reason_and_drops_it_with_the_reason
     rig.pass();
     assert_eq!(rig.status().idle, missing);
     assert!(rig.status().config_missing);
+}
+
+#[test]
+fn a_spent_github_limit_replaces_the_reason_and_clears_it() {
+    let mut rig = rig_with(NO_BLOCK);
+    rig.pass();
+    assert!(rig.status().config_missing);
+    rig.tracker = Hiding::new(Arc::new(Spent), Arc::new(|text: &str| text.to_string()));
+    assert!(rig.pass().failed.is_some());
+    let idle = rig.status().idle.unwrap_or_default();
+    assert!(idle.contains("is spent until"), "{idle}");
+    assert!(!rig.status().config_missing);
 }
 
 #[test]
