@@ -44,28 +44,30 @@ fn vote(model: &str, choice: Option<u32>) -> CouncilVote {
 impl Machine {
     fn held(&self) -> (Vec<FactoryBody>, Results) {
         let held = self.store.lock().unwrap().director_thread().unwrap();
-        let replies: Vec<_> = held
-            .iter()
-            .filter_map(|body| match body {
-                FactoryBody::DirectorReply(reply) => Some(reply.clone()),
-                _ => None,
-            })
-            .collect();
-        (held, Results::of(self.records()).among(&replies))
+        let results = Results::of(self.records()).among(&held);
+        (held, results)
     }
 
     fn council_ends(&self, state: DirectorActionState, decided: Option<u32>) -> CouncilPlace {
+        self.nth_council_ends(0, state, decided)
+    }
+
+    fn nth_council_ends(
+        &self,
+        nth: usize,
+        state: DirectorActionState,
+        decided: Option<u32>,
+    ) -> CouncilPlace {
         let (thread, _) = self.held();
         let (reply, index) = thread
             .iter()
-            .find_map(|body| match body {
-                FactoryBody::DirectorReply(reply) => reply
-                    .actions
-                    .iter()
-                    .position(|act| matches!(act, DirectorAct::Council { .. }))
-                    .map(|index| (reply.clone(), index)),
+            .filter_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => Some(reply),
                 _ => None,
             })
+            .flat_map(|reply| (0..reply.actions.len()).map(|index| (reply.clone(), index)))
+            .filter(|(reply, index)| matches!(reply.actions[*index], DirectorAct::Council { .. }))
+            .nth(nth)
             .unwrap();
         write(
             &self.store,
@@ -81,10 +83,9 @@ impl Machine {
                 result: None,
                 state,
                 council: Some(CouncilAsked {
-                    turn_at: None,
-                    machine: None,
                     votes: vec![vote("fable", Some(1)), vote("gpt", decided.or(Some(2)))],
                     decided,
+                    ..CouncilAsked::default()
                 }),
             },
         )
@@ -231,6 +232,114 @@ fn a_decision_gives_one_turn_that_acts_on_what_the_question_named() {
     assert!(me.presses()[0].0.ends_with("/retry"));
     let (held, results) = me.held();
     assert_eq!(next_turn(&held, &results), None);
+}
+
+#[test]
+fn two_decisions_of_one_reply_are_each_acted_on_in_their_order() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION), council("And the other?")]));
+    let first = me.nth_council_ends(0, DirectorActionState::Done, Some(1));
+    let second = me.nth_council_ends(1, DirectorActionState::Done, Some(2));
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), Some(due(false, Some(first))));
+
+    me.carries_out(&json!([{ "do": "retry", "run": run(7) }]), first);
+    me.settle();
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), Some(due(false, Some(second))));
+
+    me.carries_out(
+        &json!([{ "do": "label", "repo": REPO, "issue": 7, "label": "factory:ready" }]),
+        second,
+    );
+    me.settle();
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), None);
+    let pressed: Vec<_> = me.presses().into_iter().map(|(path, _)| path).collect();
+    assert!(
+        pressed.iter().any(|path| path.ends_with("/retry"))
+            && pressed.iter().any(|path| path.ends_with("/state-label")),
+        "{pressed:?}"
+    );
+}
+
+#[test]
+fn a_question_that_split_beside_a_decided_one_still_asks_the_person() {
+    let mut me = Machine::new(ME, &github(&["factory:stuck"]));
+    me.asked_to(&json!([council(QUESTION), council("And the other?")]));
+    let place = me.nth_council_ends(0, DirectorActionState::Done, Some(1));
+    me.nth_council_ends(1, refusal("The council did not agree."), None);
+    let mut turns = Vec::new();
+    for _ in 0..2 {
+        let (held, results) = me.held();
+        let next = next_turn(&held, &results).unwrap();
+        me.thread()
+            .reply_with(
+                next.message,
+                DirectorAnswer::Answered {
+                    text: "Noted.".into(),
+                },
+                None::<DirectorWork>,
+                Acted {
+                    actions: Vec::new(),
+                    left: 0,
+                    follow_up: next.follow_up,
+                    decision: next.decision,
+                },
+            )
+            .unwrap();
+        turns.push(next);
+    }
+    assert_eq!(turns, [due(false, Some(place)), due(true, None)]);
+    let (held, results) = me.held();
+    assert_eq!(next_turn(&held, &results), None);
+}
+
+#[test]
+fn a_question_names_at_most_ten_issues_and_runs_together() {
+    let named = |issues: u64, runs: u64| {
+        without(|asked| {
+            asked["issues"] = (1..=issues)
+                .map(|issue| json!({ "repo": REPO, "issue": issue }))
+                .collect();
+            asked["runs"] = (1..=runs).map(|issue| json!(run(issue))).collect();
+        })
+    };
+    assert!(matches!(named(6, 4), DirectorAct::Council { .. }));
+    for (issues, runs) in [(6, 5), (11, 0), (0, 11)] {
+        assert_eq!(
+            reason(&named(issues, runs)),
+            "Name at most ten issues and runs."
+        );
+    }
+}
+
+#[test]
+fn a_decision_s_reply_that_lost_to_another_machines_does_nothing_twice() {
+    let labels = github(&["factory:stuck"]);
+    let mut me = Machine::new(ME, &labels);
+    me.asked_to(&json!([council(QUESTION)]));
+    let place = me.council_ends(DirectorActionState::Done, Some(1));
+    let mut other = Machine::new(OTHER, &labels);
+    me.hand_over(&other);
+    let retry = json!([{ "do": "retry", "run": run(7) }]);
+    other.carries_out(&retry, place);
+    me.carries_out(&retry, place);
+    other.settle();
+    assert!(other.presses()[0].0.ends_with("/retry"));
+    other.hand_over(&me);
+    me.settle();
+    assert_eq!(me.presses(), []);
+    let results = Results::of(me.records());
+    assert!(
+        results
+            .records()
+            .filter(|held| matches!(held.act, DirectorAct::Retry { .. }))
+            .all(|held| held.state == DirectorActionState::Done
+                || held.state == refusal(OTHER_REPLY)),
+        "{:?}",
+        me.states()
+    );
 }
 
 fn told(me: &Machine) -> Vec<(String, Value)> {

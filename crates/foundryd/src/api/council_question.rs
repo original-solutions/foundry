@@ -63,7 +63,9 @@ impl Jobs {
             let mut jobs = lock(&self.0);
             jobs.retain(|_, job| job.finished.is_none_or(|at| at.elapsed() < KEPT_FOR));
             if let Some(job) = jobs.get(key)
-                && !matches!(job.read, QuestionRead::Waits { .. })
+                && (matches!(job.read, QuestionRead::Answered { .. })
+                    || !(matches!(job.read, QuestionRead::Waits { .. })
+                        || job.stopped.load(Ordering::Relaxed)))
             {
                 return job.read.clone();
             }
@@ -83,7 +85,9 @@ impl Jobs {
             let read = work
                 .await
                 .unwrap_or_else(|_| could(BROKE_OFF.to_owned(), Vec::new()));
-            if let Some(job) = lock(&jobs).get_mut(&key) {
+            if let Some(job) = lock(&jobs).get_mut(&key)
+                && Arc::ptr_eq(&job.stopped, &stopped)
+            {
                 job.read = read;
                 job.finished = Some(Instant::now());
             }

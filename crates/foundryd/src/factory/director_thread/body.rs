@@ -43,7 +43,7 @@ const RULES: &str = "\
 - `queue_note` passes a note of at most 500 characters to the Release Manager, who orders a project's merge queue, and brings back the reply. It may change the order and nothing else: it cannot add a pull request, remove one or waive a hold.\n\
 - A person's question asks for an answer, not an action.\n\
 - When you are less than 80% sure what to do about a run, do not act on it and do not guess. Ask the council with `council`. Do the rest of the list first, in the same reply, and ask one question for each run you are unsure of, with related ones in one question.\n\
-- `council` puts `question` and its two to four `choices` to the council's members. `leaning` is the number of the choice you lean to, and `why` says why: the members never see either. `issues` and `runs` name every issue and run that any of the choices would act on. When every member chooses the same one, you get a turn to carry it out, which can act on those issues and runs and on no others. When they do not, or they could not be asked, tell the person each member's choice and reason and ask them.\n\
+- `council` puts `question` and its two to four `choices` to the council's members. `leaning` is the number of the choice you lean to, and `why` says why: the members never see either. `issues` and `runs` name every issue and run that any of the choices would act on, at most ten in all. When every member chooses the same one, you get a turn to carry it out, which can act on those issues and runs and on no others. When they do not, or they could not be asked, tell the person each member's choice and reason and ask them.\n\
 - Ask the person, and not the council, for a fact only they have, a step only a person can take, a change to an acceptance criterion, or something you can never do. Ask the council each question once.\n\
 - You never merge, add to the merge queue, waive a hold, change a setting, settle a review finding, edit an issue, write code, archive a workspace or run a command. Say so when a person asks.";
 const FULL_LIST: &str =
@@ -1080,13 +1080,12 @@ mod tests {
                         }
                     },
                     council: Some(CouncilAsked {
-                        turn_at: None,
-                        machine: None,
                         votes: vec![
                             vote("fable", Some(1), "It nearly passed."),
                             vote("gpt", decided, "The issue is thin."),
                         ],
                         decided,
+                        ..CouncilAsked::default()
                     }),
                 };
                 (reply, Results::of(vec![action]))

@@ -367,3 +367,99 @@ async fn a_council_that_breaks_off_says_so() {
     tokio::time::sleep(QUICK * 4).await;
     assert_eq!(jobs.read("k"), could(BROKE_OFF.to_owned(), Vec::new()));
 }
+
+#[tokio::test]
+async fn a_question_stopped_before_it_answered_starts_again_and_its_late_result_is_dropped() {
+    let jobs = Jobs::default();
+    let late = could("late".to_owned(), Vec::new());
+    let told = late.clone();
+    jobs.begin("k", |stopped| async move {
+        while !stopped.load(Ordering::Relaxed) {
+            tokio::time::sleep(QUICK / 4).await;
+        }
+        tokio::time::sleep(QUICK * 4).await;
+        told
+    });
+    jobs.stop("k");
+    assert_eq!(
+        jobs.begin("k", |_| std::future::pending()),
+        QuestionRead::Running
+    );
+    tokio::time::sleep(QUICK * 12).await;
+    assert_eq!(jobs.read("k"), QuestionRead::Running);
+}
+
+#[tokio::test]
+async fn a_question_stopped_after_its_answer_keeps_it() {
+    let jobs = Jobs::default();
+    let answered = QuestionRead::Answered { votes: Vec::new() };
+    let first = answered.clone();
+    jobs.begin("k", |_| async move { first });
+    tokio::time::sleep(QUICK * 4).await;
+    jobs.stop("k");
+    assert_eq!(jobs.begin("k", |_| std::future::pending()), answered);
+}
+
+#[tokio::test]
+async fn a_question_that_ended_by_its_stop_can_start_again() {
+    let jobs = Jobs::default();
+    jobs.begin("k", |_| async { could(STOPPED.to_owned(), Vec::new()) });
+    tokio::time::sleep(QUICK * 4).await;
+    jobs.stop("k");
+    assert_eq!(
+        jobs.begin("k", |_| std::future::pending()),
+        QuestionRead::Running
+    );
+}
+
+#[cfg(not(macos_check))]
+mod a_restart {
+    use super::*;
+    use crate::api::council_review::review_base_fetch::Gate;
+
+    async fn interrupted() -> (Gate, PathBuf) {
+        let gate = Gate::new().await;
+        let kept = gate.workspaces.data_dir().join(KEPT);
+        keep(&kept, gate.workspace).await.unwrap();
+        let mark = kept.join(gate.workspace.0.to_string());
+        assert!(mark.exists());
+        (gate, mark)
+    }
+
+    #[tokio::test]
+    async fn clears_the_worktree_and_the_mark_an_interrupted_question_left() {
+        let (gate, mark) = interrupted().await;
+        let _questions = Questions::new(gate.workspaces.clone(), Arc::new(Fake::default()));
+        for _ in 0..1000 {
+            if !mark.exists() {
+                break;
+            }
+            tokio::time::sleep(QUICK).await;
+        }
+        assert!(!mark.exists());
+        assert!(!gate.worktree.exists());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_mark_of_a_worktree_it_could_not_clear() {
+        let (gate, mark) = interrupted().await;
+        let data = gate.workspaces.data_dir().to_owned();
+        let terminals = Arc::new(crate::terminals::Terminals::new(
+            gate.me,
+            gate.store.clone(),
+            &data,
+            data.join("no-holder"),
+        ));
+        let broken = Workspaces::new(gate.me, gate.store.clone(), &data, terminals)
+            .with_git(&data.join("no-git"));
+        let questions = Questions {
+            kept: data.join(KEPT),
+            workspaces: Arc::new(broken),
+            host: Arc::new(Fake::default()),
+            jobs: Jobs::default(),
+        };
+        questions.put_away(gate.workspace).await;
+        assert!(mark.exists());
+        assert!(gate.worktree.exists());
+    }
+}

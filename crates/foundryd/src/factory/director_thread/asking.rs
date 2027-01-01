@@ -25,6 +25,8 @@ use crate::store::Store;
 
 pub const WAIT_WITHIN: Duration = Duration::from_secs(60 * 60);
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(50 * 60);
+pub const SETUP_WITHIN: Duration = Duration::from_secs(10 * 60);
+pub const ASK_AGAIN_AFTER: Duration = Duration::from_secs(5 * 60);
 
 pub const SPLIT: &str = "The council did not agree.";
 pub const TO_A_PERSON: &str = "The council leaves it to a person.";
@@ -123,8 +125,8 @@ impl Asking {
                 store.settings()?,
             )
         };
+        let results = Results::of(actions).among(&thread);
         let replies = replies_in_order(thread);
-        let results = Results::of(actions).among(&replies);
         let mut open = Vec::new();
         for reply in &replies {
             let rest_ended = (0..).zip(&reply.actions).all(|(index, act)| {
@@ -189,8 +191,10 @@ impl Asking {
             return self.could_not(threads, action, asked, NO_PROJECT);
         };
         let now = (self.wall)();
+        let since =
+            |at: &str| Duration::from_millis(now.saturating_sub(parse_ts(at).unwrap_or(now)));
         let waited = match &asked.turn_at {
-            Some(at) => Duration::from_millis(now.saturating_sub(parse_ts(at).unwrap_or(now))),
+            Some(at) => since(at),
             None => {
                 asked.turn_at = Some(format_ts(now));
                 self.keep(&mut action, &asked)?;
@@ -203,17 +207,19 @@ impl Asking {
         let placed_before = asked.machine.is_some();
         let machine = match asked.machine {
             Some(machine) => machine,
-            None if waited >= WAIT_WITHIN => {
-                let why = format!(
-                    "no machine or account was free within 60 minutes: {}",
-                    self.waits
-                );
-                return self.could_not(threads, action, asked, &why);
+            None if waited >= WAIT_WITHIN => return self.waited_out(threads, action, asked),
+            None if asked
+                .given_at
+                .as_deref()
+                .is_some_and(|at| since(at) < ASK_AGAIN_AFTER) =>
+            {
+                return Ok(());
             }
             None => match threads.place_question(project) {
                 QuestionPlace::On(machine) => {
                     self.holds = true;
                     asked.machine = Some(machine);
+                    asked.given_at = Some(format_ts(now));
                     self.keep(&mut action, &asked)?;
                     machine
                 }
@@ -234,6 +240,8 @@ impl Asking {
             let start = self.start(threads, settings, project, &ask, &action.act)?;
             threads.ask_council(machine, &start)
         };
+        let given = asked.given_at.as_deref().map_or(waited, since);
+        let late = given >= ANSWER_WITHIN + SETUP_WITHIN;
         let read = match read {
             Ok(read) => read,
             Err(WorkerError::Gone(_)) => QuestionRead::Unknown,
@@ -242,11 +250,11 @@ impl Asking {
                 self.stop_council(threads, &action, &asked);
                 return self.wait_again(threads, action, asked);
             }
-            Err(_) if waited < WAIT_WITHIN + ANSWER_WITHIN => return Ok(()),
+            Err(_) if !late => return Ok(()),
             Err(_) => QuestionRead::Running,
         };
         match read {
-            QuestionRead::Running if waited >= WAIT_WITHIN + ANSWER_WITHIN => {
+            QuestionRead::Running if late => {
                 self.stop_council(threads, &action, &asked);
                 self.could_not(threads, action, asked, TOO_LONG)
             }
@@ -257,6 +265,9 @@ impl Asking {
             }
             QuestionRead::Waits { reason } => {
                 self.waits = reason;
+                if waited >= WAIT_WITHIN {
+                    return self.waited_out(threads, action, asked);
+                }
                 self.wait_again(threads, action, asked)
             }
             QuestionRead::Answered { votes } => {
@@ -280,6 +291,19 @@ impl Asking {
         }
     }
 
+    fn waited_out(
+        &mut self,
+        threads: &dyn ThreadSessions,
+        action: DirectorAction,
+        asked: CouncilAsked,
+    ) -> Result<(), DirectorThreadError> {
+        let mut why = "no machine or account was free within 60 minutes".to_owned();
+        if !self.waits.is_empty() {
+            why = format!("{why}: {}", self.waits);
+        }
+        self.could_not(threads, action, asked, &why)
+    }
+
     fn wait_again(
         &mut self,
         threads: &dyn ThreadSessions,
@@ -287,6 +311,7 @@ impl Asking {
         mut asked: CouncilAsked,
     ) -> Result<(), DirectorThreadError> {
         asked.machine = None;
+        asked.given_back = asked.given_back.saturating_add(1);
         self.running = None;
         self.release(threads);
         self.keep(&mut action, &asked)

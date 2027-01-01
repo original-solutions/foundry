@@ -253,6 +253,12 @@ pub struct CouncilAsked {
     pub turn_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub given_at: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<u32>", optional))]
+    pub given_back: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub machine: Option<MachineId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(
@@ -1186,6 +1192,8 @@ mod council_question {
             act: question(),
             council: Some(CouncilAsked {
                 turn_at: Some("2027-01-02T09:00:00.000Z".into()),
+                given_at: Some("2027-01-02T09:01:00.000Z".into()),
+                given_back: 0,
                 machine: Some(MachineId(Uuid::from_u128(3))),
                 votes: vec![vote(Some(2)), vote(None)],
                 decided: None,
@@ -1196,6 +1204,7 @@ mod council_question {
         assert_eq!(json["council"]["votes"][0]["choice"], 2);
         assert!(json["council"]["votes"][1].get("choice").is_none());
         assert!(json["council"].get("decided").is_none());
+        assert!(json["council"].get("given_back").is_none());
         assert_round_trip(&asked);
     }
 

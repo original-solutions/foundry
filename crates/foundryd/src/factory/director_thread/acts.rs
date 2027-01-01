@@ -240,6 +240,8 @@ fn act(item: Value) -> DirectorAct {
     }
 }
 
+const MOST_NAMED: usize = 10;
+
 fn asked_well(
     question: &str,
     choices: &[String],
@@ -262,6 +264,9 @@ fn asked_well(
     }
     if issues.is_empty() && runs.is_empty() {
         return Err("Name the issues or runs the question is about.");
+    }
+    if issues.len() + runs.len() > MOST_NAMED {
+        return Err("Name at most ten issues and runs.");
     }
     Ok(())
 }
@@ -444,10 +449,13 @@ impl Results {
         }
     }
 
-    pub(super) fn among(mut self, replies: &[DirectorReply]) -> Self {
-        self.decisions = replies
+    pub(super) fn among(mut self, thread: &[FactoryBody]) -> Self {
+        self.decisions = thread
             .iter()
-            .filter_map(|reply| Some((reply.place, reply.decision?)))
+            .filter_map(|body| match body {
+                FactoryBody::DirectorReply(reply) => Some((reply.place, reply.decision?)),
+                _ => None,
+            })
             .collect();
         self
     }
@@ -534,11 +542,12 @@ fn beats(one: &DirectorAction, other: &DirectorAction) -> bool {
             DirectorActionState::Done => (4, ""),
         }
     }
-    fn reached(action: &DirectorAction) -> Option<(bool, usize, bool, bool)> {
+    fn reached(action: &DirectorAction) -> Option<(bool, usize, u32, bool, bool)> {
         action.council.as_ref().map(|asked| {
             (
                 asked.decided.is_some(),
                 asked.votes.len(),
+                asked.given_back,
                 asked.machine.is_some(),
                 asked.turn_at.is_some(),
             )
@@ -685,8 +694,8 @@ impl Acting {
                 store.settings_shared()?,
             )
         };
+        let results = Results::of(actions).among(&thread);
         let replies = replies_in_order(thread);
-        let results = Results::of(actions).among(&replies);
         let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
         let mut held_back: HashSet<String> = HashSet::new();
         for reply in &replies {

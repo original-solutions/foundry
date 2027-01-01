@@ -615,7 +615,8 @@ impl Eyes {
         let on = watched(settings);
         let off = projects_off(settings, &on);
         let all: Vec<Watched> = on.into_iter().chain(off).collect();
-        named
+        let mut wanted = Vec::new();
+        let places: Vec<Result<usize, String>> = named
             .iter()
             .map(|one| {
                 let found = all
@@ -636,20 +637,24 @@ impl Eyes {
                             issue,
                         })
                     });
-                let Some(wanted) = found else {
-                    return json!({
+                let Some(found) = found else {
+                    return Err(json!({
                         "issue": issue_name(&one.repo, one.issue),
                         "not_read": "it is not among the open issues Foundry has read",
                     })
-                    .to_string();
+                    .to_string());
                 };
-                let wanted: Arc<[Wanted]> = Arc::from([wanted]);
-                let seen = self.reader.seen(settings, &wanted);
-                wanted
-                    .iter()
-                    .zip(&seen)
-                    .map(|(one, seen)| self.issue_line(one, seen).to_string())
-                    .collect()
+                wanted.push(found);
+                Ok(wanted.len() - 1)
+            })
+            .collect();
+        let wanted: Arc<[Wanted]> = wanted.into();
+        let seen = self.reader.seen(settings, &wanted);
+        places
+            .into_iter()
+            .map(|place| match place {
+                Ok(at) => self.issue_line(&wanted[at], &seen[at]).to_string(),
+                Err(missing) => missing,
             })
             .collect()
     }
@@ -671,6 +676,16 @@ impl Eyes {
             ),
             Err(error) => self.shown(&format!("Its last message was not read: {error}")),
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn kept_issues(&self) -> Vec<IssueKey> {
+        let mut kept: Vec<_> = lock(&self.reader.issues)
+            .keys()
+            .map(|(_, issue)| *issue)
+            .collect();
+        kept.sort_unstable();
+        kept
     }
 
     fn run_session(&self, run: &RunId) -> Result<Option<(MachineId, SessionId)>, StoreError> {
@@ -899,6 +914,9 @@ impl Reader {
             Err(why) => (Seen::NotRead(why), identity.clone()),
         };
         let mut all = lock(&self.issues);
+        all.retain(|_, kept| {
+            at.saturating_sub(kept.at) < keep_for(!matches!(kept.seen, Seen::NotRead(_)))
+        });
         if all.get(&one.key()).is_none_or(|kept| kept.at <= at) {
             all.insert(
                 one.key(),

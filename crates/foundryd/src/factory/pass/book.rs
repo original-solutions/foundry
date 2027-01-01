@@ -952,20 +952,44 @@ impl Book {
         let on = state.counted(view);
         let need = placing::Need::Shadow;
         let kept = state.for_gates(view, settings, &settings.paused, None, None, need);
-        let who = placing::For::project("", settings, project)
-            .ready_for(settings, ready::wanted(members))
-            .tokenless();
-        let placed = placing::place_check(
-            view,
-            settings,
-            who,
-            need,
-            &|machine| on.get(&machine).copied().unwrap_or(0),
-            &kept,
-        );
+        let place = |who: placing::For<'_>| {
+            placing::place_check(
+                view,
+                settings,
+                who.ready_for(settings, ready::wanted(members)),
+                need,
+                &|machine| on.get(&machine).copied().unwrap_or(0),
+                &kept,
+            )
+            .map_err(|refused| refused.reasons)
+        };
+        let logins = settings
+            .project_factory
+            .get(&project)
+            .filter(|factory| factory.on)
+            .map_or(&[][..], |factory| factory.logins.as_slice());
+        let placed = if logins.is_empty() {
+            place(placing::For::project("", settings, project).tokenless())
+        } else {
+            let mut reasons: Vec<String> = Vec::new();
+            logins
+                .iter()
+                .find_map(|login| {
+                    place(placing::For::project(login, settings, project))
+                        .map_err(|refused| {
+                            for reason in refused {
+                                if !reasons.contains(&reason) {
+                                    reasons.push(reason);
+                                }
+                            }
+                        })
+                        .ok()
+                })
+                .ok_or(reasons)
+        };
         let machine = match placed {
             Ok(machine) => machine,
-            Err(refused) => return QuestionPlace::Waits(refused.reasons.join("; ")),
+            Err(reasons) => return QuestionPlace::Waits(reasons.join("; ")),
         };
         let max = settings.factory.clone().unwrap_or_default().max_gates;
         let ahead = state

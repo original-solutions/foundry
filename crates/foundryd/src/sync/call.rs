@@ -1028,7 +1028,7 @@ mod tests {
         #[test]
         fn a_question_to_the_council_needs_its_own_constant() {
             let machine = uuid::Uuid::new_v4();
-            for call in ["start", "state", "stop"] {
+            for call in ["start", "read", "stop"] {
                 let path = format!("/api/machines/{machine}/director-thread/question/{call}");
                 assert_eq!(
                     needs(&path, b"{}"),

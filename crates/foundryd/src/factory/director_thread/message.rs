@@ -318,8 +318,8 @@ impl Telling {
                 store.settings()?,
             )
         };
+        let mut results = Results::of(actions).among(&thread);
         let replies = replies_in_order(thread);
-        let mut results = Results::of(actions).among(&replies);
         let mut open = Vec::new();
         let mut earlier = false;
         for reply in &replies {

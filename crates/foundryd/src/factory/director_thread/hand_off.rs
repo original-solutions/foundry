@@ -802,7 +802,9 @@ mod tests {
     }
 
     mod director_acts {
-        use foundry_proto::director_thread::{DirectorAct, DirectorAction, DirectorActionState};
+        use foundry_proto::director_thread::{
+            CouncilAsked, CouncilPlace, DirectorAct, DirectorAction, DirectorActionState,
+        };
         use foundry_proto::factory::RunId;
 
         use super::*;
@@ -870,6 +872,79 @@ mod tests {
             );
             assert_eq!(given(&store), 0);
             write(&store, with_a_stop(reply(place(3, ME), 20, 7), true));
+            assert_eq!(given(&store), 3);
+        }
+
+        fn question() -> DirectorAct {
+            DirectorAct::Council {
+                question: "Retry it or close it?".into(),
+                choices: vec!["Retry it".into(), "Close it".into()],
+                leaning: 1,
+                why: "It nearly passed.".into(),
+                issues: Vec::new(),
+                runs: vec![RunId::new("tom/foundry", 12, 1).unwrap()],
+            }
+        }
+
+        fn decided() -> FactoryBody {
+            let FactoryBody::DirectorAction(action) = result(DirectorActionState::Done) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorAction(DirectorAction {
+                act: question(),
+                council: Some(CouncilAsked {
+                    decided: Some(1),
+                    ..CouncilAsked::default()
+                }),
+                ..action
+            })
+        }
+
+        fn acting_on_it(days: u64) -> FactoryBody {
+            let FactoryBody::DirectorReply(acting) = reply(place(3, ME), days, 7) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorReply(DirectorReply {
+                decision: Some(CouncilPlace {
+                    reply: place(2, ME),
+                    index: 0,
+                }),
+                ..acting
+            })
+        }
+
+        fn a_decided_question(store: &Arc<Mutex<Store>>) {
+            write(store, message(place(1, ME), 20, 7));
+            let FactoryBody::DirectorReply(asking) = reply(place(2, ME), 20, 7) else {
+                unreachable!()
+            };
+            write(
+                store,
+                FactoryBody::DirectorReply(DirectorReply {
+                    actions: vec![question()],
+                    ..asking
+                }),
+            );
+            write(store, decided());
+        }
+
+        #[test]
+        fn a_decision_no_turn_has_acted_on_holds_its_question_back() {
+            let (_dir, store) = open_store();
+            a_decided_question(&store);
+            assert_eq!(given(&store), 0);
+        }
+
+        #[test]
+        fn a_question_is_handed_off_with_the_old_reply_that_acted_on_its_decision() {
+            let (_dir, store) = open_store();
+            a_decided_question(&store);
+            write(&store, acting_on_it(1));
+            assert_eq!(given(&store), 0);
+
+            let (_dir, store) = open_store();
+            a_decided_question(&store);
+            write(&store, acting_on_it(20));
             assert_eq!(given(&store), 3);
         }
 

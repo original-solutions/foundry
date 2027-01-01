@@ -50,7 +50,7 @@ export type CloseReason = "duplicate" | "replaced" | "not_needed" | "other";
 
 export type CompactAt = number;
 
-export type CouncilAsked = { turn_at?: string, machine?: MachineId, votes?: Array<CouncilVote>, decided?: number, };
+export type CouncilAsked = { turn_at?: string, given_at?: string, given_back?: number, machine?: MachineId, votes?: Array<CouncilVote>, decided?: number, };
 
 export type CouncilGate = "advises" | "decides" | "off";
 

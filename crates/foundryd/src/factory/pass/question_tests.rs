@@ -34,6 +34,10 @@ fn fleet(models: &[&str]) -> (MachineId, SharedSettings) {
 }
 
 fn view(mac: MachineId, online: bool) -> StoreView {
+    holding(mac, online, &[])
+}
+
+fn holding(mac: MachineId, online: bool, logins: &[&str]) -> StoreView {
     let view = StoreView::builder()
         .sample(Record {
             owner: mac,
@@ -48,6 +52,7 @@ fn view(mac: MachineId, online: bool) -> StoreView {
                     version: Some("9.0.0".into()),
                 }),
                 sandbox: Some(true),
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
                 gateway: Some(GatewayKeys {
                     key: true,
                     management: false,
@@ -141,4 +146,59 @@ fn a_question_gives_way_to_a_gate_that_waits_and_takes_the_slot_it_leaves() {
         book.place_question(&seen, &settings, project),
         QuestionPlace::On(mac)
     );
+}
+
+mod the_projects_token {
+    use foundry_proto::factory::ProjectFactory;
+
+    use super::*;
+
+    fn needs(settings: &mut SharedSettings, logins: &[&str]) -> ProjectId {
+        let project = ProjectId::random();
+        settings.project_factory.insert(
+            project,
+            ProjectFactory {
+                on: true,
+                logins: logins.iter().map(|login| (*login).to_owned()).collect(),
+                ..ProjectFactory::default()
+            },
+        );
+        project
+    }
+
+    #[test]
+    fn a_machine_that_cannot_fetch_the_project_is_waited_for() {
+        let (mac, mut settings) = fleet(&["fable", "opus"]);
+        let project = needs(&mut settings, &["tom"]);
+        let placed = Book::default().place_question(&view(mac, true), &settings, project);
+        assert!(
+            matches!(&placed, QuestionPlace::Waits(why) if why.contains("no token for tom")),
+            "{placed:?}"
+        );
+    }
+
+    #[test]
+    fn a_machine_that_holds_any_of_the_projects_logins_is_given_the_question() {
+        let (mac, mut settings) = fleet(&["fable", "opus"]);
+        let project = needs(&mut settings, &["tom", "ann"]);
+        for login in ["tom", "ann"] {
+            let seen = holding(mac, true, &[login]);
+            assert_eq!(
+                Book::default().place_question(&seen, &settings, project),
+                QuestionPlace::On(mac),
+                "{login}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_project_whose_factory_is_off_needs_no_login_on_the_machine() {
+        let (mac, mut settings) = fleet(&["fable", "opus"]);
+        let project = needs(&mut settings, &["tom"]);
+        settings.project_factory.get_mut(&project).unwrap().on = false;
+        assert_eq!(
+            Book::default().place_question(&view(mac, true), &settings, project),
+            QuestionPlace::On(mac)
+        );
+    }
 }
