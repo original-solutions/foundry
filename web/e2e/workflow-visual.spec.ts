@@ -22,7 +22,7 @@ interface Keep {
 }
 
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
-const references = path.resolve(import.meta.dirname, "../../docs/specs/plugins");
+const references = path.resolve(import.meta.dirname, "../../docs/specs/workflow");
 const renders = path.resolve(import.meta.dirname, "../test-results/workflow-visual");
 const MAX_DIFF_PIXELS = 100;
 

@@ -27,8 +27,8 @@ export const SettingsIntegrations: FC<PageProps & { integration: string }> = ({ 
   if (!found)
     return (
       <Page title={integration} intro={`No integration ${integration}`}>
-        <Link to="/settings/$category" params={{ category: "plugins" }} className="inline-block text-sm text-sky-300 hover:underline">
-          Settings → Plugins
+        <Link to="/settings/integrations/$integration" params={{ integration: "vims" }} className="inline-block text-sm text-sky-300 hover:underline">
+          Settings → Vims
         </Link>
       </Page>
     );

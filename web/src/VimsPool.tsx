@@ -36,7 +36,7 @@ const vimsProjects = (settings: SharedSettings) =>
     .filter(([, host]) => host?.on)
     .map(([id]) => id);
 
-export function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings) {
+function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings) {
   const switchedOn = vimsProjects(settings);
   return {
     unheard: switchedOn.filter((id) => !statuses[id]),
@@ -45,7 +45,7 @@ export function uncounted(statuses: Record<string, FactoryStatus>, settings: Sha
   };
 }
 
-export function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
+function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
   const workspaces: Pooled[] = [];
   const waits: Wait[] = [];
   const seen = new Set<string>();
