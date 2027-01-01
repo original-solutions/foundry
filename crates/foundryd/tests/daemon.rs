@@ -3752,3 +3752,222 @@ mod council_decisions {
         assert_eq!(after.lenses, council.lenses);
     }
 }
+
+mod review_try {
+    use std::process::Output;
+
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const ANSWERING: &str = r##"#!/bin/sh
+prev=
+for arg in "$@"; do
+  [ "$prev" = --settings ] && settings=$arg
+  prev=$arg
+done
+folder="${settings%.json}/messages"
+message=$(ls "$folder"/*.md 2>/dev/null | head -n 1)
+if [ -z "$message" ]; then
+  EXEC
+fi
+all=$(dirname "$settings")
+mark=$(sed -n 's/.*<answer-\([^>]*\)>.*/\1/p' "$message" | tail -n 1)
+for name in "Security" "Bug analyst" "Blind reader" "The checker"; do
+  grep -qx "# $name" "$message" && who=$name
+done
+seen="ROOT/$who"
+cp "$message" "$seen.md"
+steps="$seen.yaml"
+printf '%s\n' '- hook: {event: SessionStart}' '- wait_prompt' > "$steps"
+if [ "$who" = "Blind reader" ]; then
+  other=
+  tries=0
+  while [ -z "$other" ] && [ "$tries" -lt 100 ]; do
+    other=$(ls "$all"/*/messages/*.md | grep -vF "$message" | head -n 1)
+    tries=$((tries + 1))
+    sleep 0.1
+  done
+  for file in "$message" "$other"; do
+    printf '%s\n' "- hook: {event: PreToolUse, tool_name: Read, tool_input: {file_path: '$file'}}" >> "$steps"
+  done
+  printf '%s' "$message" > "ROOT/own"
+  printf '%s' "$other" > "ROOT/other"
+fi
+answer=$(cat "ROOT/$who.json")
+printf '%s\n' "- stop: {last_assistant_message: '<answer-$mark>$answer</answer-$mark>'}" '- sleep_ms: 600000' >> "$steps"
+AGENT --script "$steps" "$@" | tee "$seen.out"
+"##;
+
+    struct Repo {
+        fixture: Fixture,
+        answers: PathBuf,
+        src: PathBuf,
+        project: String,
+    }
+
+    impl Repo {
+        fn new(severity: &str) -> Self {
+            let mut fixture = Fixture::new();
+            fake_claude(&mut fixture, "- sleep_ms: 600000\n");
+            let answers = fixture.user.path().join("answers");
+            fs::create_dir_all(&answers).unwrap();
+            let claude = fixture.user.path().join("bin/claude");
+            let plain = fs::read_to_string(&claude).unwrap();
+            let exec = plain
+                .lines()
+                .find(|line| line.starts_with("exec "))
+                .unwrap();
+            let agent = exec.split_whitespace().nth(1).unwrap();
+            let wrapper = ANSWERING
+                .replace("EXEC", exec)
+                .replace("ROOT", answers.to_str().unwrap())
+                .replace("AGENT", agent);
+            fs::write(&claude, wrapper).unwrap();
+
+            let project = fixture.project();
+            let name = project.name.clone();
+            fixture.seed(|settings| settings.projects.push(project));
+            let src = fixture.user.path().join("remote/src");
+            fs::write(src.join("README"), "demo\nthe total is never rounded\n").unwrap();
+            git(&src, &["commit", "-q", "-am", "second"]);
+
+            let repo = Self {
+                fixture,
+                answers,
+                src,
+                project: name,
+            };
+            repo.answers(
+                "Security",
+                &json!({"findings": [raised("The total is wrong", severity)]}),
+            );
+            repo.answers(
+                "Bug analyst",
+                &json!({"findings": [raised("No rounding is done", severity)]}),
+            );
+            repo.answers("Blind reader", &json!({"findings": []}));
+            let mut joined = raised("The total is never rounded", severity);
+            joined["from"] = json!(["n1", "n2"]);
+            repo.answers(
+                "The checker",
+                &json!({"keep": [joined], "drop": [], "open": []}),
+            );
+            repo
+        }
+
+        fn answers(&self, who: &str, answer: &Value) {
+            fs::write(self.answers.join(format!("{who}.json")), answer.to_string()).unwrap();
+        }
+
+        fn saw(&self, name: &str) -> String {
+            fs::read_to_string(self.answers.join(name))
+                .unwrap_or_else(|error| panic!("{name}: {error}; {}", self.fixture.log()))
+        }
+
+        fn tried(&mut self, more: &[&str]) -> Output {
+            self.fixture.start();
+            let repo = self.src.to_str().unwrap().to_owned();
+            let mut args = vec![
+                "review-round",
+                "try",
+                "--project",
+                &self.project,
+                "--repo",
+                &repo,
+                "--base",
+                "HEAD~1",
+                "--head",
+                "HEAD",
+            ];
+            args.extend(more);
+            self.fixture
+                .command(self.fixture.port, &args)
+                .output()
+                .unwrap()
+        }
+    }
+
+    fn raised(title: &str, severity: &str) -> Value {
+        json!({
+            "title": title,
+            "scenario": "A total of 1.005 is printed as it is",
+            "severity": severity,
+            "fix": "Round it",
+            "sites": ["README:2"],
+            "evidence": "",
+            "ruled_out": "",
+        })
+    }
+
+    fn printed(out: &Output, repo: &Repo) -> String {
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{text}\n{}\n{}",
+            String::from_utf8_lossy(&out.stderr),
+            repo.fixture.log()
+        );
+        text
+    }
+
+    fn one_joined_finding(severity: &str, score: &str) {
+        let mut repo = Repo::new(severity);
+        let out = repo.tried(&["--persona", "security", "bug-analyst"]);
+
+        let text = printed(&out, &repo);
+        let (_, open) = text.split_once("Open findings: 1\n").expect(&text);
+        assert!(open.contains("The total is never rounded"), "{text}");
+        let from = open
+            .lines()
+            .find(|line| line.trim_start().starts_with("From: "))
+            .expect(&text);
+        assert!(
+            from.contains("bug-analyst") && from.contains("security"),
+            "{text}"
+        );
+        assert!(text.contains(score), "{text}");
+        let held = repo.fixture.state().unwrap();
+        assert!(
+            !held
+                .iter()
+                .any(|record| matches!(record, AnyRecord::Workspace(_))),
+            "{held:?}"
+        );
+    }
+
+    #[test]
+    fn an_action_two_personas_found_is_one_finding_and_scores_four() {
+        one_joined_finding("action", "Score: 4/5");
+    }
+
+    #[test]
+    fn a_blocker_two_personas_found_is_one_finding_and_scores_two() {
+        one_joined_finding("blocker", "Score: 2/5");
+    }
+
+    #[test]
+    fn the_blind_reader_is_given_no_word_of_the_text_and_cannot_read_what_another_was_given() {
+        let mut repo = Repo::new("action");
+        let text = repo.fixture.user.path().join("text.md");
+        fs::write(&text, "the zanzibar title\n").unwrap();
+        let out = repo.tried(&[
+            "--persona",
+            "security",
+            "bug-analyst",
+            "blind-reader",
+            "--text",
+            text.to_str().unwrap(),
+        ]);
+        printed(&out, &repo);
+
+        assert!(repo.saw("Security.md").contains("zanzibar"));
+        assert!(!repo.saw("Blind reader.md").contains("zanzibar"));
+        let (own, other) = (repo.saw("own"), repo.saw("other"));
+        assert_ne!(own, other);
+        let hooks = repo.saw("Blind reader.out");
+        assert!(hooks.contains(&format!("{other} is outside")), "{hooks}");
+        assert!(!hooks.contains(&format!("{own} is outside")), "{hooks}");
+    }
+}

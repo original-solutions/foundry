@@ -2367,3 +2367,22 @@ mod script_new_and_try {
         assert_eq!(main.permissions().mode() & 0o111, 0o111);
     }
 }
+
+mod review_try {
+    use super::*;
+
+    #[test]
+    fn help_says_it_spends_model_calls_reads_no_token_and_posts_nothing() {
+        let out = foundryd(&["review-round", "try", "--help"]);
+
+        assert!(out.status.success());
+        let said = words(&out.stdout);
+        for part in [
+            "spends model calls",
+            "reads no GitHub token",
+            "posts nothing",
+        ] {
+            assert!(said.contains(part), "{part}: {said}");
+        }
+    }
+}
