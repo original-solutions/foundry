@@ -149,6 +149,52 @@ fn labels_that_cannot_be_made_stop_no_run_step_and_no_sweep() {
 }
 
 #[test]
+fn a_ready_issue_that_waits_for_the_labels_is_in_the_status_with_why() {
+    let mut rig = Rig::new();
+    only_ready_exists(&rig);
+    rig.hub.ready(6);
+    rig.hub.fail("label create", 1);
+
+    rig.pass();
+
+    let ready = rig.status().ready;
+    assert_eq!(ready.len(), 1, "{ready:?}");
+    assert_eq!(ready[0].issue, 6);
+    assert!(ready[0].reason.starts_with(UNLABELLED), "{ready:?}");
+    assert!(ready[0].reason.contains("injected failure"), "{ready:?}");
+}
+
+#[test]
+fn a_pass_that_cannot_make_the_labels_keeps_which_machines_it_saw_online() {
+    let mut rig = Rig::new();
+    only_ready_exists(&rig);
+    rig.hub.fail("label create", 1);
+
+    rig.pass();
+
+    assert!(rig.memo.online.is_some());
+}
+
+#[test]
+fn a_label_in_another_case_does_not_keep_a_run_from_a_label_that_can_be_made() {
+    let mut rig = Rig::new();
+    rig.hub.lock().other_spelling = Some("Factory:Proposed".into());
+    rig.hub.lock().missing_labels = [State::Proposed, State::Stuck]
+        .map(|state| state.label().to_owned())
+        .into();
+    stopped_by_hand(&rig, 5);
+
+    let report = rig.pass();
+
+    assert_eq!(rig.hub.labels(5), ["factory:stuck"]);
+    let failed = report.failed.unwrap();
+    assert!(
+        failed.contains("rename it to `factory:proposed`"),
+        "{failed}"
+    );
+}
+
+#[test]
 fn a_lease_lost_before_the_labels_are_made_makes_none() {
     let mut rig = Rig::new();
     only_ready_exists(&rig);

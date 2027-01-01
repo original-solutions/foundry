@@ -308,6 +308,8 @@ pub const SNAPSHOT_CLAIM_AGE: Duration = Duration::from_secs(120);
 /// linked blocker or a named issue can close without moving it.
 pub const BLOCKERS_EVERY: Duration = Duration::from_secs(300);
 
+const UNLABELLED: &str = "nothing is claimed until the repo has every `factory:` label: ";
+
 /// What a ready issue waits for when the snapshot it was read from is older than
 /// [`SNAPSHOT_CLAIM_AGE`].
 pub const STALE_SNAPSHOT: &str = "the issues were read more than two minutes ago, so nothing is claimed until they are read again";
@@ -921,7 +923,7 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
         )),
     };
     match one.go() {
-        Ok(()) => {
+        Ok(unlabelled) => {
             let Pass {
                 mut results,
                 mut report,
@@ -935,10 +937,13 @@ fn run_pass(world: &World<'_>, memo: &mut Memo, pass: u64, ticket: Ticket) -> Pa
                 .host()
                 .and_then(|host| host.to_remove())
                 .unwrap_or_default();
-            memo.failures = 0;
-            memo.failed = None;
             memo.last = Some(results.clone());
             memo.online = Some(world.view_online());
+            if let Some(failure) = unlabelled {
+                return failed(world, memo, report, pass, failure);
+            }
+            memo.failures = 0;
+            memo.failed = None;
             write(world, &mut report, status::build(results));
             report
         }
@@ -1754,7 +1759,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         Ok((moved, resumed))
     }
 
-    fn go(&mut self) -> Result<(), Ended> {
+    fn go(&mut self) -> Result<Option<Failure>, Ended> {
         let world = self.world;
         let mut known = self.known()?;
         // The fleet's slots: this project's runs hold what their events say, and every other
@@ -1919,10 +1924,11 @@ impl<'a, 'w> Pass<'a, 'w> {
 
         // 6. The claims.
         world.book.prune(ticket, self.results.pass);
-        if unlabelled.is_none() {
-            let claims = booking(None);
-            self.claims(&known, &mut Reserved::sharing(&claims))?;
-        }
+        let claims = booking(None);
+        let held = unlabelled
+            .as_ref()
+            .map(|failure| world.tracker.hide(&format!("{UNLABELLED}{}", failure.text)));
+        self.claims(&known, &mut Reserved::sharing(&claims), held.as_deref())?;
 
         // 7. The sweeps: orphans for a machine heard from again, and finished runs.
         self.sweep()?;
@@ -1979,11 +1985,7 @@ impl<'a, 'w> Pass<'a, 'w> {
         );
         // The pass ran to its end: the marks of the other projects are seen once more.
         world.book.passed(ticket);
-        if let Some(failure) = unlabelled {
-            self.memo.last = Some(self.results.clone());
-            return Err(Ended::Failed(failure));
-        }
-        Ok(())
+        Ok(unlabelled)
     }
 
     fn ticket(&self) -> Ticket {
@@ -2554,7 +2556,12 @@ impl<'a, 'w> Pass<'a, 'w> {
 
     /// Step 6: ready issues claimed, `priority:high` ones first and each group oldest first,
     /// while a slot is free and placement has a machine.
-    fn claims(&mut self, known: &[Known], reserved: &mut Reserved<'_>) -> Result<(), Ended> {
+    fn claims(
+        &mut self,
+        known: &[Known],
+        reserved: &mut Reserved<'_>,
+        held: Option<&str>,
+    ) -> Result<(), Ended> {
         let book = self.world.book;
         let ticket = self.ticket();
         let max = self.settings.fleet.max_runs;
@@ -2676,6 +2683,10 @@ impl<'a, 'w> Pass<'a, 'w> {
             }
             if let Some(why) = &only_host {
                 wait(self, why.clone());
+                continue;
+            }
+            if let Some(why) = held {
+                wait(self, why.to_owned());
                 continue;
             }
             let vims = overflow
@@ -3888,6 +3899,7 @@ pub(crate) mod testing {
         pub(crate) search_newest_first: bool,
         pub(crate) hidden: Vec<String>,
         pub(crate) missing_labels: std::collections::BTreeSet<String>,
+        pub(crate) other_spelling: Option<String>,
         pub(crate) tips: BTreeMap<String, String>,
         pub(crate) pull_files: BTreeMap<u64, Vec<(String, Option<String>)>>,
         pub(crate) mergeable: BTreeMap<u64, String>,
@@ -4183,7 +4195,13 @@ pub(crate) mod testing {
                     Ok(Self::issue_json(n, issue).to_string())
                 }
                 (Some("label"), Some("create")) => {
-                    state.missing_labels.remove(word(2).unwrap_or_default());
+                    let label = word(2).unwrap_or_default();
+                    if let Some(other) = &state.other_spelling
+                        && other.eq_ignore_ascii_case(label)
+                    {
+                        return Err(Self::other(args, &format!("label with name \"{label}\" already exists")));
+                    }
+                    state.missing_labels.remove(label);
                     Ok(String::new())
                 }
                 (Some("issue"), Some("edit")) => {
@@ -4338,7 +4356,8 @@ pub(crate) mod testing {
                         let names = crate::factory::lifecycle::State::ALL
                             .iter()
                             .map(|state| state.label())
-                            .filter(|name| !state.missing_labels.contains(*name));
+                            .filter(|name| !state.missing_labels.contains(*name))
+                            .chain(state.other_spelling.as_deref());
                         return Ok(Value::Array(names.map(|name| json!({"name": name})).collect()).to_string());
                     }
                     if rest == "/git/ref/heads/main" {
