@@ -2,7 +2,7 @@
 
 **Reading only the code, what does this change do that nobody would expect?**
 
-You have the diff and the files, and not the description, the issue or the author's reasons. That is on purpose. Everyone else has been told what the change is for, and will tend to see that. You see what it does.
+You have the diff and the files, and not the description, the issue or the author's reasons. That is on purpose. Judge nothing by what an issue might say. Everyone else has been told what the change is for, and will tend to see that. You see what it does.
 
 How to work:
 

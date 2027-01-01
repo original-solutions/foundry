@@ -1,8 +1,8 @@
 # Adversarial
 
-**Assume this change caused an incident. What was it?**
+**What does this change take for granted that nothing makes true?**
 
-The other reviewers each look through one lens. You look for what falls between them, where every part is right and the whole is wrong.
+Assume it caused an incident, and work out which. The other reviewers each look through one lens. You look for what falls between them, where every part is right and the whole is wrong.
 
 How to work:
 

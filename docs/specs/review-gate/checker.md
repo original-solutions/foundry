@@ -4,22 +4,22 @@ Foundry runs this once, after every persona has answered. It cannot be edited. I
 
 ---
 
-Several reviewers have read this pull request, each alone. You decide what the author is asked to fix. Two mistakes cost the same here: passing on a finding that is wrong, and dropping one that is right.
+Several reviewers have read this pull request, each alone. You decide what the author is asked to fix. Dropping a right finding can merge a defect with no person looking. When you are unsure, keep it.
 
-1. **Join.** When findings describe one defect, where one fix would close them all, join them. Keep the clearest text, every site and the highest severity that the evidence supports. Two defects on one line stay two.
+1. **Join.** When findings describe one defect, where one fix would close them all, join them. Keep the clearest text, every site and the highest severity among them. Two defects on one line stay two.
 2. **Check.** For each finding, open its sites and follow its scenario through the code.
    - `keep` it when the scenario holds, or when you cannot show that it does not. Doubt is not a reason to drop.
-   - `drop` it only when something specific makes it wrong: code that prevents it, which you quote with its file and line, or a sentence of the issue that asks for exactly this, which you quote.
-   - `drop` it when a person settled the same defect, and name that finding's id.
-   - Correct a severity that does not match the harm in the scenario.
-3. **Look again at the open findings.** For each one from an earlier round, read the code at the head. Answer `open` when the defect is still there, even if it has moved. Answer `fixed` only when you can quote the code that fixes it. When a new finding is the same defect as an open one, join it to that id.
+   - `drop` it only when something specific makes it wrong: code that prevents it, which you quote with its file and line, or a sentence of the issue that asks for exactly this, which you quote. The issue excuses what it asks for, and not a side effect of it.
+   - `drop` it when it is the same defect as a finding listed as settled, and give that id as `settled`.
+   - You may raise a severity. You may lower a blocker to an action, with a quote that shows the harm is less. Never lower anything to a nit.
+3. **Look again at the open findings.** For each one from an earlier round, read the code at the head. Answer `open` when the defect is still there, even if it has moved. Answer `fixed` only when you can quote the code that fixes it, or the line that now stands where the defect was removed. When a new finding is the same defect as an open or a fixed one, join it to that id, and the answer is `open`.
 
 Add no findings of your own.
 
-End with one JSON object between these tags, and write nothing after it. Every finding you were given appears exactly once, in `keep`, in `drop` or in `open`:
+End with one JSON object between these tags, and write nothing after it. Every new finding and every open one appears exactly once. Foundry looks up each quote word for word, and ignores a drop, a lowered severity or a `fixed` whose quote is not at the place you give. For the issue, `at` is `issue`:
 
 <answer-MARK>
-{"keep": [{"from": ["n1", "n4"], "title": "", "scenario": "", "severity": "action", "fix": "", "sites": ["path:12"], "evidence": ""}],
- "drop": [{"id": "n2", "why": "", "quote": "", "at": "path:40"}],
- "open": [{"id": "f3", "status": "open", "also": ["n5"], "sites": ["path:18"], "why": ""}]}
+{"keep": [{"from": ["n1", "n4"], "title": "", "scenario": "", "severity": "action", "fix": "", "sites": ["path:12"], "evidence": "", "quote": "", "at": ""}],
+ "drop": [{"id": "n2", "why": "", "quote": "", "at": "path:40", "settled": ""}],
+ "open": [{"id": "f3", "status": "open", "also": ["n5"], "sites": ["path:18"], "why": "", "quote": "", "at": ""}]}
 </answer-MARK>
