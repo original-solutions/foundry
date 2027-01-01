@@ -138,7 +138,8 @@ pub const ISSUE_KEYS_SINCE: u16 = 89;
 pub const QUEUE_NOTE_SINCE: u16 = 90;
 pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
-pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 93;
+pub const REVIEW_PERSONAS_SINCE: u16 = 93;
+pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 94;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2549,12 +2550,23 @@ mod login_case {
 }
 
 #[cfg(test)]
+mod review_personas {
+    use super::*;
+
+    #[test]
+    fn the_review_personas_follow_a_login_found_in_any_case() {
+        assert_eq!(REVIEW_PERSONAS_SINCE, LOGIN_CASE_SINCE + 1);
+        const { assert!(PROTOCOL >= REVIEW_PERSONAS_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod antigravity_accounts {
     use super::*;
 
     #[test]
     fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, LOGIN_CASE_SINCE + 1);
+        assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, REVIEW_PERSONAS_SINCE + 1);
         assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
     }
 }
