@@ -79,7 +79,7 @@ function Connectors({ rows }: { rows: TableRow[] }) {
       {lines.map(({ column, top, bottom }) => (
         <span
           key={`${column} ${bottom}`}
-          className="absolute w-[1.5px] bg-[repeating-linear-gradient(to_bottom,var(--set-route)_0_3px,transparent_3px_5px)]"
+          className="absolute w-[1.5px] bg-[repeating-linear-gradient(to_bottom,var(--set-rail)_0_3px,transparent_3px_5px)]"
           style={{ left: LEAD - 150 + 50 + COLUMN * column, top: top * ROW + 45, height: (bottom - top) * ROW - 27 }}
         />
       ))}

@@ -50,6 +50,11 @@ export function limitShown(key: LimitKey, text: string): string {
   return key === "max_load_per_core" && Number.isInteger(n) ? n.toFixed(1) : String(n);
 }
 
+export function shownLimit(key: LimitKey, text: string): string {
+  const unit = limitSteps[key].unit;
+  return text.trim() === "" ? "none" : `${limitShown(key, text)}${unit ? ` ${unit}` : ""}`;
+}
+
 export function limitStepped(key: LimitKey, text: string, by: -1 | 1): string {
   const { step, start, least } = limitSteps[key];
   const n = Number(text);

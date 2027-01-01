@@ -126,9 +126,9 @@ const band: CSSProperties = { backgroundColor: "var(--set-raised)" };
 function Route() {
   return (
     <span aria-hidden="true" className="relative mb-3 h-6 w-11 shrink-0 self-end @max-[860px]:hidden">
-      <span className="absolute top-[11px] left-0 h-0.5 w-3.5 bg-(--set-route)" />
+      <span className="absolute top-[11px] left-0 h-0.5 w-3.5 bg-(--set-rail)" />
       <span className="absolute top-2 left-[18px] size-2 rounded-full bg-(--set-accent)" />
-      <span className="absolute top-[11px] left-[30px] h-0.5 w-3.5 bg-(--set-route)" />
+      <span className="absolute top-[11px] left-[30px] h-0.5 w-3.5 bg-(--set-rail)" />
     </span>
   );
 }
