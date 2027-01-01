@@ -15,7 +15,6 @@ use foundry_proto::messages::{BUILDER_SINCE, DIRECTOR_RESPONSES_SINCE, MERGE_QUE
 use foundry_proto::settings::{
     CouncilGate, DirectorResponses, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
 };
-use foundry_proto::tracker::{Tickets, TrackerConnection};
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -275,9 +274,6 @@ pub(crate) struct ProjectEdit {
     follows: Option<FollowsEdit>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
-    tracker: Option<TrackerConnection>,
-    #[serde(default)]
-    #[cfg_attr(test, ts(optional))]
     council_gate: Option<String>,
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
@@ -489,29 +485,6 @@ async fn queue_cannot_run(
     })
 }
 
-fn whose_tickets_only(
-    held: Option<&TrackerConnection>,
-    sent: &TrackerConnection,
-) -> Result<(), ApiError> {
-    let refused = |why: &str| unprocessable_field(why.to_owned(), rules::field::TRACKER);
-    if sent.tickets == Tickets::Unknown {
-        return Err(refused(
-            "whose tickets a project takes is me, people or everyone",
-        ));
-    }
-    let same = held.is_some_and(|held| {
-        let sent = sent.clone().with_tickets(held.tickets.clone());
-        sent == *held
-    });
-    if same {
-        return Ok(());
-    }
-    Err(refused(
-        "a tracker cannot be connected yet: only whose tickets a connected project takes can be \
-         changed here",
-    ))
-}
-
 pub(super) async fn project_factory(
     State(view): State<Arc<View>>,
     headers: HeaderMap,
@@ -581,10 +554,6 @@ pub(super) async fn project_factory(
             rules::field::COUNCIL_GATE,
         )
         .await?;
-    }
-    if let Some(sent) = &edit.tracker {
-        whose_tickets_only(held.tracker.as_ref(), sent)?;
-        fields.push(ProjectFactory::TRACKER_TICKETS.to_owned());
     }
     if let Some(model) = edit.model.as_deref()
         && !model.is_empty()
@@ -674,7 +643,6 @@ pub(super) async fn project_factory(
         effort: edit.effort.unwrap_or_default(),
         builder: edit.builder.unwrap_or_default(),
         follows,
-        tracker: edit.tracker,
         council_gate,
         director_responses,
         ..ProjectFactory::default()
@@ -699,7 +667,6 @@ pub(super) async fn project_factory(
     }
     let queue = held.queue_with(&factory, &fields);
     let mut factory = factory.with_queue(queue);
-    factory.tracker = held.tracker_with(&factory, &fields);
     factory.director_responses = held.responses_with(&factory, &fields);
     if held.sets_response(factory.director_responses) {
         let behind = waits_for(&view, DIRECTOR_RESPONSES_SINCE).await?;
@@ -822,7 +789,6 @@ pub(super) async fn project_factory(
         let ours = held.project_factory.get(&project).cloned();
         let ours = ours.unwrap_or_default();
         let queue = ours.queue_with(&factory, &fields);
-        factory.tracker = ours.tracker_with(&factory, &fields);
         factory.director_responses = ours.responses_with(&factory, &fields);
         factory = factory.with_queue(queue);
     }

@@ -90,7 +90,6 @@ use foundry_proto::settings::{
     ReviewGateSettings, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
-use foundry_proto::tracker::{Tickets, TrackerConnection};
 use foundry_proto::units::EpochMs;
 
 use crate::claude_auth::LoggedOut;
@@ -1122,18 +1121,6 @@ fn limits_text(limits: &foundry_proto::settings::Limits, blank: &str) -> String 
     format!("{sessions}, {load}, {disk}")
 }
 
-fn whose_tickets(tracker: &TrackerConnection) -> String {
-    match &tracker.tickets {
-        Tickets::Me => format!("the tickets of {}", tracker.person.name),
-        Tickets::People { people } if !people.is_empty() => {
-            let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
-            format!("the tickets of {}", names.join(", "))
-        }
-        Tickets::Everyone => "everyone's tickets".to_owned(),
-        Tickets::People { .. } | Tickets::Unknown => "no tickets".to_owned(),
-    }
-}
-
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
@@ -1213,13 +1200,6 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             if let Some(allowed) = factory.allowed_machines() {
                 let names: Vec<String> = allowed.iter().map(|id| fleet.name(*id)).collect();
                 text.push_str(&format!(", allowed machines {}", names.join(", ")));
-            }
-            if let Some(tracker) = &factory.tracker {
-                text.push_str(&format!(
-                    ", takes {} from {}",
-                    whose_tickets(tracker),
-                    tracker.scope.name
-                ));
             }
             text
         }

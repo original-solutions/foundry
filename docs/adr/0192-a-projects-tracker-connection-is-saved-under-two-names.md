@@ -1,6 +1,6 @@
 # 192. A project's tracker connection is saved under two names
 
-Status: accepted, 2026-12-31
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
@@ -14,14 +14,3 @@ A project's factory settings hold a tracker connection: its address, scope, key 
 - The page's route changes only whose tickets a held connection takes. Until a person can connect a tracker, it refuses a new connection, and a change to any other part of the held one, with a reason. The coordinator does not refuse a connection for being one. It refuses one that is not well formed, by a sentence that never repeats what was sent.
 - Whose tickets a project takes is judged by the ids the tracker gives. A choice that a later build added reads as unknown and takes nothing, and a save that sends one is refused.
 - The token is a machine secret, `tracker:<project>`, with the project's id in the one spelling Foundry writes. A machine's record lists the projects it holds one for, read from the names in the store and never from a value. When the names cannot be read, the record leaves the list out, which means unknown and not none.
-
-## Code
-
-- `crates/foundry-proto/src/factory.rs`: `tracker_with`
-- `crates/foundry-proto/src/tracker.rs`: `TrackerConnection`
-- `crates/foundryd/src/coordinator/edit_rules.rs`: `tracker_verdict`
-- `crates/foundryd/src/coordinator/edit_rules.rs`: `held_back_for_tracker`
-- `crates/foundryd/src/coordinator/edit_rules.rs`: `tickets_for_another`
-- `crates/foundryd/src/coordinator/merge.rs`: `later_tracker_first`
-- `crates/foundryd/src/api/factory/settings.rs`: `whose_tickets_only`
-- `crates/foundryd/src/secrets.rs`: `tracker_projects`
