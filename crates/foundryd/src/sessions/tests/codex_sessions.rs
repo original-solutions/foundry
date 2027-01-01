@@ -572,22 +572,18 @@ mod builds {
         }
     }
 
-    fn sandbox_of(c: &Codex, id: SessionId) -> String {
-        let permissions = c.table(id)["permissions"].to_string();
-        permissions.replace(&id.to_string(), "ID")
-    }
-
     #[tokio::test]
     async fn a_build_is_paid_by_a_chatgpt_plan_with_no_key_and_the_sandbox_of_any_build() {
         let c = Codex::new().await;
         builder(&c);
+        let project = ProjectId::random();
         let build = async || {
             let id =
                 c.f.sessions
                     .start_factory(
                         c.workspace,
                         c.f.worktree.path(),
-                        start_for(ProjectId::random()),
+                        start_for(project),
                         brief("the issue"),
                     )
                     .await
@@ -604,6 +600,38 @@ mod builds {
         is_on_the_plan(&c, id, &shown);
         assert_eq!(sandbox_of(&c, id), sandbox_of(&c, keyed));
     }
+}
+
+fn sandbox_of(c: &Codex, id: SessionId) -> toml::Value {
+    let real = |path: &Path| path.canonicalize().unwrap();
+    let own = [c.f.data.path(), c.f.worktree.path(), c.f.home.path()].map(real);
+    shared_sandbox(c.table(id)["permissions"].clone(), id, &own)
+}
+
+fn shared_sandbox(permissions: toml::Value, id: SessionId, own: &[PathBuf; 3]) -> toml::Value {
+    let id = id.to_string();
+    let sessions = own[0].join("sessions");
+    let of_another = |path: &Path| {
+        let of_a_test = own.iter().any(|root| root.parent() == path.parent());
+        let of_a_session = path.parent().is_some_and(|up| up.starts_with(&sessions));
+        (of_a_test && !own.iter().any(|root| root == path))
+            || (of_a_session && !path.to_string_lossy().contains(&id))
+    };
+    let toml::Value::Table(mut profiles) = permissions else {
+        panic!("the permissions are a table");
+    };
+    for (_, profile) in &mut profiles {
+        let files = profile["filesystem"].as_table_mut().unwrap();
+        let mut kept = toml::Table::new();
+        for (path, access) in std::mem::take(files) {
+            if !of_another(Path::new(&path)) {
+                kept.insert(path.replace(&id, "ID"), access);
+            }
+        }
+        assert!(kept.keys().any(|path| path.contains("ID")), "{kept}");
+        *files = kept;
+    }
+    toml::Value::Table(profiles)
 }
 
 fn is_on_the_plan(c: &Codex, id: SessionId, shown: &str) {
@@ -854,11 +882,7 @@ mod seats {
         let id = start_seat(&c, brief()).await.unwrap();
 
         is_on_the_plan(&c, id, &seen(&c.f, id).await);
-        let sandbox = |id: SessionId| {
-            let permissions = c.table(id)["permissions"].to_string();
-            permissions.replace(&id.to_string(), "ID")
-        };
-        assert_eq!(sandbox(id), sandbox(keyed));
+        assert_eq!(sandbox_of(&c, id), sandbox_of(&c, keyed));
     }
 
     #[tokio::test]
