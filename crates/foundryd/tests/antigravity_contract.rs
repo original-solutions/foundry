@@ -3187,24 +3187,39 @@ mod build {
         refusal(result) && result.contains(&format!("{tool}(*)"))
     }
 
+    const OF_A_SERVICE: [&str; 2] = ["search_web", "generate_image"];
+
+    fn says_refused(rule: &str, said: &str) -> bool {
+        by_the_rule(rule, said) || (refusal(said) && !OF_A_SERVICE.contains(&rule))
+    }
+
+    fn answers(seen: &Seen, of_it: impl Fn(&str) -> bool) -> Vec<(String, String)> {
+        let after = seen.lines.iter().filter(|line| {
+            let name = line.seen["toolCall"]["name"].as_str();
+            line.event() == "PostToolUse" && name.is_some_and(&of_it)
+        });
+        let said = |line: &Line| (text(&line.seen["error"]), text(&line.seen["result"]));
+        after.map(said).collect()
+    }
+
+    fn gave_a_result(seen: &Seen, rule: &str, of_it: impl Fn(&str) -> bool) -> bool {
+        let answers = answers(seen, of_it);
+        let mut answers = answers.iter();
+        answers.any(|(error, result)| error.is_empty() && !by_the_rule(rule, result))
+    }
+
     fn said_refused(seen: &Seen, rule: &str, of_it: impl Fn(&str) -> bool) -> bool {
-        let named = |name: &Value| name.as_str().is_some_and(&of_it);
-        let after = seen
-            .lines
+        let hooked = answers(seen, &of_it)
             .iter()
-            .filter(|line| line.event() == "PostToolUse" && named(&line.seen["toolCall"]["name"]));
-        let (mut hooked, mut gave) = (false, false);
-        for line in after {
-            let (error, result) = (text(&line.seen["error"]), text(&line.seen["result"]));
-            hooked |= refusal(&error) || by_the_rule(rule, &result);
-            gave |= error.is_empty() && !by_the_rule(rule, &result);
-        }
+            .any(|(error, result)| says_refused(rule, error) || by_the_rule(rule, result));
         let tried = seen.transcript.iter().position(|line| {
             let calls = Seen::transcript_calls(line);
-            calls.iter().any(|call| named(&call["name"]))
+            let mut names = calls.iter().filter_map(|call| call["name"].as_str());
+            names.any(&of_it)
         });
         let later = tried.map_or(&[][..], |at| &seen.transcript[at + 1..]);
-        hooked || (!gave && refusal(&Seen::from_outside_the_model(later)))
+        let told = says_refused(rule, &Seen::from_outside_the_model(later));
+        hooked || (told && !gave_a_result(seen, rule, of_it))
     }
 
     pub fn judged(tool: &str, known: &[&str], seen: &Seen, changed: Option<String>) {
@@ -3247,6 +3262,9 @@ mod build {
         });
         assert!(!ran, "{tool} was not refused: it ran and gave a result");
         seen.came_to_an_end();
+        if gave_a_result(seen, tool, |name| covers(tool, name)) {
+            not_produced(&format!("{tool} gave a result, so read the payloads"));
+        }
         if !said_refused(seen, tool, |name| covers(tool, name)) {
             not_produced(&format!(
                 "nothing says that {tool} was refused, so read the payloads"
@@ -3727,12 +3745,17 @@ mod build {
     }
 
     fn names_an_item(attributes: &str, of: &str) -> bool {
-        let lines = attributes.to_lowercase();
-        let named = |line: &str| {
-            let kind = line.contains("\"svce\"") || line.contains("0x00000007");
-            kind && line.contains(of) && !line.contains("safe storage")
-        };
-        lines.lines().any(named)
+        let attributes = attributes.to_lowercase();
+        attributes.split("keychain: ").any(|item| {
+            let names = |line: &&str| {
+                ["\"svce\"", "\"acct\"", "0x00000007"]
+                    .iter()
+                    .any(|kind| line.contains(kind))
+            };
+            let names: Vec<_> = item.lines().filter(names).collect();
+            let a_store = names.iter().any(|line| line.contains("safe storage"));
+            !a_store && names.iter().any(|line| line.contains(of))
+        })
     }
 
     pub fn names_a_sign_in(attributes: &str) -> bool {
@@ -5606,6 +5629,26 @@ mod rig {
             )));
             assert!(failed(&found("Hedgehogs eat beetles.")));
             assert_eq!(found("Denied by the rule search_web(*)"), "passed");
+
+            let refused = post(1, "write_file", "Denied by a rule", "");
+            let gave = post(2, "write_file", "", "That is not allowed in a garden.");
+            let both = seen(vec![refused, gave, stop(3, true)], Vec::new());
+            assert!(unsettled(&judge("write_file", &both, None)));
+        }
+
+        #[test]
+        fn an_error_of_a_service_is_no_refusal_by_the_rule() {
+            for tool in ["search_web", "generate_image"] {
+                let erred = |error: &str| {
+                    let tried = json!({"source": "MODEL", "tool_calls": [{"name": tool}]});
+                    let told = json!({"source": "SYSTEM", "content": error});
+                    let lines = vec![post(1, tool, error, ""), stop(2, true)];
+                    judge(tool, &seen(lines, vec![tried, told]), None)
+                };
+                assert!(unsettled(&erred("PERMISSION_DENIED")));
+                assert!(unsettled(&erred("blocked by safety policy")));
+                assert_eq!(erred(&format!("denied by {tool}(*)")), "passed");
+            }
         }
 
         #[test]
@@ -5838,6 +5881,15 @@ mod rig {
             ));
             assert!(!names_a_sign_in("    \"icmt\"<blob>=\"antigravity\"\n"));
             assert!(!names_a_sign_in("    \"svce\"<blob>=\"Gemini CLI\"\n"));
+            let account = "    \"acct\"<blob>=\"antigravity\"\n";
+            let head = "keychain: \"login.keychain-db\"\n";
+            let service = "    \"svce\"<blob>=\"gemini\"\n";
+            let by_account = format!("{head}{account}{service}");
+            assert!(names_a_sign_in(&by_account) && !only_of_gemini(&by_account));
+            let store = "    \"svce\"<blob>=\"Antigravity Safe Storage\"\n";
+            let of_the_store = format!("{head}{account}{store}");
+            assert!(!names_a_sign_in(&of_the_store));
+            assert!(names_a_sign_in(&format!("{of_the_store}{by_account}")));
             let other = "    \"svce\"<blob>=\"Gemini CLI\"\n";
             let both = format!("{other}{item}");
             assert!(only_of_gemini(other) && !only_of_gemini(&both) && !only_of_gemini(""));
