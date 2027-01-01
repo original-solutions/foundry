@@ -446,8 +446,8 @@ pub(super) fn codex_listing_refusal(
     let extra = holds_council_extra(held);
     let responses = held
         .project_factory
-        .values()
-        .any(|factory| !factory.director_responses.is_empty());
+        .iter()
+        .any(|(id, factory)| held.project(*id).is_some() && !factory.director_responses.is_empty());
     let needs = [
         responses.then_some(DIRECTOR_RESPONSES_SINCE),
         extra.then_some(COUNCIL_MEMBERS_SINCE),

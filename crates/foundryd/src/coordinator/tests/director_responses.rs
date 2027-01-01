@@ -246,9 +246,8 @@ async fn an_edit_an_older_machine_passed_on_without_the_words_it_names_removes_n
     }
 }
 
-#[tokio::test]
-async fn a_machine_too_old_for_a_projects_words_is_not_listed_while_one_is_stored() {
-    let listing = |protocol| Edit::SetMachine {
+fn listing(protocol: Option<u16>) -> Edit {
+    Edit::SetMachine {
         machine: Machine {
             id: id(0x77),
             name: "studio-mac".into(),
@@ -256,7 +255,11 @@ async fn a_machine_too_old_for_a_projects_words_is_not_listed_while_one_is_store
             key: Hex::default(),
         },
         protocol,
-    };
+    }
+}
+
+#[tokio::test]
+async fn a_machine_too_old_for_a_projects_words_is_not_listed_while_one_is_stored() {
     let current = Some(DIRECTOR_RESPONSES_SINCE);
     let older = "studio-mac runs an older Foundry. Update it, then add it again.";
     for (stored, protocol, listed) in [
@@ -279,6 +282,16 @@ async fn a_machine_too_old_for_a_projects_words_is_not_listed_while_one_is_store
     }
 }
 
+#[tokio::test]
+async fn a_removed_projects_words_keep_no_older_machine_out() {
+    let (_dir, coordinator) = alone_with(&[portal()]);
+    let take = |edit| coordinator.edit_from(None, Instant::now(), EditId::random(), edit);
+    take(whole(draft())).await.unwrap();
+    take(listing(Some(BEFORE))).await.unwrap_err();
+    take(Edit::RemoveProject { id: portal().id }).await.unwrap();
+    take(listing(Some(BEFORE))).await.unwrap();
+}
+
 #[test]
 fn a_copy_an_older_machine_numbered_keeps_the_held_words_and_takes_the_rest() {
     let held = held();
@@ -290,6 +303,31 @@ fn a_copy_an_older_machine_numbered_keeps_the_held_words_and_takes_the_rest() {
     assert_eq!(out.project_factory[&portal().id], paused(off()));
     assert_eq!(out.director_stamps, held.director_stamps);
     assert!(refused.is_empty(), "{refused:?}");
+}
+
+#[test]
+fn a_word_turned_off_is_not_lost_when_an_older_machine_passes_the_copy_on() {
+    let stale = numbered(&fleet(), &whole(draft()), id(A));
+    let at_a = numbered(&stale, &whole(off()), id(A));
+    let (at_c, refused) =
+        with_copy_among(&stale, BEFORE, without_responses(&at_a), &BTreeMap::new());
+    assert_eq!(responses_of(&at_c), draft());
+    assert!(refused.contains(&SettingKey::ProjectFactory(portal().id)));
+    for out in met(&at_c, &at_a) {
+        assert_eq!(responses_of(&out), off());
+    }
+}
+
+#[test]
+fn words_lost_on_the_way_through_an_older_machine_come_back_with_the_same_change() {
+    let at_a = held();
+    let (lost, refused) =
+        with_copy_among(&fleet(), BEFORE, without_responses(&at_a), &BTreeMap::new());
+    assert!(refused.is_empty(), "{refused:?}");
+    assert_eq!(responses_of(&lost), DirectorResponses::default());
+    for out in met(&lost, &at_a) {
+        assert_eq!(responses_of(&out), off());
+    }
 }
 
 #[test]
