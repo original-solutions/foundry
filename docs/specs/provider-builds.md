@@ -7,7 +7,7 @@ Status: Draft, awaiting Tom's approval. See [docs/specs/README.md](README.md) fo
 This spec says how a factory build runs on Antigravity (`agy`) and on Grok Build (`grok`), and what holds it. It adds to [agent-providers.md](agent-providers.md), [antigravity.md](antigravity.md) and [grok.md](grok.md), and takes its bound from [session-permissions.md](session-permissions.md). Merging this draft approves nothing and changes no other spec.
 
 - **Cites.** SP1 to SP8, the H rows and the A rows are in [session-permissions.md](session-permissions.md). S1 to S9 and the AP rows are in [agent-providers.md](agent-providers.md). AG rows are in [antigravity.md](antigravity.md), AN rows in [antigravity-accounts.md](antigravity-accounts.md), GK rows in [grok.md](grok.md), CN2 in [council.md](council.md). G and M rows and `row8` are in [antigravity-contract.md](../antigravity-contract.md), R rows and the seat rows in [grok-contract.md](../grok-contract.md).
-- **Evidence.** A statement about how `agy` or `grok` behaves has a vendor page or a recorded row beside it. One that has neither is a U row in [What is still unknown](#what-is-still-unknown). "Both systems" beside a row means macOS and Linux. What this spec says Foundry and its two rooms do is design, not a finding: U1 and U2 prove it. Vendor pages were read on 2027-01-01. Nothing was run on either agent for this spec.
+- **Evidence.** A statement about how `agy` or `grok` behaves has a vendor page or a recorded row beside it. A row of another spec is cited for what Foundry does, never for how an agent behaves. A statement that has neither source is a U row in [What is still unknown](#what-is-still-unknown). "Both systems" beside a row means macOS and Linux. What this spec says Foundry and its two rooms do is design, not a finding: U1 and U2 prove it. Vendor pages were read on 2027-01-01. Nothing was run on either agent for this spec.
 
 ## Why
 
@@ -122,14 +122,14 @@ SP6's check also walks the links in the folders SP4 hides, as it does for Codex:
 |---|---|
 | **Antigravity: `--sandbox` has no effect where the machine cannot run one** ([reference][ag-ref]) | Not used. Foundry starts the rooms. A machine where they do not start is held (SP6), and a build whose room fails at start never starts `agy` |
 | **Antigravity: a `PreToolUse` hook that fails or times out lets the tool run** ([hooks][ag-hooks]) | No hook is part of the bound. Hooks carry state only. With every hook dead, a command still goes to the work room, and Foundry shows the session as not responding |
-| **Antigravity: a command can ask to run outside its sandbox, "on your host with full privileges"** ([sandbox][ag-sand]) | "Host" is the agent room, where the only programs are `agy` and the shim. `unsandboxed` is also on the deny list |
+| **Antigravity: a command can ask to run outside its sandbox, "on your host with full privileges"** ([sandbox][ag-sand]) | "Host" is the agent room, where the only programs are `agy` and the shim. The deny list also has `unsandboxed(*)`, the rule form that page names |
 | **Grok: its sandbox holds a command's network on Linux only** ([sandbox][gk-sand]) | Not used. The work room's own proxy and profile hold it on both systems |
-| **Both: the agent reaches its sign-in and a command does not** | The sign-in is in the agent room only, and no command runs there. Grok's is its account folder (GK1). Antigravity's on Linux is the file `.gemini/antigravity-cli/antigravity-oauth-token-unified` (M6), recorded with `SSH_CONNECTION` set. Elsewhere Google's page says only "the keyring" ([reference][ag-ref]). That this is the Mac's Keychain, and that the agent room alone can ask it, is for U9 |
+| **Both: the agent reaches its sign-in and a command does not** | The sign-in is in the agent room only, and no command runs there. Grok's is `auth.json` in its account folder (R5, passed on both systems). Antigravity's on Linux is the file `.gemini/antigravity-cli/antigravity-oauth-token-unified` (M6), recorded with `SSH_CONNECTION` set. Elsewhere Google's page says only "the keyring" ([reference][ag-ref]). That this is the Mac's Keychain, and that the agent room alone can ask it, is for U9 |
 | **Both: the agent reaches its vendor** | Through its room's proxy, which passes only the vendor's hosts. Foundry does not read, hold or add the token |
 
 Three details close the sides:
 
-- **A Linux machine whose Antigravity sign-in is only in a keyring** is held with a reason. The agent room starts `agy` with `SSH_CONNECTION=1` and without `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, so that it uses the file (AN6). In M6, on Linux with a temporary keyring, `agy` started that way kept its sign-in in the file and left the keyring unchanged.
+- **A Linux machine whose Antigravity sign-in is only in a keyring** is held with a reason. The agent room starts `agy` with `SSH_CONNECTION=1` and without `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR`, so that it uses the file. In M6, on Linux with a temporary keyring, `agy` started that way kept its sign-in in the file and left the keyring unchanged. A sign-in that was only in the keyring was not found: `agy login --status` ended with 1. Without `SSH_CONNECTION` it did not read the file ("Linux with no keyring" in [antigravity-contract.md](../antigravity-contract.md)).
 - **MCP servers and hooks the person set up for themselves in `~/.gemini` or the Grok account.** A program one names is not in the agent room, and a host one names is refused by the proxy. A hook line that is a shell command runs in the work room. Foundry binds its own `hooks/` and `config.toml` read-only over the Grok account's.
 - **Text from an issue, a comment or a review** is never typed into the agent. Foundry types only its own sentence with a path, so text from outside never reaches the agent's input box, whatever that box does with it.
 
@@ -139,37 +139,37 @@ Three details close the sides:
 
 | Need | Antigravity | Grok |
 |---|---|---|
-| **Command** | AG5's, with the deny list above in `settings.json`, started in the agent room | GK6's, with the tool flags above, started in the agent room |
+| **Command** | `agy --dangerously-skip-permissions --no-server --model <id> --settings <file> --add-dir <session folder> -i <message>`, started in the agent room. The deny list above is in `<file>`. Each flag is in the [reference][ag-ref], and the hooks of a folder given with `--add-dir` ran (row 10, yes on both systems) | `grok --trust --permission-mode bypassPermissions -m <model> --effort <effort> --rules <lessons> <message>` with the tool flags above, started in the agent room. `--rules` is "Extra rules appended to the system prompt" ([reference][gk-ref]). `--trust` is there because "Project hooks require trust before they run" ([hooks][gk-hooks]). Started this way the app opened, the hooks ran and no question about trust came (R2, passed on both systems) |
 | **First message** | `-i <message>`: "Run an initial prompt interactively and stay in the session" ([reference][ag-ref]; G10, passed on both systems) | The last argument (R2, passed on both systems) |
-| **Model and effort** | `--model <id>` ([reference][ag-ref]). `agy` also has `--effort`. Foundry does not use it, because the ids `agy models` prints name an effort (AG4) | `-m <model> --effort <effort>` ([reference][gk-ref]) |
+| **Model and effort** | `--model <id>` ([reference][ag-ref]). `agy` also has `--effort`. Foundry does not use it: a person picks an id, and the id can name the effort. The recorded status line input has the id `gemini-4-neon-low` with the effort `low` ("The status line's input at an approval prompt" in [antigravity-contract.md](../antigravity-contract.md), macOS), and Google's example has `gemini-4-neon-medium` with `medium` ([status line][ag-status]). Neither shows that every id does. For one that does not, Foundry passes no effort | `-m <model> --effort <effort>` ([reference][gk-ref]) |
 | **Resume and feedback** | `--conversation <id>`: "Resume a previous conversation by ID" ([reference][ag-ref]). After a resume the hooks and the status line command run with the same id (G2, passed on both systems), and the session knew the earlier conversation (M4, yes on both). **A resumed session sends no `SessionStart`:** G3's `a_resume_sends_session_start` failed on both systems, and the first hook was `PreInvocation`. So a resumed build counts as started on `PreInvocation`. G3's other test, that the lessons are not given twice, passed on both | `--resume <session_id>`: "Resume a session by ID" ([reference][gk-ref]). The conversation goes on and the hooks run (R9, passed on both systems) |
 | **Runs without asking** | `--dangerously-skip-permissions`: "Auto-approve all tool permission requests without prompting" ([reference][ag-ref]; G11, passed on both systems) | `--permission-mode bypassPermissions` (R4, passed on both systems for a command and an edit. The contract says a stricter form of that test has not been run) |
 | **End of a turn** | `Stop` with `fullyIdle: true`. `false` means "active background tasks are still running" ([hooks][ag-hooks]). In G5, on both systems, `agy` then started the next turn by itself | `Stop` with `reason: end_turn` (R6, passed on both systems) |
-| **Last message, for the result line** | The transcript's last line (AG9). `Stop` does not carry it (row 5), and the transcript's last line does when `Stop` fires (row 6 and M2, yes on both systems). The reporter in the agent room reads it | `lastAssistantMessage` in the `Stop` event, as recorded on both systems under "`Stop`" in [grok-contract.md](../grok-contract.md) |
+| **Last message, for the result line** | The transcript's last line. `Stop` does not carry it (row 5), and the transcript's last line does when `Stop` fires (row 6 and M2, yes on both systems). The reporter in the agent room reads it | `lastAssistantMessage` in the `Stop` event, as recorded on both systems under "`Stop`" in [grok-contract.md](../grok-contract.md) |
 
 **How the first message reaches the skill.** It is the one a Codex build gets, and it is one line:
 
 > Read \<skill>/SKILL.md and follow it with these arguments: \<owner>/\<repo>#\<N> \<path>. If \<worktree> has an AGENTS.md, read it first and follow it.
 
-`<skill>` is the real path of the `factory-build` skill in this session's hub stage, or of the project's own build workflow skill ([plugins.md](plugins.md)). `<path>` is the launch message file. The work room can read both, and the model reads them with a command. Neither agent's own skill folders are used (AG11, GK11). `AGENTS.md` is named because the agent room's worktree is empty, so the agent does not load it. Later messages are "Read the file \<path> and follow it."
+`<skill>` is the real path of the `factory-build` skill in this session's hub stage, or of the project's own build workflow skill ([plugins.md](plugins.md)). `<path>` is the launch message file. The work room can read both, and the model reads them with a command. Foundry puts nothing in either agent's own skill folders. `AGENTS.md` is named because the agent room's worktree is empty, so the file is not there for the agent to load. Later messages are "Read the file \<path> and follow it."
 
-**Environment.** The work room gets what `factory_env` (`crates/foundryd/src/sessions/factory.rs`) gives every build, with `GH_CONFIG_DIR`, `TMPDIR` and SP2's cache variables, and without `SSH_AUTH_SOCK` and `GPG_AGENT_INFO`. That is a Codex build's set. The agent room gets only the agent's own variables (AG5, GK5), the proxy's address and the hook route. So `GH_TOKEN` is never in the vendor's process.
+**Environment.** The work room gets what `factory_env` (`crates/foundryd/src/sessions/factory.rs`) gives every build, with `GH_CONFIG_DIR`, `TMPDIR` and SP2's cache variables, and without `SSH_AUTH_SOCK` and `GPG_AGENT_INFO`. That is a Codex build's set. The agent room gets only the variables Foundry sets for that agent's sessions today (AG5, GK5), the proxy's address and the hook route. So `GH_TOKEN` is never in the vendor's process.
 
-**The run keeps its agent and its account.** `Step::LaunchProvider` (`crates/foundryd/src/factory/ledger/steps.rs`) records the provider, model and effort at the claim. A resume, a feedback round, a gate failure sent back and a claim moved to another machine read them from the run, not from the setting. Only a new claim reads the setting. Both agents' accounts belong to one machine (AG1, GK1), so a resume waits for that machine. A claim for either agent never overflows to Vims.
+**The run keeps its agent and its account.** `Step::LaunchProvider` (`crates/foundryd/src/factory/ledger/steps.rs`) records the provider, model and effort at the claim. A resume, a feedback round, a gate failure sent back and a claim moved to another machine read them from the run, not from the setting. Only a new claim reads the setting. Foundry ties each of these accounts to one machine (AG1, GK1), so a resume waits for that machine. A claim for either agent never overflows to Vims.
 
-**Which account a new claim takes.** A machine has at most one Antigravity account (AG1), so there is nothing to choose. It can have several Grok accounts, and a person picks one at each start (GK1). Nobody picks at a claim, so this spec decides it: the machine takes its Ready Grok account with the fewest live sessions, and the first by label when two are equal. The run records the account's id, and a resume or a feedback round starts on that account only. If it is no longer Ready, the run waits for it and the run's page says which account it waits for.
+**Which account a new claim takes.** Foundry uses at most one Antigravity account on a machine (AG1), so there is nothing to choose. A machine can have several Grok accounts, and a person picks one at each start (GK1). Nobody picks at a claim, so this spec decides it: the machine takes its Ready Grok account with the fewest live sessions, and the first by label when two are equal. The run records the account's id, and a resume or a feedback round starts on that account only. If it is no longer Ready, the run waits for it and the run's page says which account it waits for.
 
 ### A turn that fails, and what the account becomes
 
 | | Antigravity | Grok |
 |---|---|---|
-| **How it is found** | `Stop` with `terminationReason: "ERROR"` and the cause in `error`. `row8` saw it on both systems on 2026-12-28. Its result line says `failed`, because the test expected no `Stop` | `StopFailure`, sent when a turn "ends with an API error" ([hooks][gk-hooks]). GK3 expects a class in `error`. No run has produced the event (R10, `not produced` on both systems), so U10 owes the class |
+| **How it is found** | `Stop` with `terminationReason: "ERROR"` and the cause in `error`. `row8` saw it on both systems on 2026-12-28. Its result line says `failed`, because the test expected no `Stop` | `StopFailure`, sent when a turn "ends with an API error" ([hooks][gk-hooks]). No run has produced the event (R10, `not produced` on both systems), so U10 owes the class |
 | **Is a limit told from another failure?** | Not known (U11) | Not known (U10) |
-| **What the run does** | Tries again in the same session, up to `SERVER_ERROR_RETRIES`, as Codex does for `server_error`. Then it ends with `StuckCode::SessionApiError` | The same for every class but `authentication_failed`, which ends it at once. That name is GK3's and no run has seen it (U10) |
+| **What the run does** | Tries again in the same session, up to `SERVER_ERROR_RETRIES`, as Codex does for `server_error`. Then it ends with `StuckCode::SessionApiError` | The same. If the class for a revoked sign-in turns out to be `authentication_failed`, the name Foundry's code already looks for, that one ends it at once. No run has seen it (U10) |
 
 **One rule for both agents: when a failed model call ends a build, the account it ran on takes no more builds until a turn completes on it.** Foundry does not need to know whether the cause was a limit, a sign-in or an outage, so the rule does not wait for U10 or U11.
 
-- **Grok:** the account's status becomes Failed (GK3). "Try again" on its row is how a person clears it, as now. GK3 says only `authentication_failed` sets Failed. That row changes when Grok builds open.
+- **Grok:** the account's status becomes Failed (GK3). "Try again" on its row is how a person clears it. GK3 says only `authentication_failed` sets Failed. That row changes when Grok builds open.
 - **Antigravity** has no account record (AG1). The machine keeps the mark with its own records and reports it as the reason in `AgentHeld.build`. Any turn that completes on that machine's Antigravity account clears it, a person's own session included.
 
 Placement passes over a paused account, so its issues stay `factory:ready` and wait. At most the builds already running on that account end `factory:stuck`. **The cost:** after a vendor outage a person has to complete one turn for each account.
@@ -186,14 +186,14 @@ An agent that no machine can run a build on is in the list and cannot be picked.
 
 > \<Agent>: no machine can run a build on it.
 
-and one line for each machine, "\<machine>: \<reason>". When that agent is already the saved choice it stays selected, and the same lines show. This holds for Codex too, with the reasons it has.
+and one line for each machine, "\<machine>: \<reason>". When that agent is already the saved choice it stays selected, and the same lines show. This holds for Codex too. Claude can always be picked.
 
 With Antigravity or Grok picked, the page shows fields in place of the Codex ones:
 
 | Field | Help | Shown for |
 |---|---|---|
-| Antigravity model | "The model a build starts with on Antigravity. Its name includes the effort." | Antigravity. A list of what the machines report |
-| Grok model | "The model a build starts with on Grok." | Grok. Free text, as GK9 |
+| Antigravity model | "The model a build starts with on Antigravity." | Antigravity. A list of what the machines report |
+| Grok model | "The model a build starts with on Grok." | Grok. Free text |
 | Grok effort | "The effort a build starts with on Grok." | Grok |
 
 A save without them says "Choose an Antigravity model for builds." or "Choose a Grok model and an effort for builds."
@@ -205,13 +205,34 @@ A save without them says "Choose an Antigravity model for builds." or "Choose a 
 | It is older than the agent's constant | "runs an older Foundry, which cannot run builds on \<Agent>. Update it." |
 | Foundry has not opened the agent for builds | "Foundry cannot run a build on \<Agent> yet." |
 | It is a Mac and that column is not open | "A build on \<Agent> does not run on macOS yet: Foundry has not proved its sandbox there." |
-| The agent is missing or too old | The sentences of AG4 and GK9, as now |
-| The rooms do not start | SP6's reason, as now |
+| The machine has sent nothing about builds on that agent | "\<machine> has not reported that it can run an Antigravity build." or "\<machine> has not reported that it can run a Grok build." |
+| The agent is missing | "Antigravity is not installed on \<machine>." or "Grok is not installed on \<machine>." |
+| Antigravity is too old | "Antigravity CLI on \<machine> is \<version>. Foundry needs \<oldest version> or later. Run `agy update` there." |
+| Grok is too old | "Grok on \<machine> is \<version>. Foundry needs \<oldest version> or later. Run `grok update` there." |
+| The version could not be read | "Antigravity's version on \<machine> could not be read." or "Grok's version on \<machine> could not be read." |
+| The rooms have not been checked since Foundry started | "Foundry has not checked the build sandbox on \<machine> yet." |
+| A room does not start | "The build sandbox cannot start on \<machine>: \<error>." The error is the first line the system printed, cut at 200 characters |
+| A link leads out of a folder SP4 hides | "A build on \<machine> may be able to read a credential: the link \<path> leads out to a place the sandbox does not close." |
+| A folder SP4 hides cannot be read | "A build on \<machine> may be able to read a credential: the folder \<path> cannot be read, so a link in it cannot be ruled out." |
 | No sign-in, Antigravity | "Antigravity is not signed in on \<machine>." |
+| The sign-in check gave no answer, Antigravity | "Foundry could not check that Antigravity is signed in on \<machine>." |
 | The sign-in is only in a keyring | "Antigravity's sign-in on \<machine> is in a keyring, which a build cannot use. Sign in again over SSH." |
 | The account is paused, Antigravity | "Antigravity builds on \<machine> are paused: the last build's model call failed. Start an Antigravity session there. When a turn completes, builds go on." |
 | No account, Grok | "No Grok account on \<machine>." |
-| No account is Ready, Grok | "\<label> is \<status>." |
+| No account is Ready, Grok | "\<label> is Signed out.", "\<label> is Failed." or "\<label> is Unknown.", for the first account by label |
+
+The oldest versions today are 1.6.4 for Antigravity and 1.0.116 for Grok (`OLDEST_VERSION` in `crates/foundryd/src/antigravity.rs` and `crates/foundryd/src/grok_auth.rs`).
+
+**Codex keeps the reasons its builds have today**, in `crates/foundryd/src/factory/placing.rs` and `crates/foundryd/src/codex_models.rs`, and the page shows them unchanged:
+
+| When | Words |
+|---|---|
+| It is missing | "Codex is not installed on \<machine>." |
+| The machine has sent nothing about Codex builds | "\<machine> has not reported that it can run a Codex build." |
+| It is a Mac | "A Codex build does not run on macOS yet: its sandbox failed Foundry's tests there." |
+| Its sandbox check fails | "codex sandbox did not start: \<error>", "codex sandbox exited with code \<code>", "codex sandbox was killed by a signal" or "codex sandbox did not finish in \<seconds> s". The second and third end with ": \<line>", the last line it printed, when it printed one. All are cut at 200 characters |
+| No account | "no OpenAI API key or endpoint" |
+| Its account is not Ready | "\<account> is At limit", "\<account> is Signed out", "\<account> is Failed" or "\<account> is Unknown" |
 
 An issue that waits because of these shows the same reason as its wait.
 
@@ -277,7 +298,7 @@ Each row has the test that settles it. The tests are `#[ignore]` and run by hand
 | U1 | Do the two rooms start at top level, and does each hold SP2, SP4 and SP5 against a probe that tries every path and address? | `rooms::linux_*` | Linux: Ubuntu 26.04 with the `foundry_bwrap` override of [install.md](../install.md) | Builder. No account | No build on Linux |
 | U2 | The same with Seatbelt. How does the shim stand in for `/bin/zsh`? Can a work room command read the agent's environment or its Keychain item? Does the full profile load? | `rooms::macos_*` | macOS | Builder. No account | No build on a Mac |
 | U3 | Which shell does `grok` start commands and hooks with, and do all of them go through the shim? Do output, exit code, a cancel and a long command come back? | `build::every_command_goes_through_the_shim`, `build::hooks_go_through_the_shim` | Linux and macOS | Builder, with the stand-in model | No Grok build on that system |
-| U4 | The same for `agy`, and on a Mac: which of `SHELL`, `PATH` and AN3's files makes it use the shim? | The same names | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
+| U4 | The same for `agy`, and on a Mac: which of `SHELL`, `PATH` and the files named by `ZDOTDIR` and `BASH_ENV` (set in the M2 runs) makes it use the shim? | The same names | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
 | U5 | With `--tools run_terminal_command`, is the command tool the only built-in one offered? Can the model still read a background command's output? Is any file tool left that could read the sign-in? | `build::the_model_is_offered_the_command_tool_only` | Linux and macOS | Builder, with the stand-in model | No Grok build |
 | U6 | With the deny list and `--dangerously-skip-permissions`, is `read_file` refused, also for a path inside an allowed folder? Does the model need `manage_task` to follow a background command, and can that tool do anything else? | `build::every_tool_but_commands_is_refused` | Linux and macOS | Account holder. A few model calls | No Antigravity build |
 | U7 | Does a plan's turn complete through the proxy with the two required hosts only? Does a token refresh write only in the account folder? Does a resume work in the rooms? | `build::a_turn_completes_through_the_room_proxy` | Linux and macOS | Account holder. One or two model calls | Add the host the proxy's log names, and run again |
@@ -396,6 +417,7 @@ K and L start `grok` and `agy` in a folder with a stand-in for the shell, outsid
 6. The risk to each person's Google and xAI account above.
 
 [ag-ref]: https://antigravity.google/docs/cli/reference/
+[ag-status]: https://antigravity.google/docs/cli/status-line/
 [ag-hooks]: https://antigravity.google/docs/hooks/
 [ag-sand]: https://antigravity.google/docs/sandbox/
 [ag-terms]: https://antigravity.google/terms/
