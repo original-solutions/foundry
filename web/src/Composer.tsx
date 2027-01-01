@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useContext, useEffect, useLayoutEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultGrokAccount, defaultProvider, GROK_BUTTONS, GROK_DEFAULT_MODEL, GROK_SKILLS, grokAccounts, grokRefusal, noClaudeAccount, providerLabel, providerOn, sessionDefaults, startEffort, type SessionProvider } from "./accounts";
 import { AddAccount, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ChevronIcon, ChevronUpIcon } from "./accountIcons";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
@@ -131,17 +131,21 @@ export function Composer({
   const listedName = listed.data?.machines.find((m) => m.id === (machine ?? listed.data?.me))?.name ?? machine;
   const runsOnName = listedName ?? "this machine";
   const on = agentsOn(view?.state, view?.here, runsOn, runsOnName);
-  const provider = providerOn(on, draft.provider ?? "claude");
+  const attention = useAllAttention();
+  const accounts = view?.state.accounts;
+  const accountSettings = view?.state.settings.accounts;
+  const gateway = runsOn === undefined ? undefined : everyHeld[runsOn]?.gateway?.url;
+  const provider = providerOn(on, draft.provider ?? defaultProvider({ on, machine: runsOn, name: runsOnName, accounts, settings: accountSettings, gateway, attention }));
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
   const agent = antigravity ? antigravityPick(antigravity.models, draft.antigravityModel) : grok ? codexPick(undefined, draft.grokModel, draft.grokEffort) : provider === "codex" ? codexPick(on.agents.codex?.models, draft.codexModel, draft.codexEffort) : undefined;
-  const grokHeld = grok && runsOn !== undefined ? grokAccounts(view?.state.accounts, runsOn) : [];
-  const grokAccount = grokHeld.find((record) => record.identity === draft.grokAccount) ?? grokHeld[0];
+  const grokHeld = grok && runsOn !== undefined ? grokAccounts(accounts, runsOn) : [];
+  const grokAccount = grokHeld.find((record) => record.identity === draft.grokAccount) ?? (grok && runsOn !== undefined && draft.provider === undefined ? defaultGrokAccount(grok, runsOn, runsOnName, accounts, accountSettings) : grokHeld[0]);
+  const pinned = { provider, ...(draft.provider === undefined && grokAccount ? { grokAccount: grokAccount.identity } : {}) };
   const antigravityBlocked = antigravity && antigravityRefusal(antigravity, runsOnName);
   const grokBlocked = grok && grokRefusal(grok, runsOnName, grokAccount);
   const refusal = antigravityBlocked ?? grokBlocked;
-  const noAccount = useAllAttention()?.some((item) => item.kind === "claude_logged_out" && item.no_account && item.machine === runsOn);
-  const noClaude = provider === "claude" && noAccount;
+  const noClaude = provider === "claude" && noClaudeAccount(attention, runsOn);
   const [signingIn, setSigningIn] = useState<AddAccountOpen>();
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here });
   const { matches, at, active, optionId, complete, dismiss, suggesting } = useSkillSuggest({ id, task, setTask, hub: agent ? [] : (machineSkills ?? allSkills), box });
@@ -408,9 +412,9 @@ export function Composer({
                   current: provider,
                   offered: on.offered,
                   missing: on.missing,
-                  onPick: (picked) => change({ provider: picked }),
+                  onPick: (picked) => change(picked === provider ? pinned : { provider: picked }),
                 }}
-                onModel={(picked) => change({ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider])}
+                onModel={(picked) => change({ ...pinned, ...{ claude: { model: picked }, codex: { codexModel: picked }, antigravity: { antigravityModel: picked }, grok: { grokModel: picked } }[provider] })}
                 trigger={(open) => (
                   <button type="button" aria-label={`Model ${namedModel}`} className={`${inlineField} flex items-center gap-1`}>
                     {namedModel || (agent ? "Model name" : "")}
@@ -435,7 +439,7 @@ export function Composer({
             {grokHeld.length > 0 && (
               <label className="flex items-center gap-1.5">
                 on
-                <select aria-label="Account" value={grokAccount?.identity} onChange={(e) => change({ grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate font-sans`}>
+                <select aria-label="Account" value={grokAccount?.identity} onChange={(e) => change({ provider, grokAccount: e.target.value })} className={`${inlineField} max-w-48 truncate font-sans`}>
                   {grokHeld.map((record) => (
                     <option key={record.identity} value={record.identity}>
                       {record.email}

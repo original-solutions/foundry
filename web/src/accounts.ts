@@ -1,7 +1,7 @@
 import { post, refused, type MachineHeld } from "./api";
 import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_SINCE, EFFORTS, GROK_OLDEST_VERSION, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { SignInStarted } from "./generated/rest";
-import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
+import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, GatewayUrlSource, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
 import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
 
@@ -245,6 +245,47 @@ export function grokRefusal(agent: AgentHeld, machine: string, account: AccountR
     return { words: `${account.email} has completed no turn on ${machine} since it was added or since the vendor refused it. Try again, or check the account with its vendor.`, button: "try_again" };
   }
   return undefined;
+}
+
+const enabledOn = (records: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string, provider: Provider): AccountRecord[] =>
+  groupAccounts(records, settings, undefined, provider).enabled.flatMap((identity) => identity.signins.filter((s) => s.machine === machine).map((s) => s.record));
+
+function startableGrok(agent: AgentHeld, machine: string, name: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord | undefined {
+  const enabled = enabledOn(records, settings, machine, "grok");
+  return grokAccounts(records, machine).find((record) => enabled.includes(record) && grokRefusal(agent, name, record) === undefined);
+}
+
+export const defaultGrokAccount = (agent: AgentHeld, machine: string, name: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord | undefined =>
+  startableGrok(agent, machine, name, records, settings) ?? grokAccounts(records, machine)[0];
+
+interface LoggedOutItem {
+  kind: string;
+  machine: string | null;
+  no_account?: boolean;
+}
+
+export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine: string | undefined): boolean =>
+  (attention ?? []).some((item) => item.kind === "claude_logged_out" && item.no_account === true && item.machine === machine);
+
+export const usesGateway = (gateway: GatewayUrlSource | undefined): boolean => gateway === "stored" || gateway === "install";
+
+export interface StartsOn {
+  on: AgentsOn;
+  machine: string | undefined;
+  name: string;
+  accounts: AccountRecord[] | undefined;
+  settings: AccountSettings | undefined;
+  gateway: GatewayUrlSource | undefined;
+  attention: LoggedOutItem[] | undefined;
+}
+
+export function defaultProvider({ on: { agents }, machine, name, accounts, settings, gateway, attention }: StartsOn): SessionProvider {
+  if (machine === undefined || usesGateway(gateway) || !noClaudeAccount(attention, machine)) return "claude";
+  const { codex, antigravity, grok } = agents;
+  const namesModel = (agent: AgentHeld) => (agent.models ?? []).length > 0;
+  if (codex && namesModel(codex) && enabledOn(accounts, settings, machine, "codex").some(({ status }) => status !== "signed_out" && status !== "failed")) return "codex";
+  if (antigravity && namesModel(antigravity) && antigravityRefusal(antigravity, name) === undefined) return "antigravity";
+  return grok && startableGrok(grok, machine, name, accounts, settings) ? "grok" : "claude";
 }
 
 export { EFFORTS, KNOWN_MODELS };

@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Composer, useCreateWorkspace } from "./Composer";
 import { emptyState } from "./fleet";
@@ -39,7 +39,9 @@ let update: (next: Fleet) => void;
 function Box({ first, schedulable }: { first: Fleet; schedulable: boolean }) {
   const launch = useCreateWorkspace();
   const [{ agents = [], elsewhere = [], accounts = [], gateway = null }, setFleet] = useState(first);
-  update = setFleet;
+  useEffect(() => {
+    update = setFleet;
+  }, []);
   const given = settings();
   const held = { logins: [], skill: false, default: null, gateway, vims: null, agents };
   const protocol = Math.max(ANTIGRAVITY_SINCE, GROK_SINCE);
@@ -103,6 +105,7 @@ describe("the agent the new task form starts on", () => {
     const failed = account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" });
     const reads = await show({ agents: [grok], accounts: [failed, account("grok")] });
     await modelButton("Grok's own default");
+    await pick("Grok");
     expect(await started(reads)).toMatchObject({ provider: "grok", model: "", account: "grok/work" });
   });
 

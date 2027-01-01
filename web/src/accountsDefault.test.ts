@@ -19,7 +19,7 @@ interface Given {
 }
 
 function startsOn({ agents = [], accounts = [], settings, gateway, attention = [loggedOut], machine = "m1" }: Given): SessionProvider {
-  const on = agentsOn({ held: { m1: { agents } }, protocol: Math.max(GROK_SINCE, ANTIGRAVITY_SINCE) } as unknown as AgentFleet, "m1", machine ?? undefined, "studio");
+  const on = agentsOn({ synced: true, held: { m1: { agents } }, protocol: Math.max(GROK_SINCE, ANTIGRAVITY_SINCE) } as unknown as AgentFleet, "m1", machine ?? undefined, "studio");
   return defaultProvider({ on, machine: machine ?? undefined, name: "studio", accounts, settings, gateway, attention: attention ?? undefined });
 }
 

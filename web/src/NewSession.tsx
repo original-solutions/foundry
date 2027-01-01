@@ -2,13 +2,14 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, type SessionProvider } from "./accounts";
+import { agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultGrokAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
 import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
 import { AttachButton, addFiles, FileChips, removeFile } from "./Attachments";
 import { FleetViewContext } from "./FleetView";
 import { FirstPrompt, promptLabel, promptOf } from "./FirstPrompt";
+import { useAllAttention } from "./flow/attention";
 import type { AccountKind, AccountStatus, IdentityKey } from "./generated/wire";
 import { couldNot } from "./labels";
 import { FileNotSent, sendThenStart } from "./launch";
@@ -270,7 +271,7 @@ export function NewSession({
   const [refusals, setRefusals] = useState<string[]>([]);
   const [model, setModel] = useState<string>();
   const [effort, setEffort] = useState<string>();
-  const [wanted, setWanted] = useState<SessionProvider>("claude");
+  const [wanted, setWanted] = useState<SessionProvider>();
   const [codexModel, setCodexModel] = useState<string>();
   const [codexEffort, setCodexEffort] = useState<string>();
   const [antigravityModel, setAntigravityModel] = useState<string>();
@@ -288,7 +289,9 @@ export function NewSession({
   const antigravitySignIn = useAntigravitySignIn({ here: view?.here, onSignedIn: start.reset });
   const locked = start.isPending;
   const on = agentsOn(fleet, view?.here, machine?.id, machine?.name ?? "");
-  const provider = providerOn(on, wanted);
+  const attention = useAllAttention(on.offered.length > 0 && wanted === undefined);
+  const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
+  const provider = providerOn(on, wanted ?? defaultProvider({ on, machine: machine?.id, name: machine?.name ?? "", accounts: fleet?.accounts, settings: fleet?.settings.accounts, gateway, attention }));
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
@@ -308,10 +311,10 @@ export function NewSession({
           const record = identity.signins.find((s) => s.machine === machine.id)?.record;
           return record ? [{ identity: identity.identity, kind: identity.kind, email: identity.email, status: record.status }] : [];
         });
-  const gateway = machine === undefined ? undefined : fleet?.held[machine.id]?.gateway?.url;
-  const gatewayed = provider === "claude" && (gateway === "stored" || gateway === "install");
+  const gatewayed = provider === "claude" && usesGateway(gateway);
   const picked = signed.find((s) => s.identity === account?.identity);
-  const current = picked ?? signed[0];
+  const unpickedGrok = wanted === undefined && grok && machine ? defaultGrokAccount(grok, machine.id, machine.name, fleet?.accounts, fleet?.settings.accounts) : undefined;
+  const current = picked ?? signed.find((s) => s.identity === unpickedGrok?.identity) ?? signed[0];
   const antigravityBlocked = antigravity && machine && antigravityRefusal(antigravity, machine.name);
   const grokBlocked = grok && machine && grokRefusal(grok, machine.name, grokHeld.find((record) => record.identity === current?.identity));
   const blocked = antigravityBlocked ?? grokBlocked;
@@ -332,7 +335,7 @@ export function NewSession({
       setRefusals([]);
       setModel(undefined);
       setEffort(undefined);
-      setWanted("claude");
+      setWanted(undefined);
       setCodexModel(undefined);
       setCodexEffort(undefined);
       setAntigravityModel(undefined);
@@ -343,6 +346,10 @@ export function NewSession({
     setMenuOpen(false);
     setSigningIn(undefined);
     start.reset();
+  };
+  const pinShown = () => {
+    setWanted(provider);
+    if (wanted === undefined && grok && current) setAccount({ provider, identity: current.identity });
   };
   const send = (tryAgain: boolean) => {
     if (start.isPending || nameless || antigravityBlocked) return;
@@ -355,6 +362,7 @@ export function NewSession({
       ...(named === undefined || gatewayed || !choosing ? {} : { account: named.identity }),
       ...(tryAgain && choosing && !gatewayed ? { try_again: true } : {}),
     };
+    pinShown();
     sending.current = new AbortController();
     start.mutate(
       { pick, prompt: promptOf(prompt), files, signal: sending.current.signal },
@@ -366,14 +374,20 @@ export function NewSession({
       },
     );
   };
+  const pickModel = (next: string) => {
+    pinShown();
+    ({ claude: setModel, codex: setCodexModel, antigravity: setAntigravityModel, grok: setGrokModel })[provider](next);
+  };
   const pickProvider = (next: SessionProvider) => {
-    if (next === provider || locked) return;
+    if (locked) return;
+    if (next === provider) return pinShown();
     setWanted(next);
     if (next !== "antigravity" && account?.provider !== next) setAccount(undefined);
     start.reset();
   };
   const pickAccount = (identity: IdentityKey) => {
     if (locked) return;
+    setWanted(provider);
     setAccount({ provider, identity });
     start.reset();
   };
@@ -445,7 +459,7 @@ export function NewSession({
                   efforts={agent?.efforts}
                   takesEffort={agent ? agent.efforts.length > 0 : choosing}
                   providers={{ current: provider, offered: on.offered, missing: on.missing, disabled: locked, onPick: pickProvider }}
-                  onModel={{ claude: setModel, codex: setCodexModel, antigravity: setAntigravityModel, grok: setGrokModel }[provider]}
+                  onModel={pickModel}
                   onEffort={codex ? setCodexEffort : grok ? setGrokEffort : setEffort}
                 />
                 {antigravity && machine ? (

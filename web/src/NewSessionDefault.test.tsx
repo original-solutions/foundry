@@ -1,5 +1,5 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
@@ -27,7 +27,9 @@ let update: (next: Fleet) => void;
 
 function Page({ first }: { first: Fleet }) {
   const [{ agents = [], accounts = [], gateway = null, machine = { id: "m1", name: "studio" } }, setFleet] = useState(first);
-  update = setFleet;
+  useEffect(() => {
+    update = setFleet;
+  }, []);
   return withFleet(<NewSession workspace="w1" project="acme-web" branch="main" machine={machine ?? undefined} />, {
     here: "m1",
     machines: [{ id: "m1", name: "studio", listed: true, status: "online", sample: null, workspaces: [] }],
@@ -84,6 +86,7 @@ describe("the agent the New session form starts on", () => {
   it("is Grok on an account that can start, not on a Failed one before it", async () => {
     const failed = account("grok", { id: "r-a", identity: "grok/a", email: "a", status: "failed" });
     const { dialog, calls } = await dialogOf({ agents: [grok], accounts: [failed, account("grok")] });
+    await pick(dialog, "Grok");
     expect(await sent(dialog, calls)).toEqual({ provider: "grok", model: "", account: "grok/work" });
   });
 

@@ -14,7 +14,7 @@ const attentionQuery = {
   retry: false,
 };
 
-export const useAllAttention = (): AttentionItem[] | undefined => useQuery(attentionQuery).data;
+export const useAllAttention = (enabled = true): AttentionItem[] | undefined => useQuery({ ...attentionQuery, enabled }).data;
 
 const undismissed = (items: AttentionItem[]) => items.filter((item) => item.dismissed !== true);
 
