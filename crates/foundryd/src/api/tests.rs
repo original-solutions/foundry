@@ -7018,7 +7018,7 @@ mod antigravity {
         assert_eq!(reply.status, 400, "{}", reply.body);
         assert_eq!(
             reply.json()["error"],
-            r#"the body must be exactly {"provider": "antigravity"}"#
+            "Antigravity accounts are not open in this Foundry yet."
         );
         assert!(!daemon.data.path().join("accounts").exists());
     }

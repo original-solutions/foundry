@@ -88,8 +88,8 @@ use crate::sync::{Coordinates, OFFLINE_AFTER, Peers, Unsent, on_store};
 use crate::wall::{SystemWall, WallClock};
 pub(crate) use crate::workspaces::fold;
 pub(crate) use edit_rules::{
-    ANTIGRAVITY_HAS_NO_ACCOUNTS, GROK_ACCOUNT_IS_ONE_MACHINES, agent_name, codex_behind,
-    fill_unnamed, responses_wait,
+    ANTIGRAVITY_ACCOUNT_IS_ONE_MACHINES, ANTIGRAVITY_HAS_NO_ACCOUNTS, GROK_ACCOUNT_IS_ONE_MACHINES,
+    agent_name, codex_behind, fill_unnamed, responses_wait,
 };
 use futures::future::BoxFuture;
 
