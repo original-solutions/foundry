@@ -35,7 +35,7 @@ export function PowerSwitch({ label, on, disabled, onChange, children }: { label
         onKeyDown={onKeyDown}
         className="absolute inset-0 z-10 m-0 size-full cursor-pointer appearance-none rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-(--set-accent-text) disabled:cursor-not-allowed"
       />
-      <span aria-hidden className={`flex h-5 min-w-[27px] items-start pt-0.5 pr-2 font-semibold whitespace-nowrap ${children ? "text-[13px] text-(--set-text)" : `text-[12px] ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}`}>
+      <span aria-hidden className={`flex h-5 min-w-[27px] items-start pt-0.5 pr-2 text-[12px] font-semibold whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
         {children}
         {on ? "On" : "Off"}
       </span>

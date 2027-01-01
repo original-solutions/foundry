@@ -116,6 +116,8 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
 
 const intro = "Tasks that start on their own at set times, each in a fresh workspace on any machine with room. A fired run may still wait for a slot.";
 
+const phoneCard = `rounded-xl bg-(--set-card) ${outlined}`;
+
 function Group({ group, phone, children }: { group: ScheduleGroup; phone: boolean; children: ReactNode }) {
   const id = useId();
   if (phone) {
@@ -127,7 +129,7 @@ function Group({ group, phone, children }: { group: ScheduleGroup; phone: boolea
             {group.task}
           </h3>
         </div>
-        <ul className={`mt-[13px] divide-y divide-(--set-border) overflow-hidden rounded-xl bg-(--set-card) ${outlined}`}>{children}</ul>
+        <ul className={`mt-[13px] ${group.schedules.length === 1 ? "" : `divide-y divide-(--set-border) overflow-hidden ${phoneCard}`}`}>{children}</ul>
       </section>
     );
   }
@@ -390,6 +392,16 @@ function Row({
       {!orphan && s.paused && <span className="text-(--set-warn)"> · paused</span>}
     </>
   );
+  const controls = !orphan && !quiet && !confirming && (
+    <div className="mt-3 flex gap-2.5">
+      <div className={`flex h-[46px] w-[158px] shrink-0 items-center rounded-[9px] bg-(--set-card) pl-[14px] ${outlined}`}>
+        {power(<span className="w-[71px] text-[13px] text-(--set-text)">Schedule </span>)}
+      </div>
+      <button type="button" onClick={ask} disabled={busy} aria-label={`Run now ${name}`} className={`${pageAction} h-[46px] flex-1 justify-center rounded-[9px] text-[14px]`}>
+        Run now
+      </button>
+    </div>
+  );
   const narrow = (
     <>
       <div className="relative flex min-h-[69px] items-center gap-3 py-2.5">
@@ -422,15 +434,7 @@ function Row({
           {confirming ? (
             <div className="mt-3">{confirm}</div>
           ) : (
-            !orphan &&
-            !quiet && (
-              <div className="mt-3 flex gap-2.5">
-                <div className={`flex h-[46px] flex-[158] items-center justify-center rounded-[9px] ${outlined}`}>{power("Schedule ")}</div>
-                <button type="button" onClick={ask} disabled={busy} aria-label={`Run now ${name}`} className={`${pageAction} h-[46px] flex-[190] justify-center rounded-[9px] text-[14px]`}>
-                  Run now
-                </button>
-              </div>
-            )
+            !alone && controls
           )}
         </div>
       )}
@@ -449,27 +453,30 @@ function Row({
         event.stopPropagation();
         setChoice("closed");
       }}
-      className={`transition-colors duration-200 ${phone ? "px-[15px]" : "border-t border-(--set-border) px-3.5 pt-[11px] pb-3 not-last:pt-[10.75px] not-last:pb-[12.25px]"} ${lit ? "bg-(--set-accent-wash)" : ""}`}
+      className={`transition-colors duration-200 ${phone ? (alone ? "" : "px-[15px]") : "border-t border-(--set-border) px-3.5 pt-[11px] pb-3 not-last:pt-[10.75px] not-last:pb-[12.25px]"} ${lit ? "bg-(--set-accent-wash)" : ""}`}
     >
-      {phone ? narrow : wide}
-      {quiet && (
-        <ScheduleEdit
-          schedule={s}
-          pending={change.isPending}
-          locked={reason !== undefined}
-          limitLocked={limitLocked}
-          defaultEffort={defaultEffort}
-          onSave={(c) => {
-            if (reason === undefined) change.mutate(c);
-          }}
-          onCancel={() => {
-            change.reset();
-            setEditing(false);
-          }}
-        />
-      )}
-      <LockedReason reason={reason} />
-      {history && <History schedule={s} name={name} fleet={fleet} />}
+      <div className={phone ? `${alone ? `px-[15px] ${phoneCard}` : ""} ${quiet || history ? "pb-3" : ""}` : undefined}>
+        {phone ? narrow : wide}
+        {quiet && (
+          <ScheduleEdit
+            schedule={s}
+            pending={change.isPending}
+            locked={reason !== undefined}
+            limitLocked={limitLocked}
+            defaultEffort={defaultEffort}
+            onSave={(c) => {
+              if (reason === undefined) change.mutate(c);
+            }}
+            onCancel={() => {
+              change.reset();
+              setEditing(false);
+            }}
+          />
+        )}
+        <LockedReason reason={reason} />
+        {history && <History schedule={s} name={name} fleet={fleet} />}
+      </div>
+      {phone && alone && controls}
       {choice !== "closed" && !orphan && (
         <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-neutral-300">
           <span>{runQuestion}</span>
