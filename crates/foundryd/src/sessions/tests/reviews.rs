@@ -451,3 +451,21 @@ async fn a_transcript_of_another_session_is_left_when_a_reviews_record_names_it(
         assert!(f.record(id).unwrap().deleted);
     }
 }
+
+#[tokio::test]
+async fn forgetting_a_reviews_session_deletes_its_transcript_and_forgetting_a_persons_own_does_not()
+{
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    let person = pulls.put(pulls.session(at, None));
+    let [persona, _] = pulls.review(1, FINISHED);
+
+    for id in [person.id, persona.id] {
+        assert_eq!(f.sessions.forget_settled(id).await.unwrap(), Forgot::Done);
+        assert!(f.record(id).unwrap().deleted);
+    }
+
+    assert!(person.transcript.exists());
+    assert!(!persona.transcript.exists());
+}
