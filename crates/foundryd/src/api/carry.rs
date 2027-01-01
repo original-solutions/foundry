@@ -283,7 +283,12 @@ fn target(path: &str) -> Option<Target> {
         | ["machines", id, "secrets", "clear"]
         | ["machines", id, "usage" | "storage" | "cleanups"]
         | ["machines", id, "director", "work"]
-        | ["machines", id, "github", "default"]
+        | [
+            "machines",
+            id,
+            "github",
+            "default" | "repos" | "repo-config",
+        ]
         | ["machines", id, "accounts", "sign-in"]
         | ["machines", id, "accounts", "sign-in", _]
         | ["machines", id, "accounts", "sign-in", _, "cancel"]
@@ -433,6 +438,7 @@ fn target(path: &str) -> Option<Target> {
 
 pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) -> Response {
     let github_sign_in = is_github_sign_in(request.uri().path());
+    let github_repos = is_github_repos(request.uri().path());
     let reads = github_sign_in && request.method() == Method::GET;
     if !(reads || request.method() == Method::POST) || request.headers().contains_key(CARRIED) {
         return next.run(request).await;
@@ -550,6 +556,9 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
         Ok(answer) if github_sign_in && untaken(&answer) => {
             older_for_github(&machine_name(&api, owner).await)
         }
+        Ok(answer) if github_repos && untaken(&answer) => {
+            older_for_github_repos(&machine_name(&api, owner).await)
+        }
         Ok(answer) => answered(warned(answer, warning)),
         Err(refused) => not_carried(&refused),
     }
@@ -559,6 +568,12 @@ fn is_github_sign_in(path: &str) -> bool {
     path.strip_prefix("/api/machines/")
         .and_then(|rest| rest.split_once('/'))
         .is_some_and(|(_, rest)| rest == "github/sign-in" || rest.starts_with("github/sign-in/"))
+}
+
+fn is_github_repos(path: &str) -> bool {
+    path.strip_prefix("/api/machines/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(_, rest)| matches!(rest, "github/repos" | "github/repo-config"))
 }
 
 pub(super) async fn acting_elsewhere(
@@ -593,6 +608,13 @@ fn older_for_github(name: &str) -> Response {
     error(
         StatusCode::SERVICE_UNAVAILABLE,
         format!("{name} runs an older Foundry, which cannot sign in with GitHub: update {name}"),
+    )
+}
+
+fn older_for_github_repos(name: &str) -> Response {
+    error(
+        StatusCode::SERVICE_UNAVAILABLE,
+        format!("{name} runs an older Foundry, which cannot read your GitHub repos: update {name}"),
     )
 }
 
@@ -1684,6 +1706,35 @@ mod tests {
                 "/api/machines/not-an-id/accounts/key".to_owned(),
                 format!("/api/machines/{id}/accounts/key/more"),
                 format!("/api/machines/{id}/accounts/keys"),
+            ] {
+                assert!(!carries(&other), "{other}");
+            }
+        }
+    }
+
+    mod github_repos {
+        use super::*;
+
+        #[test]
+        fn the_repo_list_and_the_config_check_are_carried_to_the_machine_they_name() {
+            let id = uuid::Uuid::new_v4();
+            for path in [
+                format!("/api/machines/{id}/github/repos"),
+                format!("/api/machines/{id}/github/repo-config"),
+            ] {
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::Machine(m)) if m.0 == id));
+                assert!(worker(&path).is_none());
+                assert_eq!(body_limit(&path), BODY_LIMIT);
+                assert!(is_github_repos(&path), "{path}");
+            }
+            assert!(!is_github_repos(&format!(
+                "/api/machines/{id}/github/default"
+            )));
+            for other in [
+                "/api/machines/not-an-id/github/repos".to_owned(),
+                format!("/api/machines/{id}/github/repos/more"),
+                format!("/api/machines/{id}/github/repo-configs"),
             ] {
                 assert!(!carries(&other), "{other}");
             }

@@ -726,6 +726,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     let gh = seams.gh.unwrap_or_else(|| home.join("no-gh"));
     #[cfg(not(test))]
     let gh = PathBuf::from("gh");
+    let github = seams.github.unwrap_or_else(|| Arc::new(UreqHttp::github()));
+    let github_repos = api::github_repos::bare(me, secrets.clone(), github.clone());
     let github_sign_ins = crate::github_sign_in::SignIns::new(
         me,
         &home,
@@ -733,7 +735,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
         store.clone(),
         terminals.clone(),
         secrets.clone(),
-        seams.github.unwrap_or_else(|| Arc::new(UreqHttp::github())),
+        github,
     );
     // One freshness for the daemon's life: the peers tell it of each status they store, and the
     // attention list reads it.
@@ -941,7 +943,8 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
     });
     let sign_in_routes = api::accounts::sign_in_bare(sign_ins)
         .merge(api::accounts::key_bare(provider_keys))
-        .merge(api::github_sign_in::bare(github_sign_ins));
+        .merge(api::github_sign_in::bare(github_sign_ins))
+        .merge(github_repos);
     let ui = api::app(
         api,
         api::AppParts {
@@ -1779,6 +1782,7 @@ mod tests {
                         503
                     },
                     body: r#"{"id":5972789,"slug":"rawphp-foundry"}"#.into(),
+                    more: false,
                 })
             }
 
@@ -3600,6 +3604,66 @@ chmod 755 "$bin/grok"
                 assert!(held.contains("/data/current/foundryd"), "{held}");
                 assert!(!held.contains("/versions/"), "{held}");
             }
+        }
+
+        #[tokio::test]
+        async fn a_node_run_through_current_gives_a_claude_session_the_link_as_foundry_bin() {
+            let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
+            let home = dir.path();
+            make_home(&home.join("data")).unwrap();
+            let exe = installed(&home.join("data"));
+            let seen = home.join("seen");
+            let claude = vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                format!(
+                    "if [ \"$0\" = auth ]; then printf '{{\"loggedIn\": true}}'; exit 0; fi; printf %s \"$FOUNDRY_BIN\" > {0}.tmp; mv {0}.tmp {0}; exec sleep 600",
+                    seen.display()
+                ),
+            ];
+            let node = build(NodeConfig {
+                exe,
+                holder: binary("foundry-holder"),
+                seams: Seams {
+                    claude: Some(claude),
+                    user_home: Some(home.to_path_buf()),
+                    ..Seams::default()
+                },
+                ..config(home)
+            })
+            .await
+            .unwrap();
+            let worktree = home.join("worktree");
+            std::fs::create_dir(&worktree).unwrap();
+            let id = node
+                .sessions
+                .start_chosen(
+                    foundry_proto::ids::WorkspaceId::random(),
+                    &worktree,
+                    "a-model",
+                    None,
+                    &sessions::StartChoice::default(),
+                )
+                .await
+                .unwrap();
+
+            let wrote = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while !seen.exists() {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            let session = node.store.lock().unwrap().session(id).unwrap().unwrap();
+            node.api
+                .terminals
+                .close(session.body.terminal)
+                .await
+                .unwrap();
+            wrote.expect("the session wrote what it saw");
+            assert_eq!(
+                std::fs::read_to_string(&seen).unwrap(),
+                home.join("data/current/foundryd").display().to_string()
+            );
         }
 
         #[tokio::test]
