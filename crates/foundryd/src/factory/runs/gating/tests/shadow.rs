@@ -18,6 +18,8 @@ use crate::factory::runs::{RunReads, shadow};
 use crate::factory::worker::{
     CouncilFindingState, CouncilNoRun, CouncilReviewRead, CouncilReviewStart, FileRead, ReviewState,
 };
+use crate::test_log::Logged;
+use foundry_proto::factory::{AccountRecord, IdentityKey, Provider};
 use foundry_proto::messages::COUNCIL_REVIEW_SINCE;
 
 const HEADING: &str = "Shadow council: decides nothing";
@@ -48,6 +50,7 @@ struct Side {
     flow: Flow,
     live: Vec<Live>,
     gone: Option<Duration>,
+    accounts: Vec<AccountRecord>,
 }
 
 impl Side {
@@ -60,6 +63,7 @@ impl Side {
             flow,
             live: Vec::new(),
             gone: None,
+            accounts: Vec::new(),
         };
         side.asks();
         side
@@ -96,6 +100,9 @@ impl Side {
             record.body.base = live.head.clone();
             record.body.branch = String::new();
             view = view.workspace(record);
+        }
+        for account in &self.accounts {
+            view = view.account(account.clone());
         }
         self.flow.rig.view = view.build();
     }
@@ -222,6 +229,35 @@ impl Side {
             steps[0].starts_with(&format!("council-shadow 2 {HEAD} incomplete ")),
             "{steps:?}"
         );
+    }
+
+    fn kept_in_full(&self) -> String {
+        self.flow
+            .steps()
+            .into_iter()
+            .filter_map(|step| match Step::parse(&step) {
+                Step::CouncilShadowWhy { why, .. } => Some(why),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn seat_names_an_account(&mut self) -> AccountRecord {
+        let account = AccountRecord {
+            provider: Provider::Claude,
+            identity: IdentityKey::new("key", "person@example.com"),
+            email: "person@example.com".into(),
+            ..super::council::start::openai_key()
+        };
+        self.flow.settings.council = self.flow.settings.council.clone().with(
+            foundry_proto::settings::CouncilLens::Intent,
+            foundry_proto::settings::CouncilSeat {
+                account: Some(account.identity.clone()),
+                ..foundry_proto::settings::CouncilSeat::default()
+            },
+        );
+        self.accounts = vec![account.clone()];
+        account
     }
 
     fn finishes_run(&self, merged: bool) {
@@ -864,6 +900,409 @@ mod placed {
         assert!(side.created().is_empty());
     }
 
+    const NOT_READY: &str = "no machine has every account and agent the council's seats need";
+    const NO_LONGER_READY: &str =
+        "its machine no longer has every account and agent the council's seats need";
+
+    #[test]
+    fn a_shadow_whose_seats_no_machine_can_run_could_not_run_at_once_and_names_no_account() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.accounts.clear();
+        side.drives();
+        side.incomplete(NOT_READY);
+        assert!(side.created().is_empty());
+        let full = side.kept_in_full();
+        assert!(
+            full.contains("person@example.com is not signed in"),
+            "{full}"
+        );
+    }
+
+    #[test]
+    fn a_shadow_whose_seat_signs_out_before_its_start_is_sent_could_not_run() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.flow.rig.worker.on_create(unreachable());
+        side.drives();
+        assert_eq!(side.created().len(), 1);
+        assert!(side.comments().is_empty());
+        side.shows_up(shadow_ws(2));
+        side.accounts.clear();
+        side.drives();
+        side.incomplete(NO_LONGER_READY);
+        assert!(side.flow.starts().is_empty());
+        let full = side.kept_in_full();
+        assert!(
+            full.contains("cannot run the council's seats: person@example.com is not signed in"),
+            "{full}"
+        );
+    }
+
+    fn its_worker_names_the_account(mut side: Side) {
+        let why = "Person@example.com is not signed in on builder";
+        let logged = Logged::default();
+        let capture = logged.capture();
+        side.reads(CouncilReviewRead::CouldNotRun {
+            kind: CouncilNoRun::StartFailed,
+            reason: why.into(),
+            quoted: None,
+            turn: None,
+        });
+        drop(capture);
+        side.incomplete("an account a seat runs on could not be used");
+        let full = side.kept_in_full();
+        assert!(full.contains(why), "{full}");
+        let run = side.flow.run.to_string();
+        let warnings = logged.warnings();
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains(why) && line.contains(&run)),
+            "{warnings:?}"
+        );
+    }
+
+    #[test]
+    fn a_shadow_whose_worker_names_an_account_says_so_only_in_the_ledger_and_the_log() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.starts();
+        its_worker_names_the_account(side);
+    }
+
+    #[test]
+    fn an_account_only_the_fleet_lists_is_kept_out_of_the_comment() {
+        let mut side = Side::asked();
+        let none_named = side.flow.settings.council.clone();
+        side.seat_names_an_account();
+        side.flow.settings.council = none_named;
+        side.starts();
+        assert!(
+            side.flow.starts()[0]
+                .seats
+                .iter()
+                .all(|seat| seat.account.is_none())
+        );
+        its_worker_names_the_account(side);
+    }
+
+    #[test]
+    fn an_account_only_a_seat_names_is_kept_out_of_the_comment() {
+        let mut side = Side::asked();
+        side.seat_names_an_account();
+        side.starts();
+        side.accounts.clear();
+        its_worker_names_the_account(side);
+    }
+
+    fn labelled(side: &mut Side, labels: &[&str]) {
+        let account = side.seat_names_an_account();
+        side.accounts
+            .extend(labels.iter().map(|label| AccountRecord {
+                identity: IdentityKey::new("key", label),
+                email: (*label).into(),
+                ..account.clone()
+            }));
+    }
+
+    #[test]
+    fn an_account_whose_label_is_part_of_a_word_leaves_the_reason_as_it_is() {
+        let mut side = Side::asked();
+        labelled(&mut side, &["work"]);
+        side.flow.rig.worker.on_create(refused());
+        side.drives();
+        side.incomplete("the council's workspace could not be made: the disk is full");
+        assert_eq!(side.kept_in_full(), "");
+    }
+
+    #[test]
+    fn a_label_or_a_machine_named_like_a_word_of_foundrys_own_reason_hides_nothing() {
+        let words = ["council", "seat", "workspace", "fleet", "commit", "build"];
+        let CouncilReviewRead::Done(mut silent) = passed() else {
+            panic!("not done");
+        };
+        silent.seats[1].verdicts.clear();
+        for (read, reason) in [
+            (None, NOT_SHOWN),
+            (
+                Some(CouncilReviewRead::Lost),
+                "the council review ended with no result for this commit",
+            ),
+            (
+                Some(CouncilReviewRead::Unknown),
+                "the council review's state is one this build does not know",
+            ),
+            (
+                Some(CouncilReviewRead::Done(silent)),
+                "a council seat gave no verdict",
+            ),
+        ] {
+            for machine in words {
+                let mut side = Side::asked();
+                labelled(&mut side, &words);
+                side.flow.settings.machines[0].name = machine.into();
+                side.starts();
+                match read.clone() {
+                    None => side.live.clear(),
+                    Some(read) => {
+                        for _ in 1..UNSEEN_PASSES {
+                            side.flow.rig.worker.on_council_state(Ok(read.clone()));
+                        }
+                        side.reads(read);
+                    }
+                }
+                for _ in 0..UNSEEN_PASSES {
+                    side.drives();
+                }
+                side.incomplete(reason);
+                assert_eq!(side.kept_in_full(), "");
+            }
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Refuses {
+        Create,
+        CreateThenThePost,
+        StartOfAShownWorkspace,
+        StartOfAHiddenWorkspace,
+        StateRead,
+    }
+
+    impl Refuses {
+        const ALL: [Refuses; 5] = [
+            Refuses::Create,
+            Refuses::CreateThenThePost,
+            Refuses::StartOfAShownWorkspace,
+            Refuses::StartOfAHiddenWorkspace,
+            Refuses::StateRead,
+        ];
+
+        fn before(self) -> &'static str {
+            match self {
+                Refuses::Create | Refuses::CreateThenThePost => {
+                    "the council's workspace could not be made: "
+                }
+                Refuses::StartOfAShownWorkspace | Refuses::StartOfAHiddenWorkspace => {
+                    "the council could not be started: "
+                }
+                Refuses::StateRead => {
+                    "the council review's state could not be read: the call failed: "
+                }
+            }
+        }
+
+        fn drives(self, side: &mut Side, said: &str) {
+            let failed = || WorkerError::Failed(said.to_owned());
+            match self {
+                Refuses::Create => {
+                    side.flow.rig.worker.on_create(Err(failed()));
+                    side.drives();
+                }
+                Refuses::CreateThenThePost => {
+                    side.flow.rig.worker.on_create(Err(failed()));
+                    side.flow.rig.fake.fail(Op::CouncilPost, 1);
+                    side.drives();
+                    assert!(side.comments().is_empty());
+                    side.drives();
+                }
+                Refuses::StartOfAShownWorkspace => {
+                    side.flow.rig.worker.on_start_council(Err(failed()));
+                    side.starts();
+                    side.drives();
+                }
+                Refuses::StartOfAHiddenWorkspace => {
+                    side.flow.rig.worker.on_start_council(Err(failed()));
+                    side.starts();
+                    side.live.clear();
+                    for _ in 0..UNSEEN_PASSES {
+                        side.drives();
+                    }
+                }
+                Refuses::StateRead => {
+                    side.starts();
+                    for _ in 0..UNSEEN_PASSES {
+                        side.flow.rig.worker.on_council_state(Err(failed()));
+                        side.drives();
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_refusal_that_names_an_account_or_a_machine_says_so_only_in_the_ledger() {
+        for refuses in Refuses::ALL {
+            for (said, public) in [
+                (
+                    "Person@example.com is not signed in on Studio",
+                    "an account a seat runs on could not be used",
+                ),
+                (
+                    "the disk of Studio is full",
+                    "its machine could not run the council",
+                ),
+                (
+                    "/home/studio-data is full",
+                    "its machine could not run the council",
+                ),
+                (
+                    "/home/studio_data is full",
+                    "its machine could not run the council",
+                ),
+            ] {
+                let mut side = Side::asked();
+                side.seat_names_an_account();
+                side.flow.settings.machines[0].name = "studio".into();
+                refuses.drives(&mut side, said);
+                side.incomplete(public);
+                assert_eq!(
+                    side.kept_in_full(),
+                    format!("{}{said}", refuses.before()),
+                    "{refuses:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_label_or_a_machine_named_like_a_word_foundry_puts_before_a_refusal_hides_nothing() {
+        let words = ["council", "workspace", "started", "state", "call"];
+        for refuses in Refuses::ALL {
+            for word in words {
+                for is_a_label in [true, false] {
+                    let mut side = Side::asked();
+                    if is_a_label {
+                        labelled(&mut side, &[word]);
+                    } else {
+                        side.flow.settings.machines[0].name = word.into();
+                    }
+                    refuses.drives(&mut side, "the disk is full");
+                    side.incomplete(&format!("{}the disk is full", refuses.before()));
+                    assert_eq!(side.kept_in_full(), "", "{refuses:?}");
+                }
+            }
+        }
+    }
+
+    fn worker_says(reason: String, quoted: Option<&str>) -> CouncilReviewRead {
+        CouncilReviewRead::CouldNotRun {
+            kind: CouncilNoRun::Ended,
+            reason,
+            quoted: quoted.map(str::to_owned),
+            turn: Some(1),
+        }
+    }
+
+    #[test]
+    fn a_label_or_a_machine_named_like_a_word_of_the_workers_own_reason_hides_nothing() {
+        for (reason, quoted) in [
+            ("seat 2 ended before its turn 1 answer", ""),
+            (
+                "seat 2's turn 1 failed: the council model is overloaded",
+                "model is overloaded",
+            ),
+            (
+                "this council pull request changes docs/a.md, so a seat cannot take its turn",
+                "docs/a.md",
+            ),
+        ] {
+            for word in ["seat", "turn", "council"] {
+                for is_a_label in [true, false] {
+                    let mut side = Side::asked();
+                    if is_a_label {
+                        labelled(&mut side, &[word]);
+                    } else {
+                        side.flow.settings.machines[0].name = word.into();
+                    }
+                    side.starts();
+                    side.reads(worker_says(reason.into(), Some(quoted)));
+                    side.incomplete(reason);
+                    assert_eq!(side.kept_in_full(), "", "{word}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn what_the_worker_quotes_is_still_checked_for_names() {
+        for (said, quoted, public) in [
+            (
+                "Person@example.com is signed out",
+                Some("Person@example.com is signed out"),
+                "an account a seat runs on could not be used",
+            ),
+            (
+                "the disk of Studio is full",
+                Some("the disk of Studio is full"),
+                "its machine could not run the council",
+            ),
+            (
+                "the disk of Studio is full",
+                Some("words the reason does not hold"),
+                "its machine could not run the council",
+            ),
+            (
+                "the disk of Studio is full",
+                None,
+                "its machine could not run the council",
+            ),
+        ] {
+            let mut side = Side::asked();
+            side.seat_names_an_account();
+            side.flow.settings.machines[0].name = "studio".into();
+            side.starts();
+            let whole = format!("seat 2 was not sent its turn 2: {said}");
+            side.reads(worker_says(whole.clone(), quoted));
+            side.incomplete(public);
+            assert_eq!(side.kept_in_full(), whole);
+        }
+    }
+
+    #[test]
+    fn a_label_beside_a_hyphen_or_an_underscore_is_still_a_name() {
+        for said in ["/home/studio-data is full", "/home/studio_data is full"] {
+            let mut side = Side::asked();
+            labelled(&mut side, &["studio"]);
+            side.starts();
+            let whole = format!("seat 2 was not sent its turn 2: {said}");
+            side.reads(worker_says(whole.clone(), Some(said)));
+            side.incomplete("an account a seat runs on could not be used");
+            assert_eq!(side.kept_in_full(), whole);
+        }
+    }
+
+    #[test]
+    fn a_shadow_whose_worker_names_only_its_machine_says_so_only_in_the_ledger_and_the_log() {
+        for what in ["signed in", "installed"] {
+            let why =
+                format!("an Antigravity seat is not ready: Antigravity is not {what} on Studio.");
+            let mut side = Side::asked();
+            side.flow.settings.machines[0].name = "studio".into();
+            side.starts();
+            let logged = Logged::default();
+            let capture = logged.capture();
+            side.reads(CouncilReviewRead::CouldNotRun {
+                kind: CouncilNoRun::StartFailed,
+                reason: why.clone(),
+                quoted: None,
+                turn: None,
+            });
+            drop(capture);
+            side.incomplete("its machine could not run the council");
+            assert_eq!(side.kept_in_full(), why);
+            let run = side.flow.run.to_string();
+            let warnings = logged.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains(&why) && line.contains(&run)),
+                "{warnings:?}"
+            );
+        }
+    }
+
     const NOT_SHOWN: &str = "its workspace is not in the fleet";
 
     #[test]
@@ -1202,6 +1641,7 @@ mod driven {
                 CouncilReviewRead::CouldNotRun {
                     kind: CouncilNoRun::TimedOut,
                     reason: "a seat ran out of time".into(),
+                    quoted: None,
                     turn: Some(1),
                 },
                 "a seat ran out of time",
@@ -1329,6 +1769,7 @@ mod told {
         let refusal = || CouncilReviewRead::CouldNotRun {
             kind: CouncilNoRun::TimedOut,
             reason: "no seat took hunter2".into(),
+            quoted: None,
             turn: Some(1),
         };
         for read in [finding(), refusal()] {
@@ -1711,6 +2152,11 @@ mod with_the_merge_queue_on {
 
     fn with_queue(mode: MergeQueue) -> Side {
         let mut side = Side::running();
+        turn_on(&mut side, mode);
+        side
+    }
+
+    pub(super) fn turn_on(side: &mut Side, mode: MergeQueue) {
         side.flow.settings.project_factory.insert(
             project_id(),
             ProjectFactory {
@@ -1719,7 +2165,6 @@ mod with_the_merge_queue_on {
                 ..ProjectFactory::default()
             },
         );
-        side
     }
 
     const ALL_READY: &str = "\
@@ -2568,8 +3013,10 @@ mod beside_the_run {
 mod council_list {
     use foundry_proto::settings::{CouncilLens, CouncilSeat, CouncilSettings, LensSeat};
 
-    use super::super::council::council_list::{FIVE, all_ready, seated};
+    use super::super::council::council_list::{FIVE, all_ready, on_an_added_lens, seated};
     use super::*;
+    use foundry_proto::factory::MergeQueue;
+    use foundry_proto::ids::LensId;
 
     fn running(lenses: &[CouncilLens]) -> Side {
         let mut flow = begin(Review::Shadow);
@@ -2620,6 +3067,25 @@ mod council_list {
         seated(&mut side.flow, &FIVE[1..]);
         side.reads(all_ready(&FIVE[1..]));
         side.incomplete("a council seat gave no verdict");
+    }
+
+    #[test]
+    fn the_comment_names_an_added_lens_by_the_name_a_person_gave_it() {
+        for queued in [false, true] {
+            let id = LensId::random();
+            let mut flow = begin(Review::Shadow);
+            on_an_added_lens(&mut flow, id, "Is the schema safe?");
+            let mut side = Side::asked_of(flow);
+            side.starts();
+            if queued {
+                with_the_merge_queue_on::turn_on(&mut side, MergeQueue::Press);
+            }
+            side.reads(all_ready(&[CouncilLens::Added(id)]));
+            let comment = side.only_comment();
+            assert_eq!(comment.contains(WOULD), !queued, "{comment}");
+            assert!(comment.contains("- Schema (model"), "{comment}");
+            assert!(!comment.contains("added"), "{comment}");
+        }
     }
 
     #[test]
@@ -2694,5 +3160,56 @@ mod council_list {
             .collect();
         assert_eq!(lenses, FIVE);
         assert_eq!(side.flow.count("council-seats "), 1);
+    }
+}
+
+mod the_council_gate {
+    use super::super::who_stays::{ends_review_gate, left_with_a_council_finding, starts_at};
+    use super::*;
+    use foundry_proto::settings::CouncilGate;
+
+    #[test]
+    fn a_council_that_advises_comments_and_leaves_review_gates_pass_alone() {
+        let mut side = Side::asked_of(starts_at(CouncilGate::Advises));
+        side.starts();
+        side.reads(finds(&["c1"]));
+        let comment = side.only_comment();
+        assert!(comment.contains("the c1 fault"), "{comment}");
+        assert_eq!(
+            ends_review_gate(&mut side.flow, 0),
+            GateStep::Passed { pr: 12 }
+        );
+        assert_eq!(side.flow.count("council-requested "), 0);
+    }
+
+    #[test]
+    fn a_council_that_is_off_is_never_asked() {
+        let mut side = Side::asked_of(starts_at(CouncilGate::Off));
+        side.drives();
+        assert_eq!(
+            ends_review_gate(&mut side.flow, 0),
+            GateStep::Passed { pr: 12 }
+        );
+        side.drives();
+        assert!(side.created().is_empty());
+        assert!(side.flow.starts().is_empty());
+        assert!(side.comments().is_empty());
+    }
+
+    #[test]
+    fn a_pull_request_that_stays_with_the_council_gets_no_shadow() {
+        let mut flow = left_with_a_council_finding();
+        flow.rig.config = flow.rig.config.clone().with_gate(CouncilGate::Advises);
+        assert_eq!(flow.rig.config.review, Review::Shadow);
+        let started = flow.starts().len();
+        let mut side = Side {
+            flow,
+            live: Vec::new(),
+            gone: None,
+            accounts: Vec::new(),
+        };
+        side.drives();
+        assert!(side.created().is_empty());
+        assert_eq!(side.flow.starts().len(), started);
     }
 }

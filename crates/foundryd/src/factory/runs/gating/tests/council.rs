@@ -506,6 +506,8 @@ mod which_review {
 }
 
 mod paused {
+    use foundry_proto::factory::{AccountRecord, AccountStatus, Provider};
+
     use super::*;
 
     fn waits(flow: &Flow) {
@@ -796,6 +798,60 @@ mod paused {
         );
     }
 
+    fn seats_name(flow: &mut Flow, status: AccountStatus) -> AccountRecord {
+        let account = AccountRecord {
+            provider: Provider::Claude,
+            status,
+            ..start::openai_key()
+        };
+        flow.settings.council = flow.settings.council.clone().with(
+            CouncilLens::ShippingRisk,
+            CouncilSeat {
+                account: Some(account.identity.clone()),
+                ..CouncilSeat::default()
+            },
+        );
+        account
+    }
+
+    #[test]
+    fn a_council_waits_while_the_account_a_seat_names_is_at_its_limit() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        let full = seats_name(&mut flow, AccountStatus::AtLimit);
+        start::its_machine_has(&mut flow, gate_machine(), vec![full.clone()]);
+        let at_limit = format!(
+            "waiting for its machine: {}: council is At limit",
+            machine()
+        );
+        waits_as(&flow, &at_limit);
+        waits_as(&flow, &at_limit);
+        assert!(flow.starts().is_empty());
+        assert!(flow.could_not().is_empty(), "{:?}", flow.could_not());
+        let ready = AccountRecord {
+            status: AccountStatus::Ready,
+            ..full
+        };
+        start::its_machine_has(&mut flow, gate_machine(), vec![ready.clone()]);
+        assert_eq!(flow.go(), GateStep::Running);
+        let named = flow.starts()[0]
+            .seats
+            .iter()
+            .find_map(|seat| seat.account.clone());
+        assert_eq!(named, Some(ready.identity));
+    }
+
+    #[test]
+    fn a_council_could_not_run_once_its_machine_is_signed_out_of_the_account_a_seat_names() {
+        let mut flow = begin(Review::Council);
+        flow.requested();
+        let gone = seats_name(&mut flow, AccountStatus::SignedOut);
+        start::its_machine_has(&mut flow, gate_machine(), vec![gone]);
+        assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+        start::could_not_for(&flow, "council is not signed in");
+        assert!(flow.starts().is_empty());
+    }
+
     #[test]
     fn a_council_waits_while_its_machine_takes_no_session() {
         let sessions = |flow: &mut Flow, max: u32| {
@@ -891,7 +947,7 @@ mod paused {
     }
 }
 
-mod start {
+pub(super) mod start {
     use foundry_proto::factory::{
         AccountKind, AccountRecord, AccountStatus, AgentCan, AgentHeld, IdentityKey, Plan, Provider,
     };
@@ -1036,7 +1092,7 @@ mod start {
         }
     }
 
-    pub(super) fn openai_key() -> AccountRecord {
+    pub(in crate::factory::runs::gating::tests) fn openai_key() -> AccountRecord {
         let id = AccountId::random();
         AccountRecord {
             id,
@@ -1089,18 +1145,16 @@ mod start {
         held
     }
 
-    pub(super) fn waits_for(step: GateStep, because: &str) {
-        let GateStep::Waiting { reason } = step else {
-            panic!("{step:?}");
-        };
+    pub(super) fn could_not_for(flow: &Flow, because: &str) {
+        let could_not = flow.could_not();
         assert!(
-            reason.starts_with("waiting for its machine: ") && reason.contains(because),
-            "{reason}"
+            could_not.len() == 1 && could_not[0].contains(because),
+            "{because}: {could_not:?}"
         );
     }
 
     #[test]
-    fn a_council_waits_while_its_machine_cannot_run_its_codex_seat() {
+    fn a_council_could_not_run_while_its_machine_cannot_run_its_codex_seat() {
         for (held, keys, because) in [
             (gate_machine(), vec![openai_key()], "Codex"),
             (
@@ -1114,14 +1168,15 @@ mod start {
             flow.requested();
             put_a_seat_on_codex(&mut flow);
             its_machine_has(&mut flow, held, keys);
-            let before = flow.steps();
-            for _ in 0..12 {
-                waits_for(flow.go(), because);
-                flow.rig.clock.advance(Duration::from_secs(60 * 60));
-            }
+            assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+            could_not_for(&flow, because);
             assert!(flow.starts().is_empty());
-            assert_eq!(flow.steps(), before);
 
+            let named = std::mem::take(&mut flow.settings.council);
+            flow.rig.clock.advance(Duration::from_secs(60 * 60));
+            assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+            flow.requested();
+            flow.settings.council = named;
             its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
             assert_eq!(flow.go(), GateStep::Running);
             assert!(flow.has("council-started "));
@@ -1130,7 +1185,7 @@ mod start {
     }
 
     #[test]
-    fn a_waiting_council_is_not_started_again_until_its_machine_can_run_its_codex_seat() {
+    fn a_waiting_council_could_not_run_once_its_machine_cannot_run_its_codex_seat() {
         let mut flow = begin(Review::Council);
         flow.started();
         put_a_seat_on_codex(&mut flow);
@@ -1144,14 +1199,9 @@ mod start {
                 }));
             flow.go()
         };
-        for _ in 0..3 {
-            waits_for(asked(&flow), "OpenAI API key");
-        }
+        assert!(matches!(asked(&flow), GateStep::BackingOff { .. }));
+        could_not_for(&flow, "OpenAI API key");
         assert_eq!(flow.starts().len(), 1);
-
-        its_machine_has(&mut flow, with_a_codex_seat(), vec![openai_key()]);
-        asked(&flow);
-        assert_eq!(flow.starts().len(), 2);
     }
 
     #[test]
@@ -1524,6 +1574,7 @@ mod state {
         let mut flow = begin(Review::Council);
         flow.reviewed(CouncilReviewRead::CouldNotRun {
             reason: "a seat wrote src/lib.rs".into(),
+            quoted: None,
             kind: CouncilNoRun::Wrote,
             turn: None,
         });
@@ -2378,6 +2429,7 @@ mod moved_head {
             .worker
             .on_council_state(Ok(CouncilReviewRead::CouldNotRun {
                 reason: "a seat wrote".into(),
+                quoted: None,
                 kind: CouncilNoRun::Wrote,
                 turn: None,
             }));
@@ -3328,7 +3380,7 @@ mod seat_agent {
     use foundry_proto::factory::{AgentCan, AgentHeld, AgentModel};
     use foundry_proto::settings::SeatAgent;
 
-    use super::start::{its_machine_has, openai_key, waits_for, with_a_codex_seat};
+    use super::start::{could_not_for, its_machine_has, openai_key, with_a_codex_seat};
     use super::*;
 
     fn agent(provider: Provider, model: &str, effort: Option<&str>) -> CouncilSeat {
@@ -3364,7 +3416,9 @@ mod seat_agent {
             ..held.agents[0].clone()
         };
         held.agents.push(grok);
-        its_machine_has(&mut flow, held, vec![openai_key()]);
+        let mut grok = openai_key();
+        grok.provider = Provider::Grok;
+        its_machine_has(&mut flow, held, vec![openai_key(), grok]);
         flow.go();
         flow.starts()[0]
             .seats
@@ -3422,7 +3476,7 @@ mod seat_agent {
     }
 
     #[test]
-    fn a_council_waits_while_its_machine_cannot_run_its_antigravity_seat() {
+    fn a_council_could_not_run_while_its_machine_cannot_run_its_antigravity_seat() {
         let mut signed_out = with_an_antigravity_seat_too();
         signed_out.agents[1].seat = AgentCan {
             can: false,
@@ -3440,9 +3494,15 @@ mod seat_agent {
                 agent(Provider::Antigravity, "gemini-3.6-pro", None),
             );
             its_machine_has(&mut flow, held, Vec::new());
-            waits_for(flow.go(), because);
+            assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+            could_not_for(&flow, because);
             assert!(flow.starts().is_empty());
 
+            let named = std::mem::take(&mut flow.settings.council);
+            flow.rig.clock.advance(Duration::from_secs(60 * 60));
+            assert!(matches!(flow.go(), GateStep::BackingOff { .. }));
+            flow.requested();
+            flow.settings.council = named;
             its_machine_has(&mut flow, with_an_antigravity_seat_too(), Vec::new());
             assert_eq!(flow.go(), GateStep::Running);
             assert_eq!(flow.starts().len(), 1);
@@ -3701,11 +3761,10 @@ mod instructor_comments_on_the_issue {
 }
 
 pub(super) mod council_list {
-    use foundry_proto::settings::LensSeat;
+    use foundry_proto::ids::LensId;
+    use foundry_proto::settings::{AddedLens, LensSeat};
 
-    use super::start::{
-        its_machine_has, openai_key, put_a_seat_on_codex, waits_for, with_a_codex_seat,
-    };
+    use super::start::{its_machine_has, openai_key, put_a_seat_on_codex, with_a_codex_seat};
     use super::*;
 
     pub(in crate::factory::runs::gating::tests) const FIVE: [CouncilLens; 5] = [
@@ -3925,10 +3984,6 @@ pub(super) mod council_list {
         flow.go();
         assert_eq!(flow.starts().len(), 1);
 
-        its_machine_has(&mut flow, with_a_codex_seat(), Vec::new());
-        waits_for(waits_again(&mut flow), "OpenAI API key");
-        assert_eq!(flow.starts().len(), 1);
-
         seated(&mut flow, &FIVE);
         waits_again(&mut flow);
         let starts = flow.starts();
@@ -3944,6 +3999,75 @@ pub(super) mod council_list {
 
         let step = answers(&mut flow, all_ready(&FIVE));
         assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+    }
+
+    pub(in crate::factory::runs::gating::tests) fn on_an_added_lens(
+        flow: &mut Flow,
+        id: LensId,
+        question: &str,
+    ) {
+        let mut council = CouncilSettings::of(vec![LensSeat {
+            lens: CouncilLens::Added(id),
+            seat: CouncilSeat::default(),
+        }]);
+        council.lenses = vec![AddedLens {
+            id,
+            name: "Schema".into(),
+            question: question.into(),
+        }];
+        flow.settings.council = council;
+    }
+
+    fn questions(flow: &Flow) -> Vec<String> {
+        flow.starts()
+            .iter()
+            .map(|start| start.seats[0].added.as_ref().unwrap().question.clone())
+            .collect()
+    }
+
+    #[test]
+    fn a_start_sent_again_after_its_lens_was_edited_or_removed_asks_its_first_question() {
+        for removed in [false, true] {
+            let id = LensId::random();
+            let mut flow = begin(Review::Council);
+            on_an_added_lens(&mut flow, id, "Is the schema safe?");
+            flow.requested();
+            flow.gate_is(SessionState::Finished);
+            flow.rig
+                .worker
+                .on_start_council(Err(WorkerError::Unreachable("down".into())));
+            assert_eq!(flow.go(), GateStep::Running);
+            if removed {
+                seated(&mut flow, &FIVE);
+            } else {
+                on_an_added_lens(&mut flow, id, "Is it fast?");
+            }
+            flow.go();
+            assert_eq!(questions(&flow), ["Is the schema safe?"; 2]);
+        }
+    }
+
+    #[test]
+    fn the_posted_record_names_an_added_lens_by_the_name_a_person_gave_it() {
+        let id = LensId::random();
+        let mut flow = begin(Review::Council);
+        on_an_added_lens(&mut flow, id, "Is the schema safe?");
+        let step = flow.reviewed(all_ready(&[CouncilLens::Added(id)]));
+        assert_eq!(step, GateStep::Passed { pr: 12 }, "{:#?}", flow.steps());
+        let comments = flow.comments().join("\n");
+        assert!(comments.contains("Schema"), "{comments}");
+        assert!(!comments.contains("added"), "{comments}");
+    }
+
+    #[test]
+    fn a_review_that_waited_asks_its_first_question_after_the_lens_was_edited() {
+        let id = LensId::random();
+        let mut flow = begin(Review::Council);
+        on_an_added_lens(&mut flow, id, "Is the schema safe?");
+        flow.started();
+        on_an_added_lens(&mut flow, id, "Is it fast?");
+        waits_again(&mut flow);
+        assert_eq!(questions(&flow), ["Is the schema safe?"; 2]);
     }
 
     #[test]

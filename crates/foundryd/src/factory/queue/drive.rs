@@ -184,7 +184,7 @@ impl Driver<'_, '_> {
         let project = match entry::project(self.ctx.tracker()?, self.ctx.repo()) {
             Ok(project) => {
                 self.settled("project", Ok(()))?;
-                project
+                project.with_gate(self.shared.council_gate(self.ctx.project.id))
             }
             Err(stopped) => {
                 let told = stopped.fault.map_or(Ok(()), |fault| Err(fault.into()));

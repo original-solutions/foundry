@@ -1,5 +1,7 @@
 use std::path::Path;
 
+use foundry_proto::ids::LensId;
+use foundry_proto::settings::AddedLens;
 use foundry_proto::settings::CouncilLens::{self, Correctness, Intent, ShippingRisk};
 
 use super::*;
@@ -15,6 +17,8 @@ fn started(lenses: &[CouncilLens]) -> Vec<CouncilSeatStart> {
             provider: Provider::Claude,
             model: "opus".to_owned(),
             effort: "high".to_owned(),
+            account: None,
+            added: None,
         })
         .collect()
 }
@@ -48,6 +52,10 @@ fn held(n: usize, text: &str) -> Held {
 }
 
 fn record(seats: &[CouncilSeatEnd], open: &[Held]) -> String {
+    record_of(&[], seats, open)
+}
+
+fn record_of(started: &[CouncilSeatStart], seats: &[CouncilSeatEnd], open: &[Held]) -> String {
     record_text(
         &Posted {
             repo: "acme/widgets",
@@ -55,6 +63,7 @@ fn record(seats: &[CouncilSeatEnd], open: &[Held]) -> String {
             head: HEAD,
             base: HEAD,
             seats,
+            started,
             open: &open.iter().collect::<Vec<_>>(),
             passed: false,
         },
@@ -179,7 +188,7 @@ fn a_seat_on_its_own_is_not_told_of_other_seats() {
 fn seats_that_share_a_lens_are_numbered_in_both_comments() {
     let seats = answered(&[Correctness, Correctness, ShippingRisk, Intent]);
     let mut shadow = String::new();
-    seat_lines(&mut shadow, &seats, &str::to_owned);
+    seat_lines(&mut shadow, &seats, &[], &str::to_owned);
 
     for text in [record(&seats, &[]), shadow] {
         for line in [
@@ -190,6 +199,39 @@ fn seats_that_share_a_lens_are_numbered_in_both_comments() {
         ] {
             assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
         }
+    }
+}
+
+#[test]
+fn a_seat_on_an_added_lens_is_named_by_its_lens_in_both_comments() {
+    let lenses: Vec<CouncilLens> = (0..3)
+        .map(|_| CouncilLens::Added(LensId::random()))
+        .collect();
+    let mut kept = started(&[lenses[0], lenses[1], lenses[2], Correctness]);
+    for (seat, name) in kept.iter_mut().zip(["Schema", "Speed", "a|b\n@all"]) {
+        let CouncilLens::Added(id) = seat.lens else {
+            unreachable!()
+        };
+        seat.added = Some(AddedLens {
+            id,
+            name: name.to_owned(),
+            question: "Is it safe?".to_owned(),
+        });
+    }
+    let seats = answered(&[lenses[0], lenses[1], lenses[2], Correctness]);
+    let mut shadow = String::new();
+    seat_lines(&mut shadow, &seats, &kept, &str::to_owned);
+
+    for text in [record_of(&kept, &seats, &[]), shadow] {
+        for line in [
+            "- Schema 1 (model opus)",
+            "- Speed 2 (model opus)",
+            "- correctness (model opus)",
+        ] {
+            assert_eq!(text.matches(line).count(), 1, "{line}: {text}");
+        }
+        assert!(!text.contains("added"), "{text}");
+        assert!(!text.contains("@all"), "{text}");
     }
 }
 

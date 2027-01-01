@@ -6,7 +6,7 @@ use super::{
 use std::sync::Arc;
 use std::time::Duration;
 
-use foundry_proto::factory::{IssueKey, Provider, RunEvent, RunId};
+use foundry_proto::factory::{IssueKey, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::messages::{
     COUNCIL_REOPENS_SINCE, COUNCIL_REVIEW_SINCE, REVIEW_SESSION_SINCE, REVIEW_SETTLES_SINCE,
@@ -14,7 +14,7 @@ use foundry_proto::messages::{
 use foundry_proto::settings::SharedSettings;
 
 use crate::factory::config;
-use crate::factory::council;
+use crate::factory::council::{self, ready};
 use crate::factory::gate;
 use crate::factory::gate_spend;
 use crate::factory::github::{CouncilPoster, InstructorComments, NoPoster};
@@ -172,6 +172,7 @@ fn summary(saved: &Saved, findings: &[String]) -> String {
 }
 
 const REVIEW_VERDICT: &str = "the review's verdict";
+pub(in crate::factory::runs) const COUNCIL_NOT_STARTED: &str = "the council could not be started: ";
 pub(in crate::factory::runs) const COUNCIL_LOST: &str =
     "the council review ended with no result for this commit";
 pub(in crate::factory::runs) const SEAT_SILENT: &str = "a council seat gave no verdict";
@@ -615,10 +616,14 @@ impl Gate<'_, '_> {
 
     fn seats_wait(&self, machine: MachineId, seats: &[CouncilSeatStart]) -> Option<String> {
         let project = self.ctx.project;
-        let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
         let seats = placing::For::project(&project.fleet_login, self.shared, project.id)
-            .seats_on(self.shared, &providers);
+            .ready_for(self.shared, ready::wanted(seats));
         placing::seats_wait(self.ctx.view, &seats, machine)
+    }
+
+    fn seats_missing(&self, req: &Req, seats: &[CouncilSeatStart]) -> Option<String> {
+        self.ctx
+            .seats_missing_on(self.shared, seats, req.machine_id()?)
     }
 
     fn seats_on_record(req: &Req) -> Option<&Vec<CouncilSeatStart>> {
@@ -689,9 +694,10 @@ impl Gate<'_, '_> {
         if let Some(step) = self.wait_out_could_not_run(ReqKind::Review, log, attempt)? {
             return Ok(step);
         }
+        let seats = self.ctx.council_seats(self.shared);
         if self.gate_machine_gone(gate_req).is_none()
-            && let Some(step) =
-                self.council_waits(gate_req, &self.ctx.council_seats(self.shared))?
+            && self.seats_missing(gate_req, &seats).is_none()
+            && let Some(step) = self.council_waits(gate_req, &seats)?
         {
             return Ok(step);
         }
@@ -759,6 +765,9 @@ impl Gate<'_, '_> {
         let seats = Self::seats_on_record(req)
             .cloned()
             .unwrap_or_else(|| ctx.council_seats(self.shared));
+        if let Some(reason) = self.seats_missing(req, &seats) {
+            return could_not(&reason);
+        }
         if let Some(step) = self.council_waits(req, &seats)? {
             return Ok(step);
         }
@@ -825,7 +834,13 @@ impl Gate<'_, '_> {
         if let Some(reason) = self.gate_machine_gone(req) {
             return could_not(&reason);
         }
-        let seats = self.ctx.council_seats(self.shared);
+        let mut seats = self.ctx.council_seats(self.shared);
+        if let Some(recorded) = Self::seats_on_record(req) {
+            keep_the_lenses(&mut seats, recorded);
+        }
+        if let Some(reason) = self.seats_missing(req, &seats) {
+            return could_not(&reason);
+        }
         if let Some(step) = self.council_waits(req, &seats)? {
             return Ok(step);
         }
@@ -1216,6 +1231,7 @@ impl Gate<'_, '_> {
                         head: &req.sha,
                         base: &council.base,
                         seats: &end.seats,
+                        started: council.seats.as_deref().unwrap_or_default(),
                         open: &held,
                         passed: council.clean(),
                     },
@@ -2037,6 +2053,17 @@ pub(in crate::factory::runs) fn reviewed_by_review_gate(events: &[RunEvent]) -> 
         .collect()
 }
 
+fn keep_the_lenses(seats: &mut [CouncilSeatStart], recorded: &[CouncilSeatStart]) {
+    for seat in seats {
+        if let Some(kept) = recorded
+            .iter()
+            .find(|kept| kept.lens == seat.lens && kept.added.is_some())
+        {
+            seat.added.clone_from(&kept.added);
+        }
+    }
+}
+
 impl RunContext<'_> {
     pub(in crate::factory::runs) fn saved_review_findings(
         &self,
@@ -2160,10 +2187,7 @@ impl RunContext<'_> {
     }
 
     pub(in crate::factory::runs) fn council_refused(&self, error: WorkerError) -> String {
-        format!(
-            "the council could not be started: {}",
-            self.hide(&error.into_reason())
-        )
+        format!("{COUNCIL_NOT_STARTED}{}", self.hide(&error.into_reason()))
     }
 
     pub(in crate::factory::runs) fn council_seats(
@@ -2177,8 +2201,41 @@ impl RunContext<'_> {
                 lens: seat.lens,
                 model: seat.model,
                 effort: seat.effort,
+                account: seat.account,
+                added: seat.added,
             })
             .collect()
+    }
+
+    pub(in crate::factory::runs) fn seats_missing_on(
+        &self,
+        shared: &SharedSettings,
+        seats: &[CouncilSeatStart],
+        machine: MachineId,
+    ) -> Option<String> {
+        self.view.held(Target::Machine(machine))?;
+        let missing = ready::missing_on(&ready::wanted(seats), shared, self.view, machine);
+        (!missing.is_empty()).then(|| {
+            format!(
+                "{} cannot run the council's seats: {}",
+                self.target_name(Target::Machine(machine)),
+                missing.join(", ")
+            )
+        })
+    }
+
+    pub(in crate::factory::runs) fn seats_not_ready(
+        &self,
+        shared: &SharedSettings,
+        seats: &[CouncilSeatStart],
+    ) -> Option<String> {
+        let heard = |listed: &foundry_proto::settings::Machine| {
+            self.view.held(Target::Machine(listed.id)).is_some()
+        };
+        if !shared.machines.is_empty() && !shared.machines.iter().any(heard) {
+            return None;
+        }
+        ready::not_ready(&ready::wanted(seats), shared, self.view)
     }
 
     pub(in crate::factory::runs) fn council_said(

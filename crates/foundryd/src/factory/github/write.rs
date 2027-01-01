@@ -902,28 +902,39 @@ pub fn create_label<G: Gh + ?Sized>(
     call(gh, &args)
 }
 
-/// Creates the factory labels the repo lacks, in lifecycle order, and answers their states.
-/// Stops at the first that fails.
 pub fn ensure_labels<G: IssueHost + ?Sized>(
     tracker: &G,
     repo: &str,
 ) -> Result<Vec<State>, TrackerError> {
     let existing = tracker.label_names(repo)?;
     let mut created = Vec::new();
+    let mut refused = None;
     for state in State::ALL {
-        if create_label_if_missing(
+        let label = state.label();
+        let made = create_label_if_missing(
             tracker,
             repo,
             &existing,
-            state.label(),
+            label,
             state.color(),
             state.description(),
             |known, name| known == name,
-        )? {
-            created.push(state);
+        );
+        let other = existing
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(label));
+        match (made, other) {
+            (Ok(made), _) => created.extend(made.then_some(state)),
+            (Err(TrackerError::Other { kind, message }), Some(other)) => {
+                refused.get_or_insert(TrackerError::Other {
+                    kind,
+                    message: format!("{message}: the repo has `{other}`; rename it to `{label}`"),
+                });
+            }
+            (Err(error), _) => return Err(error),
         }
     }
-    Ok(created)
+    refused.map_or(Ok(created), Err)
 }
 
 pub fn create_label_if_missing<G: IssueHost + ?Sized>(
@@ -3484,11 +3495,44 @@ mod tests {
                 Answer::fail(1, "label with name \"factory:ready\" already exists"),
                 Answer::ok("[{\"name\":\"Factory:Ready\"},{\"name\":\"factory:proposed\"}]"),
             ]);
+            for _ in 0..5 {
+                fake.then(Answer::ok(""));
+            }
             let error = fake.ensure_labels(REPO).unwrap_err();
             assert!(error.to_string().contains("already exists"), "{error}");
             let calls = fake.calls();
-            assert_eq!(calls.len(), 4);
+            assert_eq!(calls.len(), 9);
             assert_eq!(calls[2][..3], ["label", "create", "factory:ready"]);
+            assert_eq!(
+                calls[4..]
+                    .iter()
+                    .map(|call| call[2].as_str())
+                    .collect::<Vec<_>>(),
+                [
+                    "factory:triage",
+                    "factory:needs-info",
+                    "factory:building",
+                    "factory:pr-open",
+                    "factory:stuck"
+                ]
+            );
+        }
+
+        #[test]
+        fn a_factory_label_in_another_case_is_named_with_the_name_to_give_it() {
+            let fake = FakeTracker::answering([
+                Answer::ok("[{\"name\":\"Factory:Proposed\"}]"),
+                Answer::fail(1, "label with name \"factory:proposed\" already exists"),
+                Answer::ok("[{\"name\":\"Factory:Proposed\"}]"),
+            ]);
+            for _ in 0..6 {
+                fake.then(Answer::ok(""));
+            }
+            let error = fake.ensure_labels(REPO).unwrap_err().to_string();
+            assert!(
+                error.ends_with("the repo has `Factory:Proposed`; rename it to `factory:proposed`"),
+                "{error}"
+            );
         }
 
         #[test]

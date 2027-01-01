@@ -102,7 +102,7 @@ impl Member {
         Member {
             run,
             pull,
-            head: gating::gate_pass(&events, config.review).map(|pass| pass.head),
+            head: gating::gate_pass(&events, config).map(|pass| pass.head),
             ready_ms: ready_since(&events),
             events,
             past,

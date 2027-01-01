@@ -482,6 +482,8 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::CouncilShadowAsked { .. }
         | Step::CouncilShadowChosen { .. }
         | Step::CouncilShadowStarted { .. }
+        | Step::CouncilShadowWhy { .. }
+        | Step::GateSessionReviewer { .. }
         | Step::CouncilShadow { .. }
         | Step::Unknown(_) => None,
     }
@@ -603,6 +605,8 @@ mod tests {
             ),
             ("council-shadow-chosen 4", None),
             ("council-shadow-started 4", None),
+            ("council-shadow-why 4 \"it is full\"", None),
+            ("gate-session-reviewer 4 council", None),
             (
                 "council-shadow 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99",
                 None,

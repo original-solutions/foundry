@@ -436,6 +436,10 @@ pub(crate) fn council_number(id: &str) -> Option<u64> {
 
 const NONE_GIVEN: &str = "-";
 
+const COUNCIL_REVIEWER: &str = "council";
+
+const GATE_REVIEWER: &str = "review-gate";
+
 fn canonical_machine(text: &str) -> Option<MachineId> {
     let machine = MachineId(Uuid::parse_str(text).ok()?);
     (machine.to_string() == text).then_some(machine)
@@ -781,6 +785,14 @@ pub enum Step {
     },
     CouncilShadowStarted {
         k: u32,
+    },
+    CouncilShadowWhy {
+        k: u32,
+        why: String,
+    },
+    GateSessionReviewer {
+        k: u32,
+        council: bool,
     },
     CouncilShadow {
         k: u32,
@@ -2080,7 +2092,7 @@ fn parse_gate(text: &str) -> Option<Step> {
             let (kind, rest) = rest.split_once(' ')?;
             let (k, json) = rest.split_once(' ')?;
             let seats: Vec<CouncilSeatStart> = serde_json::from_str(json).ok()?;
-            if seats.is_empty() || seats.iter().any(|seat| !seat.lens.is_built_in()) {
+            if seats.is_empty() || !seats.iter().all(CouncilSeatStart::knows_its_lens) {
                 return None;
             }
             Some(Step::CouncilSeats {
@@ -2137,6 +2149,24 @@ fn parse_gate(text: &str) -> Option<Step> {
         ("council-shadow-chosen", Some(k)) => Some(Step::CouncilShadowChosen { k: canonical(k)? }),
         ("council-shadow-started", Some(k)) => {
             Some(Step::CouncilShadowStarted { k: canonical(k)? })
+        }
+        ("council-shadow-why", Some(rest)) => {
+            let (k, json) = rest.split_once(' ')?;
+            Some(Step::CouncilShadowWhy {
+                k: canonical(k)?,
+                why: serde_json::from_str(json).ok()?,
+            })
+        }
+        ("gate-session-reviewer", Some(rest)) => {
+            let (k, reviewer) = rest.split_once(' ')?;
+            Some(Step::GateSessionReviewer {
+                k: canonical(k)?,
+                council: match reviewer {
+                    COUNCIL_REVIEWER => true,
+                    GATE_REVIEWER => false,
+                    _ => return None,
+                },
+            })
         }
         ("council-shadow", Some(rest)) => {
             let part: Vec<&str> = rest.split(' ').collect();
@@ -2943,6 +2973,18 @@ impl fmt::Display for Step {
             }
             Step::CouncilShadowChosen { k } => write!(f, "council-shadow-chosen {k}"),
             Step::CouncilShadowStarted { k } => write!(f, "council-shadow-started {k}"),
+            Step::CouncilShadowWhy { k, why } => {
+                let json = serde_json::to_string(why).map_err(|_| fmt::Error)?;
+                write!(f, "council-shadow-why {k} {json}")
+            }
+            Step::GateSessionReviewer { k, council } => {
+                let reviewer = if *council {
+                    COUNCIL_REVIEWER
+                } else {
+                    GATE_REVIEWER
+                };
+                write!(f, "gate-session-reviewer {k} {reviewer}")
+            }
             Step::CouncilShadow {
                 k,
                 head,
@@ -3266,6 +3308,8 @@ mod tests {
                 Step::CouncilShadowAsked { .. } => "CouncilShadowAsked",
                 Step::CouncilShadowChosen { .. } => "CouncilShadowChosen",
                 Step::CouncilShadowStarted { .. } => "CouncilShadowStarted",
+                Step::CouncilShadowWhy { .. } => "CouncilShadowWhy",
+                Step::GateSessionReviewer { .. } => "GateSessionReviewer",
                 Step::CouncilShadow { .. } => "CouncilShadow",
                 Step::MergeWaiting { .. } => "MergeWaiting",
                 Step::MergeUnknown { .. } => "MergeUnknown",
@@ -3296,7 +3340,7 @@ mod tests {
             let mut distinct = names.clone();
             distinct.sort_unstable();
             distinct.dedup();
-            assert_eq!(distinct.len(), 141);
+            assert_eq!(distinct.len(), 143);
             for name in launch_forms::NAMES.iter().chain(send_forms::NAMES) {
                 assert!(distinct.contains(name), "{name}");
             }
@@ -3433,12 +3477,16 @@ mod tests {
                             provider: Provider::Claude,
                             model: "opus".into(),
                             effort: "high".into(),
+                            account: None,
+                            added: None,
                         },
                         crate::factory::worker::CouncilSeatStart {
                             lens: CouncilLens::Correctness,
                             provider: Provider::Codex,
                             model: "gpt-6".into(),
                             effort: String::new(),
+                            account: None,
+                            added: None,
                         },
                     ],
                 },
@@ -3463,6 +3511,18 @@ mod tests {
                 },
                 Step::CouncilShadowChosen { k: 3 },
                 Step::CouncilShadowStarted { k: 3 },
+                Step::CouncilShadowWhy {
+                    k: 3,
+                    why: "a \"seat\" is not\nsigned in".into(),
+                },
+                Step::GateSessionReviewer {
+                    k: 3,
+                    council: true,
+                },
+                Step::GateSessionReviewer {
+                    k: 3,
+                    council: false,
+                },
                 Step::CouncilShadow {
                     k: 3,
                     head: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into(),
@@ -4017,7 +4077,7 @@ mod tests {
                 assert_eq!(parsed, *step, "{text:?}");
                 named.insert(variant(step), variant(&parsed));
             }
-            assert_eq!(named.len(), 141);
+            assert_eq!(named.len(), 143);
             assert!(!named.contains_key("Unknown"));
             let parsed: std::collections::BTreeSet<&str> = named.values().copied().collect();
             assert_eq!(parsed.len(), named.len());
@@ -4800,6 +4860,42 @@ mod tests {
             }
         }
 
+        mod added_lens {
+            use super::*;
+
+            const LENS: &str = "6f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9";
+
+            fn asks(id: &str, question: &str) -> String {
+                format!(
+                    r#"council-seats review 2 [{{"lens":"{LENS}","model":"opus","effort":"high","account":"org/seat@example.com","added":{{"id":"{id}","name":"Security","question":"{question}"}}}}]"#
+                )
+            }
+
+            #[test]
+            fn a_seats_added_lens_keeps_its_id_name_and_question_and_its_account() {
+                let text = asks(LENS, "Can a stranger reach this?");
+                let step = Step::parse(&text);
+                let Step::CouncilSeats { seats, .. } = &step else {
+                    panic!("{step:?}");
+                };
+                let added = seats[0].added.as_ref().unwrap();
+                assert_eq!(added.name, "Security");
+                assert_eq!(added.question, "Can a stranger reach this?");
+                assert!(seats[0].account.is_some());
+                assert_eq!(step.to_string(), text);
+            }
+
+            #[test]
+            fn an_added_lens_with_no_question_or_another_lenss_is_not_a_step() {
+                for text in [
+                    asks(LENS, ""),
+                    asks("7f1c2d3e-4a5b-4071-8293-a4b5c6d7e8f9", "Can it?"),
+                ] {
+                    assert_eq!(Step::parse(&text), Step::Unknown(text.clone()));
+                }
+            }
+        }
+
         mod settle_from_foundry {
             use super::*;
 
@@ -5039,6 +5135,8 @@ mod tests {
                             | Step::CouncilShadowAsked { .. }
                             | Step::CouncilShadowChosen { .. }
                             | Step::CouncilShadowStarted { .. }
+                            | Step::CouncilShadowWhy { .. }
+                            | Step::GateSessionReviewer { .. }
                             | Step::CouncilShadow { .. }
                             | Step::MergeWaiting { .. }
                             | Step::MergeUnknown { .. }
@@ -6905,6 +7003,8 @@ pub(crate) mod council_forms {
         "CouncilShadowAsked",
         "CouncilShadowChosen",
         "CouncilShadowStarted",
+        "CouncilShadowWhy",
+        "GateSessionReviewer",
         "CouncilShadow",
     ];
 
@@ -6965,6 +7065,12 @@ pub(crate) mod council_forms {
         ),
         ("CouncilShadowChosen", r#"council-shadow-chosen 2"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 2 "it is full""#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 2 council"#),
+        (
+            "GateSessionReviewer",
+            r#"gate-session-reviewer 2 review-gate"#,
+        ),
         (
             "CouncilShadow",
             r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99"#,
@@ -7069,6 +7175,17 @@ pub(crate) mod council_forms {
         ("CouncilShadowStarted", r#"council-shadow-started"#),
         ("CouncilShadowStarted", r#"council-shadow-started 02"#),
         ("CouncilShadowStarted", r#"council-shadow-started 2 3"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 2"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 2 it"#),
+        ("CouncilShadowWhy", r#"council-shadow-why 02 "it""#),
+        ("GateSessionReviewer", r#"gate-session-reviewer"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 2"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 02 council"#),
+        ("GateSessionReviewer", r#"gate-session-reviewer 2 shadow"#),
+        (
+            "GateSessionReviewer",
+            r#"gate-session-reviewer 2 council 3"#,
+        ),
         (
             "CouncilShadow",
             r#"council-shadow 2 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 done 99"#,

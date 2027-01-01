@@ -140,7 +140,8 @@ pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
 pub const LOGIN_CASE_SINCE: u16 = 92;
 pub const REVIEW_PERSONAS_SINCE: u16 = 93;
 pub const DIRECTOR_RESPONSES_SINCE: u16 = 94;
-pub const DIRECTOR_MESSAGE_SINCE: u16 = 95;
+pub const COUNCIL_GATE_SINCE: u16 = 95;
+pub const DIRECTOR_MESSAGE_SINCE: u16 = 96;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1563,6 +1564,7 @@ mod tests {
             held: MachineHeld {
                 agents: Vec::new(),
                 unread_agents: Vec::new(),
+                claude_unnamed: false,
                 writes_lessons: false,
                 sandbox: None,
                 sandbox_reason: None,
@@ -2403,7 +2405,7 @@ mod issue_keys {
     use super::*;
 
     #[test]
-    fn an_issues_key_with_a_prefix_is_newer_than_the_directors_actions() {
+    fn an_issues_key_with_a_prefix_came_after_the_directors_actions() {
         assert_eq!(ISSUE_KEYS_SINCE, DIRECTOR_ACTS_SINCE + 1);
         const { assert!(PROTOCOL >= ISSUE_KEYS_SINCE) };
     }
@@ -2522,7 +2524,7 @@ mod director_acts {
     }
 
     #[test]
-    fn the_directors_comments_follow_the_note_to_the_merge_queue() {
+    fn the_directors_comments_follow_a_note_to_the_merge_queue() {
         assert_eq!(DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE + 1);
         const { assert!(PROTOCOL >= DIRECTOR_COMMENTS_SINCE) };
     }
@@ -2562,12 +2564,23 @@ mod review_personas {
 }
 
 #[cfg(test)]
+mod council_gate {
+    use super::*;
+
+    #[test]
+    fn the_councils_gate_follows_a_projects_own_responses() {
+        assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
+        const { assert!(PROTOCOL >= COUNCIL_GATE_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod director_message {
     use super::*;
 
     #[test]
     fn the_directors_message_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(DIRECTOR_MESSAGE_SINCE, DIRECTOR_RESPONSES_SINCE + 1);
+        assert_eq!(DIRECTOR_MESSAGE_SINCE, COUNCIL_GATE_SINCE + 1);
         assert_eq!(PROTOCOL, DIRECTOR_MESSAGE_SINCE);
     }
 }

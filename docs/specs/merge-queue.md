@@ -81,7 +81,7 @@ GitHub's merge queue is not used, for three reasons:
 |---|---|---|
 | The factory's own pull request, open, not a draft, from a branch of the same repository, to the default branch | yes | yes |
 | The run is at `factory:pr-open`, its issue is open, and no feedback or conflict round is waiting | yes | yes |
-| The head is the one the gate and the configured review passed on, or one that review was carried to (Q12) | yes | yes |
+| The head is the one the gate and the pull request's review passed on, or one that review was carried to (Q12). That is the configured review, or the one the pull request stays with after a change of the council's gate ([council-decisions.md](council-decisions.md), CD5) | yes | yes |
 | Every required check (CN8, 3's set) is green on the head, from a run bound to this pull request as CN8, 3 binds it | yes | yes |
 | No review requests changes. An open review thread does not count: the review's own findings are scored before its head passes, and a person who wants a change requests changes, or comments after the gate passed, which starts a feedback round once it is read | yes | yes |
 | Under `press`, and with `review: off`, a press on this head. Under `auto` with a review, none | yes | yes |
