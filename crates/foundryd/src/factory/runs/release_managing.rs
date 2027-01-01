@@ -731,6 +731,7 @@ mod tests {
             gates: 0,
             all_gates: false,
             unheard: false,
+            at_limit: false,
             reader: crate::factory::placing::Reach::None,
         });
         assert_eq!(

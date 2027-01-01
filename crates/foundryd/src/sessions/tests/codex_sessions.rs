@@ -65,6 +65,7 @@ impl Codex {
         SessionAccount {
             identity,
             directory: self.home.path().to_string_lossy().into_owned(),
+            past_gateway: false,
         }
     }
 
@@ -73,6 +74,7 @@ impl Codex {
         let SessionAccount {
             identity,
             directory,
+            ..
         } = self.account(key);
         let record = AccountRecord {
             kind: match key {
@@ -607,6 +609,8 @@ mod seats {
             label: "correctness".into(),
             model: MODEL.into(),
             effort: "high".into(),
+            account: None,
+            added: None,
         };
         c.f.sessions
             .start_council_session(c.workspace, c.f.worktree.path(), start, first)

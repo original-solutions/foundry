@@ -208,4 +208,5 @@
 - [206. A Director's comment counts by its record, and closing says why first](0206-a-directors-comment-counts-by-its-record.md)
 - [207. The review prompts are compiled in from one generated file, and an edit is sent as a change](0207-the-review-prompts-are-compiled-in-from-one-generated-file.md)
 - [208. A port a test gives up is below every ephemeral range](0208-a-port-a-test-gives-up-is-below-every-ephemeral-range.md)
-- [209. A project names the GitHub login it was picked under](0209-a-project-names-the-github-login-it-was-picked-under.md)
+- [209. The factory follows the council's gate](0209-the-factory-follows-the-council-s-gate.md)
+- [210. A project names the GitHub login it was picked under](0210-a-project-names-the-github-login-it-was-picked-under.md)

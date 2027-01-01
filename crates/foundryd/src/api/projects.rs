@@ -36,7 +36,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::settings::{Edit, Project, SharedSettings};
+use foundry_proto::settings::{CouncilGate, Edit, Project, SharedSettings};
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
@@ -391,6 +391,7 @@ struct Proposal {
 const CONFIG_MESSAGE: &str = "chore: update the factory config";
 
 struct Target {
+    gate: CouncilGate,
     repo: String,
     login: String,
 }
@@ -411,8 +412,8 @@ async fn read_config(
         Reached::Here(tracker) => tracker,
         Reached::Carried(answer) => return Ok(answer),
     };
-    let repo = target.repo;
-    let read = tokio::task::spawn_blocking(move || read_at_tip(tracker.as_ref(), &repo))
+    let Target { gate, repo, .. } = target;
+    let read = tokio::task::spawn_blocking(move || read_at_tip(tracker.as_ref(), &repo, gate))
         .await
         .map_err(|e| ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     match read {
@@ -496,7 +497,11 @@ async fn config_target(configs: &Configs, id: &str) -> Result<Target, ApiError> 
             project.name
         )));
     };
-    Ok(Target { repo, login })
+    Ok(Target {
+        gate: settings.council_gate(id),
+        repo,
+        login,
+    })
 }
 
 async fn reach(
@@ -542,7 +547,11 @@ async fn reach(
     }
 }
 
-fn read_at_tip(tracker: &dyn CodeHost, repo: &str) -> Result<FactoryConfig, TrackerError> {
+fn read_at_tip(
+    tracker: &dyn CodeHost,
+    repo: &str,
+    gate: CouncilGate,
+) -> Result<FactoryConfig, TrackerError> {
     let branch = tracker.default_branch(repo)?;
     let head = tracker.branch_tip(repo, &branch)?;
     let text = match tracker.file_at(repo, config::PATH, &head) {
@@ -585,7 +594,7 @@ fn read_at_tip(tracker: &dyn CodeHost, repo: &str) -> Result<FactoryConfig, Trac
                 commands: config.gate.len(),
                 in_ci: config.gate_in_ci,
             }),
-            review: Some(config.review),
+            review: Some(config.with_gate(gate).review),
             text,
             ..read
         },
@@ -1986,6 +1995,7 @@ mod tests {
             token_for: Option<&'static str>,
             acting_peer: Option<MachineId>,
             dialer: Arc<dyn Dialer>,
+            gate: Option<CouncilGate>,
         }
 
         impl Default for Setup {
@@ -1996,6 +2006,7 @@ mod tests {
                     token_for: Some(LOGIN),
                     acting_peer: None,
                     dialer: Arc::new(NoDial),
+                    gate: None,
                 }
             }
         }
@@ -2020,6 +2031,7 @@ mod tests {
                         ProjectFactory {
                             on: true,
                             logins: logins.iter().map(|l| l.to_string()).collect(),
+                            council_gate: setup.gate,
                             ..Default::default()
                         },
                     );
@@ -2346,6 +2358,43 @@ mod tests {
                     assert_ne!(json["errors"], json!([]), "{json}");
                     assert!(json.get("gate").is_none(), "{json}");
                     assert!(json.get("review").is_none(), "{json}");
+                }
+            }
+        }
+
+        mod the_council_gate {
+            use super::*;
+
+            #[tokio::test]
+            async fn a_config_with_no_review_key_answers_the_review_the_projects_gate_asks_for() {
+                for (gate, followed) in [
+                    (None, "review-gate"),
+                    (Some(CouncilGate::Off), "review-gate"),
+                    (Some(CouncilGate::Advises), "shadow"),
+                    (Some(CouncilGate::Decides), "council"),
+                ] {
+                    for (line, review) in [
+                        ("", "off"),
+                        ("  review_gate: true\n", followed),
+                        (
+                            "  review_gate: true\n  review: review-gate\n",
+                            "review-gate",
+                        ),
+                        ("  review: council\n", "council"),
+                    ] {
+                        let served = Config::new(Setup {
+                            gate,
+                            ..Setup::default()
+                        })
+                        .await;
+                        let text = format!("{CONFIG}{line}");
+                        served.on_github(HEAD).holding(Some(&text));
+                        let (status, body) = served.read().await;
+                        assert_eq!(status, 200, "{body}");
+                        let json: Value = serde_json::from_str(&body).unwrap();
+                        assert_eq!(json["errors"], json!([]), "{gate:?} {line}: {json}");
+                        assert_eq!(json["review"], review, "{gate:?} {line}: {json}");
+                    }
                 }
             }
         }

@@ -35,7 +35,7 @@ Exit criterion: on foundry, of the first 10 pull requests that reach `factory:pr
 
 In:
 
-- A `review_gate` key in `.dw/config.yml` that adds the review stage, and `limits.review_rounds`. A `review` key, one of `off`, `review-gate`, `council` and `shadow`, wins over it when both are set, and `review_gate: true` with no `review` key reads as `review-gate` ([council.md](council.md), CN11). The review is review-gate under `review-gate` and `shadow`, and the council under `council`.
+- A `review_gate` key in `.dw/config.yml` that adds the review stage, and `limits.review_rounds`. A `review` key, one of `off`, `review-gate`, `council` and `shadow`, wins over it when both are set, and `review_gate: true` with no `review` key follows the project's council gate: `off`, where it starts, reads as `review-gate`, `advises` as `shadow` and `decides` as `council` ([council.md](council.md), CN11). The review is review-gate under `review-gate` and `shadow`, and the council under `council`.
 - The review stage: after a gate attempt passes, Foundry runs one review-gate round on the gated head, in a workspace on a fleet machine that can run one. With `review_gate` on, that workspace is the gate workspace (`gate-session.md`, G1).
 - Open findings sent back to the build session, the way a gate failure is.
 - The stops: rounds spent, no progress, an unchanged head, a changed `.review.md`, review state changed under the run, a round handed to a person, a round that cannot run.

@@ -2,7 +2,9 @@ use super::decision::{CHOICE_LINE, QUESTION_LINE};
 use super::gate::GONE_MINUTES;
 use super::messages::output_reason;
 use super::runs::gating::UNSEEN_PASSES;
-use super::text::{defused, digits, layout, reason_line, sanitize, short_sha, unverified_block};
+use super::text::{
+    defused, digits, has_word, layout, reason_line, sanitize, short_sha, unverified_block,
+};
 use foundry_proto::factory::{IssueKey, RunId};
 use std::time::Duration;
 
@@ -150,12 +152,7 @@ fn is_word_char(c: char) -> bool {
 }
 
 pub(super) fn names(text: &str, id: &str) -> bool {
-    !id.is_empty()
-        && text.match_indices(id).any(|(at, _)| {
-            let before = text[..at].chars().next_back();
-            let after = text[at + id.len()..].chars().next();
-            !before.is_some_and(is_word_char) && !after.is_some_and(is_word_char)
-        })
+    has_word(text, id, is_word_char)
 }
 
 pub fn disputed(message: &str, open: &[String]) -> Vec<String> {

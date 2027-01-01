@@ -4854,6 +4854,8 @@ mod sandbox {
                     label: "correctness".into(),
                     model: "opus".into(),
                     effort: EFFORT.into(),
+                    account: None,
+                    added: None,
                 },
                 f.line(),
             )
@@ -5068,6 +5070,8 @@ mod credential_links {
                     label: "correctness".into(),
                     model: "opus".into(),
                     effort: EFFORT.into(),
+                    account: None,
+                    added: None,
                 },
                 line(),
             )
@@ -6056,6 +6060,7 @@ mod factory_resume {
             account: Some(SessionAccount {
                 identity: key.identity.clone(),
                 directory: key.directory.clone(),
+                past_gateway: false,
             }),
             ..resume_of(WorkspaceId::random(), SessionId::random())
         };
@@ -6206,6 +6211,8 @@ mod seat_saved_output {
             provider: Provider::Claude,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            account: None,
+            added: None,
         };
         let line = Fx::message("Review the change.");
         let id = f

@@ -3221,6 +3221,8 @@ mod seat {
                 label: "correctness".into(),
                 model: STAND_IN.into(),
                 effort: EFFORT.into(),
+                account: None,
+                added: None,
             };
             let first = Message::new(
                 "Read the brief at {body}.".into(),

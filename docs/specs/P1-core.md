@@ -37,7 +37,7 @@ In:
 - Projects as a repo URL and a name.
 - Workspaces: a git worktree and branch on one machine, with setup commands.
 - Terminals: PTYs that outlive the UI and the daemon.
-- Agent sessions: Claude Code or Codex in a terminal. A Claude session has the gateway address and key set when the machine has a gateway, and runs on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6). A Codex session always runs on the account its start chose ([agent-providers.md](agent-providers.md), AP23).
+- Agent sessions: Claude Code or Codex in a terminal. A Claude session has the gateway address and key set when the machine has a gateway, and runs on the account its start chose otherwise ([ai-accounts.md](ai-accounts.md), A6). A council seat that names an account runs on that account and not through the gateway ([council.md](council.md), CN2). A Codex session always runs on the account its start chose ([agent-providers.md](agent-providers.md), AP23).
 - Session state from the hooks of the session's own agent, Claude Code or Codex.
 - Load, memory, disk and session counts per machine, with limits.
 - Placement by headroom, with a visible wait queue.
@@ -120,7 +120,7 @@ Units, each with one job:
 
 ### Sessions
 
-- A session is a terminal whose child is `claude` or `codex`, started in the workspace's worktree. A Claude session has the gateway variables set when the machine has a gateway.
+- A session is a terminal whose child is `claude` or `codex`, started in the workspace's worktree. A Claude session has the gateway variables set when the machine has a gateway, unless it is a council seat that names an account ([council.md](council.md), CN2).
 - `foundryd` passes Claude Code a settings file that registers hooks, and Codex a profile that does ([agent-providers.md](agent-providers.md)). Each hook calls the local daemon with the session's id.
 - States a session can show:
 
@@ -161,7 +161,7 @@ This is a rule for every piece, not only P1: nothing runs without the UI showing
 - A split fleet holds neither rule. Each side numbers its own edits, so both sides can add a project of one name, and one side can remove a project while the other makes a workspace of it. The heal keeps both projects, or leaves the workspace without its project, and nothing shows it. Neither rule is checked while the acting machine runs a build from before these checks, and a create on such a build does not check its project. The acting coordinator also numbers an add or remove without either check when it comes from a machine on a build from before edits carried an id: nobody waits for that edit's answer, so a refusal would drop it unseen.
 - Each machine keeps one bare clone per project and makes worktrees from it.
 - A machine clones a project the first time it hosts a workspace for it, or when `POST /api/projects/{id}/download` asks it to, whichever is first. Adding a machine needs no setup per repo.
-- Which credential a machine uses to clone and fetch a project: the project's factory logins while its factory is on, else the token this machine holds for the project's `login` ([first-session.md](first-session.md), FS7), else whatever git credentials the machine already has. A token GitHub refuses fails the fetch and is not tried again with the machine's own credentials ([ADR 0209](../adr/0209-a-project-names-the-github-login-it-was-picked-under.md)).
+- Which credential a machine uses to clone and fetch a project: the project's factory logins while its factory is on, else the token this machine holds for the project's `login` ([first-session.md](first-session.md), FS7), else whatever git credentials the machine already has. A token GitHub refuses fails the fetch and is not tried again with the machine's own credentials ([ADR 0210](../adr/0210-a-project-names-the-github-login-it-was-picked-under.md)).
 - A project may name setup commands, read from the repo's `.dw/config.yml` `provision` key when the file has one. This is the same step the gate uses in P2.
 
 ### Creating a workspace
