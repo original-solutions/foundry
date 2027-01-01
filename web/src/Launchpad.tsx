@@ -1,6 +1,6 @@
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
-import { accountsRead, noClaudeAccount, recordsHoldNoClaude, usesGateway } from "./accounts";
+import { accountsRead, agentsOn, defaultProvider, noClaudeAccount, recordsHoldNoClaude, usesGateway } from "./accounts";
 import { AddClaudeAccount } from "./AddAccount";
 import type { MachineHeld, Project, SharedSettings } from "./api";
 import { Composer, type Launch } from "./Composer";
@@ -29,9 +29,11 @@ const states: { glyph: Glyph; title: string; text: string }[] = [
 const TASK = "launch-task";
 type StepName = "claude" | "github" | "repo" | "task";
 
+const LATER = "Not signed in. You can do this later in Settings.";
+
 const textLink = "rounded text-sm text-neutral-300 underline decoration-neutral-600 underline-offset-4 hover:text-neutral-50";
 
-function useClaudeDone(signedInNow: boolean, settings: SharedSettings | undefined, held: MachineHeld | undefined) {
+function useClaudeStep(signedInNow: boolean, name: string, settings: SharedSettings | undefined, held: MachineHeld | undefined) {
   const fleet = useContext(FleetViewContext);
   const attention = useAllAttention();
   const here = fleet?.here;
@@ -42,7 +44,9 @@ function useClaudeDone(signedInNow: boolean, settings: SharedSettings | undefine
   const named = mine.filter((record) => record.status !== "signed_out" && record.email !== "");
   const account = (named.find((record) => record.default_login) ?? named.at(0))?.email;
   const missing = attention === undefined ? here !== undefined && mine.length > 0 && recordsHoldNoClaude(records, accounts, here) : noClaudeAccount(attention, here);
-  return { done: signedInNow || gateway || !missing, text: gateway ? "Through this machine's gateway" : (account ?? "Signed in on this machine") };
+  const on = agentsOn(fleet?.state, here, here, name);
+  const starts = defaultProvider({ on, here, machine: here, name, accounts: records, settings: accounts, gateway: held?.gateway?.url, attention });
+  return { done: signedInNow || gateway || !missing, otherAgent: starts !== "claude", text: gateway ? "Through this machine's gateway" : (account ?? "Signed in on this machine") };
 }
 
 interface Pick {
@@ -108,7 +112,7 @@ export function Launchpad({
   const [signing, setSigning] = useState<"claude" | "github">();
   const [claudeIn, setClaudeIn] = useState(false);
   const [githubIn, setGithubIn] = useState<string>();
-  const claude = useClaudeDone(claudeIn, settings, held);
+  const claude = useClaudeStep(claudeIn, machine?.name ?? "this machine", settings, held);
   const known = held?.logins ?? [];
   const logins = githubIn === undefined || known.some((login) => login.toLowerCase() === githubIn.toLowerCase()) ? known : [...known, githubIn];
 
@@ -143,11 +147,28 @@ export function Launchpad({
     fetchRepo(downloadable);
   }, [downloadable, fetchRepo]);
 
-  const arriving = pick.isPending || (added !== undefined && !projects.some(({ id }) => id === added));
+  const present = added !== undefined && projects.some(({ id }) => id === added);
+  const arrived = useRef<string>(undefined);
+  const { reset: forgetPick } = pick;
+  const { reset: forgetDownload } = download;
+  useEffect(() => {
+    if (present) {
+      arrived.current = added;
+      return;
+    }
+    if (added === undefined || arrived.current !== added) return;
+    lastPick.current = undefined;
+    forgetPick();
+    forgetDownload();
+    setToDownload(undefined);
+    setAdded(undefined);
+  }, [added, present, forgetPick, forgetDownload]);
+
+  const arriving = pick.isPending || (added !== undefined && !present);
   const repo = arriving ? undefined : (projects.find(({ id }) => id === added) ?? projects.at(0));
   const done: Record<StepName, boolean> = { claude: claude.done, github: logins.length > 0, repo: repo !== undefined, task: false };
   const firstNotDone = (): StepName => {
-    if (!done.claude) return "claude";
+    if (!done.claude && !(repo && claude.otherAgent)) return "claude";
     if (repo) return "task";
     return arriving || byAddress || done.github ? "repo" : "github";
   };
@@ -205,7 +226,7 @@ export function Launchpad({
                 )}
               </>
             ) : (
-              done.claude && <p className="truncate text-sm text-neutral-400">{claude.text}</p>
+              <p className={`truncate text-sm ${done.claude ? "text-neutral-400" : "text-neutral-500"}`}>{done.claude ? claude.text : LATER}</p>
             )}
           </Step>
           <Step n={2} at={at("github")} title="Sign in to GitHub">
@@ -224,7 +245,7 @@ export function Launchpad({
             ) : done.github ? (
               <p className="text-sm break-words text-neutral-400">{logins.join(", ")}</p>
             ) : (
-              <p className="text-sm text-neutral-500">{repo || byAddress ? "Not signed in. You can do this later in Settings." : "Then Foundry can list your repos."}</p>
+              <p className="text-sm text-neutral-500">{repo || byAddress ? LATER : "Then Foundry can list your repos."}</p>
             )}
           </Step>
           <Step n={3} at={at("repo")} title="Pick a repo">

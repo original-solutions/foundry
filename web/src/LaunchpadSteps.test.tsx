@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MachineHeld, Project } from "./api";
 import { useCreateWorkspace } from "./Composer";
 import { useComposerDrafts } from "./composerDraft";
-import type { MachineView } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
+import { AGENT_PROVIDERS_SINCE } from "./generated/limits";
+import type { AccountRecord, AccountStatus, AgentHeld } from "./generated/wire";
 import { Launchpad } from "./Launchpad";
 import { ME, OTHER, settings } from "./test-fixtures";
 import { endTest, fakeDaemon, FakeSocket, json, renderApp, withFleet, type FakeDaemon, type Routes } from "./test-utils";
@@ -22,15 +24,22 @@ const signedOut = () => json(200, { items: [{ id: "a1", kind: "claude_logged_out
 const loggedIn = () => json(200, { items: [] });
 const held = (logins: string[], gateway: MachineHeld["gateway"] = null): MachineHeld => ({ logins, skill: true, default: logins[0] ?? null, gateway, vims: null });
 
-type Extra = { logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: Project[]; routes?: Routes; lag?: boolean; typed?: string };
+const account = (provider: "claude" | "codex", status: AccountStatus, owner = ME): AccountRecord => ({ id: `${provider}-1`, owner, provider, identity: `${provider}/work`, email: "work", directory: "/h/work", status, default_login: provider === "claude" });
+const codex: AgentHeld = { provider: "codex", models: [{ model: "gpt-5-codex", efforts: ["low"] }] };
 
-async function show({ logins = [], gateway = null, projects = [], routes = {}, lag = false, typed }: Extra = {}) {
+type Extra = { accounts?: AccountRecord[]; agents?: AgentHeld[]; logins?: string[]; gateway?: MachineHeld["gateway"]; projects?: Project[]; routes?: Routes; lag?: boolean; typed?: string };
+
+async function show({ accounts = [], agents, logins = [], gateway = null, projects = [], routes = {}, lag = false, typed }: Extra = {}) {
   let arrive: () => void = () => {};
   let visit: (on: boolean) => void = () => {};
-  const late: Project[] = [];
+  let signIn: (logins: string[]) => void = () => {};
+  let remove: (name: string) => void = () => {};
+  let join: (project: Project) => void = () => {};
+  let late: Project[] = [];
   function Screen() {
     const [list, setList] = useState(projects);
     const [here, setHere] = useState(true);
+    const [known, setKnown] = useState(logins);
     const launch = useCreateWorkspace();
     const drafts = useComposerDrafts();
     useEffect(() => {
@@ -38,7 +47,13 @@ async function show({ logins = [], gateway = null, projects = [], routes = {}, l
     }, [drafts]);
     arrive = () => setList([...projects, ...late]);
     visit = setHere;
-    return here && <Launchpad projects={list} workspaces={[]} launch={launch} onCreated={() => {}} onMenu={() => {}} held={held(logins, gateway)} settings={settings({ projects: list })} />;
+    signIn = setKnown;
+    join = (project) => setList((was) => [...was, project]);
+    remove = (name) => {
+      late = late.filter((project) => project.name !== name);
+      setList((was) => was.filter((project) => project.name !== name));
+    };
+    return here && <Launchpad projects={list} workspaces={[]} launch={launch} onCreated={() => {}} onMenu={() => {}} held={held(known, gateway)} settings={settings({ projects: list })} />;
   }
   const fake = fakeDaemon({
     "/api/attention": loggedIn,
@@ -54,9 +69,9 @@ async function show({ logins = [], gateway = null, projects = [], routes = {}, l
     "POST /api/projects/:id/download": () => json(200, {}),
     ...routes,
   });
-  await renderApp(withFleet(<Screen />, { here: ME, machines: [studio] }));
+  await renderApp(withFleet(<Screen />, { here: ME, machines: [studio], state: { ...emptyState, synced: true, protocol: AGENT_PROVIDERS_SINCE, accounts, held: { [ME]: { ...held(logins, gateway), agents } } } }));
   const sent = (end: string) => fake.reads.filter((c) => c.method === "POST" && c.url.endsWith(end));
-  return { fake, sent, arrive: () => act(() => arrive()), visit: (on: boolean) => act(() => visit(on)) };
+  return { fake, sent, arrive: () => act(() => arrive()), visit: (on: boolean) => act(() => visit(on)), signIn: (now: string[]) => act(() => signIn(now)), remove: (name: string) => act(() => remove(name)), join: (project: Project) => act(() => join(project)) };
 }
 
 const attentionRead = async (fake: FakeDaemon) => {
@@ -293,5 +308,96 @@ describe("the four first-run steps", () => {
     await act(async () => answer(json(200, { state: "absent", default_branch: "main", setup_task: SETUP })));
     await act(() => new Promise((resolve) => setTimeout(resolve, 20)));
     expect(box.value).toBe("My own words");
+  });
+
+  describe("when the fleet or its accounts change under it", () => {
+    const unread = { "/api/attention": () => new Promise<Response>(() => {}) };
+    const blogProject: Project = { id: "p2", name: "blog", repo: "https://github.com/acme/blog", login: "octo" };
+
+    it.each<[string, AccountRecord[], number]>([
+      ["this machine's record is signed out", [account("claude", "signed_out")], 0],
+      ["this machine's record is ready", [account("claude", "ready")], 1],
+      ["there are no records", [], 1],
+      ["only another machine's record is signed out", [account("claude", "signed_out", OTHER)], 1],
+    ])("goes by the account records until attention is read, when %s", async (_, accounts, step) => {
+      const { fake } = await show({ accounts, routes: unread });
+      await attentionRead(fake);
+      expect(open()).toEqual([TITLES[step]]);
+      expect(ticked()).toEqual(TITLES.slice(0, step));
+    });
+
+    it("gives a repo picked after another was refused an id and a name of its own", async () => {
+      let refuse = true;
+      const { sent } = await show({ logins: ["octo"], routes: { "POST /api/projects": () => (refuse ? json(504, { error: "no answer from studio" }) : json(201, { id: "x" })) } });
+      await pick("acme/shop");
+      await screen.findByText("no answer from studio");
+      refuse = false;
+      await pick("acme/blog");
+      await waitFor(() => expect(sent("/api/projects")).toHaveLength(2));
+      const [first, second] = sent("/api/projects").map((call) => call.body as Project);
+      expect(second).toEqual({ name: "blog", repo: "https://github.com/acme/blog", login: "octo", id: expect.any(String) });
+      expect(second.id).not.toBe(first.id);
+    });
+
+    it("goes back to the list when the project it added is removed, and adds it again under a new id", async () => {
+      const { sent, remove } = await show({ logins: ["octo"] });
+      await pick("acme/shop");
+      await task();
+      await waitFor(() => expect(sent("/download")).toHaveLength(1));
+      remove("shop");
+      await waitFor(() => expect(open()).toEqual([TITLES[2]]));
+      expect(screen.queryByText(/^Adding/)).toBeNull();
+      expect(screen.getByRole("button", { name: "Use a repo address instead" })).toBeDefined();
+
+      await pick("acme/shop");
+      await task();
+      await waitFor(() => expect(sent("/download")).toHaveLength(2));
+      const ids = sent("/api/projects").map((call) => (call.body as Project).id);
+      expect(new Set(ids).size).toBe(2);
+      expect(sent("/download").map((call) => call.url)).toEqual(ids.map((id) => `/api/projects/${id}/download`));
+    });
+
+    it("moves to the project that is left, without the removed one's failed download", async () => {
+      const { remove, join } = await show({ logins: ["octo"], routes: { "POST /api/projects/:id/download": () => json(502, { error: "octo cannot read acme/shop" }) } });
+      await pick("acme/shop");
+      await screen.findByText("octo cannot read acme/shop");
+      join(blogProject);
+      remove("shop");
+      await waitFor(() => expect(within(steps()[2]).getByText("https://github.com/acme/blog")).toBeDefined());
+      expect(open()).toEqual([TITLES[3]]);
+      expect(screen.queryByText("octo cannot read acme/shop")).toBeNull();
+    });
+
+    it("opens the task for a project when another agent is signed in here and Claude is not", async () => {
+      const { fake } = await show({ projects: [blogProject], agents: [codex], accounts: [account("codex", "ready")], routes: { "/api/attention": signedOut } });
+      await attentionRead(fake);
+      await waitFor(() => expect(open()).toEqual([TITLES[3]]));
+      expect(ticked()).toEqual([TITLES[2]]);
+      expect(within(steps()[0]).getByText("Not signed in. You can do this later in Settings.")).toBeDefined();
+      expect(screen.queryByText(/No Claude account is signed in/)).toBeNull();
+    });
+
+    it.each<[string, Extra]>([
+      ["no other agent can start here", { projects: [blogProject], agents: [codex], accounts: [account("codex", "signed_out")] }],
+      ["there is no project", { agents: [codex], accounts: [account("codex", "ready")] }],
+    ])("stays on the Claude sign-in when %s", async (_, given) => {
+      const { fake } = await show({ ...given, routes: { "/api/attention": signedOut } });
+      await attentionRead(fake);
+      await waitFor(() => expect(open()).toEqual([TITLES[0]]));
+    });
+
+    it("counts a login once however GitHub and the machine spell it", async () => {
+      const { signIn } = await show({
+        routes: {
+          "POST /api/machines/:id/github/sign-in": () => json(200, { sign_in: "g1", terminal: "t2" }),
+          "GET /api/machines/:id/github/sign-in/:id": () => json(200, { state: "signed_in", login: "Octo-Cat", no_push: [], unchecked: [] }),
+        },
+      });
+      fireEvent.click(await screen.findByRole("button", { name: "Sign in with GitHub" }));
+      await waitFor(() => expect(within(steps()[1]).getByText("Octo-Cat")).toBeDefined());
+      signIn(["octo-cat"]);
+      expect(within(steps()[1]).getByText("octo-cat")).toBeDefined();
+      await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
+    });
   });
 });
