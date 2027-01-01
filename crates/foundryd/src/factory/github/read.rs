@@ -983,9 +983,26 @@ pub fn open_blockers<G: Gh + ?Sized>(
     repo: &str,
     issue: u64,
 ) -> Result<Vec<Blocker>, TrackerError> {
+    open_linked(gh, repo, issue, "blocked_by")
+}
+
+pub fn open_blocked<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<Vec<Blocker>, TrackerError> {
+    open_linked(gh, repo, issue, "blocking")
+}
+
+fn open_linked<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+    link: &str,
+) -> Result<Vec<Blocker>, TrackerError> {
     let args = vec![
         "api".to_string(),
-        format!("repos/{repo}/issues/{issue}/dependencies/blocked_by"),
+        format!("repos/{repo}/issues/{issue}/dependencies/{link}"),
         "--paginate".into(),
     ];
     let listed: Vec<RawBlocker> = gh_pages(gh, &args, "JSON arrays of issues")?;

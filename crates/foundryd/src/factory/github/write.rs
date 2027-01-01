@@ -389,6 +389,16 @@ pub fn create_issue_comment<G: Gh + ?Sized>(
     call(gh, &args)
 }
 
+pub fn close_not_planned<G: Gh + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: u64,
+) -> Result<(), TrackerError> {
+    let mut args = repo_args(&["issue", "close", &issue.to_string()], repo);
+    args.extend(["--reason".to_string(), "not planned".to_string()]);
+    call(gh, &args)
+}
+
 pub struct GhDirector<G: Gh> {
     login: String,
     token: String,
@@ -707,6 +717,23 @@ pub fn post_decision<G: Commenting + ?Sized>(
 ) -> Result<(), TrackerError> {
     let body = CommentBody(comment_body(gh, body, &decision::marker(run)));
     gh.create_issue_comment(repo, issue, &body)
+}
+
+pub fn post_marked<G: Commenting + ?Sized>(
+    gh: &G,
+    repo: &str,
+    issue: IssueKey,
+    marker: &str,
+    body: &str,
+) -> Result<(), TrackerError> {
+    gh.create_issue_comment(repo, issue, &CommentBody(comment_body(gh, body, marker)))
+}
+
+pub fn has_own_marked(comments: &[IssueComment], identity: &FactoryIdentity, marker: &str) -> bool {
+    comments.iter().any(|comment| {
+        identity.is_own_comment(comment.author.as_deref())
+            && as_posted_body(&comment.body).lines().last() == Some(marker)
+    })
 }
 
 /// Posts a comment on pull request `pr`, hidden, ending with [`MARKER`].
@@ -2146,6 +2173,64 @@ mod tests {
             plain(&fake).post_comment(REPO, 6.into(), "hello").unwrap();
             assert!(!fake.calls()[0].concat().contains("foundry-decision"));
         }
+    }
+
+    mod a_marked_comment {
+        use super::*;
+
+        const OURS: &str = "<!-- foundry-director-act 1-a-0 -->";
+
+        fn written(author: Option<&str>, body: &str) -> IssueComment {
+            IssueComment {
+                id: 1,
+                author: author.map(str::to_owned),
+                body: body.to_owned(),
+                created_at: "2026-12-01T00:00:00Z".into(),
+            }
+        }
+
+        #[test]
+        fn is_posted_with_the_marker_as_its_last_line() {
+            let fake = FakeTracker::answering([Answer::ok("")]);
+            plain(&fake)
+                .post_marked(REPO, 6.into(), OURS, "Use the queue")
+                .unwrap();
+            assert_eq!(
+                fake.calls(),
+                vec![comment_call("6", &format!("Use the queue\n\n{OURS}"))]
+            );
+        }
+
+        #[test]
+        fn is_the_factorys_own_only_by_its_author_and_its_last_line_together() {
+            let ours = format!("Use the queue\n\n{OURS}");
+            let quoted = format!("{OURS}\n\nSomeone quoted it");
+            let held =
+                |author, body: &str| has_own_marked(&[written(author, body)], &rawphp(None), OURS);
+            assert!(held(Some("rawphp"), &ours));
+            assert!(!held(Some("a-stranger"), &ours), "the marker alone");
+            assert!(!held(None, &ours), "a deleted account");
+            assert!(!held(Some("rawphp"), "Use the queue"), "the login alone");
+            assert!(!held(Some("rawphp"), &quoted), "the marker is not last");
+        }
+    }
+
+    #[test]
+    fn an_issue_is_closed_as_not_planned() {
+        let fake = FakeTracker::answering([Answer::ok("")]);
+        fake.close_not_planned(REPO, 6.into()).unwrap();
+        assert_eq!(
+            fake.calls(),
+            vec![args(&[
+                "issue",
+                "close",
+                "6",
+                "--repo",
+                REPO,
+                "--reason",
+                "not planned",
+            ])]
+        );
     }
 
     #[test]

@@ -389,7 +389,13 @@ fn target(path: &str) -> Option<Target> {
             id.parse::<uuid::Uuid>().ok()?;
             Some(Target::View)
         }
-        ["projects", id, "issues", issue, "labels" | "state-label"] => {
+        [
+            "projects",
+            id,
+            "issues",
+            issue,
+            "labels" | "state-label" | "director-comment" | "director-close",
+        ] => {
             id.parse::<uuid::Uuid>().ok()?;
             issue.parse::<foundry_proto::factory::IssueKey>().ok()?;
             Some(Target::View)
@@ -3471,6 +3477,23 @@ mod tests {
             }
         }
     }
+
+    mod director_comments {
+        use super::*;
+
+        #[test]
+        fn a_directors_comment_and_close_are_view_targets_and_a_longer_path_is_not() {
+            let project = uuid::Uuid::new_v4();
+            for act in ["director-comment", "director-close"] {
+                let path = format!("/api/projects/{project}/issues/12/{act}");
+                assert!(carries(&path), "{path}");
+                assert!(matches!(target(&path), Some(Target::View)), "{path}");
+                let longer = format!("{path}/more");
+                assert!(!carries(&longer), "{longer}");
+            }
+        }
+    }
+
     mod hand_off {
         use super::*;
 

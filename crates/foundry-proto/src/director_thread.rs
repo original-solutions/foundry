@@ -148,6 +148,22 @@ pub enum DirectorAct {
         issue: IssueKey,
         label: String,
     },
+    Comment {
+        repo: String,
+        issue: IssueKey,
+        text: String,
+    },
+    Close {
+        repo: String,
+        issue: IssueKey,
+        reason: CloseReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        other: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        why: Option<String>,
+    },
     QueueNote {
         repo: String,
         note: String,
@@ -158,6 +174,33 @@ pub enum DirectorAct {
     },
     #[serde(other)]
     Unknown,
+}
+
+impl DirectorAct {
+    pub fn since(&self) -> u16 {
+        match self {
+            Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
+            Self::QueueNote { .. } => crate::messages::QUEUE_NOTE_SINCE,
+            Self::Retry { .. }
+            | Self::Resume { .. }
+            | Self::Answer { .. }
+            | Self::Stop { .. }
+            | Self::Label { .. }
+            | Self::NotTaken { .. }
+            | Self::Unknown => crate::messages::DIRECTOR_ACTS_SINCE,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum CloseReason {
+    Duplicate,
+    Replaced,
+    NotNeeded,
+    #[serde(other)]
+    Other,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +214,9 @@ pub struct DirectorAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub before: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<String>>", optional))]
+    pub releases: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub result: Option<String>,
@@ -655,7 +701,7 @@ pub(crate) mod director_acts {
     use super::*;
     use crate::assert_round_trip;
     use crate::factory::{AnswerKind, FactoryBody, FactoryRecord, GivenAnswer};
-    use crate::messages::DIRECTOR_ACTS_SINCE;
+    use crate::messages::{DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE};
 
     fn run() -> RunId {
         RunId::new("original-solutions/foundry", 2783, 1).unwrap()
@@ -680,9 +726,83 @@ pub(crate) mod director_acts {
             at: "2026-12-31T10:00:00.000Z".into(),
             act: DirectorAct::Retry { run: run() },
             before: None,
+            releases: Vec::new(),
             result: None,
             state,
         }
+    }
+
+    fn comment() -> DirectorAct {
+        DirectorAct::Comment {
+            repo: "original-solutions/foundry".into(),
+            issue: 12.into(),
+            text: "Keep the old name.".into(),
+        }
+    }
+
+    fn close(reason: CloseReason, other: Option<&str>, why: Option<&str>) -> DirectorAct {
+        DirectorAct::Close {
+            repo: "original-solutions/foundry".into(),
+            issue: 12.into(),
+            reason,
+            other: other.map(Into::into),
+            why: why.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_comment_a_close_and_a_note_need_a_newer_link_than_the_first_five_actions() {
+        let since = |act| {
+            FactoryBody::DirectorAction(DirectorAction {
+                act,
+                ..action(DirectorActionState::Asked)
+            })
+            .since()
+        };
+        assert_eq!(since(comment()), DIRECTOR_COMMENTS_SINCE);
+        assert_eq!(
+            since(close(CloseReason::NotNeeded, None, Some("Gone."))),
+            DIRECTOR_COMMENTS_SINCE
+        );
+        let note = DirectorAct::QueueNote {
+            repo: "original-solutions/foundry".into(),
+            note: "#12 first".into(),
+        };
+        assert_eq!(since(note), QUEUE_NOTE_SINCE);
+        assert_eq!(since(DirectorAct::Stop { run: run() }), DIRECTOR_ACTS_SINCE);
+    }
+
+    #[test]
+    fn a_close_says_what_it_released_and_a_record_without_it_still_parses() {
+        let plain = DirectorAction {
+            act: close(CloseReason::NotNeeded, None, Some("Gone.")),
+            ..action(DirectorActionState::Done)
+        };
+        let json = serde_json::to_value(&plain).unwrap();
+        assert!(json.get("releases").is_none());
+        assert_eq!(
+            serde_json::from_value::<DirectorAction>(json).unwrap(),
+            plain
+        );
+        assert_round_trip(&DirectorAction {
+            releases: vec!["original-solutions/foundry#14".into()],
+            ..plain
+        });
+    }
+
+    #[test]
+    fn a_close_reason_a_later_build_adds_is_read_as_other() {
+        let read: DirectorAct = serde_json::from_value(json!({
+            "do": "close", "repo": "o/r", "issue": 1, "reason": "stale"
+        }))
+        .unwrap();
+        assert!(matches!(
+            read,
+            DirectorAct::Close {
+                reason: CloseReason::Other,
+                ..
+            }
+        ));
     }
 
     #[test]
@@ -730,6 +850,30 @@ pub(crate) mod director_acts {
                     label: "factory:ready".into(),
                 },
                 json!({"do": "label", "repo": "original-solutions/foundry", "issue": 12, "label": "factory:ready"}),
+            ),
+            (
+                comment(),
+                json!({"do": "comment", "repo": "original-solutions/foundry", "issue": 12, "text": "Keep the old name."}),
+            ),
+            (
+                close(
+                    CloseReason::Duplicate,
+                    Some("original-solutions/foundry#9"),
+                    None,
+                ),
+                json!({"do": "close", "repo": "original-solutions/foundry", "issue": 12, "reason": "duplicate", "other": "original-solutions/foundry#9"}),
+            ),
+            (
+                close(
+                    CloseReason::Replaced,
+                    Some("original-solutions/foundry#9"),
+                    None,
+                ),
+                json!({"do": "close", "repo": "original-solutions/foundry", "issue": 12, "reason": "replaced", "other": "original-solutions/foundry#9"}),
+            ),
+            (
+                close(CloseReason::NotNeeded, None, Some("The page is gone.")),
+                json!({"do": "close", "repo": "original-solutions/foundry", "issue": 12, "reason": "not_needed", "why": "The page is gone."}),
             ),
             (
                 DirectorAct::QueueNote {
@@ -793,7 +937,7 @@ pub(crate) mod director_acts {
             body: FactoryBody::DirectorAction(action(DirectorActionState::Done)),
         })
         .unwrap();
-        json["body"]["act"] = json!({"do": "close", "pr": 4});
+        json["body"]["act"] = json!({"do": "ponder", "pr": 4});
         json["body"]["state"] = json!("pondering");
         let read: FactoryRecord = serde_json::from_value(json).unwrap();
         let FactoryBody::DirectorAction(read) = read.body else {
@@ -829,7 +973,7 @@ pub(crate) mod director_acts {
             ..plain.clone()
         });
         let mut later = json;
-        later["actions"] = json!([{"do": "close", "pr": 4}]);
+        later["actions"] = json!([{"do": "ponder", "pr": 4}]);
         let read: DirectorReply = serde_json::from_value(later).unwrap();
         assert_eq!(read.actions, [DirectorAct::Unknown]);
     }
