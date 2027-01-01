@@ -1637,3 +1637,16 @@ mod a_session_resumed_by_hand {
         );
     }
 }
+
+mod a_new_port {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_fixture_moved_to_a_new_port_listens_below_every_ephemeral_range() {
+        let mut f = Fixture::new(HELPED).await;
+        let first = f.port;
+        adopted_on_a_new_port(&mut f, KeysMode::Issued).await;
+        assert_ne!(f.port, first);
+        assert!(f.port < 32768, "{}", f.port);
+    }
+}

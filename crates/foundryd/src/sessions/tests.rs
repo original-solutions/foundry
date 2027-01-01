@@ -2395,3 +2395,13 @@ mod antigravity {
         }
     }
 }
+
+mod the_fixtures_port {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_new_fixture_listens_below_every_ephemeral_range() {
+        let f = Fixture::new("- exit: 0\n").await;
+        assert!(f.port < 32768, "{}", f.port);
+    }
+}
