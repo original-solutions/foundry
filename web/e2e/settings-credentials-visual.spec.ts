@@ -269,7 +269,7 @@ test("the filled buttons brighten under the pointer", async ({ page, guard }) =>
 
 for (const width of [320, 390, 1280]) {
   test(`at ${width} wide two long logins with the same start are each shown whole`, async ({ page, guard }) => {
-    const long = ["eu", "us"].map((end) => `acme-platform-release-automation-bot-${end}`);
+    const long = ["eu", "us"].flatMap((end) => [`acme-platform-release-automation-bot-${end}`, `acmeplatformreleaseautomationbotfor${end}`]);
     await page.routeWebSocket(/\/api\/events/, (socket) => socket.send(JSON.stringify({ ...drawn.snapshot, held: perMachine(NAMES, () => held([DEFAULT, ...long])) })));
     await page.setViewportSize({ width, height: 900 });
     const pane = await openSettings(page, guard, "light", "/settings/credentials");
