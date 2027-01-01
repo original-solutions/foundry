@@ -46,6 +46,7 @@ fn a_command_with_no_data_directory_exits_1_and_says_what_to_set() {
         (vec!["factory", "export", "out"], "factory export"),
         (vec!["lessons", "write-here", "on"], "lessons write-here"),
         (vec!["join", "100.64.0.1", "a-code"], "join"),
+        (vec!["capacity"], "capacity"),
         (vec!["plugin", "add", "folder"], "plugin add"),
         (vec!["plugin", "list"], "plugin list"),
         (vec!["plugin", "remove", "acme"], "plugin remove"),

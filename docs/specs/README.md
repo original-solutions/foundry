@@ -26,7 +26,7 @@ A status is one of:
 | [The gate session](gate-session.md) | built | none | `crates/foundryd/src/factory/runs/gating.rs`, `crates/foundryd/src/factory/messages.rs`, `crates/foundryd/src/workspaces/` |
 | [Flow board](flow-board.md) | building | none | `web/src/App.tsx`, `web/src/flow/`, `crates/foundry-proto/src/factory.rs`, `crates/foundryd/src/factory/pass.rs` |
 | [Long skill prompts](long-skill-prompts.md) | built | [skills-plan.md](skills-plan.md) | `crates/foundryd/src/sessions/claude.rs`, `crates/foundryd/src/sessions/mod.rs` |
-| [Machine capacity](machine-capacity.md) | approved | none | `crates/foundryd/src/workspaces/`, `crates/foundryd/src/placement.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/Machines.tsx` |
+| [Machine capacity](machine-capacity.md) | building | none | `crates/foundryd/src/capacity/`, `crates/foundryd/src/workspaces/`, `crates/foundryd/src/placement.rs`, `crates/foundry-proto/src/settings.rs`, `web/src/Machines.tsx` |
 | [Machine storage](machine-storage.md) | built | none | `crates/foundryd/src/storage.rs`, `crates/foundryd/src/workspaces/`, `crates/foundryd/src/store/`, `crates/foundryd/src/machine.rs`, `web/src/Machines.tsx`, `web/src/MachineStorage.tsx`, `web/src/DiskBar.tsx`, `web/src/diskStorage.ts` |
 | [Manual updates](manual-updates.md) | built | none | `crates/foundryd/src/update.rs`, `web/src/UpdateChecklist.tsx` |
 | [AI accounts](ai-accounts.md) | built | none | `crates/foundry-proto/src/settings.rs`, `crates/foundryd/src/sessions/mod.rs`, `crates/foundryd/src/sessions/claude.rs`, `web/src/NewSession.tsx` |

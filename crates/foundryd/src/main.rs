@@ -10,7 +10,8 @@ use foundryd::checks::start;
 use foundryd::factory::config;
 use foundryd::sessions::antigravity_events;
 use foundryd::{
-    daemon, dashboard, factory, join, review_gate, scripts, secrets, service, session_keys, status,
+    capacity, daemon, dashboard, factory, join, review_gate, scripts, secrets, service,
+    session_keys, status,
 };
 use serde_yaml_ng::{Mapping, Value};
 
@@ -46,6 +47,8 @@ enum Command {
     Uninstall,
     /// Show this machine's daemon and its peers.
     Status,
+    #[command(about = "Show the Rust compiles that run on this machine or wait for memory")]
+    Capacity,
     /// Open this machine's web UI in the default browser.
     Dashboard,
     /// Join a fleet with a one-time code from a machine already in it.
@@ -406,9 +409,13 @@ fn factory_check(path: &Path) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    if let Some(command) = capacity::held_command(std::env::args_os()) {
+        return capacity::hold(&command);
+    }
     match Cli::parse().command {
         Command::Run => daemon::run(),
         Command::Status => status::status(),
+        Command::Capacity => capacity::command(),
         Command::Dashboard => dashboard::dashboard(),
         Command::Install => service::install(),
         Command::Uninstall => service::uninstall(),
