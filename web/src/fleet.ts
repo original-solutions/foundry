@@ -204,6 +204,7 @@ export interface SettledSession {
   workspace: string;
   workspaceId: string;
   archived?: true;
+  review?: true;
   state: SessionState;
   since?: number;
   run?: string;
@@ -284,6 +285,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
       workspace,
       workspaceId: r.body.workspace,
       ...(place?.deleted ? { archived: true as const } : {}),
+      ...(r.body.review ? { review: true as const } : {}),
       state: r.body.state,
       ...(r.body.since == null ? {} : { since: r.body.since }),
       ...(r.body.run ? { run: r.body.run, ...(place ? { project: place.project } : {}), ...(replaced ? { replaced } : {}) } : {}),
