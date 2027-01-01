@@ -748,6 +748,7 @@ mod the_project_connection {
                 id: project,
                 name: "softfac".into(),
                 repo: format!("https://github.com/{REPO}"),
+                login: None,
             }],
             ..SharedSettings::default()
         };

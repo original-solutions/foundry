@@ -1658,6 +1658,7 @@ mod tests {
                 id: project(),
                 name: "foundry".into(),
                 repo: REPO.into(),
+                login: None,
             }],
             ..SharedSettings::default()
         };

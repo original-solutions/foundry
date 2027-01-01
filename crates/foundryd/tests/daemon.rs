@@ -432,6 +432,7 @@ esac
             id: ProjectId::random(),
             name: "demo".into(),
             repo: root.join("remote.git").to_string_lossy().into_owned(),
+            login: None,
         }
     }
 
@@ -916,6 +917,7 @@ fn the_daemon_serves_a_projects_factory_config_as_its_login_and_hides_that_login
         id: ProjectId::random(),
         name: "demo".into(),
         repo: "https://github.com/octocat/demo".into(),
+        login: None,
     };
     fixture.seed(|settings| {
         settings.projects.push(project.clone());
@@ -3075,6 +3077,7 @@ fn named_project() -> Project {
         id: ProjectId::random(),
         name: "foundry".into(),
         repo: "https://github.com/o/foundry.git".into(),
+        login: None,
     }
 }
 

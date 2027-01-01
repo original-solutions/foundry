@@ -2054,6 +2054,7 @@ mod factory_project {
                         .join("remote.git")
                         .to_string_lossy()
                         .into_owned(),
+                    login: None,
                 });
                 assert!(store.apply_settings(settings).unwrap());
             }

@@ -1482,6 +1482,7 @@ mod tests {
                     id: ProjectId(Uuid::from_u128(91)),
                     name: "foundry".into(),
                     repo: "https://github.com/tom/foundry".into(),
+                    login: None,
                 });
                 settings.factory = Some(FactorySettings {
                     effort: "xhigh".into(),
@@ -3108,6 +3109,7 @@ mod tests {
                     id: ProjectId(Uuid::from_u128(92)),
                     name: "acme".into(),
                     repo: "https://github.com/tom/acme".into(),
+                    login: None,
                 });
             });
             rig
@@ -4030,6 +4032,7 @@ mod tests {
                         id: project(n),
                         name: format!("p{n}"),
                         repo: format!("https://github.com/tom/p{n}"),
+                        login: None,
                     });
                 });
                 switch(rig, n, true);
@@ -4917,6 +4920,7 @@ mod tests {
                     id,
                     name: "off".into(),
                     repo: format!("https://github.com/{}", REPO.to_uppercase()),
+                    login: None,
                 });
                 let factory = ProjectFactory {
                     logins: vec!["fac".into()],
@@ -5362,6 +5366,7 @@ mod tests {
                     id: other,
                     name: "other".into(),
                     repo: format!("https://github.com/{OTHER_REPO}"),
+                    login: None,
                 });
                 let factory = settings.project_factory[&foundry()].clone();
                 settings.project_factory.insert(other, factory);

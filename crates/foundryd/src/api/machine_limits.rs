@@ -892,6 +892,7 @@ mod tests {
                 id: project,
                 name: "demo".into(),
                 repo: "/tmp/demo.git".into(),
+                login: None,
             });
         })
         .await;

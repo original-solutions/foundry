@@ -561,6 +561,7 @@ fn a_record_with_no_vcpu_is_sized_by_its_projects_template_else_at_the_limit() {
         id: project,
         name: "softfac".into(),
         repo: "rawphp/softfac".into(),
+        login: None,
     });
     settings.project_host.insert(
         project,
@@ -757,6 +758,7 @@ fn an_unsized_gate_is_sized_by_its_projects_gate_template_else_its_template() {
             id: project,
             name: "softfac".into(),
             repo: "rawphp/softfac".into(),
+            login: None,
         });
         settings.project_host.insert(
             project,
@@ -833,6 +835,7 @@ fn a_project_is_found_for_a_run_whatever_the_case_or_form_of_its_repo() {
             id: project,
             name: "softfac".into(),
             repo: repo.into(),
+            login: None,
         });
         settings.project_host.insert(
             project,

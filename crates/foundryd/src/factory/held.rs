@@ -2666,6 +2666,7 @@ pub(crate) mod tests {
                         id,
                         name: "foundry".into(),
                         repo: "https://github.com/o/foundry.git".into(),
+                        login: None,
                     })
                     .into(),
                 ..SharedSettings::default()

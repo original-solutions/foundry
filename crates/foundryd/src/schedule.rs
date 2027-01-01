@@ -896,6 +896,7 @@ mod firing {
             id: ProjectId(uuid::Uuid::from_u128(n)),
             name: format!("p{n}"),
             repo: format!("https://example.invalid/p{n}.git"),
+            login: None,
         }
     }
 
@@ -2389,6 +2390,7 @@ mod schedule_changes {
                 id: held.project,
                 name: "portal".into(),
                 repo: "https://example.invalid/portal.git".into(),
+                login: None,
             }],
             schedules: [(held.id, held.clone())].into(),
             ..SharedSettings::default()

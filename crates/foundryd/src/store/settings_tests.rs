@@ -47,6 +47,7 @@ fn settings_a_later_build_wrote() -> (String, SharedSettings) {
         id: ProjectId(uuid::Uuid::from_u128(6)),
         name: "web".into(),
         repo: "acme/web".into(),
+        login: None,
     };
     let key = SettingKey::Project(project.id);
     let stamp = Stamp { seq: 3, by };

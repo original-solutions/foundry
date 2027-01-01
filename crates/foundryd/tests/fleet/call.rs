@@ -350,6 +350,7 @@ fn project(fleet: &Fleet, remotes: &Path) -> ProjectId {
             id: project,
             name: "demo".into(),
             repo: remotes.join("remote.git").to_string_lossy().into_owned(),
+            login: None,
         });
         daemon.set_settings(settings);
     }

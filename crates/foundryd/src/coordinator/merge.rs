@@ -2266,6 +2266,7 @@ mod settings_comparison_tests {
                 id: ProjectId::random(),
                 name: "a".into(),
                 repo: "o/a".into(),
+                login: None,
             })
         }),
         ("limits", |s| {

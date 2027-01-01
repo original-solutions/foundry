@@ -171,6 +171,7 @@ async fn fleet_asking(
             id: *id,
             name: format!("softfac{i}"),
             repo: (*repo).into(),
+            login: None,
         });
         if let Some(factory) = factory {
             settings.project_factory.insert(*id, factory.clone());

@@ -116,6 +116,7 @@ async fn add(
         id,
         name: name.to_owned(),
         repo: repo.to_owned(),
+        login: None,
     };
     edit(&projects, Edit::SetProject { project }).await?;
     Ok(created(id))
@@ -178,6 +179,7 @@ async fn rename(
             id,
             name: name.to_owned(),
             repo: held.repo.clone(),
+            login: None,
         };
         edit(&projects, Edit::SetProject { project }).await?;
     }
@@ -824,6 +826,7 @@ mod tests {
             id: ProjectId::random(),
             name: name.into(),
             repo: repo.into(),
+            login: None,
         }
     }
 
@@ -859,6 +862,7 @@ mod tests {
                 id,
                 name: "foundry".into(),
                 repo: "https://github.com/o/foundry.git".into(),
+                login: None,
             }]
         );
     }
@@ -892,6 +896,7 @@ mod tests {
                 id,
                 name: "api".into(),
                 repo: "/srv/api.git".into(),
+                login: None,
             }]
         );
     }
@@ -1249,6 +1254,7 @@ mod tests {
                     id,
                     name: "supplier-portal".into(),
                     repo: "/srv/portal.git".into(),
+                    login: None,
                 }]
             );
         }
@@ -1400,6 +1406,7 @@ mod tests {
                     id,
                     name: "supplier-portal".into(),
                     repo: "/srv/portal.git".into(),
+                    login: None,
                 }]
             );
             assert_eq!(after.project_factory.get(&id), Some(&factory));
@@ -1444,6 +1451,127 @@ mod tests {
             let (status, body) = rename(&served, id, "forge").await;
             assert_eq!(status, 503, "{body}");
             assert_eq!(served.settings().projects, [held]);
+        }
+    }
+
+    mod project_login {
+        use super::*;
+
+        async fn add_as(served: &Served, repo: &str, login: &str) -> (u16, String) {
+            served
+                .post(
+                    "/api/projects",
+                    Some(json!({ "name": "shop", "repo": repo, "login": login })),
+                )
+                .await
+        }
+
+        #[tokio::test]
+        async fn an_add_keeps_the_login_it_names_trimmed_and_an_add_without_one_has_none() {
+            for (sent, held) in [
+                (json!("alice"), Some("alice")),
+                (json!(" alice "), Some("alice")),
+                (json!(null), None),
+            ] {
+                let served = Served::new(|_, _| {}).await;
+                let (status, body) = served
+                    .post(
+                        "/api/projects",
+                        Some(json!({
+                            "name": "shop",
+                            "repo": "https://github.com/acme/shop",
+                            "login": sent,
+                        })),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{body}");
+                assert_eq!(served.settings().projects[0].login.as_deref(), held);
+            }
+        }
+
+        #[tokio::test]
+        async fn a_login_with_a_repo_not_on_github_over_https_is_422_naming_the_repo() {
+            for repo in [
+                "https://example.com/acme/shop",
+                "git@github.com:acme/shop.git",
+                "ssh://git@github.com/acme/shop",
+                "https://github.com/acme",
+                "https://github.com/acme/shop/tree",
+                "https://tom:hunter2@github.com/acme/shop",
+                "http://github.com/acme/shop",
+                "/srv/shop.git",
+            ] {
+                let served = Served::new(|_, _| {}).await;
+                let (status, body) = add_as(&served, repo, "alice").await;
+                assert_eq!(status, 422, "{repo}: {body}");
+                assert_eq!(
+                    error_of(&body),
+                    "a project with a GitHub login needs a repo URL like \
+                     https://github.com/<owner>/<repo>"
+                );
+                assert!(served.settings().projects.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn a_login_that_is_not_a_github_login_is_422_naming_the_login() {
+            for login in ["", "  ", "two words", "a/b", &"a".repeat(40)] {
+                let served = Served::new(|_, _| {}).await;
+                let (status, body) = add_as(&served, "https://github.com/acme/shop", login).await;
+                assert_eq!(status, 422, "{login}: {body}");
+                assert_eq!(
+                    error_of(&body),
+                    "a GitHub login is letters, digits, - and _, at most 39 characters"
+                );
+                assert!(served.settings().projects.is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_add_sent_again_is_201_only_under_the_login_it_was_held_with() {
+            let served = Served::new(|_, _| {}).await;
+            let id = ProjectId::random();
+            let add = |login: Option<&str>| {
+                json!({
+                    "id": id,
+                    "name": "shop",
+                    "repo": "https://github.com/acme/shop",
+                    "login": login,
+                })
+            };
+            for (login, expected) in [
+                (Some("alice"), 201),
+                (Some("alice"), 201),
+                (Some("Alice"), 201),
+                (Some("bob"), 409),
+                (None, 409),
+            ] {
+                let (status, body) = served.post("/api/projects", Some(add(login))).await;
+                assert_eq!(status, expected, "{login:?}: {body}");
+            }
+            assert_eq!(
+                served.settings().projects[0].login.as_deref(),
+                Some("alice")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_rename_keeps_the_login() {
+            let served = Served::new(|_, _| {}).await;
+            let (_, body) = add_as(&served, "https://github.com/acme/shop", "alice").await;
+            let id = id_of(&body);
+            let (status, body) = served
+                .post(
+                    &format!("/api/projects/{id}/rename"),
+                    Some(json!({ "name": "store" })),
+                )
+                .await;
+            assert_eq!(status, 204, "{body}");
+            let held = &served.settings().projects[0];
+            assert_eq!(
+                (held.name.as_str(), held.login.as_deref()),
+                ("store", Some("alice"))
+            );
         }
     }
 
@@ -1583,6 +1711,7 @@ mod tests {
                     id,
                     name: "softfac".into(),
                     repo: setup.repo.into(),
+                    login: None,
                 });
                 if let Some(logins) = &setup.logins {
                     held.project_factory.insert(

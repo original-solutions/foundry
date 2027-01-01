@@ -618,6 +618,7 @@ mod a_worker_the_coordinator_s_records_stop_reaching {
                 id: project_id(),
                 name: "foundry".into(),
                 repo: format!("https://github.com/{REPO}.git"),
+                login: None,
             }],
             ..SharedSettings::default()
         };

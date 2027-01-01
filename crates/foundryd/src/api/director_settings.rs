@@ -1085,6 +1085,7 @@ mod tests {
                     id,
                     name: "demo".into(),
                     repo: "acme/demo".into(),
+                    login: None,
                 });
                 store.apply_settings(held).unwrap();
                 id
@@ -1850,6 +1851,7 @@ mod tests {
                     id,
                     name: repo.into(),
                     repo: repo.into(),
+                    login: None,
                 });
                 store.apply_settings(held).unwrap();
                 id

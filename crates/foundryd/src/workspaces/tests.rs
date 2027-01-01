@@ -354,6 +354,7 @@ impl Setup {
             id: project,
             name: "demo".into(),
             repo: remote.bare.to_string_lossy().into_owned(),
+            login: None,
         });
         assert!(store.apply_settings(settings).unwrap());
         remote

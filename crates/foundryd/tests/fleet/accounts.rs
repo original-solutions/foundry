@@ -1052,6 +1052,7 @@ pub(crate) mod codex_sessions {
                     id,
                     name: "demo".into(),
                     repo: remotes.join("remote.git").to_string_lossy().into_owned(),
+                    login: None,
                 },
             })
             .await

@@ -122,6 +122,7 @@ async fn a_machine_that_takes_the_role_after_a_gap_fires_nothing_for_a_slot_alre
         id: ProjectId(uuid::Uuid::from_u128(7)),
         name: "portal".into(),
         repo: "https://example.invalid/portal.git".into(),
+        login: None,
     };
     first
         .edit(Edit::SetProject {

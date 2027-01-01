@@ -854,6 +854,7 @@ mod tests {
             id,
             name: name.into(),
             repo: repo.into(),
+            login: None,
         });
     }
 

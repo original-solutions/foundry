@@ -113,6 +113,7 @@ fn with_vims_project(daemon: &Daemon) {
         id: project(),
         name: "foundry".into(),
         repo: "https://github.com/original-solutions/foundry".into(),
+        login: None,
     });
     settings
         .host

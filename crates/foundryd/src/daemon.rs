@@ -1700,6 +1700,7 @@ mod tests {
                 id,
                 name: "softfac".into(),
                 repo: "https://github.com/rawphp/softfac".into(),
+                login: None,
             });
             settings.project_factory.insert(
                 id,
@@ -2853,6 +2854,7 @@ chmod 755 "$bin/grok"
                     id: ProjectId::random(),
                     name: "p".into(),
                     repo: "https://github.com/acme/p.git".into(),
+                    login: None,
                 }];
                 store.apply_settings(held).unwrap();
             }

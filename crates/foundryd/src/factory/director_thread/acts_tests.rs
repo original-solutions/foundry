@@ -120,6 +120,7 @@ impl Machine {
                 id: ProjectId(Uuid::from_u128(9)),
                 name: "app".into(),
                 repo: format!("https://github.com/{REPO}"),
+                login: None,
             });
             store.apply_settings(settings).unwrap();
         }
@@ -677,6 +678,7 @@ mod pressing_the_card {
                 id: watched,
                 name: "the watched one".into(),
                 repo: format!("https://github.com/{REPO}"),
+                login: None,
             });
             settings.project_factory.insert(
                 watched,
@@ -1896,6 +1898,7 @@ mod queue_note {
                 id: other,
                 name: "site".into(),
                 repo: "https://github.com/acme/site".into(),
+                login: None,
             });
             store.apply_settings(settings).unwrap();
         }

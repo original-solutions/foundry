@@ -673,6 +673,7 @@ mod tests {
             id: ProjectId::random(),
             name: name.into(),
             repo: "https://github.com/o/foundry.git".into(),
+            login: None,
         }
     }
 
