@@ -210,7 +210,7 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
       className="contents"
       onSubmit={(event) => {
         event.preventDefault();
-        if (!blocked) go(true);
+        go(true);
       }}
     >
       {fields}
