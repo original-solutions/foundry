@@ -8,11 +8,11 @@ import { accountsOf, afterReport, begin, copies, heldBack, holds, settle, storin
 import { listed, plural } from "./labels";
 import { failure, storeSecret } from "./machineSecrets";
 import { MD, SETTINGS_MENU, useMediaQuery } from "./media";
-import { lostFocus } from "./Modal";
+import { largeFilledLinkButton, largeLinkButton, lostFocus } from "./Modal";
 import { loginKey } from "./projectApi";
 import { SettingInput } from "./SettingSelect";
 import { BackTo, backLook } from "./SettingsMap";
-import { Page, type PageProps } from "./SettingsRow";
+import { largePageAction, Page, type PageProps } from "./SettingsRow";
 
 const LOGIN = new RegExp(LOGIN_PATTERN);
 
@@ -22,10 +22,6 @@ const quiet = "text-[14px] leading-[normal] font-medium text-(--set-muted)";
 const small = "text-[13px] leading-[normal] font-medium text-(--set-muted)";
 const heading = "text-[17px] leading-[normal] font-semibold text-(--set-text) md:text-[16px]";
 const textLink = "text-[14px] leading-[normal] font-semibold whitespace-nowrap text-(--set-accent-text) hover:underline";
-const button = "flex h-[46px] items-center justify-center rounded-lg px-4 text-[14px] leading-[normal] font-semibold whitespace-nowrap disabled:opacity-50 md:h-10";
-const accentButton = `${button} bg-(--set-accent) text-(--set-on-accent)`;
-const plainButton = `${button} border border-(--set-border) bg-(--set-card) text-(--set-text) enabled:hover:bg-(--set-raised)`;
-const linkButton = `${button} border border-(--set-border) bg-(--set-card) text-(--set-text) hover:bg-(--set-raised)`;
 const rule = "before:absolute before:inset-x-0 before:top-0 before:h-px before:bg-(--set-border) first:before:hidden";
 const line = `relative flex min-h-[62px] items-start md:min-h-[59px] ${rule}`;
 const machineRows = "max-md:mt-[13px] max-md:rounded-[10px] max-md:bg-(--set-card) max-md:px-[13px] max-md:outline-1 max-md:outline-offset-[-0.5px] max-md:outline-(--set-border) max-md:outline-solid md:mr-[26px] md:ml-[25px] md:mt-[15px] md:border-t md:border-(--set-border)";
@@ -157,7 +153,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
       title="Credentials"
       intro="Choose a service and account, then select the machines that can use its token."
       action={
-        <button type="button" aria-label="Add account" className="whitespace-nowrap text-[14px] leading-[normal] font-semibold disabled:opacity-50 max-md:absolute max-md:top-[48px] max-md:right-[10px] max-md:h-8 max-md:text-(--set-accent-text) md:mt-1 md:mr-px md:h-10 md:w-[168px] md:rounded-lg md:bg-(--set-accent) md:text-(--set-on-accent)" disabled={sending} onClick={() => open?.kind !== "new" && start("new", "", "missing")}>
+        <button type="button" aria-label="Add account" className={`${largePageAction} md:w-[168px]`} disabled={sending} onClick={() => open?.kind !== "new" && start("new", "", "missing")}>
           ＋ Add account
         </button>
       }
@@ -267,7 +263,7 @@ function Accounts({ entries, unread, adding, disabled, phone, projects }: { entr
       {unread !== undefined && <Unread reason={unread} className="py-3 md:px-4" />}
       {projects && (
         <div className="max-md:mt-3 md:mt-auto md:px-4 md:pt-[3px] md:pb-[17px]">
-          <Link to="/settings/$category" params={{ category: "projects" }} className={linkButton}>
+          <Link to="/settings/$category" params={{ category: "projects" }} className={largeLinkButton}>
             Project login settings →
           </Link>
         </div>
@@ -288,7 +284,7 @@ function AccountRow({ login, note, segments, count, current, disabled, phone, on
         onClick={onOpen}
         className={`relative grid w-full grid-cols-[minmax(0,197px)_minmax(44px,1fr)] rounded-[inherit] pr-12 pb-[21px] pl-3.5 text-left max-md:pt-3 md:grid-cols-[minmax(0,191px)_minmax(0,1fr)] md:pt-[13px] md:pb-[19px] ${shade}`}
       >
-        {login !== "" && <span className="truncate pr-3 font-flow-mono text-[15px] leading-5 font-semibold text-(--set-text) md:col-span-2 md:pr-0 md:text-[16px] md:leading-[21px]">{login}</span>}
+        {login !== "" && <span className="min-w-0 pr-3 break-words font-flow-mono text-[15px] leading-5 font-semibold text-(--set-text) md:col-span-2 md:pr-0 md:text-[16px] md:leading-[21px]">{login}</span>}
         <span className={login === "" ? "col-span-2 text-[15px] leading-5 font-semibold text-(--set-text) md:text-[16px] md:leading-[21px]" : phone ? "mt-px truncate text-[12px] leading-[normal] font-medium text-(--set-muted)" : `col-span-2 mt-[7px] ${small}`}>
           {phone && note === DEFAULT ? "Default" : phone && note === OVERRIDES ? <span className="sr-only">{note}</span> : note}
         </span>
@@ -330,15 +326,15 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
         </Link>
       )}
       {retry.length > 0 ? (
-        <button type="button" className={`${accentButton} ${wide}`} onClick={() => onOpen(retry)}>
+        <button type="button" className={`${largeFilledLinkButton} ${wide}`} onClick={() => onOpen(retry)}>
           Retry failed {retry.length === 1 ? "machine" : "machines"}
         </button>
       ) : missing.length > 0 ? (
-        <button type="button" className={`${accentButton} ${wide}`} onClick={() => onOpen("missing")}>
+        <button type="button" className={`${largeFilledLinkButton} ${wide}`} onClick={() => onOpen("missing")}>
           Add token
         </button>
       ) : (
-        <button type="button" className={`${plainButton} ${wide}`} onClick={() => onOpen("none")}>
+        <button type="button" className={`${largeLinkButton} ${wide}`} onClick={() => onOpen("none")}>
           Manage tokens
         </button>
       )}
@@ -414,10 +410,10 @@ function Chosen({ titleRef, phone, account, rows, transfer, onOpen }: { titleRef
         </p>
         {phone ? (
           <div className="mt-[26px] flex gap-2.5">
-            <Link to="/settings/$category" params={{ category: "machines" }} className={`${linkButton} min-w-0 flex-[157_1_0]`}>
+            <Link to="/settings/$category" params={{ category: "machines" }} className={`${largeLinkButton} min-w-0 flex-[157_1_0]`}>
               Machine settings
             </Link>
-            <Link to="/settings/$category" params={{ category: "projects" }} className={`${linkButton} min-w-0 flex-[191_1_0]`}>
+            <Link to="/settings/$category" params={{ category: "projects" }} className={`${largeLinkButton} min-w-0 flex-[191_1_0]`}>
               Project logins
             </Link>
           </div>
@@ -667,11 +663,11 @@ function TokenForm({
             const state = row.lock ? "locked" : (row.outcome?.kind ?? (row.has ? "stored" : "add"));
             return (
               <li key={row.id} aria-label={row.name} className={`relative ${rule}`}>
-                <label className={`flex min-h-[62px] items-start pr-2 pl-[3px] md:min-h-[59px] ${row.lock ? "" : "cursor-pointer"}`}>
+                <label className={`flex min-h-[62px] items-start pr-2 pl-[3px] md:min-h-[59px] ${row.lock || sending ? "" : "cursor-pointer"}`}>
                   {!row.lock && (
                     <input
                       type="checkbox"
-                      className={`absolute top-[17px] m-0 appearance-none rounded-md ${row.picked ? "bg-(--set-accent)" : "border border-(--set-border) bg-(--set-card)"} ${aside ? "right-[5px] size-[23px]" : "left-[3px] size-6"}`}
+                      className={`absolute top-[17px] m-0 appearance-none rounded-md disabled:opacity-50 ${row.picked ? "bg-(--set-accent)" : "border border-(--set-border) bg-(--set-card)"} ${aside ? "right-[5px] size-[23px]" : "left-[3px] size-6"}`}
                       disabled={sending}
                       checked={row.picked}
                       onChange={(e) => onPick(row.id, e.target.checked)}
@@ -704,10 +700,10 @@ function TokenForm({
         {phone && <p className={`mt-5 pr-8 pl-px ${quiet}`}>Checking an existing login replaces its token on that machine only.</p>}
         <div className="flex items-start gap-x-[13px] gap-y-3 flex-wrap max-md:mt-7 md:mr-[26px] md:ml-[25px] md:mt-[7px] md:border-t md:border-(--set-border) md:pt-7 md:pb-[52px]">
           <p className={`max-md:order-last max-md:basis-full md:mt-3.5 md:min-w-[150px] md:flex-1 ${small}`}>The token field clears after this transfer.</p>
-          <button type="button" className={`${plainButton} w-[113px] shrink-0 md:w-[110px]`} disabled={sending} onClick={onCancel}>
+          <button type="button" className={`${largeLinkButton} w-[113px] shrink-0 md:w-[110px]`} disabled={sending} onClick={onCancel}>
             Cancel
           </button>
-          <button type="submit" className={`${accentButton} max-md:min-w-0 max-md:flex-1 md:min-w-[239px] md:shrink-0`} disabled={!ready}>
+          <button type="submit" className={`${largeFilledLinkButton} max-md:min-w-0 max-md:flex-1 md:min-w-[239px] md:shrink-0`} disabled={!ready}>
             {phone ? "Add" : "Add token"} on {plural(picked.length, "machine")}
           </button>
         </div>

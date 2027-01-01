@@ -219,6 +219,69 @@ for (const theme of themes) {
   });
 }
 
+test("Retry on a machine that already holds the token opens the form, over the link that covers its row", async ({ page, guard }) => {
+  await takeTokens(page, "foundry-w4");
+  const pane = await enterToken(page, guard, "light");
+  const box = (name: Name) => pane.getByRole("list", { name: "Choose machines" }).getByRole("listitem", { name }).getByRole("checkbox");
+  await box("foundry-w4").check();
+  await pane.getByRole("button", { name: "Add token on 4 machines" }).click();
+  await expect(row(pane, "foundry-w4")).toContainText("Save failed");
+  await expect(row(pane, "foundry-w4").getByRole("link", { name: "foundry-w4" })).toBeVisible();
+  const before = page.url();
+
+  await pane.getByRole("button", { name: "Retry foundry-w4" }).click({ timeout: 5000 });
+
+  await expect(box("foundry-w4")).toBeChecked();
+  await expect(pane.getByText("1 selected")).toBeVisible();
+  expect(page.url()).toBe(before);
+});
+
+test("the machines look locked while a save is running", async ({ page, guard }) => {
+  const pane = await enterToken(page, guard, "light");
+  let release = () => {};
+  const released = new Promise<void>((resolve) => (release = resolve));
+  await page.route("**/api/machines/*/secrets", async (route) => {
+    await released;
+    await route.fulfill({ status: 204 });
+  });
+  const machine = pane.getByRole("list", { name: "Choose machines" }).getByRole("listitem", { name: "foundry-w2" });
+  const box = machine.getByRole("checkbox");
+  const label = machine.locator("label");
+  await expect(box).toHaveCSS("opacity", "1");
+  await expect(label).toHaveCSS("cursor", "pointer");
+  await pane.getByRole("button", { name: "Add token on 3 machines" }).click();
+  await expect(box).toBeDisabled();
+  await expect(box).toHaveCSS("opacity", "0.5");
+  await expect(label).not.toHaveCSS("cursor", "pointer");
+  release();
+  await expect(pane.getByText("Token saved on 3 machines")).toBeVisible();
+});
+
+test("the filled buttons brighten under the pointer", async ({ page, guard }) => {
+  const pane = await choose(page, guard, "light");
+  for (const name of ["Add account", "Add token"]) {
+    const button = pane.getByRole("button", { name, exact: true });
+    await expect(button).toHaveCSS("filter", "none");
+    await button.hover();
+    await expect(button).toHaveCSS("filter", "brightness(1.1)");
+  }
+});
+
+for (const width of [320, 390, 1280]) {
+  test(`at ${width} wide two long logins with the same start are each shown whole`, async ({ page, guard }) => {
+    const long = ["eu", "us"].map((end) => `acme-platform-release-automation-bot-${end}`);
+    await page.routeWebSocket(/\/api\/events/, (socket) => socket.send(JSON.stringify({ ...drawn.snapshot, held: perMachine(NAMES, () => held([DEFAULT, ...long])) })));
+    await page.setViewportSize({ width, height: 900 });
+    const pane = await openSettings(page, guard, "light", "/settings/credentials");
+    for (const login of long) {
+      const words = account(page, login).getByText(login, { exact: true });
+      await expect(words).toBeVisible();
+      expect(await words.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    expect(await pane.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
 for (const width of [768, 860, 1024, 1280]) {
   test(`at ${width} wide the chosen account's login and count each stay on one line`, async ({ page, guard }) => {
     await page.setViewportSize({ width, height: 900 });
