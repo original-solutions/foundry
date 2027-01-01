@@ -263,6 +263,12 @@ pub(crate) use github_web;
 
 pub const GITHUB_WEB: &str = github_web!();
 
+pub const REPO_URL_SHAPE: &str = concat!(github_web!(), "<owner>/<repo>");
+
+pub fn credential_key(name: &str) -> String {
+    format!("credential.{}.{name}", GITHUB_WEB.trim_end_matches('/'))
+}
+
 pub fn github_page(url: &str) -> bool {
     url.starts_with(GITHUB_WEB)
 }

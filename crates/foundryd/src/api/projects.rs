@@ -5,8 +5,7 @@
 //!   `201 {id}`, under the id the caller sent, else a new one, so a late retry sends the same edit
 //!   and cannot make a second project; one that finds it held, same name, repo and login, answers `201`
 //!   and sends nothing. A name blank or over [`NAME_AT_MOST`] characters, or a repo blank or
-//!   holding whitespace or a NUL, or with `check` unreadable here as the added project would read it, is `422`, as is a `login` that is no GitHub login or whose repo
-//!   is not `https://github.com/<owner>/<repo>`. A name another project has in any case, or an id held
+//!   holding whitespace or a NUL, or with `check` unreadable here as the added project would read it, is `422`, as is a `login` that is no GitHub login or whose repo is not on github.com. A name another project has in any case, or an id held
 //!   under another name or repo, is `409`.
 //! - `POST /api/projects/{id}/rename` `{name}`: gives it the trimmed name under the same id and
 //!   repo, `204`, also for its own name in any case. A name add refuses is `422` as add answers it;
@@ -14,9 +13,6 @@
 //! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A project
 //!   a live workspace this machine knows of, from any machine, was made from is `409`, naming each
 //!   such workspace.
-//! - `POST /api/projects/{id}/download`: downloads it on this machine with the credential it uses
-//!   ([`Workspaces::download`]) and answers when that is done: `200`, at once when it is already
-//!   here, or `502` with the reason. An unknown id is `404`.
 //! - [`config_router`]: `GET /api/projects/{id}/factory-config` reads `.dw/config.yml` at the
 //!   default branch's tip; `POST` `{text, head}` proposes it as a pull request from a new
 //!   `foundry/config-<unix seconds>` branch, never writing the default branch, both on the acting
@@ -27,8 +23,7 @@
 //! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
 //! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
 //! neither rule; the rest answer through [`ApiError`]. No project answer names a repo
-//! ([`redact`](crate::secrets::redact)), except a failed download's reason, which is git's own
-//! words with every secret hidden; a factory config answer can, in the opened pull request's
+//! ([`redact`](crate::secrets::redact)), except a failed download's reason; a factory config answer can, in the opened pull request's
 //! url and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
@@ -56,6 +51,7 @@ use crate::factory::config::{self, ConfigErrors};
 use crate::factory::github::read::MAX_FILE_BYTES;
 use crate::factory::github::{CodeHost, TrackerError};
 use crate::factory::{github_path, github_repo};
+use crate::git_auth::REPO_URL_SHAPE;
 use crate::secrets::{LOGIN_RULE, is_login, redact};
 use crate::store::Store;
 use crate::sync::Peers;
@@ -263,10 +259,9 @@ fn login_fits(login: &str, repo: &str) -> Result<(), ApiError> {
         return Err(unprocessable(format!("a GitHub login is {LOGIN_RULE}")));
     }
     if github_path(repo).and_then(|_| github_repo(repo)).is_none() {
-        return Err(unprocessable(
-            "a project with a GitHub login needs a repo URL like https://github.com/<owner>/<repo>"
-                .to_owned(),
-        ));
+        return Err(unprocessable(format!(
+            "a project with a GitHub login needs a repo URL like {REPO_URL_SHAPE}"
+        )));
     }
     Ok(())
 }

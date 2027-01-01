@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::factory::{Identities, at_home, git_out};
 use super::{Inner, SessionError, blocking};
-use crate::git_auth::{GitAuth, NoToken};
+use crate::git_auth::{GitAuth, NoToken, credential_key};
 
 const COUNT_VAR: &str = "GIT_CONFIG_COUNT";
 
@@ -46,14 +46,8 @@ pub(super) fn env(
 ) -> Vec<(String, String)> {
     let held = auth.session_env();
     let mut config = vec![
-        (
-            "credential.https://github.com.helper".to_owned(),
-            String::new(),
-        ),
-        (
-            "credential.https://github.com.username".to_owned(),
-            "x-access-token".to_owned(),
-        ),
+        (credential_key("helper"), String::new()),
+        (credential_key("username"), "x-access-token".to_owned()),
     ];
     let missing = |name: &str| {
         let args = [

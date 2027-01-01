@@ -33,36 +33,10 @@ impl Credential {
             Some(login) => Self::Project {
                 login: login.to_owned(),
                 machine: settings
-                    .machines
-                    .iter()
-                    .find(|m| m.id == me)
+                    .machine(me)
                     .map_or_else(|| "this machine".to_owned(), |m| m.name.clone()),
             },
             None => Self::Machine,
-        }
-    }
-
-    pub(super) fn carried(
-        settings: &SharedSettings,
-        project: ProjectId,
-        me: MachineId,
-        login: Option<String>,
-    ) -> Result<Self, WorkspaceError> {
-        let Some(login) = login else {
-            return Ok(Self::of(settings, project, me));
-        };
-        let factory = settings
-            .project_factory
-            .get(&project)
-            .is_some_and(|factory| factory.on && factory.logins.contains(&login));
-        let host = settings
-            .project_host
-            .get(&project)
-            .is_some_and(|host| host.on && host.login == login);
-        if factory || host {
-            Ok(Self::Logins(vec![login]))
-        } else {
-            Err(WorkspaceError::LoginRefused(login))
         }
     }
 }

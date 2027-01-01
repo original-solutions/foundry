@@ -45,10 +45,8 @@
 //! workspaces start again.
 //!
 //! The fetch uses a login's token ([`crate::git_auth::GitAuth`]): none carried, the factory's
-//! while it is on, else the project's own login when this machine holds its token, else git runs
-//! as the machine has it; one carried, while the factory or host naming it is on, any other
-//! refused. It must read no config, objects or refs other code can write. The clone, shared with every
-//! worktree, never gets the token. A create's token fetch, under the project's lock, writes an
+//! while it is on, else the project's own login when its token is held here, else git runs as it
+//! does here; one carried, while the factory or host naming it is on, any other refused. It must read no config, objects or refs other code can write. The clone, shared with every worktree, never gets the token. A create's token fetch, under the project's lock, writes an
 //! empty bare repo at `<data dir>/fetches/<project>.git` (no hook, a fixed `config`), runs git
 //! with `GIT_DIR` and `GIT_COMMON_DIR` set to it after the token's hardening, and `ls-remote`s:
 //! when the clone has refs and each equals the listed one, it downloads nothing. Else it downloads
@@ -268,6 +266,30 @@ struct Fetched {
     default: Option<(String, Duration)>,
     generation: u64,
     landed: BTreeMap<String, String>,
+}
+
+fn carried_logins(
+    settings: &foundry_proto::settings::SharedSettings,
+    project: ProjectId,
+    me: MachineId,
+    login: Option<String>,
+) -> Result<Credential, WorkspaceError> {
+    let Some(login) = login else {
+        return Ok(Credential::of(settings, project, me));
+    };
+    let factory = settings
+        .project_factory
+        .get(&project)
+        .is_some_and(|factory| factory.on && factory.logins.contains(&login));
+    let host = settings
+        .project_host
+        .get(&project)
+        .is_some_and(|host| host.on && host.login == login);
+    if factory || host {
+        Ok(Credential::Logins(vec![login]))
+    } else {
+        Err(WorkspaceError::LoginRefused(login))
+    }
 }
 
 /// Runs each command given after it in turn, says which one failed and exits with its code.
@@ -1471,7 +1493,7 @@ impl Inner {
         let (repo, credential) = self
             .with_store(move |store| {
                 let settings = store.settings_shared()?;
-                let credential = Credential::carried(&settings, project, me, login);
+                let credential = carried_logins(&settings, project, me, login);
                 Ok(settings
                     .project(project)
                     .map(|p| (p.repo.clone(), credential)))
