@@ -315,5 +315,25 @@ In one trial of each on the Mac, `agy` ran `touch` without asking after only the
 
 A sub-agent's approval shows above the prompt of the main session and is approved with `ctrl+k`. In one run nobody answered it, and it timed out after 60 seconds.
 
+### What the runs of 2027-01-01 found
+
+For [antigravity-accounts.md](specs/antigravity-accounts.md), with `agy` 1.6.7, on macOS 27.3.1 (arm64) and Ubuntu 26.04.1 (x86_64), by hand and on one Google account. Each session ran in a `HOME` of its own, with the files of AN3 in `ZDOTDIR` and `BASH_ENV`, and was started as AG5 starts one: interactive, with `--settings`, `--add-dir` and `-i`. AN3's files printed a line of text, to see whether that breaks anything.
+
+| Run | macOS | Linux | What showed it |
+|---|---|---|---|
+| M2, a command sees the person's `HOME` | yes | yes | `agy` ran it with `zsh -c` on macOS and with `bash -c` on Linux, with `SHELL` set to zsh and set to bash. On macOS the run with `SHELL` set to bash used `-p`. The printed line was in the command's output and nowhere else |
+| M2, hooks and the status line command | yes | yes | Both ran with `sh -c` and saw the account's `HOME`. `transcriptPath` and `transcript_path` were whole paths in it |
+| M2, the last message | yes | yes | At `Stop`, the transcript's last line was a `PLANNER_RESPONSE` from `MODEL`, `DONE`, with the text |
+| M3, `git config --global`, `gh auth status`, a push over HTTPS with `--dry-run` | yes | yes | The same exit codes as in a shell outside `agy` |
+| M3, a push over SSH with `--dry-run` | yes | not shown | The Linux worker cannot push over SSH outside `agy` either |
+| M4, a resume | yes | yes | `--conversation` in the same `HOME` knew a word from the first session. `PreInvocation` and `Stop` ran |
+| M6, a new `HOME` with a sign-in in the keyring | does not apply | signed out | `agy login --status` ended with 1, with `SSH_CONNECTION=1` and without `DBUS_SESSION_BUS_ADDRESS` and `XDG_RUNTIME_DIR` |
+| M6, a sign-in and a sign-out there | does not apply | keyring unchanged | The sign-in was in `.gemini/antigravity-cli/antigravity-oauth-token-unified`, mode 0600. The sign-out removed it. The keyring's file was the same before and after both, and the other login still answered 0 |
+
+- **The keyring was a temporary one.** It was `gnome-keyring` 50 on a message bus of its own, started for the run on a worker with no desktop. A desktop's own keyring, and a session that the daemon starts, are still to be run on the built code.
+- **The keyring can be reached through `XDG_RUNTIME_DIR` alone.** `secret-tool` read it with `DBUS_SESSION_BUS_ADDRESS` taken away, and not with both taken away.
+- **`SSH_CONNECTION` does harm on a Mac.** With it, `agy login --status` ended with 1 in a `HOME` whose sign-in is in a file, and with 0 without it. The person's own `HOME` answered 0 both times.
+- **Not run:** two different Google accounts, a login shell other than zsh on macOS and bash on Linux, and a push that is not a dry run.
+
 [ag-hooks]: https://antigravity.google/docs/hooks/
 [ag-status]: https://antigravity.google/docs/cli/status-line/
