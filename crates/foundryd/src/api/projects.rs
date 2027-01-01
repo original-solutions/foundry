@@ -14,6 +14,9 @@
 //! - `POST /api/projects/{id}/remove`: removes a project, `204`. An unknown id is `404`. A project
 //!   a live workspace this machine knows of, from any machine, was made from is `409`, naming each
 //!   such workspace.
+//! - `POST /api/projects/{id}/download`: downloads it on this machine with the credential it uses
+//!   ([`Workspaces::download`]) and answers when that is done: `200`, at once when it is already
+//!   here, or `502` with the reason. An unknown id is `404`.
 //! - [`config_router`]: `GET /api/projects/{id}/factory-config` reads `.dw/config.yml` at the
 //!   default branch's tip; `POST` `{text, head}` proposes it as a pull request from a new
 //!   `foundry/config-<unix seconds>` branch, never writing the default branch, both on the acting
@@ -24,7 +27,8 @@
 //! ([`crate::coordinator`]), `409` too. Only this machine checks an id another project holds. A
 //! remove lands when no machine holds the record of a workspace being made, and a split fleet holds
 //! neither rule; the rest answer through [`ApiError`]. No project answer names a repo
-//! ([`redact`](crate::secrets::redact)); a factory config answer can, in the opened pull request's
+//! ([`redact`](crate::secrets::redact)), except a failed download's reason, which is git's own
+//! words with every secret hidden; a factory config answer can, in the opened pull request's
 //! url and in GitHub's failure text, every stored secret hidden.
 
 use std::sync::{Arc, Mutex};
@@ -55,6 +59,7 @@ use crate::secrets::{LOGIN_RULE, is_login, redact};
 use crate::store::Store;
 use crate::sync::Peers;
 use crate::sync::call::CallError;
+use crate::workspaces::{WorkspaceError, Workspaces};
 
 /// The most characters a project's name holds.
 pub const NAME_AT_MOST: usize = 100;
@@ -74,6 +79,27 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
         .route("/api/projects/{id}/remove", post(remove))
         .route("/api/projects/{id}/rename", post(rename))
         .with_state(Arc::new(Projects { coordinator, store }))
+}
+
+pub fn download_router(workspaces: Arc<Workspaces>) -> Router {
+    Router::new()
+        .route("/api/projects/{id}/download", post(download))
+        .with_state(workspaces)
+}
+
+async fn download(
+    State(workspaces): State<Arc<Workspaces>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let project = parse_id(&id, "project", ProjectId)?;
+    workspaces
+        .download(project)
+        .await
+        .map(|()| StatusCode::OK)
+        .map_err(|error| match *error {
+            WorkspaceError::UnknownProject(_) => ApiError::NotFound(error.to_string()),
+            _ => ApiError::Rejected(StatusCode::BAD_GATEWAY, error.to_string()),
+        })
 }
 
 #[derive(Deserialize)]
@@ -672,9 +698,11 @@ mod tests {
         }
     }
 
+    const TOKEN: &str = "ghp_madeUpToken1234567890abcdefABCDEF";
+
     /// The project routes of one machine, served on a loopback port.
     struct Served {
-        _data: tempfile::TempDir,
+        data: tempfile::TempDir,
         store: Arc<Mutex<Store>>,
         peers: Peers,
         addr: std::net::SocketAddr,
@@ -697,12 +725,24 @@ mod tests {
             peers.coordinate(coordinator.clone());
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let app = router(coordinator, store.clone());
+            let secrets = crate::secrets::MemorySecrets::default();
+            crate::secrets::Secrets::set(&secrets, "github:alice", TOKEN).unwrap();
+            let terminals = Arc::new(crate::terminals::Terminals::new(
+                me,
+                store.clone(),
+                data.path(),
+                "foundry-holder".into(),
+            ));
+            let workspaces =
+                crate::workspaces::Workspaces::new(me, store.clone(), data.path(), terminals)
+                    .with_secrets(Arc::new(secrets));
+            let app =
+                router(coordinator, store.clone()).merge(download_router(Arc::new(workspaces)));
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
             });
             Self {
-                _data: data,
+                data,
                 store,
                 peers,
                 addr,
@@ -1474,6 +1514,91 @@ mod tests {
             let (status, body) = rename(&served, id, "forge").await;
             assert_eq!(status, 503, "{body}");
             assert_eq!(served.settings().projects, [held]);
+        }
+    }
+
+    mod download {
+        use super::*;
+
+        fn git(args: &[&str]) {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+
+        async fn held(repo: &str, login: Option<&str>) -> (Served, ProjectId) {
+            let id = ProjectId::random();
+            let served = Served::new(|_, settings| {
+                settings.projects.push(Project {
+                    id,
+                    name: "shop".into(),
+                    repo: repo.into(),
+                    login: login.map(str::to_owned),
+                });
+            })
+            .await;
+            (served, id)
+        }
+
+        #[tokio::test]
+        async fn a_download_answers_200_when_the_clone_is_there() {
+            let remote = tempfile::tempdir().unwrap();
+            let path = remote.path().to_str().unwrap();
+            git(&["init", "--quiet", "--initial-branch=main", path]);
+            git(&[
+                "-C",
+                path,
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.com",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "one",
+            ]);
+            let (served, id) = held(path, None).await;
+            for _ in 0..2 {
+                let (status, body) = served
+                    .post(&format!("/api/projects/{id}/download"), None)
+                    .await;
+                assert_eq!((status, body.as_str()), (200, ""));
+            }
+            let clone = crate::workspaces::clone_path(served.data.path(), id);
+            assert!(clone.join("refs/remotes/origin/main").exists());
+        }
+
+        #[tokio::test]
+        async fn a_failed_download_is_502_with_the_reason_and_no_secret() {
+            let (served, id) = held("https://tom:hunter2@127.0.0.1:1/shop", Some("alice")).await;
+            let (status, body) = served
+                .post(&format!("/api/projects/{id}/download"), None)
+                .await;
+            assert_eq!(status, 502, "{body}");
+            assert!(!error_of(&body).is_empty());
+            let body: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(body.as_object().unwrap().len(), 1, "{body}");
+            let body = body.to_string();
+            assert!(!body.contains("hunter2") && !body.contains(TOKEN), "{body}");
+        }
+
+        #[tokio::test]
+        async fn a_project_nobody_added_is_404() {
+            let (served, _) = held("https://github.com/acme/shop", None).await;
+            for id in [ProjectId::random().to_string(), "nonsense".to_owned()] {
+                let (status, body) = served
+                    .post(&format!("/api/projects/{id}/download"), None)
+                    .await;
+                assert_eq!(status, 404, "{body}");
+                assert!(error_of(&body).contains(&id), "{body}");
+            }
         }
     }
 

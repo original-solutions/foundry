@@ -811,6 +811,7 @@ pub(crate) async fn build(config: NodeConfig) -> Result<Node, DaemonError> {
             }),
         ),
     );
+    let project_routes = project_routes.merge(api::projects::download_router(workspaces.clone()));
     let project_routes = project_routes.merge(api::search::router(
         coordinator.clone(),
         store.clone(),

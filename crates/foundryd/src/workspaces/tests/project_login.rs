@@ -1,10 +1,11 @@
 use super::*;
 
-const LOGIN: &str = "rawphp";
+pub(super) const LOGIN: &str = "rawphp";
 const MACHINE: &str = "build-box";
-const REFUSED: &str = "GitHub refused the login rawphp on build-box. Sign in with GitHub again.";
+pub(super) const REFUSED: &str =
+    "GitHub refused the login rawphp on build-box. Sign in with GitHub again.";
 
-fn named(setup: &Setup, project: ProjectId, login: &str) {
+pub(super) fn named(setup: &Setup, project: ProjectId, login: &str) {
     let mut store = setup.store.lock().unwrap();
     let mut settings = store.settings().unwrap();
     settings.seq += 1;
@@ -24,7 +25,7 @@ fn named(setup: &Setup, project: ProjectId, login: &str) {
     assert!(store.apply_settings(settings).unwrap());
 }
 
-fn signed_in() -> (Setup, Remote) {
+pub(super) fn signed_in() -> (Setup, Remote) {
     let setup = Setup::with_git_log(Some(secrets_with_token()));
     let remote = setup.project(&[("README.md", "hello\n")]);
     named(&setup, remote.project, LOGIN);
@@ -37,7 +38,7 @@ fn reaches_the_remote(args: &str, remote: &Remote) -> bool {
     asks && (args.contains(&*remote.bare.to_string_lossy()) || words.contains(&"origin"))
 }
 
-fn remote_calls(setup: &Setup, remote: &Remote, mark: usize) -> Vec<(bool, String)> {
+pub(super) fn remote_calls(setup: &Setup, remote: &Remote, mark: usize) -> Vec<(bool, String)> {
     setup
         .git_calls()
         .into_iter()
@@ -47,18 +48,17 @@ fn remote_calls(setup: &Setup, remote: &Remote, mark: usize) -> Vec<(bool, Strin
         .collect()
 }
 
-fn all_carried(calls: &[(bool, String)]) {
+pub(super) fn all_carried(calls: &[(bool, String)]) {
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|(token, _)| *token), "{calls:#?}");
 }
 
-fn none_carried(calls: &[(bool, String)]) {
+pub(super) fn none_carried(calls: &[(bool, String)]) {
     assert!(!calls.is_empty());
     assert!(calls.iter().all(|(token, _)| !*token), "{calls:#?}");
 }
 
-fn refuse_tokens(setup: &Setup, said: &str) {
-    let wrapper = setup.data.path().join("git-wrapper.sh");
+pub(super) fn refuse_tokens(setup: &Setup, said: &str) {
     let log = setup.data.path().join("git-calls.log");
     let header = format!(
         "if [ -n \"$FOUNDRY_GIT_TOKEN\" ]; then\n\
@@ -66,6 +66,11 @@ fn refuse_tokens(setup: &Setup, said: &str) {
          printf '%s\\n' \"{said}\" >&2\nexit 128\nfi",
         log.display()
     );
+    wrap(setup, &header);
+}
+
+pub(super) fn wrap(setup: &Setup, header: &str) {
+    let wrapper = setup.data.path().join("git-wrapper.sh");
     let script = std::fs::read_to_string(&wrapper).unwrap().replacen(
         "#!/bin/sh\n",
         &format!("#!/bin/sh\n{header}\n"),

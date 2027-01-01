@@ -131,6 +131,7 @@ mod archive;
 mod changes;
 mod cleanups;
 mod create;
+mod download;
 mod git;
 mod merge_base;
 mod pr;
