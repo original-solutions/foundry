@@ -63,7 +63,10 @@ impl Gate<'_, '_> {
         let mut tally = log.tally(attempt);
         let spend = self.spend_for(&log, attempt, &mut tally, kind);
         if spend.stuck.is_some() {
-            let since = u32::try_from(tally.gate_retries).unwrap_or(u32::MAX);
+            let since = tally
+                .gate_retries
+                .saturating_add(log.lone_conflicts(attempt));
+            let since = u32::try_from(since).unwrap_or(u32::MAX);
             let note = self.config_note(&seen, &log, attempt, kind, &pull)?;
             let (code, mut stop) = self.used_up(&seen, &log, attempt, kind, since)?;
             if note {

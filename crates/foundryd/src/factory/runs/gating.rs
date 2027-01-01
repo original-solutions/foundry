@@ -1159,6 +1159,7 @@ struct Log {
     queued: BTreeMap<(u32, QueuedKind), u64>,
     queued_now: Option<(u32, QueuedKind, u64)>,
     free_moves: BTreeSet<u32>,
+    moved_off_a_conflict: BTreeSet<u32>,
     session_stuck: BTreeMap<u32, SessionStuck>,
     /// What each failed attempt is, as `gate-failing` says.
     failing: BTreeMap<u32, String>,
@@ -1517,9 +1518,23 @@ impl Log {
     }
 
     fn failed_on_a_conflict(&self, attempt: u32) -> bool {
-        self.failing
-            .get(&attempt)
-            .is_some_and(|kind| Kind::of(kind) == Some(Kind::Conflict))
+        self.moved_off_a_conflict.contains(&attempt)
+            || self
+                .failing
+                .get(&attempt)
+                .is_some_and(|kind| Kind::of(kind) == Some(Kind::Conflict))
+    }
+
+    fn head_moved(&mut self, attempt: u32) {
+        self.queued_now = None;
+        self.moved.insert(attempt);
+        if !self.failing.contains_key(&attempt)
+            && self.owed_before_a_conflict(attempt).is_none()
+            && self.conflict_recorded(attempt)
+        {
+            self.moved_off_a_conflict.insert(attempt);
+        }
+        self.note(attempt, 0);
     }
 
     fn follows_a_conflict(&self, attempt: u32) -> bool {
@@ -1530,6 +1545,13 @@ impl Log {
 
     fn is_a_lone_conflict(&self, attempt: u32) -> bool {
         self.failed_on_a_conflict(attempt) && !self.follows_a_conflict(attempt)
+    }
+
+    fn lone_conflicts(&self, attempt: u32) -> u64 {
+        let lone = (self.base_attempt..attempt)
+            .filter(|failed| self.is_a_lone_conflict(*failed) && !self.free_moves.contains(failed))
+            .count();
+        u64::try_from(lone).unwrap_or(u64::MAX)
     }
 
     fn tally(&self, attempt: u32) -> Tally {
@@ -1548,16 +1570,6 @@ impl Log {
             .filter(|moved| **moved < attempt && **moved >= self.base_attempt)
             .count();
         let free_moves = u64::try_from(free_moves).unwrap_or(u64::MAX);
-        let lone_conflicts = self
-            .failing
-            .keys()
-            .filter(|failed| {
-                **failed < attempt
-                    && self.is_a_lone_conflict(**failed)
-                    && !self.free_moves.contains(failed)
-            })
-            .count();
-        let lone_conflicts = u64::try_from(lone_conflicts).unwrap_or(u64::MAX);
         let mut sent_back: Vec<&SavedRound> = Vec::new();
         for round in self.saved.iter().rev() {
             let failed_review = self
@@ -1581,7 +1593,7 @@ impl Log {
                 .saturating_sub(1)
                 .saturating_sub(review_rounds)
                 .saturating_sub(free_moves)
-                .saturating_sub(lone_conflicts),
+                .saturating_sub(self.lone_conflicts(attempt)),
             review_rounds,
             last_review: last_review.cloned(),
             repeated,
@@ -1731,10 +1743,8 @@ impl Log {
                 self.gates.retried.push(attempt);
             }
             Step::GateMovedWhilePending { attempt, .. } => {
-                self.queued_now = None;
-                self.moved.insert(attempt);
+                self.head_moved(attempt);
                 self.free_moves.insert(attempt);
-                self.note(attempt, 0);
             }
             Step::GateSessionStuck {
                 attempt,
@@ -1802,11 +1812,7 @@ impl Log {
             Step::GatePassed { .. } => {
                 self.checks_wait = None;
             }
-            Step::GateHeadMoved { attempt, .. } => {
-                self.queued_now = None;
-                self.moved.insert(attempt);
-                self.note(attempt, 0);
-            }
+            Step::GateHeadMoved { attempt, .. } => self.head_moved(attempt),
             Step::GateFailing { attempt, kind } => {
                 self.note(attempt, 0);
                 self.failing.insert(attempt, kind);
@@ -4346,7 +4352,7 @@ impl Gate<'_, '_> {
         let pull = pull.ok_or_else(gone)?;
         let head = pull.head_sha.to_lowercase();
         if log.moved.contains(&attempt) {
-            return self.after_moved(attempt, &log, log.move_kind(attempt));
+            return self.after_moved(attempt, log.move_kind(attempt));
         }
         let session_gated = self.ctx.config.review_gate || sessions_since;
         if !pull.open {
@@ -4467,7 +4473,8 @@ impl Gate<'_, '_> {
         )
     }
 
-    fn after_moved(&self, attempt: u32, log: &Log, kind: Move) -> Result<GateStep, RunError> {
+    fn after_moved(&self, attempt: u32, kind: Move) -> Result<GateStep, RunError> {
+        let (_, log) = self.fresh()?;
         let event = if log.is_a_lone_conflict(attempt) {
             gate_spend::Event::LoneConflict
         } else {
