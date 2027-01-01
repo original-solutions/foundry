@@ -1,33 +1,9 @@
 use serde::{Deserialize, Serialize};
 
-const SHARED: &str = include_str!("../../../../docs/specs/review-gate/shared.md");
-const CHECKER: &str = include_str!("../../../../docs/specs/review-gate/checker.md");
+use crate::review_personas::{self, PERSONAS};
 
 pub const BLIND_READER: &str = "blind-reader";
 pub const TEST_INTEGRITY: &str = "test-integrity";
-
-macro_rules! built_in {
-    ($($id:literal),+ $(,)?) => {
-        pub(crate) const BUILT_IN: &[(&str, &str)] = &[$((
-            $id,
-            include_str!(concat!("../../../../docs/specs/review-gate/personas/", $id, ".md")),
-        )),+];
-    };
-}
-
-built_in![
-    "adversarial",
-    "api-contract",
-    "blind-reader",
-    "bug-analyst",
-    "design-system",
-    "reliability",
-    "security",
-    "spec-traceability",
-    "technical-quality",
-    "test-coverage",
-    "test-integrity",
-];
 
 const ANSWER_TAGS: [&str; 2] = ["<answer-MARK>", "</answer-MARK>"];
 const PERSONA_FIELDS: [&str; 5] = ["findings", "title", "scenario", "severity", "sites"];
@@ -79,12 +55,17 @@ impl Prompts {
     #[must_use]
     pub fn built_in() -> Prompts {
         Prompts {
-            personas: BUILT_IN
+            personas: PERSONAS
                 .iter()
-                .map(|(id, file)| persona(id, file, *id != TEST_INTEGRITY))
+                .map(|persona| Persona {
+                    id: persona.id.to_owned(),
+                    name: persona.name().to_owned(),
+                    prompt: persona.prompt().to_owned(),
+                    on: persona.starts_on,
+                })
                 .collect(),
-            shared: below_the_rule(SHARED).to_owned(),
-            checker: below_the_rule(CHECKER).to_owned(),
+            shared: review_personas::shared_rules().to_owned(),
+            checker: review_personas::checker().to_owned(),
         }
     }
 
@@ -174,22 +155,6 @@ fn asks(prompt: &str, fields: &[&str]) -> Result<(), String> {
         .iter()
         .find(|field| !names(field))
         .map_or(Ok(()), |field| Err(format!("\"{field}\"")))
-}
-
-fn persona(id: &str, file: &str, on: bool) -> Persona {
-    let (heading, prompt) = file.split_once('\n').unwrap_or((file, ""));
-    Persona {
-        id: id.to_owned(),
-        name: heading.trim_start_matches('#').trim().to_owned(),
-        prompt: prompt.trim().to_owned(),
-        on,
-    }
-}
-
-fn below_the_rule(file: &str) -> &str {
-    file.split_once("\n---\n")
-        .map_or(file, |(_, below)| below)
-        .trim()
 }
 
 struct Section {

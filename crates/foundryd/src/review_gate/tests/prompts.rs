@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::super::prompts::{BUILT_IN, Prompts, TEST_INTEGRITY};
+use super::super::prompts::{Prompts, TEST_INTEGRITY};
 
 fn folder() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/specs/review-gate")
@@ -22,10 +22,14 @@ fn every_persona_file_is_in_the_code_and_every_one_in_the_code_has_a_file() {
         .map(|entry| entry.expect("a file").path())
         .map(|path| path.file_stem().unwrap().to_str().unwrap().to_owned())
         .collect();
-    let code: BTreeSet<String> = BUILT_IN.iter().map(|(id, _)| (*id).to_owned()).collect();
+    let code: BTreeSet<String> = Prompts::built_in()
+        .personas
+        .into_iter()
+        .map(|persona| persona.id)
+        .collect();
     assert_eq!(files, code);
     assert_eq!(code.len(), 11);
-    assert_eq!(BUILT_IN.len(), 11);
+    assert_eq!(Prompts::built_in().personas.len(), 11);
 }
 
 #[test]
