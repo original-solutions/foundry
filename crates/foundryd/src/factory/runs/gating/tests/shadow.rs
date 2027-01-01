@@ -995,22 +995,98 @@ mod placed {
         its_worker_names_the_account(side);
     }
 
+    fn labelled(side: &mut Side, labels: &[&str]) {
+        let account = side.seat_names_an_account();
+        side.accounts
+            .extend(labels.iter().map(|label| AccountRecord {
+                identity: IdentityKey::new("key", label),
+                email: (*label).into(),
+                ..account.clone()
+            }));
+    }
+
     #[test]
     fn an_account_whose_label_is_part_of_a_word_leaves_the_reason_as_it_is() {
         let mut side = Side::asked();
-        let account = side.seat_names_an_account();
-        side.accounts.push(AccountRecord {
-            identity: IdentityKey::new("key", "work"),
-            email: "work".into(),
-            ..account
-        });
-        side.starts();
-        side.live.clear();
-        for _ in 0..UNSEEN_PASSES {
-            side.drives();
-        }
-        side.incomplete(NOT_SHOWN);
+        labelled(&mut side, &["work"]);
+        side.flow.rig.worker.on_create(refused());
+        side.drives();
+        side.incomplete("the council's workspace could not be made: the disk is full");
         assert_eq!(side.kept_in_full(), "");
+    }
+
+    #[test]
+    fn a_label_or_a_machine_named_like_a_word_of_foundrys_own_reason_hides_nothing() {
+        let words = ["council", "seat", "workspace", "fleet", "commit", "build"];
+        let CouncilReviewRead::Done(mut silent) = passed() else {
+            panic!("not done");
+        };
+        silent.seats[1].verdicts.clear();
+        for (read, reason) in [
+            (None, NOT_SHOWN),
+            (
+                Some(CouncilReviewRead::Lost),
+                "the council review ended with no result for this commit",
+            ),
+            (
+                Some(CouncilReviewRead::Unknown),
+                "the council review's state is one this build does not know",
+            ),
+            (
+                Some(CouncilReviewRead::Done(silent)),
+                "a council seat gave no verdict",
+            ),
+        ] {
+            for machine in words {
+                let mut side = Side::asked();
+                labelled(&mut side, &words);
+                side.flow.settings.machines[0].name = machine.into();
+                side.starts();
+                match read.clone() {
+                    None => side.live.clear(),
+                    Some(read) => {
+                        for _ in 1..UNSEEN_PASSES {
+                            side.flow.rig.worker.on_council_state(Ok(read.clone()));
+                        }
+                        side.reads(read);
+                    }
+                }
+                for _ in 0..UNSEEN_PASSES {
+                    side.drives();
+                }
+                side.incomplete(reason);
+                assert_eq!(side.kept_in_full(), "");
+            }
+        }
+    }
+
+    #[test]
+    fn a_shadow_whose_worker_names_only_its_machine_says_so_only_in_the_ledger_and_the_log() {
+        for what in ["signed in", "installed"] {
+            let why =
+                format!("an Antigravity seat is not ready: Antigravity is not {what} on Studio.");
+            let mut side = Side::asked();
+            side.flow.settings.machines[0].name = "studio".into();
+            side.starts();
+            let logged = Logged::default();
+            let capture = logged.capture();
+            side.reads(CouncilReviewRead::CouldNotRun {
+                kind: CouncilNoRun::StartFailed,
+                reason: why.clone(),
+                turn: None,
+            });
+            drop(capture);
+            side.incomplete("its machine could not run the council");
+            assert_eq!(side.kept_in_full(), why);
+            let run = side.flow.run.to_string();
+            let warnings = logged.warnings();
+            assert!(
+                warnings
+                    .iter()
+                    .any(|line| line.contains(&why) && line.contains(&run)),
+                "{warnings:?}"
+            );
+        }
     }
 
     const NOT_SHOWN: &str = "its workspace is not in the fleet";

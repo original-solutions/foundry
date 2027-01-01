@@ -36,12 +36,13 @@ const NO_MACHINE_READY: &str = "no machine has every account and agent the counc
 const MACHINE_NOT_READY: &str =
     "its machine no longer has every account and agent the council's seats need";
 const ACCOUNT_NOT_USED: &str = "an account a seat runs on could not be used";
+const MACHINE_COULD_NOT: &str = "its machine could not run the council";
 
-fn names(reason: &str, account: &str) -> bool {
-    !account.is_empty()
-        && reason.match_indices(account).any(|(at, _)| {
+fn names(reason: &str, name: &str) -> bool {
+    !name.is_empty()
+        && reason.match_indices(name).any(|(at, _)| {
             let before = reason[..at].chars().next_back();
-            let after = reason[at + account.len()..].chars().next();
+            let after = reason[at + name.len()..].chars().next();
             ![before, after]
                 .into_iter()
                 .flatten()
@@ -416,11 +417,11 @@ impl Driver<'_, '_> {
             return self.archive(shadow);
         }
         let refused = self.kept(&shadow.name).and_then(|kept| kept.refused);
-        self.incomplete(
-            shadow,
-            &read_progress(&events),
-            refused.or(gone).as_deref().unwrap_or(NOT_SHOWN),
-        )
+        let seen = read_progress(&events);
+        match refused {
+            Some(refused) => self.incomplete(shadow, &seen, &refused),
+            None => self.incomplete_as_said(shadow, &seen, gone.as_deref().unwrap_or(NOT_SHOWN)),
+        }
     }
 
     fn kept(&self, name: &str) -> Option<Kept> {
@@ -453,11 +454,12 @@ impl Driver<'_, '_> {
             return self.ctx.archive(workspace);
         }
         let could_not = |why: &str| self.incomplete(shadow, &read_progress(&events), why);
+        let as_said = |why: &str| self.incomplete_as_said(shadow, &read_progress(&events), why);
         if let Some(reason) = kept.as_ref().and_then(|kept| kept.refused.as_ref()) {
             return could_not(reason);
         }
         if let Some(reason) = self.machine_gone(shadow) {
-            return could_not(&reason);
+            return as_said(&reason);
         }
         if let Some(kept) = kept.as_ref().filter(|kept| kept.sent.is_none()) {
             return self.send(shadow, workspace, kept.clone());
@@ -478,14 +480,14 @@ impl Driver<'_, '_> {
             {
                 self.send(shadow, workspace, self.fresh(shadow, &events)?)
             }
-            Ok(CouncilReviewRead::Lost) => could_not(COUNCIL_LOST),
+            Ok(CouncilReviewRead::Lost) => as_said(COUNCIL_LOST),
             Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => could_not(&reason),
             Ok(CouncilReviewRead::Done(done)) => {
                 self.complete(shadow, &events, kept.as_ref(), done)
             }
             Ok(CouncilReviewRead::Unknown) if self.reads_left(shadow) => Ok(()),
             Ok(CouncilReviewRead::Unknown) => {
-                could_not("the council review's state is one this build does not know")
+                as_said("the council review's state is one this build does not know")
             }
             Err(error) if self.reads_left(shadow) => Err(error.into()),
             Err(error) => could_not(&format!(
@@ -875,10 +877,29 @@ impl Driver<'_, '_> {
     fn incomplete(&self, shadow: &Shadow, seen: &Seen, reason: &str) -> Result<(), RunError> {
         let public = if self.names_an_account(shadow, reason)? {
             ACCOUNT_NOT_USED
+        } else if self.names_a_machine(reason) {
+            MACHINE_COULD_NOT
         } else {
             reason
         };
         self.could_not_run(shadow, seen, public, reason)
+    }
+
+    fn incomplete_as_said(
+        &self,
+        shadow: &Shadow,
+        seen: &Seen,
+        reason: &str,
+    ) -> Result<(), RunError> {
+        self.could_not_run(shadow, seen, reason, reason)
+    }
+
+    fn names_a_machine(&self, reason: &str) -> bool {
+        let reason = reason.to_lowercase();
+        self.shared
+            .machines
+            .iter()
+            .any(|machine| names(&reason, &machine.name.to_lowercase()))
     }
 
     fn names_an_account(&self, shadow: &Shadow, reason: &str) -> Result<bool, RunError> {
@@ -959,11 +980,11 @@ impl Driver<'_, '_> {
         let ctx = self.ctx;
         let seen = read_progress(events);
         let Some(said) = ctx.council_said(done.seats)? else {
-            return self.incomplete(shadow, &seen, SEAT_SILENT);
+            return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         };
         let started = seats_started(events, shadow.k);
         if !council::all_answered(started.as_deref(), &said.seats) {
-            return self.incomplete(shadow, &seen, SEAT_SILENT);
+            return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         }
         let pr = self.pull_request(&seen)?;
         let tip = if merging::queued(self.shared, ctx.project.id) {
