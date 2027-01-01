@@ -119,7 +119,9 @@ impl Wait {
         match told {
             Told::Read(MessageRead::Waiting { reason }) => {
                 (self.maybe, self.sent) = (false, false);
-                self.reason = reason;
+                if !reason.is_empty() {
+                    self.reason = reason;
+                }
             }
             Told::Read(MessageRead::Typed) => {
                 self.maybe = true;

@@ -630,6 +630,21 @@ mod refusals {
     }
 
     #[test]
+    fn a_dropped_message_keeps_the_last_reason_when_its_last_answer_gives_none() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[item(session(7), "Rebase it.", false)]);
+        rig.hears(waiting("The session is still starting."));
+        rig.pass(30 * MINUTES);
+        rig.hears(waiting(""));
+        assert_eq!(
+            rig.states(),
+            [refused(
+                "The message was dropped after it waited 30 minutes. The session is still starting."
+            )]
+        );
+    }
+
+    #[test]
     fn a_machine_that_stays_away_is_refused_after_the_half_hour() {
         let mut rig = Rig::new();
         rig.asks(1, &[item(session(7), "Rebase it.", false)]);
