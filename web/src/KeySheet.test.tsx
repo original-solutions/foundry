@@ -182,11 +182,14 @@ describe("the Settings key's row says it is off in a field or a terminal", () =>
     expect(row?.[1]).toBe("Settings, while the keyboard is not in a field or a terminal");
   });
 
-  it("shows the same text in the ? sheet and on Settings › This browser", () => {
+  it("has every key that works anywhere on Settings › This browser too", () => {
     render(<Harness />);
     fireEvent.keyDown(document.body, { key: "?" });
     expect(screen.getByRole("dialog", { name: "Keyboard" }).textContent).toContain("Settings, while the keyboard is not in a field or a terminal");
-    render(<SettingsKeyboard {...pageProps()} />);
-    expect(screen.getAllByText("Settings, while the keyboard is not in a field or a terminal").length).toBeGreaterThan(0);
+    const { container } = render(<SettingsKeyboard {...pageProps()} />);
+    const caps = (keys: readonly string[]) => keys.join(" ");
+    const shown = [...container.querySelectorAll("dt")].map((keys) => caps([...keys.querySelectorAll("kbd")].map((cap) => cap.textContent!)));
+    expect(shown.sort()).toEqual(keyGroups.find((group) => group.where === "Anywhere")!.keys.map(([keys]) => caps(keys)).sort());
+    for (const words of container.querySelectorAll("dd")) expect(words.textContent).not.toBe("");
   });
 });
