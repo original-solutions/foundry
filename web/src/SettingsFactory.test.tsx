@@ -416,7 +416,7 @@ describe("SettingsFactory", () => {
       expect(within(banner()).getByText("Claiming new issues")).toBeDefined();
       expect(within(banner()).getByText("Off")).toBeDefined();
       expect(track().hasAttribute("data-checked")).toBe(false);
-      expect(track().className).toContain("bg-(--set-raised)");
+      expect(track().className).toContain("bg-(--set-bg)");
       fireEvent.click(claim());
       expect(claim().checked).toBe(true);
       expect(track().hasAttribute("data-checked")).toBe(true);

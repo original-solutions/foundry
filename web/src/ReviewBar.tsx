@@ -127,6 +127,7 @@ export function ReviewBar({
   stale,
   onLook,
   access,
+  className = "",
 }: {
   changes: Change[];
   onSave: () => Promise<Refusal[]>;
@@ -134,6 +135,7 @@ export function ReviewBar({
   stale: string[];
   onLook?: () => void;
   access?: Access;
+  className?: string;
 }) {
   const why = useId();
   const [answered, setAnswered] = useState<{ refusals: Refusal[]; shape?: string }>({ refusals: [] });
@@ -187,7 +189,7 @@ export function ReviewBar({
   };
 
   return (
-    <section aria-label="Unsaved changes" className="sticky bottom-0 z-10 mt-6 flex flex-wrap items-start gap-x-4 gap-y-2 border-t border-neutral-700 bg-neutral-900 px-4 py-3 text-xs text-neutral-200">
+    <section aria-label="Unsaved changes" className={`sticky bottom-0 z-10 mt-6 ${className} flex flex-wrap items-start gap-x-4 gap-y-2 border-t border-neutral-700 bg-neutral-900 px-4 py-3 text-xs text-neutral-200`}>
       <div className="min-w-0 flex-1">
         <span className="font-medium">{plural(changes.length, "change")}</span>
         <ul className="inline">

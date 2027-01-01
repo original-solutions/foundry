@@ -12,9 +12,13 @@ const LOOK: Record<Tone, { box: string; chevron: string }> = {
 
 const memberBox = `h-[34px] rounded-[7px] bg-(--set-card) text-[13px] font-medium text-(--set-text) ${outlined} ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none`;
 
+const drawnBox = `h-8 rounded-md bg-(--set-card) text-xs text-(--set-text) ${outlined} ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>input]:pl-2.5 [&>select]:pl-2.5 [&>select]:outline-none [&>svg]:right-2.5`;
+
 const MEMBER = {
   row: `${memberBox} [&>select]:pt-px`,
   dialog: `${memberBox} max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
+  drawn: `${drawnBox} max-md:h-11 max-md:bg-transparent max-md:text-sm max-md:text-(--set-muted) max-md:not-focus-visible:not-has-focus-visible:outline-transparent`,
+  field: `${drawnBox} [&>select]:pt-px max-md:[&>select]:pt-0 max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px] max-md:font-medium max-md:[&>select]:pl-3.5`,
 };
 
 export type MemberLook = keyof typeof MEMBER;

@@ -1,8 +1,8 @@
 import type { KeyboardEvent } from "react";
 
 const TONES = {
-  accent: { on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
-  status: { on: "border-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "border-(--set-err)/60 bg-(--set-err)/15", knobOff: "bg-(--set-err)" },
+  accent: { on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)", track: "border max-sm:h-8 max-sm:w-14", knob: "top-[3px] left-[3px] shadow-sm max-sm:size-6", slid: "max-sm:translate-x-6" },
+  status: { on: "outline-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)", track: "outline-1 outline-offset-[-0.5px] outline-solid", knob: "top-1 left-1", slid: "" },
 };
 
 export type SwitchTone = keyof typeof TONES;
@@ -14,9 +14,9 @@ export function SwitchTrack({ checked, disabled = false, tone = "accent" }: { ch
       aria-hidden="true"
       data-switch-track=""
       data-checked={checked ? "" : undefined}
-      className={`relative inline-flex h-7 w-12 shrink-0 rounded-full border transition-colors max-sm:h-8 max-sm:w-14 motion-reduce:transition-none ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
+      className={`relative inline-flex h-7 w-12 shrink-0 rounded-full transition-colors motion-reduce:transition-none ${look.track} ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
     >
-      <span className={`pointer-events-none absolute top-[3px] left-[3px] size-5 rounded-full shadow-sm transition-transform duration-200 ease-out max-sm:size-6 motion-reduce:transition-none ${checked ? `translate-x-5 ${look.knobOn} max-sm:translate-x-6` : look.knobOff}`} />
+      <span className={`pointer-events-none absolute size-5 rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `translate-x-5 ${look.knobOn} ${look.slid}` : look.knobOff}`} />
     </span>
   );
 }

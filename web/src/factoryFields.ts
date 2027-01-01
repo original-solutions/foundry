@@ -77,7 +77,7 @@ export const POOL_OPTIONS: { value: PoolMode; text: string }[] = [
   { value: "defer_bulk", text: "Issues without priority:high" },
 ];
 
-export type FactoryGroup = "runs" | "pool" | "timing";
+export type FactoryGroup = "runs" | "pool" | "timing" | "agent";
 
 export interface FactoryField extends Field<FactoryTexts> {
   name?: string;
@@ -97,17 +97,14 @@ const inMinutes = blankOr((v) => `${inUnits(Number(v), 60)} min`);
 
 export const everyFactoryField: FactoryField[] = [
   { key: "paused", label: "Claim new issues", help: "Runs already going carry on.", kind: "switch", show: (v) => (v ? "off" : "on"), also: "pause claims paused" },
-  { key: "model", label: "Model", help: "The model a run's session starts with. The Director always uses fable.", kind: "model", group: "runs" },
+  { key: "model", label: "Model", help: "The model a run's session starts with.", kind: "model", group: "runs" },
   { key: "effort", label: "Effort", help: "The effort a run's session starts with.", kind: "effort", group: "runs" },
-  { key: "agent", label: "Build agent", help: "The agent a build session runs on. Review and gate sessions stay on Claude.", show: agentText, group: "runs" },
-  { key: "codex_model", label: "Codex model", help: "The model a build starts with on Codex.", required: true, group: "runs" },
-  { key: "codex_effort", label: "Codex effort", help: "The effort a build starts with on Codex.", required: true, group: "runs" },
   { key: "max_runs", label: "Runs at once", help: "How many runs build at the same time across the fleet.", numeric: true, step: 1, uses: "runs", group: "runs" },
   { key: "max_gates", label: "Gates at once", name: "Max gates", help: "How many runs check their work at the same time.", numeric: true, step: 1, uses: "gates", group: "runs" },
   {
     key: "pool",
     label: "Hold back",
-    help: "Leaves matching issues unclaimed while every account is cooling down, or none is enabled. A gateway that can't be read holds nothing back.",
+    help: "Leaves matching issues unclaimed while every account is cooling down. A gateway that can't be read holds nothing back.",
     kind: "select",
     show: (v) => POOL_OPTIONS.find((o) => o.value === v)?.text ?? String(v),
     group: "pool",
@@ -115,10 +112,13 @@ export const everyFactoryField: FactoryField[] = [
   },
   { key: "poll_seconds", label: "Look for issues every", name: "Poll seconds", help: `From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`, numeric: true, step: 5, unit: "s", show: blankOr((v) => `${String(v)} s`), group: "timing", also: "poll interval" },
   { key: "feedback_seconds", label: "Check PRs for feedback every", name: "Feedback minutes", help: "How long it waits between looks at a pull request.", numeric: true, step: 60, unit: "min", scale: 60, show: inMinutes, group: "timing", also: "feedback interval" },
+  { key: "agent", label: "Build agent", help: "The agent a build session runs on. Review and gate sessions stay on Claude.", show: agentText, group: "agent" },
+  { key: "codex_model", label: "Codex model", help: "The model a build starts with on Codex.", required: true, group: "agent" },
+  { key: "codex_effort", label: "Codex effort", help: "The effort a build starts with on Codex.", required: true, group: "agent" },
 ];
 
 const codexHelp: Partial<Record<keyof FactoryTexts, string>> = {
-  model: "Review and gate sessions start with this model. Builds run on Codex, with the model and effort set for it. The Director always uses fable.",
+  model: "Review and gate sessions start with this model. Builds run on Codex, with the model and effort set for it.",
   effort: "The effort review and gate sessions start with. A build starts with the Codex effort.",
 };
 
