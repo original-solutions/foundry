@@ -215,6 +215,7 @@ fn a_stop_by_hand_while_the_arbiter_rules_ends_the_arbiter_session() {
 
 mod a_projects_own_responses {
     use super::*;
+    use crate::factory::worker::RulingStop;
     use foundry_proto::settings::{DirectorResponses, DisputedFindingMode};
 
     fn opposed(rig: &mut Rig, mine: DisputedFindingMode, theirs: DisputedFindingMode) {
@@ -231,7 +232,7 @@ mod a_projects_own_responses {
     }
 
     fn ends_the_ruling(rig: &Rig) -> bool {
-        rig.worker.inner.calls().contains(&Call::EndSessions {
+        rig.worker.inner.calls().contains(&Call::StopArbiter {
             workspace: arbiter_workspace(),
         })
     }
@@ -264,11 +265,18 @@ mod a_projects_own_responses {
             assert_eq!(arbiter_starts(&rig), 1);
             opposed(&mut rig, mine, theirs);
             show(&mut rig, &run, true);
+            rig.worker.inner.on_stop_arbiter(Ok(RulingStop::BeforePost));
 
             let report = rig.pass();
 
             assert_eq!(report.failed, None, "{report:?}");
             assert_eq!(ends_the_ruling(&rig), ended, "{mine:?}");
+            assert_eq!(
+                rig.hub.labels(5) == ["factory:stuck"],
+                ended,
+                "{mine:?}: {:?}",
+                rig.hub.labels(5)
+            );
         }
     }
 

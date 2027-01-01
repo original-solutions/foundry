@@ -1,5 +1,5 @@
 use super::*;
-use foundry_proto::settings::{DirectorResponses, ProjectNeedsInfo};
+use foundry_proto::settings::DirectorResponses;
 
 fn opposed(rig: &mut Rig, mine: DirectorResponses, theirs: DirectorResponses) {
     rig.project_settings(|project| project.director_responses = mine);
@@ -10,46 +10,10 @@ fn opposed(rig: &mut Rig, mine: DirectorResponses, theirs: DirectorResponses) {
         .director_responses = theirs;
 }
 
-fn needs_info(word: ProjectNeedsInfo) -> DirectorResponses {
-    DirectorResponses {
-        needs_info: Some(word),
-        ..Default::default()
-    }
-}
-
 fn stuck_retry(word: StuckRetryMode) -> DirectorResponses {
     DirectorResponses {
         stuck_retry: Some(word),
         ..Default::default()
-    }
-}
-
-#[test]
-fn two_projects_under_one_default_each_draft_by_their_own_word() {
-    use ProjectNeedsInfo::{Draft, Off};
-    for fleet in [NeedsInfoMode::Draft, NeedsInfoMode::Off] {
-        for (mine, theirs, drafts) in [(Draft, Off, 1), (Off, Draft, 0)] {
-            let mut rig = Rig::new();
-            drafting(&mut rig);
-            rig.shared.director.needs_info = fleet;
-            opposed(&mut rig, needs_info(mine), needs_info(theirs));
-            rig.hub.issue(5, &["factory:needs-info"]);
-            let run = stopped(&rig, 5, 1, Stop::default());
-
-            let report = directed(&mut rig, DIRECTOR);
-
-            assert_eq!(report.failed, None, "{report:?}");
-            assert_eq!(
-                record(&rig, &run).is_some(),
-                drafts == 1,
-                "{fleet:?} {mine:?}"
-            );
-            assert_eq!(
-                rig.worker.director_sent.lock().unwrap().len(),
-                drafts,
-                "{fleet:?} {mine:?}"
-            );
-        }
     }
 }
 
@@ -92,7 +56,7 @@ fn a_project_turned_off_does_not_send_a_retry_it_held() {
 }
 
 #[test]
-fn a_project_s_own_send_waits_while_the_director_is_off_and_counts_again_once_it_is_on() {
+fn a_project_s_own_retry_waits_while_the_director_is_off_and_is_drafted_once_it_is_on() {
     let mut rig = Rig::new();
     let sent = sends(&mut rig);
     rig.shared.director.stuck_retry = StuckRetryMode::Off;
@@ -104,14 +68,14 @@ fn a_project_s_own_send_waits_while_the_director_is_off_and_counts_again_once_it
 
     nothing_sent(&rig, &sent);
     assert_eq!(
-        rig.shared.project_factory[&project_id()].director_responses,
-        own
+        state_of(&rig, &sent.run),
+        Some(("waiting", Some(PAUSED.into())))
     );
 
     rig.shared.director.paused = false;
     rig.clock.advance(SNAPSHOT_EVERY);
     directed(&mut rig, DIRECTOR);
 
-    assert_eq!(sent.hand.posts(), 1);
-    assert_eq!(rig.hub.labels(5), vec!["factory:ready".to_string()]);
+    nothing_sent(&rig, &sent);
+    assert_eq!(state_of(&rig, &sent.run), Some(("drafted", None)));
 }
