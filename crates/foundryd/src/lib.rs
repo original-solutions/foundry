@@ -7,6 +7,7 @@ pub mod antigravity;
 pub mod api;
 pub mod attention;
 pub mod base64;
+pub mod capacity;
 pub mod claude_auth;
 pub mod cli_install;
 pub mod cli_update;

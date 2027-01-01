@@ -1,9 +1,19 @@
 use std::fs::{File, Metadata, OpenOptions};
-use std::io;
+use std::io::{self, Read as _, Write as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::Path;
 
+use nix::dir::Dir;
+use nix::errno::Errno;
+use nix::fcntl::{OFlag, open, openat, renameat};
 use nix::libc;
+use nix::sys::stat::{Mode, mkdirat};
+use nix::unistd::{UnlinkatFlags, unlinkat};
+
+const FOLDER: OFlag = OFlag::O_RDONLY
+    .union(OFlag::O_DIRECTORY)
+    .union(OFlag::O_CLOEXEC);
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Plain {
@@ -14,9 +24,7 @@ pub struct Plain {
 pub const WHOLE: u64 = u64::MAX;
 
 pub fn plain_file(worktree: &Path, relative: &str, cap: u64) -> io::Result<Plain> {
-    use nix::fcntl::{OFlag, open, openat};
-    use nix::sys::stat::{Mode, SFlag, fstat};
-    use std::io::Read as _;
+    use nix::sys::stat::{SFlag, fstat};
     let (folders, name) = relative.rsplit_once('/').unwrap_or(("", relative));
     let mut folder = open(
         worktree,
@@ -54,6 +62,98 @@ pub fn plain_file(worktree: &Path, relative: &str, cap: u64) -> io::Result<Plain
 pub(crate) async fn read_plain(worktree: &Path, relative: &str, cap: u64) -> io::Result<Plain> {
     let (worktree, relative) = (worktree.to_path_buf(), relative.to_owned());
     tokio::task::spawn_blocking(move || plain_file(&worktree, &relative, cap)).await?
+}
+
+pub(crate) const MOST_READ: u64 = 64 * 1024;
+
+#[derive(Debug)]
+pub(crate) struct Folder(OwnedFd);
+
+impl Folder {
+    pub(crate) fn make(home: &Path, parts: &[&str]) -> io::Result<Self> {
+        let folder = open(home, FOLDER, Mode::empty())?;
+        parts
+            .iter()
+            .try_fold(Self(folder), |folder, part| folder.make_inner(part))
+    }
+
+    pub(crate) fn open(home: &Path, parts: &[&str]) -> io::Result<Self> {
+        let folder = open(home, FOLDER, Mode::empty())?;
+        parts
+            .iter()
+            .try_fold(Self(folder), |folder, part| folder.inner(part))
+    }
+
+    fn inner(&self, name: &str) -> io::Result<Self> {
+        let flags = FOLDER | OFlag::O_NOFOLLOW;
+        Ok(Self(openat(&self.0, name, flags, Mode::empty())?))
+    }
+
+    fn make_inner(&self, name: &str) -> io::Result<Self> {
+        match mkdirat(&self.0, name, Mode::S_IRWXU) {
+            Ok(()) | Err(Errno::EEXIST) => self.inner(name),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(crate) fn names(&self) -> io::Result<Vec<String>> {
+        let mut names = Vec::new();
+        for entry in Dir::openat(&self.0, ".", FOLDER, Mode::empty())?.iter() {
+            if let Ok(name) = entry?.file_name().to_str() {
+                names.push(name.to_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn existing(&self, name: &str) -> io::Result<File> {
+        self.plain(name, OFlag::O_RDWR)
+    }
+
+    pub(crate) fn existing_or_new(&self, name: &str) -> io::Result<File> {
+        match self.new_file(name) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => self.existing(name),
+            made => made,
+        }
+    }
+
+    pub(crate) fn new_file(&self, name: &str) -> io::Result<File> {
+        self.plain(name, OFlag::O_RDWR | OFlag::O_CREAT | OFlag::O_EXCL)
+    }
+
+    fn plain(&self, name: &str, access: OFlag) -> io::Result<File> {
+        let flags = access | OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK | OFlag::O_CLOEXEC;
+        let mode = Mode::S_IRUSR | Mode::S_IWUSR;
+        let file = File::from(openat(&self.0, name, flags, mode)?);
+        must_be_plain(&file.metadata()?)?;
+        Ok(file)
+    }
+
+    pub(crate) fn read(&self, name: &str) -> io::Result<Vec<u8>> {
+        let mut text = Vec::new();
+        self.plain(name, OFlag::O_RDONLY)?
+            .take(MOST_READ + 1)
+            .read_to_end(&mut text)?;
+        if text.len() as u64 > MOST_READ {
+            return Err(io::Error::other("the file is too large"));
+        }
+        Ok(text)
+    }
+
+    pub(crate) fn replace(&self, name: &str, text: &[u8]) -> io::Result<()> {
+        let beside = format!(".{name}.new");
+        self.remove(&beside)?;
+        self.new_file(&beside)?.write_all(text)?;
+        renameat(&self.0, beside.as_str(), &self.0, name)?;
+        Ok(())
+    }
+
+    pub(crate) fn remove(&self, name: &str) -> io::Result<()> {
+        match unlinkat(&self.0, name, UnlinkatFlags::NoRemoveDir) {
+            Ok(()) | Err(Errno::ENOENT) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
 }
 
 pub(crate) fn is_missing_or_a_link(error: &io::Error) -> bool {
@@ -154,5 +254,62 @@ mod tests {
         std::fs::create_dir_all(tree.path().join(RESULT)).unwrap();
         let error = plain_file(tree.path(), RESULT, WHOLE).unwrap_err();
         assert!(!is_missing_or_a_link(&error), "{error}");
+    }
+
+    #[test]
+    fn a_folder_is_made_closed_and_a_link_in_its_path_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (home, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        Folder::make(home.path(), &["one", "two"]).unwrap();
+        Folder::make(home.path(), &["one", "two"]).unwrap();
+        let mode = std::fs::metadata(home.path().join("one/two")).unwrap();
+        assert_eq!(mode.permissions().mode() & 0o777, 0o700);
+
+        symlink(outside.path(), home.path().join("link")).unwrap();
+        Folder::make(home.path(), &["link", "two"]).unwrap_err();
+        Folder::open(home.path(), &["link"]).unwrap_err();
+        Folder::open(home.path(), &["missing"]).unwrap_err();
+        assert!(std::fs::read_dir(outside.path()).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn a_folders_file_is_replaced_whole_and_read_back() {
+        let home = tempfile::tempdir().unwrap();
+        let folder = Folder::make(home.path(), &["one"]).unwrap();
+        std::fs::write(home.path().join("one/.a.new"), "left by a kill").unwrap();
+        folder.replace("a", b"first").unwrap();
+        folder.replace("a", b"2").unwrap();
+        assert_eq!(folder.read("a").unwrap(), b"2");
+        assert!(folder.names().unwrap().contains(&"a".to_owned()));
+        folder.remove("a").unwrap();
+        folder.remove("a").unwrap();
+        assert!(!folder.names().unwrap().contains(&"a".to_owned()));
+    }
+
+    #[test]
+    fn a_folder_refuses_all_but_a_plain_file_of_64_kb() {
+        let (home, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let folder = Folder::make(home.path(), &["one"]).unwrap();
+        let (held, secret) = (home.path().join("one"), outside.path().join("secret"));
+        std::fs::write(&secret, "secret").unwrap();
+        symlink(&secret, held.join("link")).unwrap();
+        std::fs::hard_link(&secret, held.join("second")).unwrap();
+        std::fs::create_dir(held.join("folder")).unwrap();
+        nix::unistd::mkfifo(&held.join("pipe"), Mode::S_IRWXU).unwrap();
+        for name in ["link", "second", "folder", "pipe"] {
+            folder.read(name).expect_err(name);
+            folder.existing(name).expect_err(name);
+            folder.existing_or_new(name).expect_err(name);
+        }
+
+        folder.replace("link", b"mine").unwrap();
+        assert_eq!(std::fs::read(&secret).unwrap(), b"secret");
+        assert_eq!(folder.read("link").unwrap(), b"mine");
+
+        let most = vec![b'a'; usize::try_from(MOST_READ).unwrap()];
+        std::fs::write(held.join("most"), &most).unwrap();
+        assert_eq!(folder.read("most").unwrap(), most);
+        std::fs::write(held.join("more"), [most, vec![b'a']].concat()).unwrap();
+        folder.read("more").unwrap_err();
     }
 }
