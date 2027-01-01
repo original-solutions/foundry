@@ -210,4 +210,74 @@ mod tests {
         drop(held);
         assert_eq!(waiting(home.path()).compiles, 1);
     }
+
+    mod sampled {
+        use std::fs::File;
+        use std::sync::Mutex;
+
+        use foundry_proto::ids::MachineId;
+        use foundry_proto::record::MachineSample;
+
+        use super::*;
+        use crate::store::Store;
+        use crate::workspaces::tidy::ArchiveRefusals;
+
+        struct Waits {
+            home: tempfile::TempDir,
+            queue: Queue,
+            _life: File,
+        }
+
+        impl Waits {
+            fn for_90_seconds() -> Self {
+                let home = tempfile::tempdir().unwrap();
+                let queue = Queue::make(home.path()).unwrap();
+                let held = queue.hold(Duration::ZERO).unwrap();
+                let (ticket, life) = held.join().unwrap();
+                let now = millis(&SystemClock);
+                held.write(&Record {
+                    ticket,
+                    began: now - 90_000,
+                    written: now,
+                    ..record("a", State::Waits, 0, 0)
+                })
+                .unwrap();
+                drop(held);
+                Self {
+                    home,
+                    queue,
+                    _life: life,
+                }
+            }
+
+            fn sample(&self) -> MachineSample {
+                let store = Mutex::new(Store::open(&self.home.path().join("foundry.db")).unwrap());
+                crate::machine::write_sample(
+                    &store,
+                    MachineId::random(),
+                    self.home.path(),
+                    &ArchiveRefusals::default(),
+                )
+                .unwrap()
+                .body
+            }
+        }
+
+        #[test]
+        fn the_machines_sample_says_how_many_compiles_wait_and_the_longest_wait() {
+            let sample = Waits::for_90_seconds().sample();
+            assert_eq!(sample.compiles_waiting, 1);
+            assert!((90..95).contains(&sample.longest_wait_secs));
+        }
+
+        #[test]
+        fn a_queue_that_cannot_be_read_does_not_delay_the_sample() {
+            let waits = Waits::for_90_seconds();
+            let _held = waits.queue.hold(Duration::ZERO).unwrap();
+            let started = std::time::Instant::now();
+            let sample = waits.sample();
+            assert!(started.elapsed() < Duration::from_secs(2));
+            assert_eq!((sample.compiles_waiting, sample.longest_wait_secs), (0, 0));
+        }
+    }
 }
