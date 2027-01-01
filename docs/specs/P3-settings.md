@@ -161,7 +161,7 @@ Under the list are the release (the update checklist while one waits, which stil
 
 On a wide screen a machine's page lists the other machines at its left, in coordinator order, with a link back to All machines above them. On a desktop it has the same parts in the same order for every machine:
 
-1. Its name, with a rename, its standing, Take new work, and Reset to fleet defaults. Then one row per limit: the live value, the fleet's default, and `Inherited` with Override, or the machine's own value with Use default. Under them, one line for Take new work and one for each limit say what it does. On a phone each limit is one row with its value, and a tap opens its controls.
+1. Its name, with a rename, its standing, Take new work, and Reset to fleet defaults. Then one row per limit: the live value, the fleet's default, and `Inherited` with Override, or the machine's own value with Use default. Under them, one line for Take new work and one for each limit say what it does. On a phone the machine's name is the page's heading, and each limit is one row with its value: a tap opens its controls and what it does.
 2. AI accounts. One row per agent provider, with its sign-in on this machine and what starts one.
 3. Update. Shown only while a release is ready on the machine: "v0.11.2 is ready", and Install, which sends that machine's ready tag to `POST /api/machines/{id}/update`. Installing on the machine serving the page restarts it, and the page says so before it sends.
 4. On this machine. The factory runs and sessions there now, each linking to its terminal. `Open in Machines view →` opens `/machines`.

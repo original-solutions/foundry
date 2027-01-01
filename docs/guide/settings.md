@@ -334,6 +334,8 @@ Each row is one machine, in coordinator order. Click it to open the machine's pa
 - **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk. When compiles on the machine [wait for memory](machines.md#limits), the row also shows how many.
 - **AI providers**: how many of the agent providers have a working sign-in there, such as `3 / 4`. Point at the bars for each one's state. **AI accounts** opens [their page](#ai-accounts).
 
+On a phone a row is shorter. Beside the name it has the sessions, such as `1 / 3`, or `Paused`. Under it is one line, such as `0.93 load · 2 providers`: the load per core, and how many agent providers have a working sign-in, or how many limits of its own the machine has, such as `1 override`. That line says `Coordinator`, `Offline` or `Unknown` when the machine is one, and does not say `Online`. The coordinator's load is there only when the machine is past a limit, and a paused machine with nothing running says `No new sessions`. Open the machine's page for each limit and each provider.
+
 **Fleet overview**, under the list, opens the [machines view](machines.md).
 
 ### Change the coordinator order
@@ -393,7 +395,7 @@ The section shows only while an update waits.
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
 - **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
 
-On a phone, **Take new work** is under **AI accounts**, and **Update** is under **On this machine**.
+On a phone, the machine's name is the page's heading, and the page does not list the other machines. **Take new work** is under **AI accounts**, and **Update** is under **On this machine**.
 
 ![A machine's page: its name and switch, three placement limits with one overridden, what each control does, its AI accounts, and under them what runs on it](images/settings-machine.png)
 
@@ -417,7 +419,7 @@ Limits keep a machine from taking more work than you want. They apply when Found
 
 A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one. On a phone, tap a limit to open its controls.
 
-A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. On a phone, a limit says it once you tap it. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
 The machine's card then shows the limits in effect, its own and the fleet's together, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. A machine still on an older Foundry does not know the fleet's limits, so it places work by the machine's own alone, and its pages show only the machine's own limits, or **No limits**. A much older Foundry, from before a limit could be left blank, shows a blank limit as the number Foundry stores for it: `4294967295` sessions, a load per core of `1.7976931348623157e+308`, and `0 GB disk free`. Each means the machine has no value of its own.
 
