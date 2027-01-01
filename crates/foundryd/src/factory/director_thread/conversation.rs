@@ -17,6 +17,7 @@ use serde_json::json;
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::acts::{self, Acting, Cards, Due, Results};
+use super::asking::Asking;
 use super::body::{self, Project, Turn};
 use super::hand_off::HandOff;
 use super::message::Telling;
@@ -1198,7 +1199,25 @@ pub async fn run(driver: Driver) {
         driver.hide.clone(),
         driver.wall.clone(),
     );
+    let eyes = Eyes::new(
+        driver.me,
+        driver.store.clone(),
+        driver.hide.clone(),
+        GitHubReads {
+            github: driver.github.clone(),
+            clock: driver.clock.clone(),
+        },
+    );
+    let asking = Asking::new(
+        driver.me,
+        driver.store.clone(),
+        driver.hide.clone(),
+        driver.wall.clone(),
+        driver.issues.clone(),
+        eyes,
+    );
     tokio::join!(
+        while_acting(&driver, asking, LOOK_EVERY),
         while_acting(&driver, conversation, LOOK_EVERY),
         while_acting(&driver, acting, LOOK_EVERY),
         while_acting(&driver, telling, LOOK_EVERY),

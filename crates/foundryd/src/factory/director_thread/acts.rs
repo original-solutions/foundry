@@ -1119,7 +1119,7 @@ fn outside(act: &DirectorAct, asked: Option<&DirectorAction>) -> Option<&'static
     (!named).then_some(OUTSIDE)
 }
 
-fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
+pub(super) fn project_of(settings: &SharedSettings, repo: &str) -> Option<ProjectId> {
     let watching = watched(settings)
         .into_iter()
         .find(|held| held.repo.eq_ignore_ascii_case(repo))

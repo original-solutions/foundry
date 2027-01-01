@@ -708,9 +708,10 @@ mod tests {
 
     use super::HandOff;
     use crate::factory::director_thread::message::{MessageAsk, Told};
+    use crate::factory::director_thread::question::{QuestionAsk, QuestionRead, QuestionStart};
     use crate::factory::director_thread::sessions::{
-        LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
-        ThreadStart, ThreadState, ThreadTranscript,
+        LastMessages, NotPlaced, QuestionPlace, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
+        ThreadSessions, ThreadStart, ThreadState, ThreadTranscript,
     };
     use crate::factory::ledger::testing::{T0, hiding, open_store, shown};
     use crate::factory::ledger::{Hide, WallClock, format_ts};
@@ -1012,6 +1013,30 @@ mod tests {
 
         fn message(&self, _: MachineId, _: &MessageAsk) -> Told {
             panic!("a hand-off sends no session a message")
+        }
+
+        fn place_question(&self, _: ProjectId) -> QuestionPlace {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn hold_question(&self, _: Option<MachineId>) {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn ask_council(
+            &self,
+            _: MachineId,
+            _: &QuestionStart,
+        ) -> Result<QuestionRead, WorkerError> {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn council_read(&self, _: MachineId, _: &QuestionAsk) -> Result<QuestionRead, WorkerError> {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn council_stop(&self, _: MachineId, _: &QuestionAsk) -> Result<QuestionRead, WorkerError> {
+            panic!("a hand-off asks the council nothing")
         }
     }
 

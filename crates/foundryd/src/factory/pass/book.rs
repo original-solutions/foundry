@@ -7,6 +7,8 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
 
 use super::{Known, launched, placements};
+use crate::factory::council::ready;
+use crate::factory::director_thread::sessions::QuestionPlace;
 use crate::factory::gate;
 use crate::factory::ledger::steps::QueuedKind;
 use crate::factory::lifecycle::State;
@@ -31,6 +33,7 @@ pub(super) struct BookState {
     pub(super) seen: BTreeMap<ProjectId, BTreeMap<ProjectId, (u64, u32)>>,
     pub(super) queue: Vec<Queued>,
     threads: Vec<ThreadSlot>,
+    question: Option<Hold>,
 }
 
 #[derive(Debug)]
@@ -504,6 +507,7 @@ impl BookState {
         let threads = u32::try_from(self.threads.len()).unwrap_or(u32::MAX);
         max.saturating_sub(self.total(|h| h.gates))
             .saturating_sub(threads)
+            .saturating_sub(u32::from(self.question.is_some()))
     }
 
     fn unbound(&self, machine: MachineId, starting: bool) -> Option<usize> {
@@ -665,6 +669,7 @@ impl BookState {
             .flatten()
             .chain(self.threads.iter().map(|thread| &thread.hold))
             .filter(|hold| hold.counts(view))
+            .chain(&self.question)
         {
             let n: &mut u32 = on.entry(hold.machine).or_insert(0);
             *n = n.saturating_add(1);
@@ -930,6 +935,53 @@ impl Book {
         {
             held.gates = held.gates.saturating_sub(1);
         }
+    }
+
+    pub(crate) fn place_question(
+        &self,
+        view: &dyn FleetView,
+        settings: &SharedSettings,
+        project: ProjectId,
+    ) -> QuestionPlace {
+        let members = &settings.council.members;
+        if let Some(missing) = ready::cannot_answer(members, settings, view) {
+            return QuestionPlace::Never(missing);
+        }
+        let mut state = self.lock();
+        state.question = None;
+        let on = state.counted(view);
+        let need = placing::Need::Shadow;
+        let kept = state.for_gates(view, settings, &settings.paused, None, None, need);
+        let who = placing::For::project("", settings, project)
+            .ready_for(settings, ready::wanted(members))
+            .tokenless();
+        let placed = placing::place_check(
+            view,
+            settings,
+            who,
+            need,
+            &|machine| on.get(&machine).copied().unwrap_or(0),
+            &kept,
+        );
+        let machine = match placed {
+            Ok(machine) => machine,
+            Err(refused) => return QuestionPlace::Waits(refused.reasons.join("; ")),
+        };
+        let max = settings.factory.clone().unwrap_or_default().max_gates;
+        let ahead = state
+            .queue
+            .iter()
+            .filter(|entry| !entry.room && entry.live())
+            .count();
+        if u32::try_from(ahead).unwrap_or(u32::MAX) >= state.gates_free(max) {
+            return QuestionPlace::Waits("no gate slot is free".to_owned());
+        }
+        state.question = Some(Hold::picked(machine));
+        QuestionPlace::On(machine)
+    }
+
+    pub(crate) fn hold_question(&self, machine: Option<MachineId>) {
+        self.lock().question = machine.map(Hold::picked);
     }
 
     pub(crate) fn place_thread(
@@ -1696,3 +1748,8 @@ mod protocol_floor {
         }
     }
 }
+
+#[cfg(test)]
+#[cfg(not(macos_check))]
+#[path = "question_tests.rs"]
+mod question_tests;

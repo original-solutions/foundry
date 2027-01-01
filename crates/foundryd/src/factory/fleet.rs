@@ -22,16 +22,18 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::DIRECTOR_SIGHT_SINCE;
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::{COUNCIL_ASK_SINCE, DIRECTOR_SIGHT_SINCE};
+use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Answering;
 use super::director_thread::message::{MessageAsk, Told};
+use super::director_thread::question::{QuestionAsk, QuestionRead, QuestionStart};
 use super::director_thread::sessions::{
-    LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
-    ThreadStart, ThreadState,
+    LastMessages, NotPlaced, QuestionPlace, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
+    ThreadSessions, ThreadStart, ThreadState,
 };
 use super::held::SANDBOX_REFUSED;
 use super::messages::Message;
@@ -819,6 +821,40 @@ fn speaks_sight(protocols: &BTreeMap<MachineId, u16>, machine: MachineId) -> boo
         .is_some_and(|speaks| *speaks >= DIRECTOR_SIGHT_SINCE)
 }
 
+fn too_old_to_ask(
+    settings: &SharedSettings,
+    protocols: &BTreeMap<MachineId, u16>,
+) -> Option<String> {
+    let old: Vec<&str> = settings
+        .machines
+        .iter()
+        .filter(|machine| {
+            protocols
+                .get(&machine.id)
+                .is_some_and(|speaks| *speaks < COUNCIL_ASK_SINCE)
+        })
+        .map(|machine| machine.name.as_str())
+        .collect();
+    (!old.is_empty()).then(|| {
+        format!(
+            "{} runs a Foundry too old to ask the council; update it",
+            old.join(", ")
+        )
+    })
+}
+
+impl FleetThreads {
+    fn council(
+        &self,
+        machine: MachineId,
+        step: &str,
+        body: Value,
+    ) -> Result<QuestionRead, WorkerError> {
+        let answer = self.ask(machine, &format!("question/{step}"), body)?;
+        thread_answer(&answer)
+    }
+}
+
 impl ThreadSessions for FleetThreads {
     fn takes_sight(&self, machine: MachineId) -> bool {
         speaks_sight(&self.worker.reach.peers.protocols(), machine)
@@ -950,6 +986,57 @@ impl ThreadSessions for FleetThreads {
                     Told::Read,
                 ),
         }
+    }
+
+    fn place_question(&self, project: ProjectId) -> QuestionPlace {
+        let Reach { store, peers, .. } = &self.worker.reach;
+        let me = peers.me();
+        let online = peers.online();
+        let protocols = peers.protocols();
+        let read = {
+            let store = lock(store);
+            StoreView::read(&store, me, online, BTreeMap::new())
+                .and_then(|view| Ok((view, store.settings()?)))
+        };
+        let (view, settings) = match read {
+            Ok(read) => read,
+            Err(error) => {
+                let said = format!("the store could not be read: {error}");
+                return QuestionPlace::Waits(redact(&said));
+            }
+        };
+        if let Some(old) = too_old_to_ask(&settings, &protocols) {
+            return QuestionPlace::Never(old);
+        }
+        self.book.place_question(&view, &settings, project)
+    }
+
+    fn hold_question(&self, machine: Option<MachineId>) {
+        self.book.hold_question(machine);
+    }
+
+    fn ask_council(
+        &self,
+        machine: MachineId,
+        start: &QuestionStart,
+    ) -> Result<QuestionRead, WorkerError> {
+        self.council(machine, "start", serde_json::json!(start))
+    }
+
+    fn council_read(
+        &self,
+        machine: MachineId,
+        ask: &QuestionAsk,
+    ) -> Result<QuestionRead, WorkerError> {
+        self.council(machine, "read", serde_json::json!(ask))
+    }
+
+    fn council_stop(
+        &self,
+        machine: MachineId,
+        ask: &QuestionAsk,
+    ) -> Result<QuestionRead, WorkerError> {
+        self.council(machine, "stop", serde_json::json!(ask))
     }
 }
 
@@ -3525,6 +3612,37 @@ mod tests {
             assert!(!speaks_sight(&protocols, older));
             assert!(speaks_sight(&protocols, newer));
             assert!(!speaks_sight(&protocols, unknown));
+        }
+
+        #[test]
+        fn a_listed_machine_known_to_be_too_old_keeps_the_council_from_being_asked() {
+            let (old, new, unknown) = (
+                MachineId::random(),
+                MachineId::random(),
+                MachineId::random(),
+            );
+            let listed = |id, name: &str| foundry_proto::settings::Machine {
+                id,
+                name: name.to_owned(),
+                address: String::new(),
+                key: Default::default(),
+            };
+            let mut settings = SharedSettings {
+                machines: vec![
+                    listed(old, "mac"),
+                    listed(new, "vps"),
+                    listed(unknown, "pi"),
+                ],
+                ..SharedSettings::default()
+            };
+            let protocols =
+                BTreeMap::from([(old, COUNCIL_ASK_SINCE - 1), (new, COUNCIL_ASK_SINCE)]);
+            assert_eq!(
+                too_old_to_ask(&settings, &protocols),
+                Some("mac runs a Foundry too old to ask the council; update it".to_owned())
+            );
+            settings.machines.remove(0);
+            assert_eq!(too_old_to_ask(&settings, &protocols), None);
         }
 
         #[test]

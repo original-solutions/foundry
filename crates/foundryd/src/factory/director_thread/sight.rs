@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use foundry_proto::director_thread::DirectorIssue;
 use foundry_proto::factory::{
     FactoryStatus, HeldUp, HeldUpKind, IssueKey, MergeQueue, RunId, Target,
 };
@@ -562,43 +563,139 @@ impl Eyes {
         for (one, seen) in wanted.iter().zip(&seen).rev() {
             let (repo, issue) = (&one.watched.repo, &one.issue);
             counts.issues += 1;
-            let mut line = json!({
-                "project": one.project,
-                "issue": issue_name(repo, issue.number),
-                "author": issue.author,
-            });
             match seen {
-                Seen::Approved {
-                    blockers,
-                    comments,
-                    comments_left_out,
-                } => {
-                    let title = self.shown(&issue.title);
-                    line["title"] = json!(title);
-                    titles.approved.insert(one.key(), title);
-                    line["labels"] = json!(issue.labels);
-                    line["blocked_by"] = json!(blockers);
-                    line["body"] = json!(self.shown(&issue.body));
-                    line["comments"] = json!(comments);
-                    if *comments_left_out > 0 {
-                        line["older_comments_left_out"] = json!(comments_left_out);
-                    }
+                Seen::Approved { .. } => {
+                    titles.approved.insert(one.key(), self.shown(&issue.title));
                 }
-                Seen::NotApproved => {
-                    counts.not_approved += 1;
-                    line["approval"] = json!("not approved");
-                }
-                Seen::NotRead(why) => {
-                    counts.not_read += 1;
-                    line["not_read"] = json!(self.shown(why));
-                }
+                Seen::NotApproved => counts.not_approved += 1,
+                Seen::NotRead(_) => counts.not_read += 1,
             }
-            lines.push(issue_name(repo, issue.number), &line);
+            lines.push(issue_name(repo, issue.number), &self.issue_line(one, seen));
         }
         for (name, note) in notes {
             lines.push(name, &note);
         }
         (lines.text(), titles)
+    }
+
+    fn issue_line(&self, one: &Wanted, seen: &Seen) -> Value {
+        let (repo, issue) = (&one.watched.repo, &one.issue);
+        let mut line = json!({
+            "project": one.project,
+            "issue": issue_name(repo, issue.number),
+            "author": issue.author,
+        });
+        match seen {
+            Seen::Approved {
+                blockers,
+                comments,
+                comments_left_out,
+            } => {
+                line["title"] = json!(self.shown(&issue.title));
+                line["labels"] = json!(issue.labels);
+                line["blocked_by"] = json!(blockers);
+                line["body"] = json!(self.shown(&issue.body));
+                line["comments"] = json!(comments);
+                if *comments_left_out > 0 {
+                    line["older_comments_left_out"] = json!(comments_left_out);
+                }
+            }
+            Seen::NotApproved => line["approval"] = json!("not approved"),
+            Seen::NotRead(why) => line["not_read"] = json!(self.shown(why)),
+        }
+        line
+    }
+
+    pub(super) fn named_issues(
+        &self,
+        settings: &SharedSettings,
+        snapshots: &Issues,
+        named: &[DirectorIssue],
+    ) -> Vec<String> {
+        let on = watched(settings);
+        let off = projects_off(settings, &on);
+        let all: Vec<Watched> = on.into_iter().chain(off).collect();
+        named
+            .iter()
+            .map(|one| {
+                let found = all
+                    .iter()
+                    .find(|watched| watched.repo.eq_ignore_ascii_case(&one.repo))
+                    .and_then(|watched| {
+                        let issue = snapshots(&watched.repo)?
+                            .issues
+                            .iter()
+                            .find(|issue| issue.number == one.issue)?
+                            .clone();
+                        let project = settings
+                            .project(watched.project)
+                            .map_or_else(|| watched.repo.clone(), |project| project.name.clone());
+                        Some(Wanted {
+                            project,
+                            watched: watched.clone(),
+                            issue,
+                        })
+                    });
+                let Some(wanted) = found else {
+                    return json!({
+                        "issue": issue_name(&one.repo, one.issue),
+                        "not_read": "it is not among the open issues Foundry has read",
+                    })
+                    .to_string();
+                };
+                let wanted: Arc<[Wanted]> = Arc::from([wanted]);
+                let seen = self.reader.seen(settings, &wanted);
+                wanted
+                    .iter()
+                    .zip(&seen)
+                    .map(|(one, seen)| self.issue_line(one, seen).to_string())
+                    .collect()
+            })
+            .collect()
+    }
+
+    pub(super) fn last_words(
+        &self,
+        sessions: &dyn ThreadSessions,
+        run: &RunId,
+    ) -> Result<String, StoreError> {
+        let found = self.run_session(run)?;
+        let Some((machine, session)) = found else {
+            return Ok("The run has no session to read.".to_owned());
+        };
+        let answer = sessions.last_messages(machine, &[session]);
+        Ok(match answer {
+            Ok(last) => last.messages.get(&session).map_or_else(
+                || "Its session has written no message.".to_owned(),
+                |said| self.shown(said),
+            ),
+            Err(error) => self.shown(&format!("Its last message was not read: {error}")),
+        })
+    }
+
+    fn run_session(&self, run: &RunId) -> Result<Option<(MachineId, SessionId)>, StoreError> {
+        let store = lock(&self.store);
+        for project in &store.settings()?.projects {
+            for (_, status) in store.statuses(project.id)? {
+                let held = status.held_up.iter().find(|held| &held.run == run);
+                let Some(session) = held.and_then(|held| held.session) else {
+                    continue;
+                };
+                if let Some(record) = store.session(session)? {
+                    return Ok(Some((record.owner, session)));
+                }
+                if let Some(Target::Machine(machine)) = held.and_then(|held| held.machine.clone()) {
+                    return Ok(Some((machine, session)));
+                }
+            }
+        }
+        drop(store);
+        let newest = self
+            .live()?
+            .into_iter()
+            .filter(|record| record.body.run.as_ref() == Some(run))
+            .max_by_key(|record| record.version);
+        Ok(newest.map(|record| (record.owner, record.body.id)))
     }
 }
 
@@ -891,7 +988,7 @@ fn key(repo: &str, number: IssueKey) -> Key {
     (repo.to_ascii_lowercase(), number)
 }
 
-fn capped(text: &str, most: usize) -> String {
+pub(super) fn capped(text: &str, most: usize) -> String {
     if text.len() <= most {
         return text.to_owned();
     }
