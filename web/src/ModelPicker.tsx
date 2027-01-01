@@ -83,7 +83,7 @@ function ModelRows({ model, models, onPick }: { model: string; models?: string[]
   const shown = listed.filter((m) => m.toLowerCase().includes(needle));
   return (
     <div className="flex min-h-0 w-full flex-col items-start [@media(max-height:420px)]:shrink-0">
-      <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5">
+      <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5 [@media(max-height:420px)]:py-1.5">
         <SearchIcon className="text-(--set-dim)" />
         <input
           aria-label="Search models"

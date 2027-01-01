@@ -7,6 +7,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use foundry_proto::factory::{IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::messages::SCHEDULED_CREATE_SINCE;
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
 use futures::FutureExt;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::factory::vims::relay::ending;
 use crate::placement::{Created, Refusal, Scheduling, Started, Want};
 use crate::secrets::redact;
-use crate::sessions::{Forgot, StartChoice, Unsettled};
+use crate::sessions::{ANTIGRAVITY_ACCOUNTS_SHUT, Forgot, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, WorkspaceError};
 
@@ -68,6 +69,8 @@ pub(super) struct Create {
     pr: Option<u64>,
     #[serde(default)]
     effort: Option<String>,
+    #[serde(default)]
+    scheduled: bool,
 }
 
 pub(super) fn conflict(message: String) -> ApiError {
@@ -133,6 +136,14 @@ pub(super) async fn create_workspace(
             "effort",
         ));
     }
+    if create.scheduled && (takes_session || create.pr.is_some()) {
+        return Err(unprocessable_field(
+            "only a create on a new branch of this machine or a named one is for a scheduled \
+             session"
+                .to_owned(),
+            "scheduled",
+        ));
+    }
     if create.machine == Some(Pick::Vims) {
         return vims_create(&api, create).await;
     }
@@ -156,7 +167,7 @@ pub(super) async fn create_workspace(
         Some(pr) => create_on_pull_request(&api, create.project, pr, &create.name).await?,
         None => {
             let base = create.base.as_deref().unwrap_or_default();
-            create_here(&api, create.project, base, &create.name).await?
+            create_here(&api, create.project, base, &create.name, create.scheduled).await?
         }
     };
     made.warning = warning;
@@ -189,8 +200,13 @@ async fn create_here(
     project: ProjectId,
     base: &str,
     name: &str,
+    scheduled: bool,
 ) -> Result<(StatusCode, WorkspaceId, Made), ApiError> {
-    made(api.workspaces.create(project, base, name).await)
+    made(if scheduled {
+        api.workspaces.create_scheduled(project, base, name).await
+    } else {
+        api.workspaces.create(project, base, name).await
+    })
 }
 
 async fn create_on_pull_request(
@@ -451,12 +467,12 @@ async fn create_on(
     name: &str,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
     if machine == api.peers.me() {
-        return Ok(match create_here(api, project, base, name).await {
+        return Ok(match create_here(api, project, base, name, false).await {
             Ok((status, _, made)) => (status, serde_json::json!(made)),
             Err(e) => read(e.into_response()).await,
         });
     }
-    send_create(api, machine, project, base, name).await
+    send_create(api, machine, project, base, name, false).await
 }
 
 pub(crate) async fn make_on(
@@ -465,14 +481,17 @@ pub(crate) async fn make_on(
     project: ProjectId,
     base: &str,
     name: &str,
+    scheduled: bool,
 ) -> Result<Created, CallError> {
     if machine == api.peers.me() {
-        return Ok(match create_here(api, project, base, name).await {
-            Ok((_, workspace, _)) => Created::Made(workspace),
-            Err(e) => Created::Refused(e.refusal()),
-        });
+        return Ok(
+            match create_here(api, project, base, name, scheduled).await {
+                Ok((_, workspace, _)) => Created::Made(workspace),
+                Err(e) => Created::Refused(e.refusal()),
+            },
+        );
     }
-    let (status, answer) = send_create(api, machine, project, base, name).await?;
+    let (status, answer) = send_create(api, machine, project, base, name, scheduled).await?;
     Ok(read_created(status, &answer))
 }
 
@@ -482,8 +501,13 @@ async fn send_create(
     project: ProjectId,
     base: &str,
     name: &str,
+    scheduled: bool,
 ) -> Result<(StatusCode, serde_json::Value), CallError> {
-    let body = create_body(project, base, name, machine);
+    let mut body = create_body(project, base, name, machine);
+    let speaks = api.peers.protocols().get(&machine).copied();
+    if scheduled && speaks.is_some_and(|speaks| speaks >= SCHEDULED_CREATE_SINCE) {
+        body["scheduled"] = true.into();
+    }
     call_on(api, machine, "/api/workspaces", &body).await
 }
 
@@ -758,13 +782,14 @@ pub(super) fn read_on_limit(on_limit: Option<&str>) -> Result<Option<OnLimit>, A
 }
 
 impl Start {
-    fn only_antigravity(&self) -> Result<(), ApiError> {
-        let refused = if self.account.is_some() {
-            Some((
+    fn only_antigravity(&self, accounts_open: bool) -> Result<(), ApiError> {
+        if self.account.is_some() && !accounts_open {
+            return Err(unprocessable_field(
+                ANTIGRAVITY_ACCOUNTS_SHUT.to_owned(),
                 "account",
-                "it uses the Google account signed in on the machine",
-            ))
-        } else if self.try_again {
+            ));
+        }
+        let refused = if self.try_again {
             Some(("try_again", "it has no other account to try"))
         } else if self.effort.is_some() {
             Some(("effort", "its model sets how much it thinks"))
@@ -798,10 +823,10 @@ impl Start {
         Ok(())
     }
 
-    fn choice(&self) -> Result<StartChoice, ApiError> {
+    fn choice_when(&self, antigravity_accounts_open: bool) -> Result<StartChoice, ApiError> {
         can_start(self.provider)?;
         match self.provider {
-            Provider::Antigravity => self.only_antigravity()?,
+            Provider::Antigravity => self.only_antigravity(antigravity_accounts_open)?,
             Provider::Grok => self.only_grok()?,
             Provider::Claude | Provider::Codex | Provider::Unknown => {}
         }
@@ -837,8 +862,8 @@ impl Start {
         })
     }
 
-    fn chosen(&self) -> Result<StartChoice, ApiError> {
-        let choice = self.choice()?;
+    fn chosen_when(&self, antigravity_accounts_open: bool) -> Result<StartChoice, ApiError> {
+        let choice = self.choice_when(antigravity_accounts_open)?;
         if choice.provider == Provider::Codex && choice.origin.is_some() {
             return Err(unprocessable_field(
                 "A Codex session cannot start from a schedule.".to_owned(),
@@ -869,7 +894,7 @@ pub(super) async fn start_session(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     check_prompt(start.prompt.as_deref())?;
-    let choice = start.chosen()?;
+    let choice = start.chosen_when(api.sessions.antigravity_accounts_open())?;
     let session = start_here(&api, id, start.model, start.prompt, choice).await?;
     Ok(created(session))
 }
@@ -907,10 +932,12 @@ pub(super) async fn start_shell(
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "workspace", WorkspaceId)?;
     let terminals = Arc::clone(&api.terminals);
+    let workspaces = Arc::clone(&api.workspaces);
     let terminal = api
         .workspaces
         .start_in(id, move |worktree| async move {
-            Ok::<_, ApiError>(terminals.start(id, &worktree, &shell(), &[]).await?)
+            let env = workspaces.shell_env(id, &worktree).await;
+            Ok::<_, ApiError>(terminals.start(id, &worktree, &shell(), &env).await?)
         })
         .await?;
     Ok(created(terminal))
@@ -1909,11 +1936,59 @@ mod grok {
 }
 
 #[cfg(test)]
+impl Start {
+    fn choice(&self) -> Result<StartChoice, ApiError> {
+        self.choice_when(foundry_proto::factory::ANTIGRAVITY_ACCOUNTS_OPEN)
+    }
+
+    fn chosen(&self) -> Result<StartChoice, ApiError> {
+        self.chosen_when(foundry_proto::factory::ANTIGRAVITY_ACCOUNTS_OPEN)
+    }
+}
+
+#[cfg(test)]
 #[cfg(not(macos_check))]
 mod antigravity {
     use serde_json::{Value, json};
 
     use super::*;
+
+    mod accounts {
+        use super::*;
+
+        fn on_an_account(more: &Value) -> Start {
+            let identity = foundry_proto::factory::IdentityKey::new("antigravity", "one");
+            let mut body = more.clone();
+            body["account"] = json!(identity);
+            asked(body)
+        }
+
+        #[test]
+        fn a_closed_build_says_they_are_not_open() {
+            match on_an_account(&json!({})).choice() {
+                Err(ApiError::Refused { message, .. }) => assert_eq!(
+                    message,
+                    "Antigravity accounts are not open in this Foundry yet."
+                ),
+                _ => panic!("not refused"),
+            }
+        }
+
+        #[test]
+        fn an_open_build_takes_the_account_and_still_none_of_the_other_choices() {
+            let choice = on_an_account(&json!({})).chosen_when(true).ok().unwrap();
+            assert_eq!(choice.account.unwrap().email(), "one");
+            for (name, more) in unread() {
+                if name != "account" {
+                    let refused = on_an_account(&more).choice_when(true).err();
+                    assert!(
+                        matches!(refused, Some(ApiError::Refused { field: Some(f), .. }) if f == name),
+                        "{name}"
+                    );
+                }
+            }
+        }
+    }
 
     fn asked(more: Value) -> Start {
         let mut body = json!({ "model": "gemini", "provider": "antigravity" });

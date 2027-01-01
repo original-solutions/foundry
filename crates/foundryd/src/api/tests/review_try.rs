@@ -11,6 +11,7 @@ fn reviewed() -> Reviewed {
         open: Vec::new(),
         fixed: Vec::new(),
         binary: Vec::new(),
+        earlier: Vec::new(),
         whole: None,
         score: 5,
     }

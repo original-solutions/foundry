@@ -66,12 +66,6 @@ pub struct SharedSettings {
         any(test, feature = "ts"),
         ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
     )]
-    pub tracker_stamps: BTreeMap<ProjectId, Stamp>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[cfg_attr(
-        any(test, feature = "ts"),
-        ts(optional, as = "Option<BTreeMap<ProjectId, Stamp>>")
-    )]
     pub director_stamps: BTreeMap<ProjectId, Stamp>,
     #[serde(default, skip_serializing_if = "is_unseen")]
     #[cfg_attr(
@@ -1423,7 +1417,6 @@ impl SharedSettings {
                 self.defaults_origin = Stamp::NONE;
                 self.project_factory.clear();
                 self.own_stamps.clear();
-                self.tracker_stamps.clear();
                 self.director_stamps.clear();
             }
             Family::Host => {

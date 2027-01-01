@@ -294,10 +294,13 @@ fn without_the_provider(profile: &str) -> String {
 }
 
 fn on_this_system(profile: &str) -> String {
-    let mac = std::env::consts::OS == "macos";
+    let elsewhere = match std::env::consts::OS {
+        "macos" => "\"@FOUNDRY_HOME@/bin\"",
+        _ => "\"@HOME@/Library/",
+    };
     profile
         .lines()
-        .filter(|line| mac || !line.starts_with("\"@HOME@/Library/"))
+        .filter(|line| !line.starts_with(elsewhere))
         .collect::<Vec<_>>()
         .join("\n")
         + "\n"
@@ -1354,7 +1357,7 @@ fn lay_out(home: &Path, foundry: &Path, clone: &Path, worktree: &Path, session: 
     for folder in ["gh", "tmp", "messages"].map(|name| session.join(name)) {
         std::fs::create_dir_all(folder).unwrap();
     }
-    for folder in ["cache", "hub-stage", "clones", "worktrees"] {
+    for folder in ["bin", "cache", "hub-stage", "clones", "worktrees"] {
         std::fs::create_dir_all(foundry.join(folder)).unwrap();
     }
 

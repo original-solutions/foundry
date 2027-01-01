@@ -1,10 +1,10 @@
 # 197. A check runs in a sandbox of its own
 
-Status: accepted, 2026-12-31
+Status: superseded by [ADR 0213](0213-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 
-A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "What a check can reach"). It runs on a worker, which holds GitHub tokens, gateway keys and other projects' code. The sandbox Claude Code gives a session starts from the whole machine and closes parts of it. A check needs the opposite: nothing, and then a short list.
+A check is a program from outside Foundry (the plugins spec, removed since, said what it can reach). It runs on a worker, which holds GitHub tokens, gateway keys and other projects' code. The sandbox Claude Code gives a session starts from the whole machine and closes parts of it. A check needs the opposite: nothing, and then a short list.
 
 ## Decision
 
@@ -29,15 +29,3 @@ A check is a program from outside Foundry ([plugins.md](../specs/plugins.md), "W
 - The sandbox does not limit memory or the number of processes. A check can slow its machine down until its minutes are over.
 - Checks do not run on macOS.
 - The tests in CI use a stand-in for `bwrap`. What the real sandbox closes is shown only by `crates/foundryd/tests/check_sandbox.rs`, run by hand on a Linux worker.
-
-## Code
-
-- `crates/foundryd/src/checks/mod.rs`: `Runner`, `Check`, `Outcome`, `Verdict`, `Reason`
-- `crates/foundryd/src/checks/cage.rs`: `Cage`, `arguments`
-- `crates/foundryd/src/checks/start.rs`: `STARTED`, `handed`, `command`
-- `crates/foundryd/src/checks/proxy.rs`: `Proxy`, `Reach`, `is_refused`
-- `crates/foundryd/src/interfaces.rs`: `interface_addresses`
-- `crates/foundryd/src/checks/answer.rs`: `Finding`
-- `crates/foundryd/src/git_auth.rs`: `with_only_path`
-- `crates/foundryd/src/secrets.rs`: `hide_cut`
-- `crates/foundryd/tests/check_sandbox.rs`

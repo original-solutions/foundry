@@ -4780,6 +4780,7 @@ mod sandbox {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -4969,6 +4970,7 @@ mod credential_links {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -5138,6 +5140,7 @@ mod gate_session {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -5174,6 +5177,44 @@ mod gate_session {
                 .gate
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn the_terminal_of_a_gate_session_waits_from_the_time_its_run_started() {
+        let f = Fx::new(
+            "
+- print_env: FOUNDRY_PLACE
+- print_env: FOUNDRY_PLACE_SINCE
+- print_env: DONE_PRINTING
+- wait_input
+",
+        )
+        .await;
+        let run = crate::sessions::tests::compile_queue::begin_a_run(&f.store, f.me);
+        let start = GateStart {
+            run: Some(run),
+            ..gate(ProjectId::random())
+        };
+
+        let id = f
+            .sessions
+            .start_gate_session(WorkspaceId::random(), f.worktree.path(), start, f.line())
+            .await
+            .unwrap();
+
+        let seen = f.shown(id, |t| t.contains("DONE_PRINTING")).await;
+        assert_eq!(
+            value(&seen, "FOUNDRY_PLACE=").as_deref(),
+            Some("gate"),
+            "{seen}"
+        );
+        assert_eq!(
+            value(&seen, "FOUNDRY_PLACE_SINCE=").as_deref(),
+            Some("1234"),
+            "{seen}"
+        );
+        let record = f.store.lock().unwrap().session(id).unwrap().unwrap();
+        assert_eq!(record.body.run, None, "its record would call it a build");
     }
 
     #[tokio::test]
@@ -5371,6 +5412,7 @@ mod arbiter {
             project,
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         }
     }
 
@@ -5934,6 +5976,9 @@ mod project_builder;
 mod skills_hub;
 
 mod sandboxed;
+
+#[cfg(target_os = "linux")]
+mod two_terminals;
 
 mod factory_resume {
     use foundry_proto::factory::{
@@ -6526,6 +6571,7 @@ mod whole_suite_elsewhere {
             project: ProjectId::random(),
             model: MODEL.into(),
             effort: EFFORT.into(),
+            run: None,
         };
         let id = f
             .sessions
@@ -6654,6 +6700,7 @@ mod factory_session_tools {
                     project: ProjectId::random(),
                     model: MODEL.into(),
                     effort: EFFORT.into(),
+                    run: None,
                 },
                 f.line(),
             )

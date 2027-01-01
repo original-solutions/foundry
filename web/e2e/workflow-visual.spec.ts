@@ -22,7 +22,7 @@ interface Keep {
 }
 
 const fleet = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/ai-accounts.json"), "utf8")) as { now: number; api: Api; snapshot: Snapshot };
-const references = path.resolve(import.meta.dirname, "../../docs/specs/plugins");
+const references = path.resolve(import.meta.dirname, "../../docs/specs/workflow");
 const renders = path.resolve(import.meta.dirname, "../test-results/workflow-visual");
 const MAX_DIFF_PIXELS = 100;
 
@@ -52,7 +52,7 @@ const snapshot: Snapshot = {
 
 const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep: Keep }> = {
   workflow: {
-    viewport: { width: 1440, height: 1024 },
+    viewport: { width: 1416, height: 1024 },
     keep: {
       drop: [
         "acme-security Reviewer",

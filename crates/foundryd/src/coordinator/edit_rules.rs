@@ -13,14 +13,13 @@ use foundry_proto::messages::{
     GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE,
     OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE,
     QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE, SCHEDULE_CHANGES_SINCE,
-    SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
+    SCHEDULE_EFFORT_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory,
     LESSON_MAX_BYTES, LESSONS_PER_SKILL, LensSeat, Lesson, Project, ProviderAccounts, Schedule,
     SettingKey, SharedSettings, StampKey, learning_text, skill_name_ok,
 };
-use foundry_proto::tracker::{TrackerConnection, TrackerFault};
 use foundry_proto::units::EpochMs;
 
 use crate::factory::config::DirectorRefusal;
@@ -155,9 +154,6 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(verdict) = builder_verdict(held, edit, facts) {
-        return Ok(verdict);
-    }
-    if let Some(verdict) = tracker_verdict(held, edit) {
         return Ok(verdict);
     }
     if let Some(verdict) = responses_verdict(held, edit, facts) {
@@ -356,26 +352,6 @@ fn builder_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<
     Some(Verdict::Breaks(Refusal::of(why, Some(field::BUILDER))))
 }
 
-fn tracker_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
-    let Edit::SetProjectFactory {
-        project,
-        factory,
-        fields,
-        ..
-    } = edit
-    else {
-        return None;
-    };
-    let stored = held.project_factory.get(project).cloned();
-    let stored = stored.unwrap_or_default().tracker;
-    let next = next_tracker(held, project, factory, fields);
-    if next == stored {
-        return None;
-    }
-    let why = tracker_fault(&next?)?;
-    Some(Verdict::Breaks(Refusal::of(why, Some(field::TRACKER))))
-}
-
 fn responses_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
     let Edit::SetProjectFactory {
         project,
@@ -405,61 +381,6 @@ pub(crate) fn responses_wait(behind: &[String], project: &str) -> Option<String>
     Some(format!(
         "{waits} before {project} can have its own Director responses."
     ))
-}
-
-fn next_tracker(
-    held: &SharedSettings,
-    project: &ProjectId,
-    factory: &ProjectFactory,
-    fields: &[String],
-) -> Option<TrackerConnection> {
-    let stored = held.project_factory.get(project).cloned();
-    stored.unwrap_or_default().tracker_with(factory, fields)
-}
-
-fn tickets_for_another(
-    stored: Option<&TrackerConnection>,
-    sent: &ProjectFactory,
-    fields: &[String],
-) -> bool {
-    let named = |name: &str| fields.iter().any(|field| field == name);
-    let sent = sent.tracker.as_ref().map(|sent| sent.id);
-    named(ProjectFactory::TRACKER_TICKETS)
-        && !named(ProjectFactory::TRACKER)
-        && sent.is_some()
-        && sent != stored.map(|stored| stored.id)
-}
-
-fn tracker_fault(tracker: &TrackerConnection) -> Option<&'static str> {
-    if !is_tracker_address(&tracker.address) {
-        return Some(
-            "takes no tracker at that address: an address is an https URL with no user name, \
-             password, query or fragment",
-        );
-    }
-    Some(match tracker.fault()? {
-        TrackerFault::Scope => "takes no tracker whose scope has no id",
-        TrackerFault::Prefix => {
-            "takes no tracker with that key prefix: a key prefix is a capital letter and then up \
-             to 9 capital letters and digits"
-        }
-        TrackerFault::Person => "takes no tracker whose connected person has no id",
-        TrackerFault::People => "takes no tracker when one of the chosen people has no id",
-        TrackerFault::Tickets => {
-            "does not know that choice of whose tickets the project takes: update this machine"
-        }
-    })
-}
-
-fn is_tracker_address(address: &str) -> bool {
-    url::Url::parse(address).is_ok_and(|url| {
-        url.scheme() == "https"
-            && url.host_str().is_some()
-            && url.username().is_empty()
-            && url.password().is_none()
-            && url.query().is_none()
-            && url.fragment().is_none()
-    })
 }
 
 fn listing_refusal(
@@ -1144,22 +1065,6 @@ pub(super) fn held_back_for_merge_queue(edit: &Edit, speaks: u16, held: Held) ->
         && speaks >= edit.key().setting().since()
 }
 
-pub(super) fn changes_tracker(edit: &Edit, held: Held) -> bool {
-    let Edit::SetProjectFactory {
-        factory, fields, ..
-    } = edit
-    else {
-        return false;
-    };
-    let stored = held.project.cloned().unwrap_or_default();
-    stored.tracker_with(factory, fields) != stored.tracker
-        || tickets_for_another(stored.tracker.as_ref(), factory, fields)
-}
-
-pub(super) fn held_back_for_tracker(edit: &Edit, speaks: u16, held: Held) -> bool {
-    changes_tracker(edit, held) && speaks < TRACKERS_SINCE && speaks >= edit.key().setting().since()
-}
-
 pub(super) fn changes_responses(edit: &Edit, held: Held) -> bool {
     let Edit::SetProjectFactory {
         factory, fields, ..
@@ -1281,27 +1186,12 @@ pub(super) fn keep_unnamed(
                 take_builder(factory, stored);
             }
         }
-        if speaks < TRACKERS_SINCE {
-            fields.retain(|name| {
-                name != ProjectFactory::TRACKER && name != ProjectFactory::TRACKER_TICKETS
-            });
-        }
         if speaks < DIRECTOR_RESPONSES_SINCE {
             fields.retain(|name| !ProjectFactory::RESPONSES.contains(&name.as_str()));
         }
     }
     let sent = factory.clone();
-    let stored = held.project_factory.get(project);
-    let stored = stored.and_then(|stored| stored.tracker.as_ref());
-    if tickets_for_another(stored, &sent, fields) {
-        return Err(Refusal::of(
-            "takes no change of whose tickets it takes for a tracker it is not connected to: \
-             its tracker connection changed, load it again",
-            Some(field::TRACKER),
-        ));
-    }
     fill_unnamed(held, project, factory, keeps);
-    factory.tracker = next_tracker(held, project, &sent, fields);
     let stored = held.project_factory.get(project).cloned();
     factory.director_responses = stored.unwrap_or_default().responses_with(&sent, fields);
     if let Some(why) = taken_default_refusal(held, project, &sent, factory) {
@@ -1622,12 +1512,6 @@ pub(super) fn passed_on_refusal_of(
             "cannot pass a project's merge queue settings on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: the merge queue settings need protocol \
              {QUEUE_RECORD_SINCE}"
-        );
-    }
-    if held_back_for_tracker(edit, speaks, held) {
-        return format!(
-            "cannot pass a project's tracker on to {acting}, the acting coordinator, which speaks \
-             protocol {speaks}: a project's tracker needs protocol {TRACKERS_SINCE}"
         );
     }
     if held_back_for_responses(edit, speaks, held) {

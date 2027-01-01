@@ -97,6 +97,7 @@ pub struct GateStart {
     pub project: ProjectId,
     pub model: String,
     pub effort: String,
+    pub run: Option<RunId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -433,6 +434,7 @@ pub(super) struct FactoryLaunch {
     pub args: FactoryArgs,
     pub hub: Option<crate::skills::hub::Listed>,
     pub run: Option<RunId>,
+    pub checks: Option<RunId>,
     pub suite_elsewhere: bool,
     pub builder: String,
     pub account: Option<IdentityKey>,
@@ -478,7 +480,13 @@ impl GateKind {
         }
     }
 
-    fn launch(self, effort: String, generation: u64, first_body: Option<String>) -> FactoryLaunch {
+    fn launch(
+        self,
+        effort: String,
+        generation: u64,
+        first_body: Option<String>,
+        checks: Option<RunId>,
+    ) -> FactoryLaunch {
         FactoryLaunch {
             builder: String::new(),
             provider: self.provider,
@@ -492,6 +500,7 @@ impl GateKind {
             args: self.args,
             hub: None,
             run: None,
+            checks,
             suite_elsewhere: false,
             account: self.account,
             review: self.review,
@@ -1696,7 +1705,7 @@ pub(super) async fn resumed_seat(
             )
         })?;
     let seat = GateKind::council(resume.provider, project, None);
-    Ok(Some(seat.launch(effort, generation, None)))
+    Ok(Some(seat.launch(effort, generation, None, None)))
 }
 
 async fn resumed_review(
@@ -1720,6 +1729,7 @@ async fn resumed_review(
     Ok(Some(seat.launch(
         REVIEW_EFFORT.to_owned(),
         generation,
+        None,
         None,
     )))
 }
@@ -1792,6 +1802,7 @@ async fn local_launch(
     })
     .await??;
     Ok(FactoryLaunch {
+        checks: None,
         builder: start.builder,
         provider: start.provider,
         id,
@@ -1901,6 +1912,7 @@ impl Sessions {
         let first_body = first.body;
         tokio::spawn(async move {
             let launch = FactoryLaunch {
+                checks: None,
                 comment,
                 ..local_launch(&inner, &worktree, start, generation, first_body).await?
             };
@@ -1990,6 +2002,7 @@ impl Sessions {
             project: start.project,
             model: reader_model(kind).into(),
             effort: start.effort,
+            run: None,
         };
         let kind = GateKind::claude(mark, FactoryArgs::Arbiter);
         self.start_gate_kind(workspace, worktree, start, first, kind)
@@ -2009,6 +2022,7 @@ impl Sessions {
             project: start.project,
             model: start.model,
             effort: start.effort,
+            run: None,
         };
         let kind = GateKind::council(provider, start.project, account);
         self.start_named(workspace, worktree, &name, start, first, kind)
@@ -2141,6 +2155,7 @@ impl Sessions {
             let mut env = git_auth::helpers_off_env();
             env.push((claude::NO_AUTO_COMPACT_VAR.into(), "1".into()));
             let launch = FactoryLaunch {
+                checks: None,
                 builder: String::new(),
                 provider: Provider::Claude,
                 id: SessionId::random(),
@@ -2329,7 +2344,7 @@ impl Sessions {
         tokio::spawn(async move {
             let local = kind.args == FactoryArgs::Local;
             may_start(&inner, &worktree, local.then_some(kind.provider)).await?;
-            let mut launch = kind.launch(start.effort, generation, first_body);
+            let mut launch = kind.launch(start.effort, generation, first_body, start.run);
             if local {
                 let own = local_env(&inner.data, &folder(&inner.dir, launch.id));
                 launch.env.extend(own);

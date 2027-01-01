@@ -25,6 +25,7 @@ fn did(held: &Held, what: &str) -> Did {
         id: held.id.clone(),
         finding: held.finding.clone(),
         did: what.to_owned(),
+        left: None,
     }
 }
 
@@ -66,6 +67,7 @@ fn reviewed() -> Reviewed {
         open: vec![open],
         fixed: vec![old],
         binary: vec!["logo.png".to_owned()],
+        earlier: Vec::new(),
         whole: Some("the last reviewed head is gone".to_owned()),
         score: 2,
     }
@@ -116,6 +118,7 @@ fn a_report_with_nothing_found_says_the_checker_did_not_run() {
         open: Vec::new(),
         fixed: Vec::new(),
         binary: Vec::new(),
+        earlier: Vec::new(),
         whole: None,
         score: 5,
     };

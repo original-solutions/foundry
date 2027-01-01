@@ -794,6 +794,44 @@ mod whole {
         assert_eq!(titles(&read), ["two"]);
         assert_eq!(read.score, 4);
         assert!(host.all_ended());
+
+        let ids: Vec<&str> = read.earlier.iter().map(|one| one.id.as_str()).collect();
+        assert_eq!(ids, ["f1", "f2"]);
+        assert!(read.earlier[0].settled());
+        assert!(!read.earlier[1].settled());
+        assert_eq!(read.earlier[1].changed, [super::site("a.txt:30")]);
+    }
+
+    #[tokio::test]
+    async fn a_review_goes_on_from_an_earlier_finding_with_no_site() {
+        let host = Fake::default().with("Ours", vec![at_once(nothing())]).with(
+            CHECKER,
+            vec![at_once(answer(
+                &json!({"keep": [], "drop": [], "open": [{"id": "f1", "status": "open"}]}),
+            ))],
+        );
+        let pull = pull();
+        let asked = Asked {
+            workspace: WorkspaceId::random(),
+            checkout: pull.repo.dir.path(),
+            copies: pull.repo.copies.path(),
+            heads: Heads {
+                base: &pull.base,
+                head: &pull.head,
+                since: Some(&pull.since),
+            },
+            words: Words::default(),
+            earlier: vec![earlier("f1", State::Open, Severity::Action, &[])],
+            prompts: only_on(&[]),
+            times: Times::default(),
+        };
+
+        let read = review(host, asked, &Arc::default())
+            .await
+            .expect("a whole review");
+
+        assert_eq!(read.open[0].id, "f1");
+        assert!(read.open[0].finding.sites.is_empty());
     }
 
     #[tokio::test]

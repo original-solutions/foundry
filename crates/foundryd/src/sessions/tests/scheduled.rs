@@ -74,6 +74,7 @@ async fn until_trail(f: &Fixture, what: &str, done: impl Fn(&[TrailEvent]) -> bo
 fn launch() -> FactoryLaunch {
     let project = ProjectId::random();
     FactoryLaunch {
+        checks: None,
         builder: String::new(),
         provider: Provider::Claude,
         id: SessionId::random(),

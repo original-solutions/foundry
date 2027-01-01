@@ -270,6 +270,7 @@ impl SeatHost for LiveReview {
             project: self.project,
             model: MODEL.to_owned(),
             effort: REVIEW_EFFORT.to_owned(),
+            run: None,
         };
         let name: String = opening.name.chars().take(NAME_CHARS).collect();
         let review = ReviewSession {

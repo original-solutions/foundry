@@ -50,8 +50,8 @@
 //! A project whose factory is off has no factory work: its sessions and workspaces raise P1's
 //! items again, as no factory row covers them.
 //!
-//! - `GET /api/attention`: `{"items": [...], "dismissed": [...]}`, each an [`Item`]. An item a
-//!   person dismissed stands only in `dismissed`.
+//! - `GET /api/attention`: [`Item`]s in `items`, those a person dismissed only in `dismissed`, and
+//!   `login_pending`: true until this machine's Claude login check has answered, else left out.
 //! - `POST /api/attention/{id}/dismiss` and `/restore`: dismiss a card for good, or bring it
 //!   back, through the coordinator, `204` once the edit is numbered. The id need not name an item
 //!   that stands, as the UI has cards the daemon does not list; one that names no card is `409`.
@@ -90,7 +90,6 @@ use foundry_proto::settings::{
     ReviewGateSettings, SettingKey, SettingValue, SharedSettings, Stamp, StampKey, When,
 };
 use foundry_proto::state::{SessionState, TerminalState};
-use foundry_proto::tracker::{Tickets, TrackerConnection};
 use foundry_proto::units::EpochMs;
 
 use crate::claude_auth::LoggedOut;
@@ -134,6 +133,10 @@ impl Source for crate::sessions::account_choice::Login {
             })
             .into_iter()
             .collect()
+    }
+
+    fn pending(&self) -> bool {
+        self.check_pending()
     }
 }
 
@@ -1122,18 +1125,6 @@ fn limits_text(limits: &foundry_proto::settings::Limits, blank: &str) -> String 
     format!("{sessions}, {load}, {disk}")
 }
 
-fn whose_tickets(tracker: &TrackerConnection) -> String {
-    match &tracker.tickets {
-        Tickets::Me => format!("the tickets of {}", tracker.person.name),
-        Tickets::People { people } if !people.is_empty() => {
-            let names: Vec<&str> = people.iter().map(|person| person.name.as_str()).collect();
-            format!("the tickets of {}", names.join(", "))
-        }
-        Tickets::Everyone => "everyone's tickets".to_owned(),
-        Tickets::People { .. } | Tickets::Unknown => "no tickets".to_owned(),
-    }
-}
-
 /// One value of an overwritten setting as the item shows it, `removed` for none. A project's
 /// repo has any password hidden.
 fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
@@ -1213,13 +1204,6 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
             if let Some(allowed) = factory.allowed_machines() {
                 let names: Vec<String> = allowed.iter().map(|id| fleet.name(*id)).collect();
                 text.push_str(&format!(", allowed machines {}", names.join(", ")));
-            }
-            if let Some(tracker) = &factory.tracker {
-                text.push_str(&format!(
-                    ", takes {} from {}",
-                    whose_tickets(tracker),
-                    tracker.scope.name
-                ));
             }
             text
         }
@@ -1672,7 +1656,11 @@ impl Attention {
         let (dismissed, items) = items
             .into_iter()
             .partition(|item| fleet.settings.dismissed.contains(item.card()));
-        Ok(Listed { items, dismissed })
+        Ok(Listed {
+            items,
+            dismissed,
+            login_pending: self.sources.iter().any(|source| source.pending()),
+        })
     }
 }
 
@@ -1680,6 +1668,8 @@ impl Attention {
 pub struct Listed {
     pub items: Vec<Item>,
     pub dismissed: Vec<Item>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub login_pending: bool,
 }
 
 pub fn limit_items(fleet: &Fleet, trail: &[StoredScheduleEvent]) -> Vec<Item> {
@@ -1901,7 +1891,9 @@ impl Attention {
     }
 
     async fn standing(&self, id: &str) -> Result<Item, Refusal> {
-        let Listed { items, dismissed } = self
+        let Listed {
+            items, dismissed, ..
+        } = self
             .listed()
             .await
             .map_err(|e| Refusal::Failed(e.to_string()))?;

@@ -507,18 +507,24 @@ pub(super) async fn carry(State(api): State<Api>, request: Request, next: Next) 
     {
         return older_for_agent(&machine_name(&api, owner).await, "Antigravity");
     }
-    if speaks.is_some_and(|speaks| speaks < ANTIGRAVITY_ACCOUNTS_SINCE)
-        && signs_in(parts.uri.path())
-        && names(parts.uri.path(), &body, Provider::Antigravity)
-        && labelled(&body)
-    {
-        let name = machine_name(&api, owner).await;
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            format!(
-                "{name} runs an older Foundry, which has one Antigravity login. Update it first."
-            ),
-        );
+    if speaks.is_some_and(|speaks| speaks < ANTIGRAVITY_ACCOUNTS_SINCE) {
+        let on_an_account = match resumed {
+            Some(id) => super::on_an_antigravity_account(&api, id).await,
+            None => Ok(asks_for_an_antigravity_account(parts.uri.path(), &body)),
+        };
+        match on_an_account {
+            Ok(true) => {
+                let name = machine_name(&api, owner).await;
+                return error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "{name} runs an older Foundry, which has one Antigravity login. Update it first."
+                    ),
+                );
+            }
+            Ok(false) => {}
+            Err(e) => return ApiError::from(e).into_response(),
+        }
     }
     let body = if speaks.is_some_and(|speaks| speaks < AGENT_PROVIDERS_SINCE) {
         if names(parts.uri.path(), &body, Provider::Codex) {
@@ -653,9 +659,11 @@ fn names(path: &str, body: &[u8], provider: Provider) -> bool {
         })
 }
 
-fn labelled(body: &[u8]) -> bool {
-    serde_json::from_slice::<serde_json::Value>(body)
-        .is_ok_and(|body| body.get("label").is_some_and(|label| !label.is_null()))
+fn asks_for_an_antigravity_account(path: &str, body: &[u8]) -> bool {
+    let field = if starts(path) { "account" } else { "label" };
+    names(path, body, Provider::Antigravity)
+        && serde_json::from_slice::<serde_json::Value>(body)
+            .is_ok_and(|body| body.get(field).is_some_and(|value| !value.is_null()))
 }
 
 fn chooses(path: &str, body: &[u8]) -> bool {
@@ -2535,6 +2543,33 @@ mod tests {
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
             }
 
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_create_says_it_is_for_a_scheduled_session_only_to_an_owner_that_reads_it() {
+                use foundry_proto::messages::SCHEDULED_CREATE_SINCE;
+
+                let project = ProjectId::random();
+                for (protocol, scheduled, says) in [
+                    (SCHEDULED_CREATE_SINCE, true, true),
+                    (SCHEDULED_CREATE_SINCE, false, false),
+                    (SCHEDULED_CREATE_SINCE - 1, true, false),
+                ] {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    crate::api::make_on(&calling.api, owner, project, "main", "nightly", scheduled)
+                        .await
+                        .unwrap();
+                    let mut body = serde_json::json!({
+                        "project": project,
+                        "base": "main",
+                        "name": "nightly",
+                        "machine": owner,
+                    });
+                    if says {
+                        body["scheduled"] = true.into();
+                    }
+                    assert_eq!(*heard.lock().unwrap(), [body], "{protocol} {scheduled}");
+                }
+            }
+
             async fn start_on(
                 machine: &Machine1,
                 path: &str,
@@ -2763,6 +2798,15 @@ mod tests {
                     provider: Provider,
                     action: &str,
                 ) -> ((u16, Value), usize) {
+                    session_calls_on(protocol, provider, None, action).await
+                }
+
+                pub(super) async fn session_calls_on(
+                    protocol: u16,
+                    provider: Provider,
+                    account: Option<foundry_proto::record::SessionAccount>,
+                    action: &str,
+                ) -> ((u16, Value), usize) {
                     let (calling, owner, heard) = pair_speaking(protocol).await;
                     let id = SessionId::random();
                     let record = AnyRecord::Session(foundry_proto::record::Record {
@@ -2777,6 +2821,7 @@ mod tests {
                             state: SessionState::Finished,
                             conversation: Some("conv-a".into()),
                             provider,
+                            account,
                             ..Session::fixture()
                         },
                     });
@@ -2875,14 +2920,72 @@ mod tests {
             }
 
             mod antigravity_accounts {
+                use foundry_proto::factory::IdentityKey;
                 use foundry_proto::messages::{ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE};
+                use foundry_proto::record::SessionAccount;
                 use serde_json::{Value, json};
 
                 use super::agent_providers::sent;
+                use super::grok::session_calls_on;
+                use super::*;
 
                 const LABELLED: &str = r#"{"provider":"antigravity","label":"Work"}"#;
                 const BARE: &str = r#"{"provider":"antigravity"}"#;
                 const NO_LABEL: &str = r#"{"label":null,"provider":"antigravity"}"#;
+
+                const START: &str =
+                    r#"{"account":"antigravity/one","model":"m","provider":"antigravity"}"#;
+                const BARE_START: &str = r#"{"model":"m","provider":"antigravity"}"#;
+                const NO_ACCOUNT: &str = r#"{"account":null,"model":"m","provider":"antigravity"}"#;
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_on_an_account_is_refused_for_an_older_owner_and_never_sent() {
+                    for protocol in [ANTIGRAVITY_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1] {
+                        let (answers, heard) = sent(protocol, &[(true, START)]).await;
+                        assert_eq!(answers, [refused("has one Antigravity login")]);
+                        assert_eq!(heard, Vec::<Value>::new(), "{protocol}");
+                    }
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_on_an_account_goes_whole_to_an_owner_at_the_constant() {
+                    let (_, heard) = sent(ANTIGRAVITY_ACCOUNTS_SINCE, &[(true, START)]).await;
+                    assert_eq!(heard, [read(START)]);
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_start_on_the_machines_login_still_goes_to_an_older_owner() {
+                    let calls = [(true, BARE_START), (true, NO_ACCOUNT)];
+                    let (_, heard) = sent(ANTIGRAVITY_ACCOUNTS_SINCE - 1, &calls).await;
+                    assert_eq!(heard, [read(BARE_START), read(NO_ACCOUNT)]);
+                }
+
+                #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+                async fn a_resume_is_refused_for_an_older_owner_only_when_it_is_on_an_account() {
+                    let account = || {
+                        Some(SessionAccount {
+                            identity: IdentityKey::new("antigravity", "one"),
+                            directory: "/data/accounts/one".into(),
+                            past_gateway: false,
+                        })
+                    };
+                    let old = ANTIGRAVITY_ACCOUNTS_SINCE - 1;
+                    let unsettle = |protocol, provider, account| {
+                        session_calls_on(protocol, provider, account, "unsettle")
+                    };
+                    assert_eq!(
+                        unsettle(old, Provider::Antigravity, account()).await,
+                        (refused("has one Antigravity login"), 0)
+                    );
+                    for (protocol, provider, account) in [
+                        (old, Provider::Antigravity, None),
+                        (old, Provider::Claude, account()),
+                        (ANTIGRAVITY_ACCOUNTS_SINCE, Provider::Antigravity, account()),
+                    ] {
+                        let (_, heard) = unsettle(protocol, provider, account).await;
+                        assert_eq!(heard, 1, "{protocol} {provider:?}");
+                    }
+                }
 
                 fn read(body: &str) -> Value {
                     serde_json::from_str(body).unwrap()

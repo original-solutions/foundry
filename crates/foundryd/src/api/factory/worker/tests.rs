@@ -585,3 +585,29 @@ mod project_builder {
         }
     }
 }
+
+mod a_gate_session {
+    use super::*;
+
+    #[test]
+    fn knows_the_run_its_start_names() {
+        for run in [None, Some("o__r__5__1")] {
+            let mut body = serde_json::json!({
+                "project": uuid::Uuid::from_u128(5).to_string(),
+                "model": "opus",
+                "effort": "high",
+                "message": {"line": "/gate"},
+            });
+            if let Some(run) = run {
+                body["run"] = run.into();
+            }
+            let Ok(start) = read_start(&Bytes::from(body.to_string())) else {
+                panic!("the start is read");
+            };
+            let Ok((_, Begin::Gate(gate))) = start.begun() else {
+                panic!("a start with no login is a gate's");
+            };
+            assert_eq!(gate.run.map(|run| run.to_string()).as_deref(), run);
+        }
+    }
+}

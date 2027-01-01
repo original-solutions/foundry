@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useId, useRef, useState, type FC, type ReactNode } from "react";
 import { providerLabel } from "./accounts";
-import { factoryOverview, post, refused, refusedField } from "./api";
+import { factoryOverview, refusedField } from "./api";
+import { CouncilMembers } from "./CouncilMembers";
+import { saveCouncil, type CouncilBody, type SeatSent } from "./councilSave";
 import { factoryKey } from "./factory";
 import { codexMissing, codexSent, reportedModels, type CodexTexts } from "./factoryFields";
-import type { CouncilSaved } from "./generated/rest";
-import type { AgentHeldModel, AgentModel, CouncilLens, CouncilSeat, CouncilSettings, SeatAgent } from "./generated/wire";
+import type { AgentHeldModel, CouncilLens, CouncilSeat, CouncilSettings } from "./generated/wire";
 import { useLanding } from "./landing";
 import { button } from "./Modal";
 import { ModelPicker } from "./ModelPicker";
@@ -27,18 +28,17 @@ import {
   seatAgents,
   seatFields,
   seatLabels,
+  seatNamed,
   spotOn,
   type CouncilPart,
   type CouncilTexts,
   type SeatRow,
 } from "./settingSpots";
-import { Page, Row, Section, type PageProps } from "./SettingsRow";
+import { Row, Section, type PageProps } from "./SettingsRow";
 
-type SeatSent = Omit<CouncilSeat, "codex" | "agent"> & { codex?: AgentModel | null; agent?: SeatAgent | null };
 type AgentPart = Exclude<CouncilPart, "model" | "effort">;
 
 type SeatShown = Omit<SeatRow, "seat">;
-type Body = Record<string, SeatSent> | { seats: ({ lens: CouncilLens } & SeatSent)[] };
 
 const lensChoices = (lens: CouncilLens) => (councilLenses.some((l) => l.lens === lens) ? councilLenses : [lensNamed(lens), ...councilLenses]);
 
@@ -138,10 +138,13 @@ const seatOf = (values: CouncilTexts, edits: CouncilTexts, id: string, held: Cou
 const shutAgent = (values: CouncilTexts, edits: CouncilTexts, id: string, held: CouncilSeat | undefined): Pick<SeatSent, "codex" | "agent"> =>
   seatAgent(values, id) === "claude" && !(`${id}_agent` in edits) ? { codex: held?.codex, agent: held?.agent } : {};
 
-function wholeValue(values: CouncilTexts, edits: CouncilTexts, saved: SeatRow[], shown: SeatShown[], asList: boolean): Body {
+function wholeValue(values: CouncilTexts, edits: CouncilTexts, saved: SeatRow[], shown: SeatShown[], asList: boolean): CouncilBody {
+  const accounts = saved.some(({ seat }) => seat?.account);
   const seats = shown.map(({ id, lens }) => {
     const held = saved.find((row) => row.id === id)?.seat;
-    return { id, lens, sent: seatOf(values, edits, id, held), shut: shutAgent(values, edits, id, held) };
+    const stays = !(`${id}_agent` in edits) || seatAgent(values, id) === (seatNamed(held)?.provider ?? "claude");
+    const account = accounts ? { account: (stays && held?.account) || "" } : {};
+    return { id, lens, sent: { ...seatOf(values, edits, id, held), ...account }, shut: shutAgent(values, edits, id, held) };
   });
   if (asList) return { seats: seats.map(({ lens, sent, shut }) => ({ lens, ...shut, ...sent })) };
   return Object.fromEntries(seats.map(({ id, sent }) => [id, sent]));
@@ -151,26 +154,24 @@ const NONE: CouncilSettings = {};
 
 const fallback = (value: string | undefined) => (value ? `${FACTORYS} (${value})` : FACTORYS);
 
-async function saveCouncil(council: Body): Promise<CouncilSettings> {
-  const { status, json } = await post("/api/council/settings", council);
-  if (status !== 200) throw refused(status, json);
-  return (json as unknown as CouncilSaved).settings;
-}
-
 export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
   const seq = state.settings.seq;
   const access = settingAccess("council", actingCoordinator(machines, here), state.protocols, state.protocol);
+  const members = settingAccess("council_members", actingCoordinator(machines, here), state.protocols, state.protocol);
   const [answered, setAnswered] = useState<{ seq: number; settings: CouncilSettings }>();
   const saved = answered && answered.seq === seq ? answered.settings : (state.settings.council ?? NONE);
   const { data: overview } = useQuery({ queryKey: factoryKey, queryFn: factoryOverview, retry: false });
   const root = useRef<HTMLDivElement>(null);
   useLanding(root, "council", spotOn("council"));
+  const factoryModel = overview?.settings.model || undefined;
+  const factoryEffort = overview?.settings.effort || undefined;
+  const onSaved = (settings: CouncilSettings) => setAnswered({ seq, settings });
   return (
-    <Page title="Council" intro="Read-only sessions review each pull request on their own, one per seat, and must all agree. A seat with no model or effort of its own uses Settings → Factory's.">
-      <div ref={root}>
-        <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} factoryModel={overview?.settings.model || undefined} factoryEffort={overview?.settings.effort || undefined} onSaved={(settings) => setAnswered({ seq, settings })} />
-      </div>
-    </Page>
+    <div ref={root}>
+      <CouncilMembers fleet={{ state, machines, factoryModel, factoryEffort }} saved={saved} access={members} onSaved={onSaved}>
+        <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} factoryModel={factoryModel} factoryEffort={factoryEffort} onSaved={onSaved} />
+      </CouncilMembers>
+    </div>
   );
 };
 

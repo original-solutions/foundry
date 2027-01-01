@@ -7,6 +7,14 @@ pub const DEFAULT_PORT: u16 = 7433;
 
 pub const NO_HOME: &str = "set FOUNDRY_HOME or HOME to say where the data directory is";
 
+pub(crate) const BIN: &str = "bin";
+
+pub(crate) const HOLD: &str = "foundry-hold";
+
+pub(crate) fn hold_copy(home: &Path) -> PathBuf {
+    home.join(BIN).join(HOLD)
+}
+
 pub fn home() -> Option<PathBuf> {
     home_from(std::env::var_os("FOUNDRY_HOME"), std::env::var_os("HOME"))
 }

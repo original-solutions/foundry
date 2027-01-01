@@ -187,6 +187,10 @@ impl Fleet {
 
 pub trait Source: Send + Sync {
     fn items(&self, fleet: &Fleet) -> Vec<Item>;
+
+    fn pending(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

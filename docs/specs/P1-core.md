@@ -52,7 +52,6 @@ Out, and where it goes:
 - GitHub logins, issues, labels, gates, leases, the ledger: P2. Reviews and merging: P2b.
 - Diffs, the PR view, run history, the desktop wrapper: P3.
 - File editing in the app: never. Code changes go through a terminal.
-- Plugins: [plugins.md](plugins.md).
 - Automations, tasks, pages: never.
 - Containers or VMs per run, machines started on demand, moving a live session between machines: P4.
 - Logins per user. Access is anyone on the tailnet until a second person needs the app.

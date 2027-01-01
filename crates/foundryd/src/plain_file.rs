@@ -66,6 +66,27 @@ pub(crate) async fn read_plain(worktree: &Path, relative: &str, cap: u64) -> io:
 
 pub(crate) const MOST_READ: u64 = 64 * 1024;
 
+pub(crate) fn read_through_links(path: &Path) -> io::Result<String> {
+    let must_be_a_file = |found: &Metadata| {
+        found
+            .is_file()
+            .then_some(())
+            .ok_or_else(|| io::Error::other("it is not a file"))
+    };
+    must_be_a_file(&std::fs::metadata(path)?)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC)
+        .open(path)?;
+    must_be_a_file(&file.metadata()?)?;
+    let mut text = String::new();
+    let read = file.take(MOST_READ + 1).read_to_string(&mut text)?;
+    if u64::try_from(read).is_ok_and(|read| read > MOST_READ) {
+        return Err(io::Error::other("it is too large"));
+    }
+    Ok(text)
+}
+
 #[derive(Debug)]
 pub(crate) struct Folder(OwnedFd);
 
@@ -217,15 +238,6 @@ pub(crate) fn open_plain_after(
     Ok(file)
 }
 
-pub(crate) fn open_no_link(path: &Path) -> io::Result<(File, Metadata)> {
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
-    let opened = file.metadata()?;
-    Ok((file, opened))
-}
-
 fn must_be_plain(metadata: &Metadata) -> io::Result<()> {
     if metadata.is_file() && metadata.nlink() == 1 {
         return Ok(());
@@ -305,21 +317,6 @@ mod tests {
         std::fs::create_dir_all(tree.path().join(RESULT)).unwrap();
         let error = plain_file(tree.path(), RESULT, WHOLE).unwrap_err();
         assert!(!is_missing_or_a_link(&error), "{error}");
-    }
-
-    #[test]
-    fn a_file_with_two_names_is_opened_and_a_link_to_it_is_not() {
-        let tree = tempfile::tempdir().unwrap();
-        let file = tree.path().join("file");
-        std::fs::write(&file, "text").unwrap();
-        std::fs::hard_link(&file, tree.path().join("second")).unwrap();
-        symlink("file", tree.path().join("link")).unwrap();
-
-        let (_, opened) = open_no_link(&file).unwrap();
-        assert!(opened.is_file());
-
-        let error = open_no_link(&tree.path().join("link")).unwrap_err();
-        assert!(is_missing_or_a_link(&error), "{error}");
     }
 
     #[test]

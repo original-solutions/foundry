@@ -969,10 +969,6 @@ fn holds(login: &str) -> foundry_proto::factory::MachineHeld {
         skipped: Vec::new(),
         unheard: Vec::new(),
         cli_updates: Vec::new(),
-        trackers: None,
-        checks: Vec::new(),
-        checks_unable: None,
-        scripts: Vec::new(),
     }
 }
 
@@ -2446,6 +2442,7 @@ async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_a
         project: ProjectId::random(),
         model: MODEL.into(),
         effort: "high".into(),
+        run: None,
     };
     let first = crate::factory::messages::Message {
         line: "Review the pull request.".into(),
@@ -5902,25 +5899,6 @@ async fn a_carried_call_naming_another_machine_is_421_and_stores_nothing() {
 }
 
 #[tokio::test]
-async fn a_projects_tracker_token_is_stored_and_is_in_no_answer_and_no_log_line() {
-    const NAME: &str = "tracker:00000000-0000-0000-0000-0000000000c7";
-    let daemon = Daemon::new(TURN).await;
-    let logged = Logged::default();
-    let _capture = logged.capture();
-    let body = secret(NAME, "lin_unique-tracker-mark");
-    let reply = daemon
-        .settings(&daemon.store_path("secrets"), &body, false)
-        .await;
-    assert!((200..300).contains(&reply.status), "{}", reply.body);
-    assert_eq!(
-        daemon.held(NAME).as_deref(),
-        Some("lin_unique-tracker-mark")
-    );
-    assert!(!reply.body.contains("unique"), "{}", reply.body);
-    assert!(!logged.text().contains("unique"), "{}", logged.text());
-}
-
-#[tokio::test]
 async fn a_value_the_store_refuses_is_400_with_its_fixed_text_that_never_holds_what_was_sent() {
     use crate::secrets::StoreError as Refused;
     let daemon = Daemon::new(TURN).await;
@@ -6439,6 +6417,8 @@ mod account_sign_in_cancel {
 
 mod account_sign_in_routes;
 
+mod compile_queue;
+
 mod github_sign_in_routes;
 
 mod github_repos_routes;
@@ -6466,6 +6446,7 @@ mod review_session_nudges {
             project,
             model: MODEL.into(),
             effort: "high".into(),
+            run: None,
         };
         let report = ".factory/review-out/report.md";
         let first = crate::factory::messages::review_session_first(report);

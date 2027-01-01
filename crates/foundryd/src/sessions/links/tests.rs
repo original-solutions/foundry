@@ -184,6 +184,7 @@ fn a_link_into_a_part_of_foundrys_home_a_build_may_read_fails() {
         "sessions",
         "git-askpass",
         "hub-stage",
+        "bin",
     ] {
         let home = Home::new();
         home.link(

@@ -10,15 +10,13 @@ import { makeWorkspace, whereOf } from "./launch";
 import { MachineOptions } from "./MachineOptions";
 import { button, dangerButton, inlineField } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
-import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { changeSchedule, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, schedulesKey, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import { LockedReason } from "./SettingsFactory";
 import { Page, pageAction, type PageProps } from "./SettingsRow";
 import { took } from "./trail";
-
-const schedulesKey = ["schedules"];
 
 export function SettingsSchedules({ state, machines, here, onSchedule }: PageProps) {
   const acting = actingCoordinator(machines, here);

@@ -35,6 +35,7 @@ async fn started(f: &Fx, project: ProjectId, review: ReviewSession) -> SessionId
                 project,
                 model: MODEL.into(),
                 effort: REVIEW_EFFORT.into(),
+                run: None,
             },
             Fx::message(TASK),
             review,

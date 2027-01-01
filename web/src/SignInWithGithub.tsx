@@ -62,7 +62,12 @@ function shown(outcome: Outcome, name: string) {
   }
 }
 
-export function SignInWithGithub({ machine, editable, here }: { machine: MachineView; editable: boolean; here?: string }) {
+export interface FirstSignIn {
+  onSignedIn: (login: string) => void;
+  onOpen: (open: boolean) => void;
+}
+
+export function SignInWithGithub({ machine, editable, here, first }: { machine: MachineView; editable: boolean; here?: string; first?: FirstSignIn }) {
   const [running, setRunning] = useState<Running>();
   const client = useQueryClient();
   const shows = useRef(false);
@@ -74,7 +79,17 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
   }, []);
   const ending = useMutation({ mutationFn: (running: Running) => cancelAt(one(running)), retry: 2 });
   const { mutate: end } = ending;
-  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? setRunning(running) : end(running)) });
+  const opening = useMutation({ mutationFn: start, onSuccess: (running) => (shows.current ? show(running) : end(running)) });
+  const show = (next: Running | undefined) => {
+    setRunning(next);
+    first?.onOpen(next !== undefined);
+  };
+  const signedIn = (running: Running) => {
+    const outcome = client.getQueryData<Outcome>(keyOf(running));
+    if (outcome?.state !== "signed_in") return;
+    show(undefined);
+    first?.onSignedIn(outcome.login);
+  };
   useEffect(() => {
     if (!running) return;
     return () => {
@@ -90,10 +105,10 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
     <>
       {editable && (
         <div className="mt-2">
-          <button type="button" className={primaryButton} disabled={opening.isPending} onClick={begin}>
+          <button type="button" className={primaryButton} disabled={opening.isPending} autoFocus={first !== undefined} onClick={begin}>
             Sign in with GitHub
           </button>
-          <p className="mt-1 text-xs text-neutral-400">GitHub's own sign-in, in a terminal on {machine.name}. There is no token to make. To use a token made by hand, paste it below.</p>
+          <p className="mt-1 text-xs text-neutral-400">GitHub's own sign-in, in a terminal on {machine.name}. There is no token to make.{!first && " To use a token made by hand, paste it below."}</p>
         </div>
       )}
       {error && (
@@ -101,7 +116,7 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
           {error.message}
         </p>
       )}
-      <Dialog.Root open={running !== undefined} onOpenChange={(open) => !open && setRunning(undefined)}>
+      <Dialog.Root open={running !== undefined} onOpenChange={(open) => !open && show(undefined)}>
         <Dialog.Portal>
           <div>
             <Dialog.Overlay className={scrim} />
@@ -114,7 +129,8 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
                 here={here}
                 queryKey={keyOf(running)}
                 ask={() => ask(running)}
-                show={(outcome) => shown(outcome, machine.name)}
+                show={(outcome) => (first && outcome.state === "signed_in" ? undefined : shown(outcome, machine.name))}
+                onSignedIn={first && (() => signedIn(running))}
               />
             )}
           </div>

@@ -29,7 +29,7 @@ use axum::Router;
 use axum::routing::{get, post};
 use bytes::Bytes;
 use foundry_proto::away::{ScheduleEvent, TrailEvent, TrailState};
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::{ANTIGRAVITY_ACCOUNTS_OPEN, IdentityKey, Provider};
 use foundry_proto::ids::{MachineId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::record::{
     AnyRecord, Origin, Record, Session, SessionAccount, Terminal, Workspace,
@@ -45,6 +45,8 @@ use tokio::time::Instant;
 
 use foundry_proto::factory::KeysMode;
 
+use crate::capacity::Place;
+use crate::capacity::terminal::{self, Turn};
 use crate::gateway::{Gateway, gateway_key, stored_gateway, url_now};
 use crate::lock::lock;
 use crate::sandbox::SandboxCheck;
@@ -54,12 +56,14 @@ use crate::session_keys::{IssuedKey, Refusal, SessionKeys};
 use crate::store::Op;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
-use factory::FactoryLaunch;
+use antigravity_shell::AccountShell;
+use factory::{FactoryArgs, FactoryLaunch};
 use state::{Event, Hook, next_state};
 
 pub mod account_choice;
 pub mod antigravity;
 pub mod antigravity_events;
+mod antigravity_shell;
 pub mod brief;
 pub mod claude;
 pub mod codex;
@@ -87,6 +91,9 @@ mod whole_suite;
 
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 pub(crate) use walk::Walk;
+
+pub(crate) const ANTIGRAVITY_ACCOUNTS_SHUT: &str =
+    "Antigravity accounts are not open in this Foundry yet.";
 
 /// A working session with no output and no hook for this long is stuck.
 pub const STUCK_AFTER: Duration = Duration::from_secs(10 * 60);
@@ -285,6 +292,7 @@ struct Inner {
     me: MachineId,
     store: Arc<Mutex<Store>>,
     terminals: Arc<Terminals>,
+    antigravity_accounts_open: AtomicBool,
     /// Where settings files live, `<data dir>/sessions`.
     dir: PathBuf,
     /// The data dir: where the askpass script lives.
@@ -422,6 +430,7 @@ impl Sessions {
                 )),
                 config,
                 session_keys: OnceLock::new(),
+                antigravity_accounts_open: AtomicBool::new(ANTIGRAVITY_ACCOUNTS_OPEN),
                 trust: Mutex::new(()),
                 walking: Arc::default(),
                 walk: Walk::default(),
@@ -510,6 +519,16 @@ impl Sessions {
     pub fn with_clock(self, clock: Arc<dyn crate::clock::Clock>) -> Self {
         let _ = self.inner.clock.set(clock);
         self
+    }
+
+    pub fn open_antigravity_accounts(&self) {
+        self.inner
+            .antigravity_accounts_open
+            .store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn antigravity_accounts_open(&self) -> bool {
+        self.inner.antigravity_accounts_open.load(Ordering::Relaxed)
     }
 
     /// Tests: a factory start reads the git setup and factory-build skill of `home`.
@@ -918,9 +937,7 @@ impl Inner {
             self.ensure_sweeper();
         }
 
-        let started = self
-            .launch(workspace, worktree, model, &agent, factory)
-            .await;
+        let started = self.launch(workspace, worktree, model, &agent, parts).await;
         let (terminal, floor) = match started {
             Ok(started) => started,
             Err(error) => {
@@ -1498,10 +1515,7 @@ impl Inner {
         .await?
     }
 
-    async fn ready_antigravity(
-        &self,
-        machine: &str,
-    ) -> Result<(crate::antigravity::AgyEnv, Option<String>), SessionError> {
+    async fn installed_antigravity(&self, machine: &str) -> Result<Option<String>, SessionError> {
         let agy = self.config.agy.clone();
         let missing = blocking(move || {
             crate::process::lacks_program(&agy, std::env::var_os("PATH").as_deref())
@@ -1523,6 +1537,59 @@ impl Inner {
                 crate::antigravity::OLDEST_VERSION
             )));
         }
+        Ok(version)
+    }
+
+    async fn antigravity_account(
+        &self,
+        parts: &Parts<'_>,
+        machine: &str,
+    ) -> Result<Option<SessionAccount>, SessionError> {
+        let on = match parts.resume {
+            Some(resume) => resume.account.as_ref().map(|account| &account.identity),
+            None => parts.choice.account.as_ref(),
+        };
+        let Some(on) = on else {
+            return Ok(None);
+        };
+        if !self.antigravity_accounts_open.load(Ordering::Relaxed) {
+            return Err(SessionError::Refused(ANTIGRAVITY_ACCOUNTS_SHUT.to_owned()));
+        }
+        self.installed_antigravity(machine).await?;
+        match parts.resume.and_then(|resume| resume.account.as_ref()) {
+            Some(account) => {
+                self.login.resume_antigravity(account).await?;
+                Ok(Some(account.clone()))
+            }
+            None => self.login.choose_antigravity(on).await.map(Some),
+        }
+    }
+
+    fn antigravity_shell(
+        &self,
+        account: &SessionAccount,
+        machine: &str,
+    ) -> Result<AccountShell, SessionError> {
+        let user_home = self
+            .hub_home()
+            .and_then(|home| home.into_string().ok())
+            .ok_or_else(|| {
+                SessionError::Refused(format!("Foundry on {machine} has no home folder."))
+            })?;
+        let inherited = |name: &str| self.inherited(name);
+        Ok(AccountShell::new(
+            &self.data,
+            &account.directory,
+            &user_home,
+            inherited,
+        ))
+    }
+
+    async fn ready_antigravity(
+        &self,
+        machine: &str,
+    ) -> Result<(crate::antigravity::AgyEnv, Option<String>), SessionError> {
+        let version = self.installed_antigravity(machine).await?;
         let env = crate::antigravity::agy_env(&self.config.agy).await;
         if env.signed_in == Some(false) {
             return Err(SessionError::Refused(format!(
@@ -1558,9 +1625,12 @@ impl Inner {
         parts: Parts<'_>,
     ) -> Result<Prepared, SessionError> {
         let shared = self.on_store(|store| store.settings_shared()).await?;
-        let (env, _) = self
-            .ready_antigravity(&shared.machine_name(self.me))
-            .await?;
+        let machine = shared.machine_name(self.me);
+        let bound = self.antigravity_account(&parts, &machine).await?;
+        let (ssh, account) = match &bound {
+            Some(account) => (false, Some(self.antigravity_shell(account, &machine)?)),
+            None => (self.ready_antigravity(&machine).await?.0.ssh, None),
+        };
         let resumed = parts.resume.is_some();
         let token = new_token();
         let (_, curl, given) = self.files(id);
@@ -1571,7 +1641,9 @@ impl Inner {
             let hub_home = self.hub_home();
             let foundryd = self.config.foundryd.clone();
             let (worktree, prompt) = (worktree.to_path_buf(), prompt.map(str::to_owned));
+            let shell = account.clone();
             blocking(move || {
+                shell.iter().try_for_each(AccountShell::write)?;
                 claude::private_dir(&dir)?;
                 claude::write_curl_config(&curl, &url, &token)?;
                 let given_json = claude::given_json(None, None, &[]);
@@ -1606,14 +1678,15 @@ impl Inner {
         Ok(Prepared {
             token,
             given: Vec::new(),
-            bound: None,
+            bound,
             prompt: None,
             agent: Agent::Antigravity(antigravity::Launch {
                 folder,
                 model: Some(model.to_owned()),
                 conversation: parts.resume.map(|resume| resume.conversation.clone()),
                 first,
-                ssh: env.ssh,
+                ssh,
+                account,
             }),
         })
     }
@@ -2389,8 +2462,9 @@ impl Inner {
         worktree: &Path,
         model: &str,
         agent: &Agent,
-        factory: Option<&FactoryLaunch>,
+        parts: Parts<'_>,
     ) -> Result<(TerminalId, u64), SessionError> {
+        let factory = parts.factory;
         #[cfg(test)]
         drop(self.launch_gate.lock().await);
         let me = self.me;
@@ -2441,8 +2515,46 @@ impl Inner {
                 )
             }
         };
+        let env = self
+            .in_the_queue(workspace, folder, agent.provider(), parts, env)
+            .await;
         let terminal = self.terminals.start(workspace, folder, &argv, &env).await?;
         Ok((terminal, floor))
+    }
+
+    async fn in_the_queue(
+        &self,
+        workspace: WorkspaceId,
+        folder: &Path,
+        provider: Provider,
+        parts: Parts<'_>,
+        env: Vec<(String, String)>,
+    ) -> Vec<(String, String)> {
+        let factory = parts.factory;
+        let place = if parts.gate {
+            Place::Gate
+        } else if factory.is_some() || parts.choice.origin.is_some() {
+            Place::Other
+        } else {
+            Place::Person
+        };
+        let run =
+            factory.and_then(|factory| factory.run.clone().or_else(|| factory.checks.clone()));
+        let project = factory.and_then(|factory| factory.mark.project());
+        let turn = self
+            .on_store(move |store| Ok(Turn::read(store, place, workspace, run.as_ref())))
+            .await;
+        terminal::Terminal {
+            home: self.data.clone(),
+            folder: folder.to_path_buf(),
+            turn: Turn::or_now(place, turn).of_project(project),
+            env,
+            may_wrap: provider != Provider::Codex
+                && factory.is_none_or(|factory| factory.args == FactoryArgs::Local),
+            inherited: terminal::inherited(|name| self.inherited(name)),
+        }
+        .environment()
+        .await
     }
 
     fn hub_home(&self) -> Option<std::ffi::OsString> {
@@ -3932,6 +4044,7 @@ mod names_an_update_drops {
             git: Vec::new(),
         };
         let build = FactoryLaunch {
+            checks: None,
             builder: String::new(),
             provider: Provider::Claude,
             id: SessionId::random(),
@@ -3999,6 +4112,7 @@ mod names_an_update_drops {
             conversation: None,
             first: None,
             ssh: false,
+            account: None,
         };
         assert!(dropped_by(&session.argv(&cli())).is_subset(&update));
     }

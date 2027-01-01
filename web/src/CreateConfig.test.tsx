@@ -82,7 +82,7 @@ describe("a project idle for want of a factory config", () => {
 
     const others: Partial<FactoryStatus>[] = [
       { idle: "the .dw/config.yml on main is missing" },
-      { idle: "the .dw/config.yml on main does not load: .dw/config.yml: factory: is missing", config_unread: true },
+      { idle: "the .dw/config.yml on main does not load: .dw/config.yml: factory: is missing" },
       { idle: null },
       { ...MISSING, holds: false, not_holding: { kind: "held_by", machine: OTHER, generation: 8 } },
     ];
@@ -156,6 +156,13 @@ describe("a project idle for want of a factory config", () => {
     await waitFor(() => expect(onNewTask).toHaveBeenCalledTimes(1));
     expect(asked()).toHaveLength(2);
     expect(within(card).queryByRole("alert")).toBeNull();
+  });
+
+  it("says the config could not be checked when a missing config comes without its setup task", async () => {
+    const { card, onNewTask } = await show({ answers: { [ME]: says("absent") } });
+    press(card);
+    expect((await within(card).findByRole("alert")).textContent).toBe(UNCHECKED);
+    expect(onNewTask).not.toHaveBeenCalled();
   });
 
   it.each([

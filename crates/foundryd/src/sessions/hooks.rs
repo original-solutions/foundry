@@ -4193,6 +4193,7 @@ mod tool_check {
             data.join("versions/v1/foundryd"),
             data.join("worktrees/p/sibling/src/lib.rs"),
             data.join("git-askpass"),
+            data.join("bin/foundry-hold"),
             data.join("hub-stage/.claude/skills/s/SKILL.md"),
             home.join("hub/s/SKILL.md"),
             home.join(".ssh/id_ed25519"),
@@ -4552,6 +4553,7 @@ mod tool_check {
                 t.clone.join("config"),
                 t.data.join("cache/cargo/registry/x"),
                 t.data.join("git-askpass"),
+                t.data.join("bin/foundry-hold"),
                 t.home.join("notes.txt"),
                 PathBuf::from("/usr/include/stdio.h"),
             ] {

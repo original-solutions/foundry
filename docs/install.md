@@ -329,38 +329,6 @@ The App ID is the first line and the PEM key follows it. No restart is needed. T
 
 Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning and the runs finish as before.
 
-### A check on this machine
-
-A check is a program that looks at a pull request in review. Foundry downloads none: a person adds one from a folder that holds its `plugin.json`, on each machine that is to hold it.
-
-```sh
-foundryd plugin add <folder>
-```
-
-It shows the check's name, version, command, network use and secrets and what adding it agrees to, and keeps a copy of the folder after a yes. Set each secret the check names, read as one line from stdin:
-
-```sh
-foundryd secret set plugin:<name>:<SECRET>
-```
-
-`foundryd plugin list` shows what is kept, and `foundryd plugin remove <name>` removes a check and its secrets. No restart is needed. This version of Foundry keeps checks and lists them in the machine's record, and does not run them yet.
-
-### A script on this machine
-
-A script is a program a person writes for Foundry. It is to start on an event of a run, such as a pull request opening, and answer with a badge and facts to show. Write one, try it once on a sample event, and keep it on each machine that is to hold it:
-
-```sh
-foundryd plugin new <name>
-foundryd plugin try <name>
-foundryd plugin add <name>
-```
-
-`new` writes the folder `<name>` with a `plugin.json` and a `main.py` that needs only `python3`. `try` needs no install and no daemon. It really runs the script as you, and prints what each place in Foundry would show, the script's settings page, its log and what is wrong with its answer. It takes `--event <event>` for another event, `--action <id>` for one of the script's buttons, and `--set <id>=<value>` for a setting. `add` shows the script's name, version, command and secrets, and keeps a read-only copy of the folder after a yes. A script runs as you, with no sandbox: it can read and change anything you can. A script and a check cannot have the same name.
-
-A script's secrets are set as a check's are, and `foundryd plugin list` and `foundryd plugin remove <name>` work for both. This version of Foundry keeps scripts and lists them in the machine's record, and does not start them yet.
-
-JSON Schemas say what each file and message holds: [the manifest](guide/contracts/script-manifest.schema.json), [the input a script reads](guide/contracts/script-input.schema.json) and [the answer it writes](guide/contracts/script-answer.schema.json).
-
 ### The `factory-build` skill
 
 Each run is a Claude Code session that starts with `/factory-build`, unless its project names another [build workflow](guide/build-workflows.md). Install the skill from the public [`rawphp/skills`](https://github.com/rawphp/skills) repo, as the user the service runs as (on Linux, the service user):

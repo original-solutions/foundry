@@ -461,7 +461,6 @@ pub(crate) fn settings() -> SharedSettings {
         defaults_origin: Stamp::NONE,
         project_factory: BTreeMap::new(),
         own_stamps: BTreeMap::new(),
-        tracker_stamps: BTreeMap::new(),
         director_stamps: BTreeMap::new(),
         factory_seen: Box::default(),
         host: BTreeMap::new(),
@@ -2806,6 +2805,8 @@ pub(crate) fn settings_with_director() -> SharedSettings {
 mod director;
 mod director_responses;
 
+mod a_copy_with_a_tracker;
+
 pub(crate) mod director_learnings {
     use super::*;
     use crate::messages::{LEARNINGS_SINCE, SCHEDULE_CHANGES_SINCE};
@@ -4296,9 +4297,6 @@ mod project_defaults_stamps {
         settings.defaults_stamp = Stamp { seq: 50, by };
         settings.defaults_origin = Stamp { seq: 49, by };
         settings.own_stamps.insert(project, Stamp { seq: 48, by });
-        settings
-            .tracker_stamps
-            .insert(project, Stamp { seq: 47, by });
         let json = serde_json::to_value(&settings).unwrap();
         let at = |seq: u64| serde_json::to_value(Stamp { seq, by }).unwrap();
         assert_eq!(json["defaults_stamp"], at(50));
@@ -4306,10 +4304,6 @@ mod project_defaults_stamps {
         assert_eq!(
             json["own_stamps"],
             serde_json::json!({ project.to_string(): at(48) })
-        );
-        assert_eq!(
-            json["tracker_stamps"],
-            serde_json::json!({ project.to_string(): at(47) })
         );
         assert_eq!(
             serde_json::from_value::<SharedSettings>(json).unwrap(),
@@ -4321,12 +4315,7 @@ mod project_defaults_stamps {
     fn settings_without_them_read_as_none_and_write_no_key() {
         let settings = settings();
         let json = serde_json::to_value(&settings).unwrap();
-        for key in [
-            "defaults_stamp",
-            "defaults_origin",
-            "own_stamps",
-            "tracker_stamps",
-        ] {
+        for key in ["defaults_stamp", "defaults_origin", "own_stamps"] {
             assert!(json.get(key).is_none(), "{key}: {json}");
         }
         assert_eq!(
