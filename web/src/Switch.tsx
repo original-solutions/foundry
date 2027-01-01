@@ -1,8 +1,26 @@
 import type { KeyboardEvent } from "react";
 
+const soft = {
+  track: "h-7 w-12 border max-sm:h-8 max-sm:w-14",
+  knob: "top-[3px] left-[3px] size-5 shadow-sm max-sm:size-6",
+  slid: "translate-x-5 max-sm:translate-x-6",
+};
+const solid = {
+  track: "h-[26px] w-[46px] outline-1 outline-offset-[-0.5px] outline-solid",
+  knob: "top-[3px] left-[3px] size-5",
+  slid: "translate-x-5",
+};
+
+const outlined = {
+  track: "h-7 w-12 outline-1 outline-offset-[-0.5px] outline-solid",
+  knob: "top-1 left-1 size-5",
+  slid: "translate-x-5",
+};
+
 const TONES = {
-  accent: { on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)", track: "border max-sm:h-8 max-sm:w-14", knob: "top-[3px] left-[3px] shadow-sm max-sm:size-6", slid: "max-sm:translate-x-6" },
-  status: { on: "outline-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)", track: "outline-1 outline-offset-[-0.5px] outline-solid", knob: "top-1 left-1", slid: "" },
+  accent: { ...soft, on: "border-(--set-accent)/60 bg-(--set-accent)/20", knobOn: "bg-(--set-accent)", off: "border-(--set-border) bg-(--set-raised)", knobOff: "bg-(--set-muted)" },
+  status: { ...outlined, on: "outline-(--set-ok)/60 bg-(--set-ok)/20", knobOn: "bg-(--set-ok)", off: "outline-(--set-dim) bg-(--set-bg)", knobOff: "bg-(--set-muted)" },
+  solid: { ...solid, on: "bg-(--set-accent) outline-(--set-accent)", knobOn: "bg-(--set-on-accent)", off: "bg-(--set-bg) outline-(--set-dim)", knobOff: "bg-(--set-muted)" },
 };
 
 export type SwitchTone = keyof typeof TONES;
@@ -14,9 +32,9 @@ export function SwitchTrack({ checked, disabled = false, tone = "accent" }: { ch
       aria-hidden="true"
       data-switch-track=""
       data-checked={checked ? "" : undefined}
-      className={`relative inline-flex h-7 w-12 shrink-0 rounded-full transition-colors motion-reduce:transition-none ${look.track} ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
+      className={`relative inline-flex shrink-0 rounded-full transition-colors motion-reduce:transition-none ${look.track} ${checked ? look.on : look.off} ${disabled ? "opacity-40" : ""}`}
     >
-      <span className={`pointer-events-none absolute size-5 rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `translate-x-5 ${look.knobOn} ${look.slid}` : look.knobOff}`} />
+      <span className={`pointer-events-none absolute rounded-full transition-transform duration-200 ease-out motion-reduce:transition-none ${look.knob} ${checked ? `${look.slid} ${look.knobOn}` : look.knobOff}`} />
     </span>
   );
 }
@@ -63,10 +81,10 @@ function CheckboxOver({
   );
 }
 
-export function Switch({ id, label, checked, disabled = false, tone, onChange }: { id?: string; label: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
+export function Switch({ id, label, describedBy, checked, disabled = false, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
   return (
     <span className="relative inline-flex shrink-0">
-      <CheckboxOver id={id} label={label} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
+      <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
       <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
     </span>
   );
