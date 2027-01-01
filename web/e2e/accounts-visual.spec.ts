@@ -127,6 +127,18 @@ const WITH_GROK: Snapshot = {
   held: { ...held, [W4]: { ...held[W4], agents: [{ provider: "codex", version: "0.130.0" }, { provider: "grok", version: "1.0.0" }] } },
 };
 
+const MANY = Array.from({ length: 30 }, (_, at) => {
+  const n = String(at + 1).padStart(2, "0");
+  return { id: `00000000-0000-5000-8000-0000000000${n}`, name: `extra-${n}`, address: `100.64.1.${at + 1}`, key: n.repeat(32) };
+});
+const WITH_MANY: Snapshot = {
+  ...fixture.snapshot,
+  settings: { ...(fixture.snapshot.settings as Record<string, unknown>), machines: [...(fixture.snapshot.settings as { machines: unknown[] }).machines, ...MANY] },
+  online: [...(fixture.snapshot.online as string[]), ...MANY.map((m) => m.id)],
+  held: { ...held, ...Object.fromEntries(MANY.map((m) => [m.id, held[W4]])) },
+  status: { ...(fixture.snapshot.status as Record<string, string>), ...Object.fromEntries(MANY.map((m) => [m.id, "online"])) },
+};
+
 function served(api: Api = fixture.api, snapshot: Snapshot = fixture.snapshot): Served {
   const { machine, terminal, bytes } = fixture.signIn;
   return {
@@ -402,6 +414,49 @@ test.describe("the dialog that adds an account or signs one in", () => {
       await expect(element, `the dialog with ${change}`).not.toHaveScreenshot(name, MATCH);
     });
   }
+});
+
+test.describe("the dialog's machine menu with more machines than fit", () => {
+  test.use({ viewport: { width: 1440, height: 600 }, snapshot: WITH_MANY });
+
+  test("scrolls with the wheel to its last machine, which can be picked", async ({ page, guard }) => {
+    await openAccounts(page, guard, "dark");
+    await page.getByRole("button", { name: "Add account", exact: true }).click();
+    const field = page.getByTestId("add-account-modal").getByRole("button", { name: "Machine" });
+    await field.click();
+    const menu = page.getByRole("menu", { name: "Machine" });
+    const last = menu.getByRole("menuitemradio").last();
+    await expect(last).not.toBeInViewport();
+    const box = (await menu.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.wheel(0, 5000);
+    await expect(last).toBeInViewport({ timeout: 5_000 });
+    const name = (await last.locator("span").nth(1).textContent())!;
+    await last.click();
+    await expect(field).toContainText(name);
+  });
+
+  test.describe("on a phone", () => {
+    test.use({ viewport: { width: 390, height: 600 }, hasTouch: true });
+
+    test("scrolls with a swipe", async ({ page, guard }) => {
+      await page.goto(`${appUrl()}/settings/accounts`);
+      await page.addStyleTag({ content: TEST_CSS });
+      await page.getByRole("button", { name: "Add account", exact: true }).click();
+      await page.getByTestId("add-account-modal").getByRole("button", { name: "Machine" }).click();
+      await settle(page, guard);
+      const menu = page.getByRole("menu", { name: "Machine" });
+      const box = (await menu.boundingBox())!;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height - 15;
+      expect(await menu.evaluate((element) => element.scrollTop)).toBe(0);
+      const touch = await page.context().newCDPSession(page);
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+      for (let moved = 10; moved <= 100; moved += 10) await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y - moved }] });
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await expect.poll(() => menu.evaluate((element) => element.scrollTop)).toBeGreaterThan(50);
+    });
+  });
 });
 
 for (const theme of ["dark", "light"] as const) {

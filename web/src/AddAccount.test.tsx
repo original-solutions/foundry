@@ -1,10 +1,11 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { emptyState, type MachineView } from "./fleet";
 import type { MachineSample } from "./api";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";
-import { accountField, accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isPicked, json, pageProps, renderApp, type Routes, withFleet } from "./test-utils";
+import { accountField, accountOption, accountOptions, endTest, fakeDaemon, FakeSocket, isOff, isPicked, json, pageProps, renderApp, type Routes, withFleet } from "./test-utils";
 
 vi.mock("./TerminalPane", () => ({
   TerminalPane: ({ onEnded }: { onEnded: () => void }) => (
@@ -33,14 +34,24 @@ const press = (name: string) => fireEvent.click(within(dialog()).getByRole("butt
 const pick = (name: string) => fireEvent.click(accountOption(name));
 const results = () => within(within(dialog()).getByRole("list", { name: "Results" })).getAllByRole("listitem").map((li) => li.textContent);
 
+let now: (machines: MachineView[]) => void = () => undefined;
+
+function Accounts() {
+  const [machines, setMachines] = useState(fleet);
+  now = setMachines;
+  const state = { ...emptyState, synced: true, accounts: [], records: [], settings: settings({}) };
+  return <SettingsAccounts {...pageProps({ state, machines, here: "w4" })} />;
+}
+
+const drops = (...ids: string[]) => act(() => now(fleet.map((m) => (ids.includes(m.id) ? { ...m, status: "offline" } : m))));
+
 async function opened(routes: Routes = {}) {
   const fake = fakeDaemon({
     "POST /api/machines/:id/accounts/sign-in": () => json(200, { sign_in: "s1", terminal: "t1" }),
     "POST /api/machines/:id/accounts/key": () => json(200, {}),
     ...routes,
   });
-  const state = { ...emptyState, synced: true, accounts: [], records: [], settings: settings({}) };
-  await renderApp(withFleet(<SettingsAccounts {...pageProps({ state, machines: fleet, here: "w4" })} />), "/settings/accounts");
+  await renderApp(withFleet(<Accounts />), "/settings/accounts");
   fireEvent.click(screen.getByRole("button", { name: "Add account" }));
   return fake;
 }
@@ -102,20 +113,72 @@ describe("the drawn Add account dialog", () => {
   });
 
   it.each([
-    [{ state: "signed_in", email: "new@x.dev", plan: { name: "max" } }, "signed-in-modal", "Signed in as new@x.dev"],
-    [{ state: "duplicate", email: "new@x.dev" }, "already-signed-in-modal", "new@x.dev is already signed in on name-w5. The new sign-in was discarded."],
-    [{ state: "failed", reason: "claude auth status said not logged in" }, "sign-in-failed-modal", "claude auth status said not logged in"],
-  ])("ends a sign-in on %o in the drawn style, under the sign-in's title", async (outcome, testId, words) => {
+    ["Claude", { state: "signed_in", email: "new@x.dev", plan: { name: "max" } }, "signed-in-modal", "Signed in as new@x.dev"],
+    ["Claude", { state: "duplicate", email: "new@x.dev" }, "already-signed-in-modal", "new@x.dev is already signed in on name-w5. The new sign-in was discarded."],
+    ["Claude", { state: "failed", reason: "claude auth status said not logged in" }, "sign-in-failed-modal", "claude auth status said not logged in"],
+    ["Codex", { state: "signed_in", email: "Work", plan: null }, "signed-in-modal", "Signed in as Work"],
+    ["Grok", { state: "failed", reason: "grok said not logged in" }, "sign-in-failed-modal", "grok said not logged in"],
+  ])("ends a %s sign-in on %o in the drawn style, under the sign-in's title", async (provider, outcome, testId, words) => {
     await opened({ "POST /api/machines/:id/accounts/sign-in/:id": () => json(200, outcome) });
+    pick(provider);
+    if (provider !== "Claude") type("Label", "Work");
     pick("name-w5");
-    press("Open terminal");
+    press(provider === "Grok" ? "Sign in" : "Open terminal");
     fireEvent.click(await screen.findByText("end the terminal"));
     const result = await screen.findByTestId(testId);
-    expect(within(result).getByRole("heading").textContent).toBe("Sign in to Claude");
+    expect(within(result).getByRole("heading").textContent).toBe(`Sign in to ${provider}`);
     expect(result.textContent).toContain(words);
     expect(result.className.split(" ")).toEqual(expect.arrayContaining(["md:rounded-[14px]", "md:bg-(--set-card)"]));
     fireEvent.click(within(result).getByRole("button", { name: "Done" }));
     await waitFor(() => expect(screen.queryByTestId(testId)).toBeNull());
+  });
+});
+
+describe("a picked machine that goes offline", () => {
+  const shown = () => accountField("Machine").textContent;
+  const button = (name: string) => within(dialog()).getByRole<HTMLButtonElement>("button", { name });
+
+  it("is named offline in a sign-in's closed field, and not in the words about the terminal", async () => {
+    await opened();
+    pick("name-w5");
+    expect(button("Open terminal").disabled).toBe(false);
+    drops("w5");
+    expect(shown()).toContain("name-w5 · Offline");
+    expect(within(dialog()).getByText("The terminal runs claude auth login on the machine you pick.")).toBeDefined();
+    expect(button("Open terminal").disabled).toBe(true);
+    drops();
+    expect(shown()).not.toContain("Offline");
+    expect(within(dialog()).getByText("The terminal runs claude auth login on name-w5.")).toBeDefined();
+  });
+
+  it("is named offline in a key's closed field, and can be unticked but not ticked again", async () => {
+    await opened();
+    pick("API key");
+    pick("name-w4");
+    pick("name-w5");
+    drops("w5");
+    expect(shown()).toContain("2 machines · 1 offline");
+    pick("name-w4");
+    expect(shown()).toContain("name-w5 · Offline");
+    expect(isOff(accountOption("name-vps"))).toBe(true);
+    expect(isOff(accountOption("name-w5"))).toBe(false);
+    pick("name-w5");
+    expect(isOff(accountOption("name-w5"))).toBe(true);
+    expect(shown()).toContain("Pick a machine");
+  });
+
+  it("is not named offline once the key is stored there", async () => {
+    await opened();
+    pick("API key");
+    type("Label", "Work");
+    type("API key", KEY);
+    pick("name-w5");
+    press("Add account");
+    await waitFor(() => expect(results()).toHaveLength(1));
+    drops("w5");
+    expect(shown()).toContain("name-w5");
+    expect(shown()).not.toContain("Offline");
+    expect(isOff(accountOption("name-w5"))).toBe(true);
   });
 });
 
@@ -155,5 +218,32 @@ describe("the Add account dialog on a phone", () => {
   it("lists the machines with what each can do", async () => {
     await opened();
     expect(accountOptions("Machine").map((o) => o.textContent)).toEqual(["name-w4online", "name-w5online", "name-maconline", "name-vpsOffline"]);
+  });
+
+  const signingIn = async () => {
+    const fake = await opened({
+      "POST /api/machines/:id/accounts/sign-in/:id": () => json(200, { state: "pending" }),
+      "POST /api/machines/:id/accounts/sign-in/:id/cancel": () => json(200, {}),
+    });
+    pick("name-w5");
+    press("Open terminal");
+    await screen.findByTestId("sign-in-terminal-modal");
+    return fake;
+  };
+
+  it("cancels a sign-in once when it is left by the way back", async () => {
+    const fake = await signingIn();
+    press("AI accounts");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const cancels = () => fake.reads.filter((c) => c.url.endsWith("/cancel"));
+    await waitFor(() => expect(cancels()).toMatchObject([{ url: "/api/machines/w5/accounts/sign-in/s1/cancel", method: "POST" }]));
+  });
+
+  it("has no way back while an ended sign-in is checked", async () => {
+    await signingIn();
+    expect(within(dialog()).getByRole("button", { name: "AI accounts" })).toBeDefined();
+    fireEvent.click(screen.getByText("end the terminal"));
+    expect(await within(dialog()).findByText("Checking the sign-in on name-w5.")).toBeDefined();
+    expect(within(dialog()).queryByRole("button", { name: "AI accounts" })).toBeNull();
   });
 });

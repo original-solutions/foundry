@@ -65,3 +65,32 @@ test("a Codex sign-in, then an endpoint on one machine, are both in the list aft
   await page.reload();
   for (const label of LABELS) await expect(listed(page)).toContainText(label);
 });
+
+test.describe("on a phone", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true });
+
+  for (const [provider, kind, last] of [
+    ["Codex", "Endpoint", "Add account"],
+    ["Codex", "Sign-in", "Open terminal"],
+    ["Grok", undefined, "Sign in"],
+  ] as const) {
+    test(`the ${provider} ${kind ?? "sign-in"} form fits the width, and its last button can be reached`, async ({ page }) => {
+      await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/accounts`);
+      await openOn(page, provider);
+      if (kind) await dialog(page).getByRole("radio", { name: kind, exact: true }).click();
+
+      const button = dialog(page).getByRole("button").last();
+      await expect(button).toHaveText(last);
+      await button.scrollIntoViewIfNeeded();
+      await expect(button).toBeInViewport({ ratio: 1 });
+
+      const sideways = await dialog(page).evaluate((modal) =>
+        [modal, ...modal.querySelectorAll<HTMLElement>("*")].filter((e) => e.scrollWidth > e.clientWidth + 1 && ["auto", "scroll", "visible"].includes(getComputedStyle(e).overflowX) && getComputedStyle(e).display !== "inline").map((e) => `${e.tagName} ${e.className}`),
+      );
+      expect(sideways).toEqual([]);
+      const past = await dialog(page).evaluate((modal) => [...modal.querySelectorAll("*")].filter((e) => e.getBoundingClientRect().right > 390.5).map((e) => `${e.tagName} ${e.textContent}`));
+      expect(past).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+    });
+  }
+});
