@@ -13,9 +13,9 @@ import { MachineOptions } from "./MachineOptions";
 import { useMediaQuery } from "./media";
 import { button, dangerButton, inlineField } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
-import { browserZone, changeSchedule, clockOf, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, runsUnasked, scheduleRuns, schedulesKey, slotText, type ListedSchedule } from "./scheduleApi";
+import { browserZone, changeSchedule, clockOf, endWords, firstLine, limitOf, listSchedules, pauseSchedule, removeSchedule, repeatText, runsUnasked, scheduleRuns, schedulesKey, sentence, slotText, type ListedSchedule } from "./scheduleApi";
 import { ScheduleEdit } from "./ScheduleEdit";
-import { groupsOf, lastText, namesOf, nextText, repeatText, sentence, type ScheduleGroup } from "./scheduleGroups";
+import { groupsOf, lastText, namesOf, nextText, type GroupedBy, type ScheduleGroup } from "./scheduleGroups";
 import { PlayIcon, RepeatIcon } from "./scheduleIcons";
 import { PowerSwitch, ProjectChip, RowMenu, ScheduleLinks } from "./ScheduleParts";
 import { ScheduleToday } from "./ScheduleToday";
@@ -37,6 +37,7 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
   const projects = state.settings.projects;
   const [lit, setLit] = useState<string[]>([]);
   const [histories, setHistories] = useState<string[]>([]);
+  const [editing, setEditing] = useState<ReadonlyMap<string, GroupedBy>>(new Map());
   const [weekOpen, setWeekOpen] = useState(false);
   const defaultEffort = startEffort(sessionDefaults(state.settings.accounts).effort);
   const now = useNow();
@@ -80,7 +81,7 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
           )}
           {!phone && !roomy && hasWeek && <div>{week("h-[34px] px-4 text-[13px]")}</div>}
           {weekOpen && hasWeek && <ScheduleWeek schedules={schedules} projects={projects} lit={lit} onLight={setLit} onAdd={access.editable ? onSchedule : undefined} />}
-          {groupsOf(schedules, projects).map((group) => (
+          {groupsOf(schedules, projects, editing).map((group) => (
             <Group key={group.key} group={group} phone={phone}>
               {group.schedules.map((s) => (
                 <Row
@@ -94,6 +95,8 @@ export function SettingsSchedules({ state, machines, here, onSchedule }: PagePro
                   onLight={setLit}
                   history={histories.includes(s.id)}
                   onHistory={() => setHistories((was) => (was.includes(s.id) ? was.filter((id) => id !== s.id) : [...was, s.id]))}
+                  editing={editing.has(s.id)}
+                  onEditing={(on) => setEditing((was) => new Map([...[...was].filter(([id]) => id !== s.id), ...(on ? [[s.id, s] as const] : [])]))}
                   reason={reason}
                   limitLocked={limits.editable ? undefined : limits.reason}
                   here={here}
@@ -246,6 +249,8 @@ function Row({
   onLight,
   history,
   onHistory,
+  editing,
+  onEditing,
   reason,
   limitLocked,
   here,
@@ -263,6 +268,8 @@ function Row({
   onLight: (ids: string[]) => void;
   history: boolean;
   onHistory: () => void;
+  editing: boolean;
+  onEditing: (on: boolean) => void;
   reason: string | undefined;
   limitLocked: string | undefined;
   here: string | undefined;
@@ -285,12 +292,11 @@ function Row({
       makeWorkspace({ project: s.project, base: s.base ?? "", name: runNowName(s.name, s.zone, Date.now()), where, model: s.model, effort: s.effort, capabilities, here, prompt: s.prompt }, client),
     onSuccess: () => setChoice("closed"),
   });
-  const [editing, setEditing] = useState(false);
   const change = useMutation({
     mutationFn: (c: ScheduleChange) => changeSchedule(s.id, c),
     onSuccess: async () => {
       await reread();
-      setEditing(false);
+      onEditing(false);
     },
   });
   const started = fleet.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((session) => session.id === run.data?.session);
@@ -322,12 +328,12 @@ function Row({
     resetAll();
     setChoice("closed");
     setConfirming(false);
-    setEditing(true);
+    onEditing(true);
   };
   const askRemove = () => {
     resetAll();
     setChoice("closed");
-    setEditing(false);
+    onEditing(false);
     setConfirming(true);
   };
   const acts = [
@@ -469,7 +475,7 @@ function Row({
             }}
             onCancel={() => {
               change.reset();
-              setEditing(false);
+              onEditing(false);
             }}
           />
         )}

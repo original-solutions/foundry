@@ -61,6 +61,15 @@ describe("groupsOf", () => {
     ]);
   });
 
+  it("groups a held schedule by the task and repeat it is held at, and shows them in the head even when it is alone there", () => {
+    const changed = schedule({ id: "a", prompt: "Triage", when: { every: "weekday", hour: 8, minute: 0 } });
+    const groups = groupsOf([changed, schedule({ id: "b", prompt: "Triage" })], projects, new Map([["a", schedule({})]]));
+    expect(groups.map((g) => [g.task, g.prompt, g.repeat, g.schedules])).toEqual([
+      ["Bump the deps", "Bump the deps", "every day · 1 project", [changed]],
+      ["Triage", "Triage", "every day · 1 project", [schedule({ id: "b", prompt: "Triage" })]],
+    ]);
+  });
+
   it("counts a project once however many of its schedules share the group, and never one that was removed", () => {
     expect(groupsOf([schedule({ id: "a" }), schedule({ id: "b" }), schedule({ id: "c", project: "gone" })], projects)[0].repeat).toBe("every day · 1 project");
     expect(groupsOf([schedule({ project: "gone" })], projects)[0].repeat).toBe("every day");

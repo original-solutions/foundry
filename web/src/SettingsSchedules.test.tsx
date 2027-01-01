@@ -1218,6 +1218,56 @@ describe("SettingsSchedules edit", () => {
     expect(await within(await screen.findByRole("listitem", { name: "Bump every dep" })).findByText("No runs yet.")).toBeDefined();
   });
 
+  describe("when the schedule changes elsewhere while its form is open", () => {
+    const mate: Entry = { ...active, id: "s9", when: { ...active.when, hour: 10 } };
+    const newTask: Entry = { ...active, prompt: "Bump every dep" };
+    const newRepeat: Entry = { ...active, when: { every: "day", hour: 9, minute: 0 } };
+    const heads = () => screen.getAllByRole("listitem").map((item) => item.closest("section")?.querySelector("h3")?.textContent);
+    const form = () => screen.getByRole("textbox", { name: "Task" });
+
+    async function typed(...lists: Response[]) {
+      const calls = mockFetch(...lists);
+      await renderApp(<Harness />);
+      const on = (await screen.findAllByRole("listitem"))[0];
+      await choose(on, "Edit");
+      fireEvent.change(task(on), { target: { value: "My half-written task" } });
+      fireEvent.change(time(on), { target: { value: "10:15" } });
+      fireEvent.click(screen.getByRole("button", { name: "Settings change" }));
+      return { calls, on };
+    }
+
+    it.each([
+      { what: "task", changed: newTask, shown: (on: HTMLElement) => expect(on.getAttribute("aria-label")).toBe("Bump every dep") },
+      { what: "repeat", changed: { ...newRepeat, model: "sonnet" }, shown: (on: HTMLElement) => expect(line(on)).toContain("sonnet") },
+    ])("keeps the form and what was typed when its $what changes", async ({ changed, shown }) => {
+      const { on } = await typed(listed(active), listed(changed));
+      const box = form();
+      await waitFor(() => shown(on));
+      expect(form()).toBe(box);
+      expect([task(on).value, time(on).value]).toEqual(["My half-written task", "10:15"]);
+      expect(screen.getByRole("region", { name: "Bump the deps" }).textContent).toContain("weekdays · 1 project");
+    });
+
+    it("keeps the row in its group until Cancel closes the form, then moves it to its own", async () => {
+      const { on } = await typed(listed(active, mate), listed(newTask, mate));
+      await waitFor(() => expect(on.getAttribute("aria-label")).toBe("Bump every dep"));
+      expect(heads()).toEqual(["Bump the deps", "Bump the deps"]);
+      fireEvent.click(within(on).getByRole("button", { name: "Cancel" }));
+      expect(heads()).toEqual(["Bump every dep", "Bump the deps"]);
+      expect(screen.queryByRole("textbox", { name: "Task" })).toBeNull();
+    });
+
+    it("saves what was typed, then moves the row to the group of the saved task", async () => {
+      const { calls, on } = await typed(listed(active, mate), listed(newTask, mate), noContent(), listed({ ...active, prompt: "My half-written task" }, mate));
+      await waitFor(() => expect(on.getAttribute("aria-label")).toBe("Bump every dep"));
+      fireEvent.click(save(on));
+      await waitFor(() => expect(heads()).toEqual(["My half-written task", "Bump the deps"]));
+      expect(changes(calls)).toHaveLength(1);
+      expect(changes(calls)[0].url).toBe("/api/schedules/s1/change");
+      expect(screen.queryByRole("textbox", { name: "Task" })).toBeNull();
+    });
+  });
+
   it("keeps the form open with what was typed and says why on the row when the change is refused", async () => {
     const { calls, on } = await opened(listed(active, paused), json(409, { error: "the coordinator refused the change" }));
     fireEvent.change(task(on), { target: { value: "Bump every dep" } });

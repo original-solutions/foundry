@@ -3,7 +3,7 @@ import { DropdownMenu } from "radix-ui";
 import type { ReactNode } from "react";
 import { focusRing, outlined } from "./AccountDialog";
 import { letters } from "./face";
-import { chipStyle, projectTone } from "./projectTone";
+import { chipShape, chipStyle, projectTone } from "./projectTone";
 import { CalendarClockIcon, EllipsisIcon } from "./scheduleIcons";
 import { menu, menuItem } from "./SettingsAccounts";
 import { Switch } from "./Switch";
@@ -12,7 +12,7 @@ import { ArrowUpRightIcon, ChevronRightIcon } from "./workflowIcons";
 export function ProjectChip({ id, projects }: { id: string; projects: { id: string; name: string }[] }) {
   const project = projects.find((p) => p.id === id);
   return (
-    <span aria-hidden className="shrink-0 rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold" style={chipStyle(projectTone(id, projects))}>
+    <span aria-hidden className={`shrink-0 ${chipShape}`} style={chipStyle(projectTone(id, projects))}>
       {project ? letters(project.name) : "?"}
     </span>
   );

@@ -1,5 +1,4 @@
-import type { When } from "./api";
-import { days, firstLine, slotText, whenText, type ListedSchedule } from "./scheduleApi";
+import { firstLine, repeatText, slotText, whenText, type ListedSchedule } from "./scheduleApi";
 
 interface Named {
   id: string;
@@ -14,25 +13,16 @@ export interface ScheduleGroup {
   schedules: ListedSchedule[];
 }
 
-export function repeatText(when: When): string {
-  switch (when.every) {
-    case "day":
-      return "every day";
-    case "weekday":
-      return "weekdays";
-    case "week":
-      return `every week on ${days.find((d) => d.day === when.day)?.label ?? when.day}`;
-  }
-}
+export type GroupedBy = Pick<ListedSchedule, "prompt" | "when">;
 
-export function groupsOf(schedules: ListedSchedule[], projects: Named[]): ScheduleGroup[] {
-  const byTask = new Map<string, ListedSchedule[]>();
+export function groupsOf(schedules: ListedSchedule[], projects: Named[], held: ReadonlyMap<string, GroupedBy> = new Map()): ScheduleGroup[] {
+  const byTask = new Map<string, GroupedBy & { members: ListedSchedule[] }>();
   for (const s of schedules) {
-    const key = JSON.stringify([s.prompt, repeatText(s.when)]);
-    byTask.set(key, [...(byTask.get(key) ?? []), s]);
+    const { prompt, when } = held.get(s.id) ?? s;
+    const key = JSON.stringify([prompt, repeatText(when)]);
+    byTask.set(key, { prompt, when, members: [...(byTask.get(key)?.members ?? []), s] });
   }
-  return [...byTask].map(([key, members]) => {
-    const [{ prompt, when }] = members;
+  return [...byTask].map(([key, { prompt, when, members }]) => {
     const count = projects.filter((p) => members.some((s) => s.project === p.id)).length;
     const every = repeatText(when);
     return { key, task: firstLine(prompt), prompt, repeat: count === 0 ? every : `${every} · ${projectCount(count)}`, schedules: members };
@@ -60,5 +50,3 @@ function dayAndTime(ms: number, zone: string, now: number, at = " "): string {
 export const lastText = (s: ListedSchedule, now: number, at?: string) => (s.fired === null ? "never fired" : `fired ${dayAndTime(s.fired, s.zone, now, at)}`);
 
 export const nextText = (s: ListedSchedule, now: number) => (s.next === null ? "—" : `next ${dayAndTime(s.next, s.zone, now)}`);
-
-export const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
