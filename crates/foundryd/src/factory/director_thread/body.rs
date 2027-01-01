@@ -3,8 +3,8 @@ use std::collections::{HashMap, HashSet};
 
 use super::sight::{Counts, HELD_UP_FILE, ISSUES_FILE, QUEUES_FILE, SESSIONS_FILE, run_name};
 use foundry_proto::director_thread::{
-    DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent, DirectorEventKind,
-    DirectorMessage, DirectorReply, DirectorSummary, RulingEnd, in_thread_order,
+    CloseReason, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
+    DirectorEventKind, DirectorMessage, DirectorReply, DirectorSummary, RulingEnd, in_thread_order,
 };
 use foundry_proto::factory::{FactoryBody, HeldUpKind, RunId};
 use foundry_proto::ids::ProjectId;
@@ -28,11 +28,16 @@ const ACTIONS: &str = "[\n\
 \x20 {\"do\": \"answer\", \"run\": \"owner__name__12__1\", \"answers\": [{\"id\": \"the finding\", \"kind\": \"fix\", \"text\": \"What to do\"}]},\n\
 \x20 {\"do\": \"stop\", \"run\": \"owner__name__12__1\"},\n\
 \x20 {\"do\": \"label\", \"repo\": \"owner/name\", \"issue\": 12, \"label\": \"factory:ready\"},\n\
+\x20 {\"do\": \"comment\", \"repo\": \"owner/name\", \"issue\": 12, \"text\": \"What the issue's build should do\"},\n\
+\x20 {\"do\": \"close\", \"repo\": \"owner/name\", \"issue\": 12, \"reason\": \"duplicate\", \"other\": \"owner/name#9\"},\n\
+\x20 {\"do\": \"close\", \"repo\": \"owner/name\", \"issue\": 12, \"reason\": \"not_needed\", \"why\": \"Why nobody needs it\"},\n\
 \x20 {\"do\": \"queue_note\", \"repo\": \"owner/name\", \"note\": \"What to tell the merge queue's Release Manager\"}\n\
 ]";
 const RULES: &str = "\
 - A run is named `owner__name__issue__attempt`: owner/name#12, attempt 1 is `owner__name__12__1`.\n\
-- `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. It does either only while the run's card has an open draft; for a run with none, ask the person to answer on the issue. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` on an open issue while no run of it is live, and `factory:ready` only when the issue's text is as an instructor approved it. `queue_note` passes a note of at most 500 characters to the Release Manager, who orders a project's merge queue, and brings back the reply. It may change the order and nothing else: it cannot add a pull request, remove one or waive a hold.\n\
+- `retry` starts the next attempt of a stuck run the factory can retry. `resume` goes on with a stuck run's conversation. `answer` with `text` answers a run that needs info, and without it sends the open draft. It does either only while the run's card has an open draft; for a run with none, ask the person to answer on the issue. `answer` with `answers` answers an open Director's question, always with the kind `fix`: only a person settles a finding. `stop` stops a live run. `label` sets `factory:ready` or `factory:proposed` on an open issue while no run of it is live, and `factory:ready` only when the issue's text is as an instructor approved it.\n\
+- `comment` puts your text on an issue and gives it to the issue's build, so it changes what the build does. It never overrides the issue's body or an instructor's comment: where it conflicts with either, the build stops and asks. `close` closes an open issue as not planned, for one of three reasons: `duplicate` and `replaced` name the other issue or pull request in `other`, and `not_needed` says why in `why`. It is refused while a run of the issue is live or its pull request is open. Closing an issue releases the issues it was blocking; the result names them.\n\
+- `queue_note` passes a note of at most 500 characters to the Release Manager, who orders a project's merge queue, and brings back the reply. It may change the order and nothing else: it cannot add a pull request, remove one or waive a hold.\n\
 - A person's question asks for an answer, not an action.\n\
 - When you are less than 80% sure what to do about a run, do not act on it and do not guess. Ask the person one question about it. Do the rest of the list first, in the same reply, and ask one question for each run you are unsure of.\n\
 - You never merge, add to the merge queue, waive a hold, change a setting, settle a review finding, edit an issue, write code, archive a workspace or run a command. Say so when a person asks.";
@@ -397,10 +402,13 @@ fn results(reply: &DirectorReply, results: &Results) -> String {
         .map(|(index, act, state)| {
             let state = match state {
                 DirectorActionState::Asked => "not finished".to_owned(),
-                DirectorActionState::Done => match results.said(reply, index) {
-                    Some(said) => format!("done: {said}"),
-                    None => "done".to_owned(),
-                },
+                DirectorActionState::Done => {
+                    match (results.releases(reply, index), results.said(reply, index)) {
+                        ([], None) => "done".to_owned(),
+                        ([], Some(said)) => format!("done: {said}"),
+                        (released, _) => format!("done. It was blocking {}", released.join(", ")),
+                    }
+                }
                 DirectorActionState::Refused { reason } => format!("refused: {reason}"),
                 DirectorActionState::Unknown { reason } => format!("not known: {reason}"),
                 DirectorActionState::Later => "not known".to_owned(),
@@ -426,9 +434,30 @@ fn asked_for(act: &DirectorAct) -> String {
         DirectorAct::Label { repo, issue, label } => {
             format!("label {} {label}", issue.in_repo(repo))
         }
+        DirectorAct::Comment { repo, issue, .. } => format!("comment on {}", issue.in_repo(repo)),
+        DirectorAct::Close {
+            repo,
+            issue,
+            reason,
+            other,
+            ..
+        } => format!(
+            "close {}{}",
+            issue.in_repo(repo),
+            closed_as(*reason, other.as_deref())
+        ),
         DirectorAct::QueueNote { repo, .. } => format!("queue_note {repo}"),
         DirectorAct::NotTaken { name, .. } => name.clone(),
         DirectorAct::Unknown => "an action this build does not know".to_owned(),
+    }
+}
+
+fn closed_as(reason: CloseReason, other: Option<&str>) -> String {
+    match (reason, other) {
+        (CloseReason::Duplicate, Some(other)) => format!(" as a duplicate of {other}"),
+        (CloseReason::Replaced, Some(other)) => format!(" as replaced by {other}"),
+        (CloseReason::NotNeeded, _) => " as not needed".to_owned(),
+        _ => String::new(),
     }
 }
 
@@ -714,7 +743,7 @@ mod tests {
 
         mod director_acts {
             use foundry_proto::director_thread::{
-                DirectorAct, DirectorAction, DirectorActionState,
+                CloseReason, DirectorAct, DirectorAction, DirectorActionState,
             };
 
             use super::super::super::can_do;
@@ -746,6 +775,7 @@ mod tests {
                         at: reply.at.clone(),
                         act,
                         before: None,
+                        releases: Vec::new(),
                         result: None,
                         state,
                     })
@@ -771,7 +801,16 @@ mod tests {
                 ] {
                     at(&can, part);
                 }
-                for name in ["retry", "resume", "answer", "stop", "label", "queue_note"] {
+                for name in [
+                    "retry",
+                    "resume",
+                    "answer",
+                    "stop",
+                    "label",
+                    "comment",
+                    "close",
+                    "queue_note",
+                ] {
                     assert!(body.contains(&format!("{{\"do\": \"{name}\"")), "{name}");
                 }
             }
@@ -814,6 +853,49 @@ mod tests {
             }
 
             #[test]
+            fn a_close_that_was_done_names_what_it_released() {
+                let FactoryBody::DirectorReply(reply) = answered(1, 2, "Closing it.") else {
+                    unreachable!()
+                };
+                let act = DirectorAct::Close {
+                    repo: "acme/app".into(),
+                    issue: 5.into(),
+                    reason: CloseReason::Duplicate,
+                    other: Some("acme/app#3".into()),
+                    why: None,
+                };
+                let results = Results::of(vec![DirectorAction {
+                    message: reply.message,
+                    reply: reply.place,
+                    index: 0,
+                    at: reply.at.clone(),
+                    act: act.clone(),
+                    before: None,
+                    releases: vec!["acme/app#6".into(), "acme/app#7".into()],
+                    result: None,
+                    state: DirectorActionState::Done,
+                }]);
+                let reply = DirectorReply {
+                    actions: vec![act],
+                    ..reply
+                };
+                let thread = [
+                    said(1, "Close the older one."),
+                    FactoryBody::DirectorReply(reply),
+                ];
+                let message = message(9, ASKED);
+                let body = files(&Turn {
+                    results: &results,
+                    ..turn(&message, &thread, &[], &[])
+                })
+                .body;
+                at(
+                    &body,
+                    "1. close acme/app#5 as a duplicate of acme/app#3: done. It was blocking acme/app#6, acme/app#7",
+                );
+            }
+
+            #[test]
             fn a_notes_reply_is_its_result() {
                 let (mut reply, _) = acted(1, 2);
                 let act = DirectorAct::QueueNote {
@@ -839,6 +921,7 @@ mod tests {
                     index: 0,
                     act,
                     before: None,
+                    releases: Vec::new(),
                     result: Some("#5 is first now.".into()),
                     state: ended,
                 }]);

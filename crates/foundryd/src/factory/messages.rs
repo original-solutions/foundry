@@ -22,6 +22,8 @@
 //! `The factory gate failed. Read <path>`. The reminder for a missing result line is a line
 //! alone. The rest of this module is the comment texts and the fixed reasons a run records.
 
+use std::borrow::Cow;
+
 use super::arbiter::{Finding, REASON_LIMIT, Ruling, Verdict};
 use super::github::{InstructorComment, InstructorComments};
 use super::lifecycle::State;
@@ -488,6 +490,41 @@ pub fn director_paragraph(stopped: &RunId, sent: &super::director::Sent<'_>, tex
     format!(
         "The factory's Director answered the questions of the earlier attempt of this issue ({stopped}). {who} {DIRECTOR_INSTRUCTION}\n\n{}",
         code_block(&instruction_text(text, None))
+    )
+}
+
+const DIRECTOR_YIELDS: &str = "It never overrides the issue body or an instructor's comment: where it conflicts with either, they win, so stop with FACTORY-STOP: needs-info and say what conflicts";
+
+pub fn directors_comments_paragraph(texts: &[&str]) -> String {
+    let mut room = INSTRUCTION_LIMIT;
+    let mut kept: Vec<String> = Vec::new();
+    for text in texts.iter().rev() {
+        if !kept.is_empty() && text.len() > room {
+            break;
+        }
+        room = room.saturating_sub(text.len());
+        kept.push(code_block(&within_bytes(text)));
+    }
+    kept.reverse();
+    let left_out = match texts.len() - kept.len() {
+        0 => String::new(),
+        1 => " The factory left out 1 earlier comment that did not fit.".to_owned(),
+        n => format!(" The factory left out {n} earlier comments that did not fit."),
+    };
+    format!(
+        "The factory's Director commented on this issue for a person's message. Each text below is an instruction for this run, in the order it was asked for: apply it as you would an instructor's comment. {DIRECTOR_YIELDS}. The Director's comment on the issue is the public copy of the text here and not a second instruction: do not apply it again.{left_out}\n\n{}",
+        kept.join("\n\n")
+    )
+}
+
+fn within_bytes(text: &str) -> String {
+    if text.len() <= INSTRUCTION_LIMIT {
+        return instruction_text(text, None);
+    }
+    let end = text.floor_char_boundary(INSTRUCTION_LIMIT);
+    format!(
+        "{}\n[The factory cut this text at {INSTRUCTION_LIMIT} bytes.]",
+        instruction_text(&text[..end], None)
     )
 }
 
@@ -1013,6 +1050,21 @@ pub fn comment_text(
     )
 }
 
+pub fn directors_comment_text(repo: &str, issue: IssueKey, text: &str) -> String {
+    format!(
+        "Forwarded comment on {} that the factory's Director wrote for a person's message. Apply it at your next step boundary, as you would an instructor's comment. {DIRECTOR_YIELDS}.\n\n{}",
+        issue.in_repo(repo),
+        instruction_text(text, None)
+    )
+}
+
+pub fn refused_directors_comment(repo: &str, issue: IssueKey) -> String {
+    let page = super::issue_url(repo, issue).unwrap_or_else(|| issue.in_repo(repo));
+    format!(
+        "The factory did not send the Director's comment on {page} to the build session, because Foundry refused it.\n\nAsk the Director again, or post the instruction as a comment of your own, and the factory will send it."
+    )
+}
+
 /// What an instructor's edit of the issue body looks like inside the session: back to the
 /// contract step, with the body as it stands now.
 pub fn body_edit_text(repo: &str, issue: IssueKey, editor: &str, body: &str) -> String {
@@ -1381,6 +1433,7 @@ pub enum FeedbackKind {
     Review { state: String },
     PrComment,
     IssueComment,
+    DirectorsComment,
     IssueBody,
     Conflict,
     QueueChecks,
@@ -1422,7 +1475,10 @@ pub fn feedback_command(
         (FeedbackKind::Review { .. }, Some(review)) => Some(format!(
             "gh api repos/{repo}/pulls/{pr}/reviews/{review} --jq .body"
         )),
-        (FeedbackKind::Conflict | FeedbackKind::QueueChecks, _)
+        (
+            FeedbackKind::Conflict | FeedbackKind::QueueChecks | FeedbackKind::DirectorsComment,
+            _,
+        )
         | (
             FeedbackKind::PrComment | FeedbackKind::IssueComment | FeedbackKind::Review { .. },
             None,
@@ -1431,8 +1487,8 @@ pub fn feedback_command(
 }
 
 /// The words for the kind of a piece of feedback in its block.
-fn feedback_kind(kind: &FeedbackKind) -> &'static str {
-    match kind {
+fn feedback_kind(kind: &FeedbackKind) -> Cow<'static, str> {
+    Cow::Borrowed(match kind {
         FeedbackKind::Review { state } => match state.as_str() {
             "CHANGES_REQUESTED" => "review, changes requested",
             "COMMENTED" => "review, commented",
@@ -1442,10 +1498,15 @@ fn feedback_kind(kind: &FeedbackKind) -> &'static str {
         },
         FeedbackKind::PrComment => "pull request comment",
         FeedbackKind::IssueComment => "issue comment",
+        FeedbackKind::DirectorsComment => {
+            return Cow::Owned(format!(
+                "comment the factory's Director wrote for a person's message. {DIRECTOR_YIELDS}"
+            ));
+        }
         FeedbackKind::IssueBody => "edited issue body",
         FeedbackKind::Conflict => "request to resolve a merge conflict",
         FeedbackKind::QueueChecks => "failed test in the merge queue",
-    }
+    })
 }
 
 /// The block of new feedback from instructors: fixed words, then each item numbered with
@@ -2068,6 +2129,56 @@ mod tests {
     use super::*;
     use crate::factory::lifecycle::State;
     use crate::factory::lifecycle::approval::{Refusal, unapproved_comment};
+
+    mod directors_comments {
+        use super::*;
+
+        const CUT: &str = "[The factory cut this text at 20000 bytes.]";
+
+        fn long(fill: &str) -> String {
+            fill.repeat(INSTRUCTION_LIMIT + 1)
+        }
+
+        #[test]
+        fn of_two_too_long_together_only_the_newest_is_kept() {
+            let said = directors_comments_paragraph(&[&long("a"), &long("b")]);
+            assert!(!said.contains("aaaa"));
+            assert!(said.contains(&"b".repeat(INSTRUCTION_LIMIT)));
+            assert!(!said.contains(&long("b")));
+            assert_eq!(said.matches(CUT).count(), 1);
+            assert!(said.contains(" The factory left out 1 earlier comment that did not fit.\n\n"));
+        }
+
+        #[test]
+        fn of_three_too_long_together_two_are_counted_as_left_out() {
+            let said = directors_comments_paragraph(&[&long("a"), &long("b"), &long("c")]);
+            assert!(!said.contains("aaaa") && !said.contains("bbbb"));
+            assert!(said.contains(&"c".repeat(INSTRUCTION_LIMIT)));
+            assert!(
+                said.contains(" The factory left out 2 earlier comments that did not fit.\n\n")
+            );
+        }
+
+        #[test]
+        fn the_newest_that_fit_are_kept_in_the_order_they_were_asked_for() {
+            let said = directors_comments_paragraph(&[&long("a"), "Second.", "Third."]);
+            assert!(!said.contains("aaaa"));
+            assert!(said.find("Second.").unwrap() < said.find("Third.").unwrap());
+            assert!(said.contains("left out 1 earlier comment "));
+            let all = directors_comments_paragraph(&["Second.", "Third."]);
+            assert!(!all.contains("left out"), "{all}");
+        }
+
+        #[test]
+        fn a_long_one_is_cut_before_a_character_that_crosses_the_limit() {
+            let before = "a".repeat(INSTRUCTION_LIMIT - 1);
+            let said = directors_comments_paragraph(&[&format!("{before}é and the rest")]);
+            assert!(said.contains(&before));
+            assert!(!said.contains('é') && !said.contains("and the rest"));
+            assert!(said.contains(CUT));
+            assert!(!said.contains("left out"));
+        }
+    }
 
     mod director {
         use super::*;

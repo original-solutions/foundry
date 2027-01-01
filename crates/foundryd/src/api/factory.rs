@@ -139,8 +139,8 @@ mod settings;
 mod worker;
 
 use queue::{
-    issue_labels, issue_state_label, merge_run, pull_run, queue_note, queue_run, queue_try_again,
-    resolve_conflicts_run,
+    issue_director_close, issue_director_comment, issue_labels, issue_state_label, merge_run,
+    pull_run, queue_note, queue_run, queue_try_again, resolve_conflicts_run,
 };
 pub(super) use settings::{codex_sent, known_efforts};
 use settings::{fleet_settings, merge_queue, project_factory, project_host, vims_settings};
@@ -344,6 +344,14 @@ pub fn view_router(view: View) -> Router {
             post(issue_state_label),
         )
         .route("/api/projects/{id}/merge-queue/note", post(queue_note))
+        .route(
+            "/api/projects/{id}/issues/{issue}/director-comment",
+            post(issue_director_comment),
+        )
+        .route(
+            "/api/projects/{id}/issues/{issue}/director-close",
+            post(issue_director_close),
+        )
         .route(
             "/api/projects/{id}/merge-queue/try-again",
             post(queue_try_again),
@@ -1144,7 +1152,7 @@ async fn to_lease_holder(
     let repo = repo.to_owned();
     // A carried call is answered where it landed, and never carried on.
     if headers.contains_key(CARRIED) {
-        return Err(conflict(format!(
+        return Err(ApiError::NoLease(format!(
             "this machine does not hold the lease of {repo}, so {not_done}: only the lease \
              holder {holder_does}"
         )));
@@ -1169,11 +1177,11 @@ async fn to_lease_holder(
     .await?;
     match holder {
         Some(holder) if holder != me => Ok(view.carry_to(holder, path, content_type, body).await),
-        Some(_) => Err(conflict(format!(
+        Some(_) => Err(ApiError::NoLease(format!(
             "this machine's status says it holds the lease of {repo}, but it no longer does, \
              so {not_done}; try again once the lease is held"
         ))),
-        None => Err(conflict(format!(
+        None => Err(ApiError::NoLease(format!(
             "no machine is known to hold the lease of {repo}, so {not_done}; try again once \
              its factory holds its lease"
         ))),

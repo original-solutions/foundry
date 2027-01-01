@@ -205,3 +205,4 @@
 - [203. A note to the merge queue is held on its record](0203-a-note-to-the-merge-queue-is-held-on-its-record.md)
 - [204. The Credentials page sends the project default's spelling first](0204-the-credentials-page-sends-the-project-defaults-spelling-first.md)
 - [205. The factory follows the council's gate](0205-the-factory-follows-the-council-s-gate.md)
+- [206. A Director's comment counts by its record, and closing says why first](0206-a-directors-comment-counts-by-its-record.md)

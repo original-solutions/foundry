@@ -526,7 +526,7 @@ impl FactoryBody {
             Self::CouncilSettle(_) => crate::messages::COUNCIL_SETTLE_SINCE,
             Self::Queue(_) => crate::messages::QUEUE_RECORD_SINCE,
             Self::RunAnswer(_) => crate::messages::RUN_ANSWER_SINCE,
-            Self::DirectorAction(_) => crate::messages::DIRECTOR_ACTS_SINCE,
+            Self::DirectorAction(action) => action.act.since(),
             Self::RunEvent(_)
             | Self::Status(_)
             | Self::Held(_)

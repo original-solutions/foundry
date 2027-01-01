@@ -284,6 +284,7 @@ use foundry_proto::state::SessionState;
 use serde::Deserialize;
 
 use super::base_merge::Needed;
+use super::director_says;
 use super::progress::{
     Fixes, Live, Seen, feedback_name, live_workspaces, parse_machine, pending_relaunch,
     read_progress, step_text, text_stop,
@@ -302,6 +303,7 @@ use super::{
     moved_on_by_closing, pending_forward, progress_from, recorded_decision, recorded_reason,
     session_id, settle_send, workspace_id,
 };
+use crate::factory::director_records::{SAID_ID, Said};
 use crate::factory::github::read::{
     Activity, BodyEdit, Comment, DropReason, Feedback as Item, FeedbackKind as ItemKind,
     InlineComment as ItemInline, PullRequest, is_safe_branch_name,
@@ -596,6 +598,8 @@ fn comment_floor(events: &[RunEvent]) -> Option<String> {
 
 /// The line of a forwarded instructor comment: the text is in the file it names.
 pub const FORWARD_COMMENT_LINE: &str = "The factory forwards an instructor's comment. Read {body}";
+pub const FORWARD_DIRECTOR_LINE: &str =
+    "The factory forwards a comment the Director wrote for a person. Read {body}";
 /// The line of a forwarded edit of the issue body: the text is in the file it names.
 pub const FORWARD_BODY_LINE: &str = "The factory forwards an edit of the issue body. Read {body}";
 
@@ -694,7 +698,9 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         .as_deref()
         .filter(|at| is_utc_second(at) && *at > since.as_str())
         .unwrap_or(&since);
+    let directors = director_says::unsent(ctx, run, &seen)?;
     if pending.is_none()
+        && directors.is_empty()
         && let Some(updated_at) = &watched
         && ctx.reads().activity_holds(run, updated_at, now)
     {
@@ -704,7 +710,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     let unmoved_since_the_floor = watched
         .as_deref()
         .is_some_and(|at| is_utc_second(at) && at < since.as_str());
-    if seen.pr_reported && pending.is_none() && unmoved_since_the_floor {
+    if seen.pr_reported && pending.is_none() && directors.is_empty() && unmoved_since_the_floor {
         leave_unseen(ctx, run, &seen, last_seen)?;
         return Ok(done(0, false, false));
     }
@@ -733,6 +739,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
     // The comments in order, then the edit; but a message whose send may have been typed and is
     // not known typed goes first, since no other goes before it is known.
     let mut queue: Vec<Outgoing<'_>> = comments.iter().map(Outgoing::Comment).collect();
+    queue.extend(directors.iter().map(Outgoing::Director));
     queue.extend(body_edit.as_ref().map(Outgoing::Edit));
     if let Some(key) = pending.take() {
         match queue.iter().position(|item| item.key() == key) {
@@ -804,6 +811,26 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                 },
                 Cause::new(CauseStep::Forward, "comment-forwarded"),
             ),
+            Outgoing::Director(said) => (
+                transition(
+                    State::Building,
+                    &LifecycleEvent::InstructorCommented {
+                        comment_id: said.id.clone(),
+                    },
+                )?
+                .1,
+                ActionPayload {
+                    forward: Some(ForwardPayload {
+                        message: Message::new(
+                            FORWARD_DIRECTOR_LINE.into(),
+                            messages::directors_comment_text(ctx.repo(), issue, &said.text),
+                        ),
+                        step: None,
+                    }),
+                    ..ActionPayload::default()
+                },
+                Cause::new(CauseStep::Forward, "comment-forwarded"),
+            ),
             Outgoing::Edit(edit) => (
                 transition(State::Building, &LifecycleEvent::BodyEdited)?.1,
                 ActionPayload {
@@ -826,7 +853,7 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
         ))? {
             Sent::Yes => {
                 match item {
-                    Outgoing::Comment(_) => sent = 1,
+                    Outgoing::Comment(_) | Outgoing::Director(_) => sent = 1,
                     Outgoing::Edit(_) => edit_sent = true,
                 }
                 break;
@@ -853,6 +880,13 @@ pub fn forward(ctx: &RunContext<'_>, run: &RunId) -> Result<ForwardStep, RunErro
                             reason: None,
                         },
                     ),
+                    Outgoing::Director(said) => Notice {
+                        body: messages::refused_directors_comment(ctx.repo(), issue),
+                        step: Step::CommentDropped {
+                            id: said.id.clone(),
+                        },
+                        reason: "comment-dropped",
+                    },
                     Outgoing::Edit(edit) => Notice {
                         body: messages::REFUSED_BODY_EDIT.into(),
                         step: Step::BodyEditDropped {
@@ -918,6 +952,7 @@ fn leave_unread(
 #[derive(Clone, Copy)]
 enum Outgoing<'a> {
     Comment(&'a Comment),
+    Director(&'a Said),
     Edit(&'a BodyEdit),
 }
 
@@ -926,6 +961,7 @@ impl Outgoing<'_> {
     fn key(&self) -> String {
         match self {
             Outgoing::Comment(comment) => Forward::Comment(comment.id.clone()).key(),
+            Outgoing::Director(said) => Forward::Comment(said.id.clone()).key(),
             Outgoing::Edit(edit) => Forward::BodyEdit(edit.edited_at.clone()).key(),
         }
     }
@@ -1110,12 +1146,12 @@ fn second_before(ms: u64) -> String {
     format!("{}Z", &text[..19])
 }
 
-const ISSUE_COMMENT_ID: &str = "issue-comment:";
+pub(super) const ISSUE_COMMENT_ID: &str = "issue-comment:";
 const ISSUE_BODY_ID: &str = "issue-body:";
 
 /// The id feedback on the issue carries, so that it cannot collide with a review's or a pull
 /// request comment's.
-fn issue_comment_feedback_id(id: &str) -> String {
+pub(super) fn issue_comment_feedback_id(id: &str) -> String {
     format!("{ISSUE_COMMENT_ID}{id}")
 }
 
@@ -1850,6 +1886,21 @@ fn new_feedback(
     }
     // Stable, so items of the same second keep the order they were read in.
     items.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    let directors = ctx.director.comments_on(ctx.repo(), run.issue())?;
+    items.extend(
+        directors
+            .into_iter()
+            .map(|said| Item {
+                id: issue_comment_feedback_id(&said.id),
+                author: DIRECTOR.to_owned(),
+                kind: ItemKind::IssueComment,
+                created_at: String::new(),
+                body: said.text,
+                inline: vec![],
+                inline_unread: 0,
+            })
+            .filter(|item| !is_settled(seen, &item.id)),
+    );
     Ok(items)
 }
 
@@ -1888,12 +1939,22 @@ fn forward_may_have_typed(seen: &Seen, forward: &Forward) -> bool {
         .is_some_and(|sent| sent.typed || sent.may_have_typed())
 }
 
+const DIRECTOR: &str = "the factory's Director";
+
+fn is_directors(id: &str) -> bool {
+    id.strip_prefix(ISSUE_COMMENT_ID)
+        .is_some_and(|comment| comment.starts_with(SAID_ID))
+}
+
 fn to_message(repo: &str, issue: IssueKey, pr: u64, item: &Item) -> messages::Feedback {
     let kind = match &item.kind {
         ItemKind::Review { state } => messages::FeedbackKind::Review {
             state: state.clone(),
         },
         ItemKind::PrComment => messages::FeedbackKind::PrComment,
+        ItemKind::IssueComment if is_directors(&item.id) => {
+            messages::FeedbackKind::DirectorsComment
+        }
         ItemKind::IssueComment => messages::FeedbackKind::IssueComment,
         ItemKind::IssueBody => messages::FeedbackKind::IssueBody,
     };

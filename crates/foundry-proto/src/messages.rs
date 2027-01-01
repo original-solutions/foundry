@@ -136,7 +136,8 @@ pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 pub const DIRECTOR_ACTS_SINCE: u16 = 88;
 pub const ISSUE_KEYS_SINCE: u16 = 89;
 pub const QUEUE_NOTE_SINCE: u16 = 90;
-pub const COUNCIL_GATE_SINCE: u16 = 91;
+pub const DIRECTOR_COMMENTS_SINCE: u16 = 91;
+pub const COUNCIL_GATE_SINCE: u16 = 92;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2517,6 +2518,12 @@ mod director_acts {
         assert_eq!(DIRECTOR_ACTS_SINCE, DIRECTOR_SIGHT_SINCE + 1);
         const { assert!(PROTOCOL >= DIRECTOR_ACTS_SINCE) };
     }
+
+    #[test]
+    fn the_directors_comments_follow_a_note_to_the_merge_queue() {
+        assert_eq!(DIRECTOR_COMMENTS_SINCE, QUEUE_NOTE_SINCE + 1);
+        const { assert!(PROTOCOL >= DIRECTOR_COMMENTS_SINCE) };
+    }
 }
 
 #[cfg(test)]
@@ -2524,8 +2531,9 @@ mod queue_note {
     use super::*;
 
     #[test]
-    fn a_note_to_the_merge_queue_came_after_an_issues_key_with_a_prefix() {
+    fn a_note_to_the_merge_queue_follows_the_issue_keys() {
         assert_eq!(QUEUE_NOTE_SINCE, ISSUE_KEYS_SINCE + 1);
+        const { assert!(PROTOCOL >= QUEUE_NOTE_SINCE) };
     }
 }
 
@@ -2535,7 +2543,7 @@ mod council_gate {
 
     #[test]
     fn the_councils_gate_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_GATE_SINCE, QUEUE_NOTE_SINCE + 1);
+        assert_eq!(COUNCIL_GATE_SINCE, DIRECTOR_COMMENTS_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_GATE_SINCE);
     }
 }
