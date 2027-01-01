@@ -50,25 +50,33 @@ export type CloseReason = "duplicate" | "replaced" | "not_needed" | "other";
 
 export type CompactAt = number;
 
+export type CouncilAsked = { turn_at?: string, machine?: MachineId, votes?: Array<CouncilVote>, decided?: number, };
+
 export type CouncilGate = "advises" | "decides" | "off";
 
 export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown" | `${string}-${string}`;
+
+export type CouncilPlace = { reply: Stamp, index: number, };
 
 export type CouncilSeat = { model?: string, effort?: string, codex?: AgentModel, agent?: SeatAgent, account?: IdentityKey, };
 
 export type CouncilSettings = { correctness?: CouncilSeat, shipping_risk?: CouncilSeat, intent?: CouncilSeat, seats?: Array<LensSeat>, members?: Array<CouncilSeat>, lenses?: Array<AddedLens>, gate?: CouncilGate, };
 
+export type CouncilVote = { member: string, provider: Provider, model: string, choice?: number, why: string, };
+
 export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
-export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "council", question: string, choices: Array<string>, leaning: number, why: string, issues?: Array<DirectorIssue>, runs?: Array<RunId>, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
 
-export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, releases?: Array<string>, result?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
+export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, releases?: Array<string>, result?: string, council?: CouncilAsked, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
 
 export type DirectorEventKind = { "kind": "draft_made" } | { "kind": "draft_edited" } | { "kind": "draft_sent" } | { "kind": "draft_left" } | { "kind": "draft_refused" } | { "kind": "ruling_asked" } | { "kind": "ruling_saved" } | { "kind": "ruling_ended", answer?: RulingEnd, } | { "kind": "conversation_rebuilt", reason: string, } | { "kind": "unknown" };
+
+export type DirectorIssue = { repo: string, issue: IssueKey, };
 
 export type DirectorLearning = { number: number, text: string, };
 
@@ -78,7 +86,7 @@ export type DirectorMessageId = string;
 
 export type DirectorQuote = { event: Stamp, text: string, };
 
-export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReply = { message: DirectorMessageId, place: Stamp, at: string, work?: DirectorWork, actions?: Array<DirectorAct>, left?: number, follow_up?: boolean, decision?: CouncilPlace, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorResponses = { needs_info?: ProjectNeedsInfo, stuck_retry?: StuckRetryMode, disputed_finding?: DisputedFindingMode, };
 

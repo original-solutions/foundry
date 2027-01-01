@@ -1140,6 +1140,7 @@ mod tests {
                 actions: Vec::new(),
                 left: 0,
                 follow_up: false,
+                decision: None,
             }));
             assert_eq!(served.entries().await, Vec::<Value>::new());
 
@@ -1208,6 +1209,7 @@ mod tests {
                     actions: (1..=4).map(stop).collect(),
                     left: 3,
                     follow_up: false,
+                    decision: None,
                 }));
                 let refused = DirectorActionState::Refused {
                     reason: "the run is not live".into(),
@@ -1230,6 +1232,7 @@ mod tests {
                         },
                         result: (index == 0).then(|| "It has stopped.".into()),
                         state,
+                        council: None,
                     }));
                 }
                 let entries = served.entries().await;
@@ -1875,6 +1878,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 })
             }
 
@@ -1933,6 +1937,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 }));
                 assert_eq!(served.steps(place).await, json!([said("Looking first")]));
                 std::fs::remove_file(&path).unwrap();
@@ -2040,6 +2045,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 })
             }
 

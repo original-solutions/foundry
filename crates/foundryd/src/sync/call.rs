@@ -39,12 +39,13 @@ use foundry_proto::factory::HostKind;
 use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
-    DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE,
-    DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
-    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE,
-    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE, QUEUE_RECORD_SINCE,
-    RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_ASK_SINCE,
+    COUNCIL_SETTLE_SINCE, Call, DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_COMMENTS_SINCE,
+    DIRECTOR_MESSAGE_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE,
+    DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE,
+    ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE,
+    QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE,
+    SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -173,6 +174,7 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "factory", "runs", _, "decision" | "answer"] => RUN_ANSWER_SINCE,
         ["", "api", "machines", _, "director-thread", "last-messages"] => DIRECTOR_SIGHT_SINCE,
         ["", "api", "machines", _, "director-thread", "message"] => DIRECTOR_MESSAGE_SINCE,
+        ["", "api", "machines", _, "director-thread", "question", _] => COUNCIL_ASK_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
             "",
@@ -1002,6 +1004,18 @@ mod tests {
                 needs(&path, b"{}"),
                 foundry_proto::messages::DIRECTOR_MESSAGE_SINCE
             );
+        }
+
+        #[test]
+        fn a_question_to_the_council_needs_its_own_constant() {
+            let machine = uuid::Uuid::new_v4();
+            for call in ["start", "state", "stop"] {
+                let path = format!("/api/machines/{machine}/director-thread/question/{call}");
+                assert_eq!(
+                    needs(&path, b"{}"),
+                    foundry_proto::messages::COUNCIL_ASK_SINCE
+                );
+            }
         }
 
         #[tokio::test]

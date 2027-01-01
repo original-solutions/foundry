@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
@@ -10,7 +10,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DaysKept, SharedSettings, Stamp, learning_text};
 use serde::{Deserialize, Serialize};
 
-use super::acts::Results;
+use super::acts::{Due, Results, turns_owed};
 use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
 };
@@ -322,7 +322,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
         )
     };
     let mut messages: BTreeMap<uuid::Uuid, &DirectorMessage> = BTreeMap::new();
-    let mut settled: BTreeMap<(uuid::Uuid, bool), &DirectorReply> = BTreeMap::new();
+    let mut settled: HashMap<Due, &DirectorReply> = HashMap::new();
     for entry in &thread {
         match entry {
             FactoryBody::DirectorMessage(message) => {
@@ -330,7 +330,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             }
             FactoryBody::DirectorReply(reply) if reply.answer != DirectorAnswer::Unknown => {
                 settled
-                    .entry((reply.message.0, reply.follow_up))
+                    .entry(Due::of(reply))
                     .and_modify(|held| {
                         if settles_before(reply, held) {
                             *held = reply;
@@ -341,19 +341,18 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             _ => {}
         }
     }
+    let owed: HashSet<_> = turns_owed(settled.values().copied().collect(), &results)
+        .into_iter()
+        .map(|due| due.message)
+        .collect();
     let pair_past = |id: &DirectorMessageId| {
-        messages
-            .get(&id.0)
-            .zip(settled.get(&(id.0, false)))
-            .is_some_and(|(message, reply)| {
-                past(&message.at)
-                    && past(&reply.at)
-                    && !results.pending(reply)
-                    && match settled.get(&(id.0, true)) {
-                        Some(follow_up) => past(&follow_up.at) && !results.pending(follow_up),
-                        None => !results.wants_a_turn(reply),
-                    }
-            })
+        messages.get(&id.0).is_some_and(|message| past(&message.at))
+            && settled.contains_key(&Due::plain(*id))
+            && !owed.contains(id)
+            && settled
+                .values()
+                .filter(|reply| reply.message == *id)
+                .all(|reply| past(&reply.at) && !results.pending(reply))
     };
     Ok(thread
         .iter()
@@ -367,7 +366,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             FactoryBody::DirectorReply(reply)
                 if pair_past(&reply.message)
                     && settled
-                        .get(&(reply.message.0, reply.follow_up))
+                        .get(&Due::of(reply))
                         .is_some_and(|settling| settling.place == reply.place) =>
             {
                 Some(given_reply(reply, messages[&reply.message.0].place))
@@ -797,6 +796,7 @@ mod tests {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         })
     }
 
@@ -849,6 +849,7 @@ mod tests {
                 releases: Vec::new(),
                 result: None,
                 state,
+                council: None,
             })
         }
 

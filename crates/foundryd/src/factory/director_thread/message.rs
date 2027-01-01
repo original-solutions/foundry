@@ -318,17 +318,21 @@ impl Telling {
                 store.settings()?,
             )
         };
-        let mut results = Results::of(actions);
+        let replies = replies_in_order(thread);
+        let mut results = Results::of(actions).among(&replies);
         let mut open = Vec::new();
         let mut earlier = false;
-        for reply in &replies_in_order(thread) {
+        for reply in &replies {
             for (index, act) in (0..).zip(&reply.actions) {
                 if results.state(reply, index).ended() {
                     continue;
                 }
                 let DirectorAct::Message { session, .. } = act else {
-                    earlier |= !(matches!(act, DirectorAct::QueueNote { .. })
-                        && results.held(reply, index).is_some());
+                    earlier |= match act {
+                        DirectorAct::QueueNote { .. } => results.held(reply, index).is_none(),
+                        DirectorAct::Council { .. } => false,
+                        _ => true,
+                    };
                     continue;
                 };
                 let action = match results.held(reply, index).cloned() {
@@ -367,8 +371,9 @@ impl Telling {
             releases: Vec::new(),
             result: None,
             state: DirectorActionState::Asked,
+            council: None,
         };
-        let refusal = match acts::refusal(settings, reply, results) {
+        let refusal = match acts::refusal(settings, reply, act, results) {
             Some(reason) => Some(reason),
             None => self.owner(session)?.err(),
         };

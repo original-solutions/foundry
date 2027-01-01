@@ -3,7 +3,7 @@ use std::cmp::Ordering;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::factory::{GivenAnswer, IssueKey, RunId};
+use crate::factory::{GivenAnswer, IssueKey, Provider, RunId};
 use crate::ids::{MachineId, ProjectId, SessionId};
 use crate::settings::Stamp;
 
@@ -109,6 +109,16 @@ pub struct DirectorReply {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<bool>", optional))]
     pub follow_up: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decision: Option<CouncilPlace>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilPlace {
+    pub reply: Stamp,
+    pub index: u32,
 }
 
 fn is_zero(count: &u32) -> bool {
@@ -175,6 +185,21 @@ pub enum DirectorAct {
         repo: String,
         note: String,
     },
+    Council {
+        question: String,
+        choices: Vec<String>,
+        leaning: u32,
+        why: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(
+            any(test, feature = "ts"),
+            ts(as = "Option<Vec<DirectorIssue>>", optional)
+        )]
+        issues: Vec<DirectorIssue>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<RunId>>", optional))]
+        runs: Vec<RunId>,
+    },
     NotTaken {
         name: String,
         reason: String,
@@ -189,6 +214,7 @@ impl DirectorAct {
             Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
             Self::QueueNote { .. } => crate::messages::QUEUE_NOTE_SINCE,
             Self::Message { .. } => crate::messages::DIRECTOR_MESSAGE_SINCE,
+            Self::Council { .. } => crate::messages::COUNCIL_ASK_SINCE,
             Self::Retry { .. }
             | Self::Resume { .. }
             | Self::Answer { .. }
@@ -198,6 +224,45 @@ impl DirectorAct {
             | Self::Unknown => crate::messages::DIRECTOR_ACTS_SINCE,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct DirectorIssue {
+    pub repo: String,
+    pub issue: IssueKey,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilVote {
+    pub member: String,
+    pub provider: Provider,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub choice: Option<u32>,
+    pub why: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct CouncilAsked {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub turn_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub machine: Option<MachineId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<CouncilVote>>", optional)
+    )]
+    pub votes: Vec<CouncilVote>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub decided: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -228,6 +293,9 @@ pub struct DirectorAction {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub result: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub council: Option<CouncilAsked>,
     #[serde(flatten)]
     pub state: DirectorActionState,
 }
@@ -377,6 +445,7 @@ mod tests {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         }
     }
 
@@ -739,6 +808,7 @@ pub(crate) mod director_acts {
             releases: Vec::new(),
             result: None,
             state,
+            council: None,
         }
     }
 
@@ -976,6 +1046,7 @@ pub(crate) mod director_acts {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         };
         let json = serde_json::to_value(&plain).unwrap();
         for field in ["actions", "left", "follow_up"] {
@@ -1057,7 +1128,6 @@ mod council_question {
     use crate::assert_round_trip;
     use crate::factory::FactoryBody;
     use crate::messages::COUNCIL_ASK_SINCE;
-    use crate::settings::Provider;
 
     fn question() -> DirectorAct {
         DirectorAct::Council {

@@ -16,7 +16,7 @@ use foundry_proto::state::SessionState;
 use serde_json::json;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use super::acts::{self, Acting, Cards, Results};
+use super::acts::{self, Acting, Cards, Due, Results};
 use super::body::{self, Project, Turn};
 use super::hand_off::HandOff;
 use super::message::Telling;
@@ -97,31 +97,16 @@ struct Live {
     held: Option<(Holding, u64)>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-struct Owed {
-    message: DirectorMessageId,
-    follow_up: bool,
-}
-
 struct Asked<'a> {
     thread: &'a [FactoryBody],
     message: &'a DirectorMessage,
     results: &'a Results,
-    follow_up: bool,
-}
-
-impl Asked<'_> {
-    fn owed(&self) -> Owed {
-        Owed {
-            message: self.message.id,
-            follow_up: self.follow_up,
-        }
-    }
+    due: Due,
 }
 
 #[derive(Clone, Copy)]
 enum Doing {
-    Answering { owed: Owed, since: u64, from: u64 },
+    Answering { owed: Due, since: u64, from: u64 },
     Measuring,
     Resting,
 }
@@ -133,7 +118,7 @@ enum Holding {
 }
 
 struct Trying {
-    owed: Owed,
+    owed: Due,
     failed: bool,
     since: Option<u64>,
     next: u64,
@@ -217,10 +202,13 @@ impl Conversation {
         }
         let thread = settled(self.thread.read()?);
         let results = Results::of(self.lock().director_actions()?);
-        let due = acts::next_message(&thread, &results).and_then(|id| message_of(&thread, id));
-        let follow_up = due.is_some();
-        let next = due.or_else(|| waiting(&thread));
-        let Some(message) = next.filter(|_| !acts::working(&thread, &results)) else {
+        let due = acts::next_turn(&thread, &results)
+            .and_then(|due| Some((due, message_of(&thread, due.message)?)));
+        let next = due.or_else(|| {
+            let message = waiting(&thread)?;
+            Some((Due::plain(message.id), message))
+        });
+        let Some((due, message)) = next.filter(|_| !acts::working(&thread, &results)) else {
             self.quiet = Some(revision);
             return Ok(());
         };
@@ -228,15 +216,15 @@ impl Conversation {
             thread: &thread,
             message: &message,
             results: &results,
-            follow_up,
+            due,
         };
         if self
             .trying
             .as_ref()
-            .is_none_or(|trying| trying.owed != asked.owed())
+            .is_none_or(|trying| trying.owed != asked.due)
         {
             self.trying = Some(Trying {
-                owed: asked.owed(),
+                owed: asked.due,
                 failed: false,
                 since: None,
                 next: 0,
@@ -280,6 +268,7 @@ impl Conversation {
                     actions: listed.actions,
                     left: listed.left,
                     follow_up: owed.follow_up,
+                    decision: owed.decision,
                 };
                 let answer = DirectorAnswer::Answered { text: listed.text };
                 self.settle(owed.message, answer, work, acted)?;
@@ -308,9 +297,10 @@ impl Conversation {
         Ok(())
     }
 
-    fn failed(&self, owed: Owed, reason: String) -> Result<(), DirectorThreadError> {
+    fn failed(&self, owed: Due, reason: String) -> Result<(), DirectorThreadError> {
         let acted = Acted {
             follow_up: owed.follow_up,
+            decision: owed.decision,
             ..Acted::default()
         };
         self.settle(owed.message, DirectorAnswer::Failed { reason }, None, acted)
@@ -323,13 +313,14 @@ impl Conversation {
         work: Option<DirectorWork>,
         acted: Acted,
     ) -> Result<(), DirectorThreadError> {
-        let held = self.thread.read()?.into_iter().any(|body| {
-            matches!(
-                body,
-                FactoryBody::DirectorReply(reply)
-                    if reply.message == message && reply.follow_up == acted.follow_up
-            )
-        });
+        let due = Due {
+            message,
+            follow_up: acted.follow_up,
+            decision: acted.decision,
+        };
+        let held = self.thread.read()?.into_iter().any(
+            |body| matches!(body, FactoryBody::DirectorReply(reply) if Due::of(&reply) == due),
+        );
         if !held {
             self.thread.reply_with(message, answer, work, acted)?;
         }
@@ -428,10 +419,10 @@ impl Conversation {
             }
         };
         let files = self.files(sessions, session.machine, settings, asked)?;
-        let line = line(asked.owed(), &files);
+        let line = line(asked.due, &files);
         match sessions.send(&session, files, line) {
             Ok(()) => {
-                self.answer(session, asked.owed(), from);
+                self.answer(session, asked.due, from);
                 Ok(false)
             }
             Err(WorkerError::Held(reason)) if self.held_for(Holding::Busy) < REPLY_LIMIT_MS => {
@@ -446,7 +437,7 @@ impl Conversation {
         }
     }
 
-    fn answer(&mut self, session: ThreadSession, owed: Owed, from: u64) {
+    fn answer(&mut self, session: ThreadSession, owed: Due, from: u64) {
         self.live = Some(Live {
             session,
             doing: Doing::Answering {
@@ -489,7 +480,7 @@ impl Conversation {
         let start = ThreadStart {
             kind: ThreadKind::Conversation,
             effort: settings.factory.clone().unwrap_or_default().effort,
-            line: line(asked.owed(), &files),
+            line: line(asked.due, &files),
             files,
         };
         self.end_strays(sessions, machine)?;
@@ -499,10 +490,10 @@ impl Conversation {
                 self.owed = self.due.take();
                 self.left = false;
                 self.started = true;
-                self.answer(session, asked.owed(), 0);
+                self.answer(session, asked.due, 0);
                 self.write_owed()
             }
-            Err(error) => self.not_started(asked.owed(), now, error.into_reason()),
+            Err(error) => self.not_started(asked.due, now, error.into_reason()),
         }
     }
 
@@ -514,7 +505,7 @@ impl Conversation {
 
     fn not_started(
         &mut self,
-        owed: Owed,
+        owed: Due,
         now: u64,
         reason: String,
     ) -> Result<(), DirectorThreadError> {
@@ -640,7 +631,7 @@ impl Conversation {
             message: asked.message,
             thread: asked.thread,
             results: asked.results,
-            follow_up: asked.follow_up,
+            due: asked.due,
             projects: &projects,
             changed: &changed,
             counts: takes_sight.then_some(sight.counts),
@@ -1083,12 +1074,19 @@ fn lines(all: &[&str]) -> String {
     all.iter().flat_map(|line| [line, "\n"]).collect()
 }
 
-fn line(owed: Owed, files: &[ThreadFile]) -> String {
+fn line(owed: Due, files: &[ThreadFile]) -> String {
     let (asked, from, may) = if owed.follow_up {
         (
             "Say what your actions for message",
             "did",
             "You can take no action in this turn.",
+        )
+    } else if owed.decision.is_some() {
+        (
+            "The council decided the question you asked it for message",
+            "from a person to the Director: carry its choice out now",
+            "It may end with the list of actions that file describes, on the issues and runs the \
+             question named and no others.",
         )
     } else {
         (
@@ -1363,6 +1361,7 @@ mod tests {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         })
     }
 
@@ -2773,7 +2772,7 @@ mod tests {
     mod director_acts {
         use foundry_proto::director_thread::{DirectorAct, DirectorAction, DirectorActionState};
 
-        use super::super::{Owed, line};
+        use super::super::{Due, line};
         use super::*;
 
         const TWO: &str = "I start both.\n\n```actions\n[{\"do\": \"retry\", \"run\": \"tom__foundry__12__1\"}, {\"do\": \"stop\", \"run\": \"tom__foundry__13__1\"}]\n```";
@@ -2803,6 +2802,7 @@ mod tests {
                 releases: Vec::new(),
                 result: None,
                 state,
+                council: None,
             };
             rig.store
                 .lock()
@@ -2906,6 +2906,7 @@ mod tests {
                     releases: Vec::new(),
                     result: None,
                     state: refused(),
+                    council: None,
                 };
                 rig.store
                     .lock()
@@ -3022,9 +3023,10 @@ mod tests {
                 text: String::new(),
             });
             for follow_up in [false, true] {
-                let owed = Owed {
+                let owed = Due {
                     message: id(u128::MAX),
                     follow_up,
+                    decision: None,
                 };
                 let typed = line(owed, &files);
                 assert!(typed.chars().count() <= LINE_LIMIT, "{typed}");

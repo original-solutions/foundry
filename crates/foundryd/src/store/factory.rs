@@ -5807,6 +5807,7 @@ mod arrived_as_sent {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 }),
                 "/body/later",
                 json!("kept"),
@@ -6678,6 +6679,7 @@ mod hand_off {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         })
     }
 
@@ -6695,6 +6697,7 @@ mod hand_off {
             releases: vec!["the secret/released#3".into()],
             result: Some("the secret result of an action".into()),
             state,
+            council: None,
         })
     }
 
