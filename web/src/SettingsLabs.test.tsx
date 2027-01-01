@@ -64,7 +64,7 @@ describe("the Labs page", () => {
     expect(screen.getByText("1 of 1 enabled")).toBeDefined();
     expect(within(card()).getByText("On")).toBeDefined();
     expect(within(card()).getByText("Preview enabled")).toBeDefined();
-    expect(within(card()).getByText("Open Up next to see the issue names below each blocker.")).toBeDefined();
+    expect(within(card()).getByText("Open Up next to see the issues under #2411.")).toBeDefined();
     expect(within(card()).queryByText("Off by default")).toBeNull();
     fireEvent.click(toggle());
     expect(screen.getByText("0 of 1 enabled")).toBeDefined();
@@ -99,6 +99,16 @@ describe("the Labs page", () => {
     expect(lines()).toContain("text-(--set-ok-text)");
     expect(lines()).not.toContain("--set-personal");
     expect(upNext()).toContain("text-(--set-personal)");
+  });
+
+  it("turns the switch and its words green while on", async () => {
+    await show();
+    const track = () => card().querySelector("[data-switch-track]")!.className;
+    expect(track()).toContain("border-(--set-dim)");
+    fireEvent.click(toggle());
+    expect(track()).toContain("border-(--set-ok-text)");
+    expect(within(card()).getByText("On").className).toContain("text-(--set-ok-text)");
+    expect(within(card()).getByText("Preview enabled").className).toContain("text-(--set-ok-text)");
   });
 
   it("outlines Open Up next while off and fills it while on", async () => {
