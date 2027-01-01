@@ -2510,6 +2510,7 @@ mod factory_resume {
             transcript: Some(transcript.to_string_lossy().into_owned()),
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
+            review: None,
         };
         let start = FactoryStart {
             builder: String::new(),

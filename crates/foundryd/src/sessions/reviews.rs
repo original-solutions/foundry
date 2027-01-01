@@ -1,0 +1,382 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, ReviewSession, Session};
+
+use super::expiry::past_window;
+use super::transcripts::{self, Removed};
+use super::unsettle::{Turn, terminal_there};
+use super::{Inner, SessionError, Sessions, blocking, lock, told};
+use crate::store::{Store, StoreError};
+
+const DELETED_A_PASS: usize = 50;
+pub(super) const STILL_RUNNING: &str =
+    "its review is still running; it can be resumed once the review has ended";
+
+#[derive(Default)]
+pub(super) struct Reviews {
+    rounds: Mutex<HashMap<(ProjectId, u64), u32>>,
+    running: Mutex<HashSet<WorkspaceId>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    round: u32,
+    workspace: WorkspaceId,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Latest {
+    started: Option<Place>,
+    finished: Option<Place>,
+}
+
+struct Seen {
+    of: HashMap<WorkspaceId, (ProjectId, u64)>,
+    latest: HashMap<(ProjectId, u64), Latest>,
+}
+
+impl Seen {
+    fn read(store: &Store) -> Result<Self, StoreError> {
+        let mut places = BTreeMap::new();
+        for owner in store.versions()?.into_keys() {
+            for record in store.sessions_and_deleted_of(owner)? {
+                let workspace = record.body.workspace;
+                let Some(review) = record.body.review else {
+                    continue;
+                };
+                let Some(number) = review.pull_request else {
+                    continue;
+                };
+                let finished = review.outcome == Some(ReviewOutcome::Finished);
+                let seen = places
+                    .entry(workspace)
+                    .or_insert((number, review.round, false));
+                seen.2 |= finished;
+            }
+        }
+        let mut seen = Self {
+            of: HashMap::new(),
+            latest: HashMap::new(),
+        };
+        for (workspace, (number, round, finished)) in places {
+            let Some(record) = store.workspace(workspace)? else {
+                continue;
+            };
+            let pull_request = (record.body.project, number);
+            let place = Place { round, workspace };
+            seen.of.insert(workspace, pull_request);
+            let latest = seen.latest.entry(pull_request).or_default();
+            latest.started = latest.started.max(Some(place));
+            if finished {
+                latest.finished = latest.finished.max(Some(place));
+            }
+        }
+        Ok(seen)
+    }
+
+    fn replaced(&self, workspace: WorkspaceId, review: &ReviewSession) -> bool {
+        let Some(latest) = self.of.get(&workspace).and_then(|of| self.latest.get(of)) else {
+            return false;
+        };
+        let place = Some(Place {
+            round: review.round,
+            workspace,
+        });
+        match review.outcome {
+            None => false,
+            Some(ReviewOutcome::Incomplete) => latest.started > place,
+            Some(ReviewOutcome::Finished | ReviewOutcome::Unknown) => latest.finished > place,
+        }
+    }
+}
+
+fn due(seen: &Seen, body: &Session, now: u64) -> bool {
+    let Some(review) = &body.review else {
+        return false;
+    };
+    body.state.is_ended()
+        && (past_window(body.since, now)
+            || (review.outcome.is_some() && body.conversation.is_none())
+            || seen.replaced(body.workspace, review))
+}
+
+fn all_due(
+    store: &Store,
+    me: MachineId,
+    now: u64,
+    live: &HashSet<SessionId>,
+) -> Result<Vec<SessionId>, StoreError> {
+    let mine: Vec<Session> = store
+        .sessions_of(me)?
+        .into_iter()
+        .map(|record| record.body)
+        .filter(|body| body.review.is_some() && !live.contains(&body.id))
+        .collect();
+    if mine.is_empty() {
+        return Ok(Vec::new());
+    }
+    let seen = Seen::read(store)?;
+    Ok(mine
+        .iter()
+        .filter(|body| due(&seen, body, now))
+        .map(|body| body.id)
+        .take(DELETED_A_PASS)
+        .collect())
+}
+
+fn judged(body: Session, outcome: ReviewOutcome) -> Session {
+    Session {
+        review: body.review.map(|review| ReviewSession {
+            outcome: review.outcome.or(Some(outcome)),
+            ..review
+        }),
+        ..body
+    }
+}
+
+pub(super) fn unjudged(body: &Session) -> bool {
+    body.review
+        .as_ref()
+        .is_some_and(|review| review.outcome.is_none())
+}
+
+pub struct Running {
+    inner: Arc<Inner>,
+    workspace: WorkspaceId,
+}
+
+impl Running {
+    pub async fn ended(self, outcome: ReviewOutcome) {
+        let workspace = self.workspace;
+        if let Err(error) = self
+            .inner
+            .judge(outcome, move |body| body.workspace == workspace)
+            .await
+        {
+            tracing::warn!(%workspace, %error, "how a review ended was not written on its sessions");
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        lock(&self.inner.reviews.running).remove(&self.workspace);
+    }
+}
+
+impl Sessions {
+    pub async fn next_round(
+        &self,
+        project: ProjectId,
+        pull_request: u64,
+    ) -> Result<u32, SessionError> {
+        let key = (project, pull_request);
+        let recorded = self
+            .inner
+            .on_store(move |store| {
+                Ok(Seen::read(store)?
+                    .latest
+                    .get(&key)
+                    .and_then(|latest| latest.started)
+                    .map_or(0, |place| place.round))
+            })
+            .await?;
+        let mut rounds = lock(&self.inner.reviews.rounds);
+        let last = rounds.entry(key).or_insert(0);
+        *last = recorded.max(*last).saturating_add(1);
+        Ok(*last)
+    }
+
+    pub fn review_running(&self, workspace: WorkspaceId) -> Running {
+        lock(&self.inner.reviews.running).insert(workspace);
+        Running {
+            inner: self.inner.clone(),
+            workspace,
+        }
+    }
+
+    pub async fn reviewed_head(&self, id: SessionId) -> Result<Option<String>, SessionError> {
+        self.inner
+            .on_store(move |store| {
+                Ok(store
+                    .session(id)?
+                    .and_then(|record| record.body.review)
+                    .map(|review| review.head))
+            })
+            .await
+    }
+
+    pub async fn expire_reviews(&self) {
+        if let Err(error) = self.end_forsaken().await {
+            tracing::warn!(%error, "the sessions of a review that broke off were not ended");
+        }
+        let (me, now) = (self.inner.me, self.inner.wall_now());
+        let live: HashSet<SessionId> = lock(&self.inner.live).keys().copied().collect();
+        let found = self
+            .inner
+            .on_store(move |store| all_due(store, me, now, &live))
+            .await;
+        let found = match found {
+            Ok(found) => found,
+            Err(error) => {
+                tracing::warn!(%error, "the review sessions to delete could not be read");
+                return;
+            }
+        };
+        for id in found {
+            match self.delete_review_session(id).await {
+                Ok(true) => tracing::info!(session = %id, "a review's session was deleted"),
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(session = %id, %error, "a review's session was not deleted");
+                }
+            }
+        }
+    }
+
+    async fn end_forsaken(&self) -> Result<(), SessionError> {
+        let running = lock(&self.inner.reviews.running).clone();
+        let forsaken = self
+            .inner
+            .judge(ReviewOutcome::Incomplete, move |body| {
+                !running.contains(&body.workspace)
+            })
+            .await?;
+        for id in forsaken {
+            self.end_factory_session(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn delete_review_session(&self, id: SessionId) -> Result<bool, SessionError> {
+        let turn = Turn::take(&self.inner.unsettle, id);
+        let _held = turn.held.lock().await;
+        if self.inner.live(id).is_some() {
+            return Ok(false);
+        }
+        if self.finish_half_done(id).await?.is_some() {
+            return Ok(true);
+        }
+        let me = self.inner.me;
+        let found = self
+            .inner
+            .on_store(move |store| {
+                let Some(record) = store.session(id)? else {
+                    return Ok(None);
+                };
+                if record.owner != me || record.deleted || !record.body.state.is_ended() {
+                    return Ok(None);
+                }
+                let there = terminal_there(store, record.body.terminal)?;
+                Ok(Some((record.body, there)))
+            })
+            .await?;
+        let Some((body, there)) = found else {
+            return Ok(false);
+        };
+        self.remove_transcript(&body).await?;
+        self.close_and_forget(body, there).await?;
+        let dir = self.inner.dir.clone();
+        blocking(move || told::remove(&dir, id)).await?;
+        Ok(true)
+    }
+
+    pub(super) async fn remove_transcript(&self, body: &Session) -> Result<(), SessionError> {
+        if body.review.is_none() {
+            return Ok(());
+        }
+        let (Some(conversation), Some(path)) = (body.conversation.clone(), body.transcript.clone())
+        else {
+            return Ok(());
+        };
+        let (me, id, said) = (self.inner.me, body.id, conversation.clone());
+        let shared = self
+            .inner
+            .on_store(move |store| {
+                Ok(store.sessions_of(me)?.iter().any(|record| {
+                    record.body.id != id && record.body.conversation.as_ref() == Some(&said)
+                }))
+            })
+            .await?;
+        if shared {
+            tracing::warn!(session = %id, "a review session's transcript was left: another session has it");
+            return Ok(());
+        }
+        let config = match &body.account {
+            Some(account) => Some(account.directory.clone().into()),
+            None => self.inner.login.default_dir(),
+        };
+        let Some(projects) = config.map(|config| config.join(super::claude::PROJECTS)) else {
+            tracing::warn!(session = %id, "a review session's transcript was left: Claude Code's folder is not known");
+            return Ok(());
+        };
+        let removed =
+            blocking(move || transcripts::remove(&projects, Path::new(&path), &conversation))
+                .await?;
+        match removed {
+            Ok(Removed::Gone | Removed::NotThere) => {}
+            Err(why) => {
+                tracing::warn!(session = %id, %why, "a review session's transcript was left");
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Inner {
+    async fn judge(
+        &self,
+        outcome: ReviewOutcome,
+        of: impl Fn(&Session) -> bool + Send + 'static,
+    ) -> Result<Vec<SessionId>, SessionError> {
+        let me = self.me;
+        let found: Vec<SessionId> = self
+            .on_store(move |store| {
+                Ok(store
+                    .sessions_of(me)?
+                    .into_iter()
+                    .filter(|record| unjudged(&record.body) && of(&record.body))
+                    .map(|record| record.body.id)
+                    .collect())
+            })
+            .await?;
+        for id in &found {
+            self.judge_one(*id, outcome).await?;
+        }
+        Ok(found)
+    }
+
+    async fn judge_one(&self, id: SessionId, outcome: ReviewOutcome) -> Result<(), SessionError> {
+        if let Some(live) = self.live(id) {
+            let mut body = live.body.lock().await;
+            if self.is_live(&live) {
+                let changed = judged(body.clone(), outcome);
+                self.write(changed.clone()).await?;
+                *body = changed;
+                return Ok(());
+            }
+        }
+        let me = self.me;
+        self.on_store(move |store| {
+            let Some(record) = store.session(id)? else {
+                return Ok(());
+            };
+            if record.owner != me || record.deleted {
+                return Ok(());
+            }
+            store.write_own(|version| {
+                AnyRecord::Session(Record {
+                    owner: me,
+                    version,
+                    deleted: false,
+                    body: judged(record.body, outcome),
+                })
+            })?;
+            Ok(())
+        })
+        .await
+    }
+}

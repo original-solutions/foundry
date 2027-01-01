@@ -1,0 +1,453 @@
+use foundry_proto::factory::{AccountStatus, IdentityKey, RunId};
+use foundry_proto::ids::ProjectId;
+use foundry_proto::record::{ReviewOutcome, ReviewSession, SessionAccount, Workspace};
+
+use super::start_on_an_account::{ORG, account, held_login};
+use super::unsettle::{ended, put};
+use super::*;
+use crate::sessions::reviews::STILL_RUNNING;
+
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+const PULL_REQUEST: u64 = 7;
+const EMAIL: &str = "a@example.com";
+const HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn ms(at: SystemTime) -> u64 {
+    u64::try_from(at.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap()
+}
+
+fn on(config: &Path) -> SessionAccount {
+    SessionAccount {
+        identity: IdentityKey::new(ORG, EMAIL),
+        directory: config.to_string_lossy().into_owned(),
+        past_gateway: false,
+    }
+}
+
+fn workspace(f: &Fixture, project: ProjectId, owner: MachineId) -> WorkspaceId {
+    let id = WorkspaceId::random();
+    let mut store = f.store.lock().unwrap();
+    let version = if owner == f.me {
+        store.own_next_version().unwrap()
+    } else {
+        store.versions().unwrap().get(&owner).copied().unwrap_or(0) + 1
+    };
+    let record = Record {
+        owner,
+        version,
+        deleted: true,
+        body: Workspace {
+            id,
+            project,
+            name: "w".into(),
+            branch: "feature".into(),
+            base: "main".into(),
+            setup: None,
+        },
+    };
+    store.apply(&AnyRecord::Workspace(record), owner).unwrap();
+    id
+}
+
+struct Made {
+    id: SessionId,
+    transcript: PathBuf,
+}
+
+struct Pulls<'a> {
+    f: &'a Fixture,
+    project: ProjectId,
+    pull_request: Option<u64>,
+    config: PathBuf,
+}
+
+impl<'a> Pulls<'a> {
+    fn new(f: &'a Fixture) -> Self {
+        Self {
+            f,
+            project: ProjectId::random(),
+            pull_request: Some(PULL_REQUEST),
+            config: f.home.path().join("config"),
+        }
+    }
+
+    fn session(&self, workspace: WorkspaceId, review: Option<ReviewSession>) -> Session {
+        let conversation = format!("conv-{}", SessionId::random());
+        let folder = self.config.join("projects").join("-repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let transcript = folder.join(format!("{conversation}.jsonl"));
+        std::fs::write(
+            &transcript,
+            format!("{{\"type\":\"user\",\"sessionId\":\"{conversation}\"}}\n"),
+        )
+        .unwrap();
+        Session {
+            workspace,
+            account: Some(on(&self.config)),
+            conversation: Some(conversation),
+            transcript: Some(transcript.to_string_lossy().into_owned()),
+            review,
+            ..ended(self.f)
+        }
+    }
+
+    fn put(&self, body: Session) -> Made {
+        let transcript = PathBuf::from(body.transcript.clone().unwrap());
+        Made {
+            id: put(self.f, self.f.me, false, body),
+            transcript,
+        }
+    }
+
+    fn of(&self, round: u32, persona: &str, outcome: Option<ReviewOutcome>) -> ReviewSession {
+        ReviewSession {
+            pull_request: self.pull_request,
+            round,
+            persona: persona.into(),
+            head: HEAD.into(),
+            outcome,
+        }
+    }
+
+    fn review(&self, round: u32, outcome: Option<ReviewOutcome>) -> [Made; 2] {
+        let at = workspace(self.f, self.project, self.f.me);
+        ["security", "checker"]
+            .map(|who| self.put(self.session(at, Some(self.of(round, who, outcome)))))
+    }
+}
+
+fn kept(f: &Fixture, made: &Made) -> bool {
+    let record = f.store.lock().unwrap().session(made.id).unwrap().unwrap();
+    assert_eq!(!record.deleted, made.transcript.exists(), "{}", made.id);
+    !record.deleted
+}
+
+const FINISHED: Option<ReviewOutcome> = Some(ReviewOutcome::Finished);
+const INCOMPLETE: Option<ReviewOutcome> = Some(ReviewOutcome::Incomplete);
+
+#[tokio::test]
+async fn ten_finished_reviews_of_one_pull_request_leave_the_last_ones_sessions_and_transcripts() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let other = Pulls {
+        pull_request: Some(PULL_REQUEST + 1),
+        ..Pulls::new(&f)
+    };
+    let elsewhere = Pulls::new(&f);
+    let (beside, same_number) = (other.review(1, FINISHED), elsewhere.review(1, FINISHED));
+    let mut last = None;
+    for round in 1..=10 {
+        last = Some(pulls.review(round, FINISHED));
+        f.sessions.expire_reviews().await;
+    }
+
+    for made in last.unwrap().iter().chain(&beside).chain(&same_number) {
+        assert!(kept(&f, made));
+    }
+    let left = std::fs::read_dir(f.home.path().join("config/projects/-repo"))
+        .unwrap()
+        .count();
+    assert_eq!(left, 6);
+}
+
+#[tokio::test]
+async fn a_review_that_started_deletes_only_the_sessions_of_an_incomplete_one() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let finished = pulls.review(1, FINISHED);
+    let incomplete = pulls.review(2, INCOMPLETE);
+    let at = workspace(&f, pulls.project, f.me);
+    let running = pulls.put(pulls.session(at, Some(pulls.of(3, "security", None))));
+    let _guard = f.sessions.review_running(at);
+
+    f.sessions.expire_reviews().await;
+
+    assert!(finished.iter().all(|made| kept(&f, made)));
+    assert!(incomplete.iter().all(|made| !kept(&f, made)));
+    assert!(kept(&f, &running));
+}
+
+#[tokio::test]
+async fn an_incomplete_review_leaves_the_last_finished_one_alone_and_keeps_its_own() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let finished = pulls.review(1, FINISHED);
+    let incomplete = pulls.review(2, INCOMPLETE);
+
+    f.sessions.expire_settled().await;
+
+    assert!(
+        finished
+            .iter()
+            .chain(&incomplete)
+            .all(|made| kept(&f, made))
+    );
+}
+
+#[tokio::test]
+async fn what_is_left_goes_7_days_after_it_ended() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let no_number = Pulls {
+        pull_request: None,
+        ..Pulls::new(&f)
+    };
+    let old = ms(SystemTime::now() - 7 * DAY - Duration::from_secs(60));
+    let young = ms(SystemTime::now() - 7 * DAY + Duration::from_secs(600));
+    let aged = |of: &Pulls<'_>, since| {
+        let at = workspace(&f, of.project, f.me);
+        of.put(Session {
+            since: Some(since),
+            ..of.session(at, Some(of.of(1, "security", FINISHED)))
+        })
+    };
+
+    let gone = [aged(&pulls, old), aged(&no_number, old)];
+    let left = [aged(&Pulls::new(&f), young), aged(&no_number, young)];
+    f.sessions.expire_settled().await;
+
+    assert!(gone.iter().all(|made| !kept(&f, made)));
+    assert!(left.iter().all(|made| kept(&f, made)));
+}
+
+#[tokio::test]
+async fn a_session_that_was_never_prompted_goes_once_its_review_ended() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    let _guard = f.sessions.review_running(at);
+    let [ended, running] = [FINISHED, None].map(|outcome| {
+        put(
+            &f,
+            f.me,
+            false,
+            Session {
+                conversation: None,
+                transcript: None,
+                ..pulls.session(at, Some(pulls.of(1, "security", outcome)))
+            },
+        )
+    });
+
+    f.sessions.expire_settled().await;
+
+    assert!(f.record(ended).unwrap().deleted);
+    assert!(!f.record(running).unwrap().deleted);
+}
+
+#[tokio::test]
+async fn each_machine_deletes_only_its_own_sessions_and_learns_of_a_newer_review_from_a_record() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let other = MachineId::random();
+    let mine = pulls.review(1, FINISHED);
+    let theirs = |round, outcome| {
+        let at = workspace(&f, pulls.project, other);
+        let body = pulls.session(at, Some(pulls.of(round, "security", outcome)));
+        let id = body.id;
+        let mut store = f.store.lock().unwrap();
+        let version = store.versions().unwrap()[&other] + 1;
+        store
+            .apply(
+                &AnyRecord::Session(Record {
+                    owner: other,
+                    version,
+                    deleted: false,
+                    body,
+                }),
+                other,
+            )
+            .unwrap();
+        id
+    };
+
+    let old = theirs(0, FINISHED);
+    let untouched = || {
+        let record = f.store.lock().unwrap().session(old).unwrap().unwrap();
+        !record.deleted
+    };
+    f.sessions.expire_settled().await;
+    assert!(mine.iter().all(|made| kept(&f, made)));
+    assert!(untouched());
+
+    theirs(2, FINISHED);
+    f.sessions.expire_settled().await;
+    assert!(mine.iter().all(|made| !kept(&f, made)));
+    assert!(untouched());
+}
+
+#[tokio::test]
+async fn a_session_a_person_has_open_is_deleted_when_it_ends() {
+    let mut f = Fixture::new("- hook: {event: SessionStart}\n- wait_input\n").await;
+    held_login(&mut f, None);
+    let pulls = Pulls {
+        config: account(&f, EMAIL, AccountStatus::Ready).directory.into(),
+        ..Pulls::new(&f)
+    };
+    let [open, _] = pulls.review(1, FINISHED);
+    let worktree = f.worktree.path().to_path_buf();
+    let restored = |_, _| async { Ok::<Result<(), String>, SessionError>(Ok(())) };
+    let before = f.record(open.id).unwrap().body;
+    let sessions = &f.sessions;
+    let started = f
+        .sessions
+        .unsettle(open.id, restored, |resume| async move {
+            sessions.start_resumed(&worktree, &resume).await
+        })
+        .await;
+    assert!(matches!(started, Ok(Unsettled::Started(_))), "{started:?}");
+    assert!(open.transcript.exists());
+    let new = f
+        .store
+        .lock()
+        .unwrap()
+        .sessions_of(f.me)
+        .unwrap()
+        .into_iter()
+        .find(|record| record.body.resumed_from == Some(open.id))
+        .unwrap()
+        .body;
+    assert_eq!(new.review, before.review);
+
+    let second = pulls.review(2, FINISHED);
+    f.sessions.expire_reviews().await;
+    assert!(!f.record(new.id).unwrap().deleted);
+    assert!(open.transcript.exists());
+
+    f.enter(new.id).await;
+    until("the resumed session to end", || {
+        f.record(new.id).is_some_and(|r| r.body.state.is_ended()) && f.files_gone(new.id)
+    })
+    .await;
+    f.sessions.expire_reviews().await;
+
+    assert!(f.record(new.id).unwrap().deleted);
+    assert!(!open.transcript.exists());
+    assert!(second.iter().all(|made| kept(&f, made)));
+}
+
+#[tokio::test]
+async fn a_resume_waits_for_its_review_to_end() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    let guard = f.sessions.review_running(at);
+    let made = pulls.put(pulls.session(at, Some(pulls.of(1, "checker", None))));
+    let refused: Result<_, SessionError> = f
+        .sessions
+        .unsettle(
+            made.id,
+            |_, _| async { panic!("nothing is restored") },
+            |_| async { panic!("nothing is started") },
+        )
+        .await;
+
+    let Ok(Unsettled::Unrestored(why)) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(why, STILL_RUNNING);
+    f.sessions.expire_reviews().await;
+    assert!(kept(&f, &made));
+    assert_eq!(
+        f.record(made.id).unwrap().body.review.unwrap().outcome,
+        None
+    );
+
+    guard.ended(ReviewOutcome::Finished).await;
+
+    assert_eq!(
+        f.record(made.id).unwrap().body.review.unwrap().outcome,
+        FINISHED
+    );
+}
+
+#[tokio::test]
+async fn a_review_no_one_runs_any_more_is_incomplete_and_its_outcome_never_changes() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    drop(f.sessions.review_running(at));
+    let [forsaken, finished] = [None, FINISHED]
+        .map(|outcome| pulls.put(pulls.session(at, Some(pulls.of(1, "security", outcome)))));
+
+    f.sessions.expire_settled().await;
+    f.sessions
+        .review_running(at)
+        .ended(ReviewOutcome::Finished)
+        .await;
+
+    let outcome = |made: &Made| f.record(made.id).unwrap().body.review.unwrap().outcome;
+    assert_eq!(outcome(&forsaken), INCOMPLETE);
+    assert_eq!(outcome(&finished), FINISHED);
+}
+
+#[tokio::test]
+async fn rounds_count_up_from_the_records_and_from_those_not_yet_written() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let next = |number| f.sessions.next_round(pulls.project, number);
+    assert_eq!(next(PULL_REQUEST).await.unwrap(), 1);
+    assert_eq!(next(PULL_REQUEST).await.unwrap(), 2);
+    assert_eq!(next(PULL_REQUEST + 1).await.unwrap(), 1);
+
+    for round in 1..=5 {
+        pulls.review(round, FINISHED);
+    }
+    f.sessions.expire_reviews().await;
+
+    assert_eq!(next(PULL_REQUEST).await.unwrap(), 6);
+}
+
+#[tokio::test]
+async fn a_build_a_council_seat_and_a_persons_own_session_keep_their_transcripts() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    let old = ms(SystemTime::now() - 8 * DAY);
+    let person = pulls.put(pulls.session(at, None));
+    let aged = pulls.put(Session {
+        since: Some(old),
+        ..pulls.session(at, None)
+    });
+    let build = pulls.put(Session {
+        run: Some(RunId::new("owner/repo", 1, 1).unwrap()),
+        since: Some(old),
+        ..pulls.session(at, None)
+    });
+    pulls.review(1, FINISHED);
+    pulls.review(2, FINISHED);
+
+    f.sessions.expire_settled().await;
+
+    assert!(kept(&f, &person));
+    assert!(aged.transcript.exists());
+    assert!(build.transcript.exists());
+}
+
+#[tokio::test]
+async fn a_transcript_of_another_session_is_left_when_a_reviews_record_names_it() {
+    let f = Fixture::new("[]").await;
+    let pulls = Pulls::new(&f);
+    let at = workspace(&f, pulls.project, f.me);
+    let person = pulls.put(pulls.session(at, None));
+    let theirs = f.record(person.id).unwrap().body;
+    let names_its_path = Session {
+        transcript: theirs.transcript.clone(),
+        ..pulls.session(at, Some(pulls.of(1, "security", FINISHED)))
+    };
+    let has_its_conversation = Session {
+        conversation: theirs.conversation.clone(),
+        transcript: theirs.transcript.clone(),
+        ..pulls.session(at, Some(pulls.of(1, "checker", FINISHED)))
+    };
+    let ids = [names_its_path, has_its_conversation].map(|body| pulls.put(body).id);
+    pulls.review(2, FINISHED);
+
+    f.sessions.expire_reviews().await;
+
+    assert!(person.transcript.exists());
+    assert!(kept(&f, &person));
+    for id in ids {
+        assert!(f.record(id).unwrap().deleted);
+    }
+}

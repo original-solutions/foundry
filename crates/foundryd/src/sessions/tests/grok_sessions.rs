@@ -1425,6 +1425,7 @@ mod grok_seat {
             run: None,
             suite_elsewhere: false,
             account: None,
+            review: None,
         };
         let f = &seats.grok.f;
 

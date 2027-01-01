@@ -64,6 +64,12 @@ pub struct TryArgs {
     since: Option<String>,
     #[arg(
         long,
+        value_name = "NUMBER",
+        help = "The pull request's number. Once this review finishes, the sessions of its earlier reviews are deleted"
+    )]
+    pull_request: Option<u64>,
+    #[arg(
+        long,
         value_name = "ID",
         num_args = 1..,
         help = "Run only these personas, by id; left out, every persona that is on by default runs"
@@ -174,6 +180,7 @@ pub(super) fn asked(args: &TryArgs, project: ProjectId) -> Result<TryAsked, Stri
             .as_deref()
             .map(|since| commit(&args.repo, since))
             .transpose()?,
+        pull_request: args.pull_request,
         text: args
             .text
             .as_deref()

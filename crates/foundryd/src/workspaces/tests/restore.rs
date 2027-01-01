@@ -836,3 +836,102 @@ async fn a_restores_worktree_add_checks_out_with_one_worker_per_core() {
     );
     assert!(gone.folder.join("README.md").exists());
 }
+
+mod at_the_reviewed_head {
+    use super::*;
+
+    async fn at(setup: &Setup, gone: &Archived, head: &str) -> Restored {
+        setup
+            .workspaces
+            .restore_at(
+                gone.id,
+                Some(gone.folder.to_string_lossy().into_owned()),
+                head.to_owned(),
+            )
+            .await
+            .unwrap()
+    }
+
+    fn head_of(folder: &Path) -> String {
+        git(folder, &["rev-parse", "HEAD"]).trim().to_owned()
+    }
+
+    fn checked_out(folder: &Path) -> String {
+        git(folder, &["branch", "--show-current"]).trim().to_owned()
+    }
+
+    fn moved(gone: &Archived, to: &str) {
+        let branch = format!("refs/heads/{}", gone.branch);
+        git(&gone.clone, &["update-ref", &branch, to]);
+    }
+
+    fn tip(gone: &Archived) -> String {
+        let branch = format!("refs/heads/{}", gone.branch);
+        git(&gone.clone, &["rev-parse", &branch]).trim().to_owned()
+    }
+
+    #[tokio::test]
+    async fn a_branch_still_at_the_head_is_checked_out() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "still").await;
+
+        assert_eq!(at(&setup, &gone, gone.tip.trim()).await, Restored::Ready);
+
+        assert_eq!(head_of(&gone.folder), gone.tip.trim());
+        assert_eq!(checked_out(&gone.folder), gone.branch);
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_moved_is_left_where_it_is_and_the_head_is_checked_out() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "moved").await;
+        let now = setup.remote_at(&remote, "refs/heads/main");
+        moved(&gone, &now);
+
+        assert_eq!(at(&setup, &gone, gone.tip.trim()).await, Restored::Ready);
+
+        assert_eq!(head_of(&gone.folder), gone.tip.trim());
+        assert_eq!(checked_out(&gone.folder), "");
+        assert_eq!(tip(&gone), now);
+
+        setup.workspaces.archive(gone.id, true).await.unwrap();
+        assert!(!gone.folder.exists());
+        assert_eq!(tip(&gone), now);
+    }
+
+    #[tokio::test]
+    async fn a_branch_that_is_gone_stays_gone_and_the_head_is_checked_out() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "dropped").await;
+        let branch = format!("refs/heads/{}", gone.branch);
+        git(&gone.clone, &["update-ref", "-d", &branch]);
+
+        assert_eq!(at(&setup, &gone, gone.tip.trim()).await, Restored::Ready);
+
+        assert_eq!(head_of(&gone.folder), gone.tip.trim());
+        assert_eq!(checked_out(&gone.folder), "");
+        assert!(!setup.record(gone.id).unwrap().deleted);
+
+        setup.workspaces.archive(gone.id, true).await.unwrap();
+        assert!(!gone.folder.exists());
+    }
+
+    #[tokio::test]
+    async fn a_head_no_remote_has_is_refused_and_nothing_is_made() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "unknown").await;
+        let head = "b".repeat(40);
+
+        assert_eq!(
+            at(&setup, &gone, &head).await,
+            Restored::Refused(Refusal::HeadGone(head))
+        );
+
+        assert_eq!(setup.record(gone.id).unwrap(), gone.record);
+        assert!(!gone.folder.exists());
+    }
+}

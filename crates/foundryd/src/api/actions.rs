@@ -951,11 +951,16 @@ pub(super) async fn unsettle_session(
     let unsettled = tokio::spawn(async move {
         let starting = Arc::clone(&sessions);
         let restoring = workspaces.clone();
+        let reviewed = sessions.reviewed_head(id).await?;
         sessions
             .unsettle(
                 id,
                 move |workspace, folder| async move {
-                    Ok::<_, ApiError>(restoring.restore(workspace, folder).await?.ready())
+                    let restored = match reviewed {
+                        Some(head) => restoring.restore_at(workspace, folder, head).await?,
+                        None => restoring.restore(workspace, folder).await?,
+                    };
+                    Ok::<_, ApiError>(restored.ready())
                 },
                 move |resume| async move {
                     workspaces

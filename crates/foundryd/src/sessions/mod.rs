@@ -74,10 +74,12 @@ pub mod message;
 mod opened;
 mod project_login;
 pub mod result_line;
+mod reviews;
 pub mod state;
 #[cfg(test)]
 mod tests;
 pub mod told;
+mod transcripts;
 pub mod turns;
 mod unsettle;
 mod walk;
@@ -318,6 +320,7 @@ struct Inner {
     walk: Walk,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     unsettle: unsettle::Turns,
+    reviews: reviews::Reviews,
     #[cfg(test)]
     launch_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
@@ -424,6 +427,7 @@ impl Sessions {
                 walk: Walk::default(),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
+                reviews: reviews::Reviews::default(),
                 #[cfg(test)]
                 launch_gate: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
@@ -846,7 +850,7 @@ impl Inner {
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),
                     None => factory
-                        .is_none_or(|f| f.run.is_some())
+                        .is_none_or(|f| f.run.is_some() || f.review.is_some())
                         .then(|| worktree.to_string_lossy().into_owned()),
                 },
                 conversation: resume.map(|resume| resume.conversation.clone()),
@@ -857,6 +861,7 @@ impl Inner {
                 origin: choice.origin,
                 director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
                 cut_off: false,
+                review: factory.and_then(|f| f.review.clone()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -3944,6 +3949,7 @@ mod names_an_update_drops {
             run: None,
             suite_elsewhere: false,
             account: None,
+            review: None,
         };
         let (argv, env) = launch.command(&cli(), "opus", Some(&build));
         let mut names = dropped_by(&argv);

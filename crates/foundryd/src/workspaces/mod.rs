@@ -1236,8 +1236,22 @@ impl Workspaces {
         folder: Option<String>,
     ) -> Result<Restored, WorkspaceError> {
         let inner = self.inner.clone();
-        self.locked(id, async move { inner.restore(id, folder).await })
+        self.locked(id, async move { inner.restore(id, folder, None).await })
             .await
+    }
+
+    pub async fn restore_at(
+        &self,
+        id: WorkspaceId,
+        folder: Option<String>,
+        head: String,
+    ) -> Result<Restored, WorkspaceError> {
+        let inner = self.inner.clone();
+        self.locked(
+            id,
+            async move { inner.restore(id, folder, Some(&head)).await },
+        )
+        .await
     }
 
     /// Closes the workspace's terminals, removes its worktree and its files folder

@@ -25,11 +25,18 @@ use crate::secrets::redact;
 use crate::sessions::message::Message;
 
 pub(crate) const CHECKER: &str = "The checker";
+pub(crate) const CHECKER_ID: &str = "checker";
 pub(crate) const STOPPED: &str = "the review was stopped";
 const STOP_LOOK: Duration = Duration::from_millis(500);
 const LONGEST_REASON: usize = 300;
 
-pub(crate) trait ReviewHost: SeatHost<Start = String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Opening {
+    pub(crate) persona: String,
+    pub(crate) name: String,
+}
+
+pub(crate) trait ReviewHost: SeatHost<Start = Opening> {
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
     fn send(&self, session: SessionId, message: Message) -> BoxFuture<'static, Result<(), Unsent>>;
@@ -175,6 +182,7 @@ struct Seat {
 }
 
 struct Task<'a, R> {
+    id: &'a str,
     who: &'a str,
     first: Message,
     limit: Duration,
@@ -208,6 +216,7 @@ impl<H: ReviewHost> Run<H> {
             .personas
             .iter()
             .map(|persona| Task {
+                id: persona.id.as_str(),
                 who: persona.name.as_str(),
                 first: material.for_persona(&self.mark, &review.prompts.shared, persona),
                 limit: self.times.persona,
@@ -234,6 +243,7 @@ impl<H: ReviewHost> Run<H> {
         let checked = !new.is_empty() || earlier.iter().any(|one| one.state == State::Open);
         let (answer, texts) = if checked {
             let task = Task {
+                id: CHECKER_ID,
                 who: CHECKER,
                 first: material.for_checker(&self.mark, &review.prompts.checker, &new),
                 limit: self.times.checker,
@@ -265,7 +275,10 @@ impl<H: ReviewHost> Run<H> {
             .seats
             .open(
                 self.workspace,
-                task.who.to_owned(),
+                Opening {
+                    persona: task.id.to_owned(),
+                    name: task.who.to_owned(),
+                },
                 task.first.clone(),
                 &self.stopped,
             )

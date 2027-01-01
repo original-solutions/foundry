@@ -215,6 +215,7 @@ mod a_seat_past_the_gateway {
                 transcript: None,
                 account: Some(account),
                 provider: Provider::Claude,
+                review: None,
             }
         };
 

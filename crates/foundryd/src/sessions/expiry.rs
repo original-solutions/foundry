@@ -74,7 +74,7 @@ fn expire(
             break;
         }
         let body = record.body;
-        if !body.state.is_ended() || live.contains(&body.id) {
+        if body.review.is_some() || !body.state.is_ended() || live.contains(&body.id) {
             continue;
         }
         if settled(&body) && !past_window(body.since, now) {
@@ -146,6 +146,7 @@ impl Inner {
 impl Sessions {
     pub async fn expire_settled(&self) {
         self.inner.expire_settled().await;
+        self.expire_reviews().await;
     }
 }
 

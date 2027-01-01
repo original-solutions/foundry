@@ -12,7 +12,7 @@ use super::super::finding::{Severity, State};
 use super::super::material::Material;
 use super::super::prompts::{Persona, Prompts};
 use super::super::quote::Texts;
-use super::super::run::{CHECKER, Review, ReviewHost, Reviewed, Times};
+use super::super::run::{CHECKER, Opening, Review, ReviewHost, Reviewed, Times};
 use super::{earlier, site};
 use crate::lock::lock;
 use crate::seats::{FailedTurn, Look, Refused, SeatHost, Unsent};
@@ -164,15 +164,16 @@ impl Fake {
 }
 
 impl SeatHost for Fake {
-    type Start = String;
+    type Start = Opening;
 
     fn start_seat(
         &self,
         _: WorkspaceId,
-        who: String,
+        opening: Opening,
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let world = self.0.clone();
+        let who = opening.name;
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if let Some(left) = lock(&world.refused).get_mut(&who)
@@ -583,6 +584,34 @@ async fn a_chat_that_gives_no_answer_keeps_the_one_it_had() {
     assert_eq!(read.personas[0].findings.len(), 1);
     assert!(did.host.sent().is_empty());
     assert!(did.took <= 15 * MINUTE, "{:?}", did.took);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_checkers_last_answer_counts_when_a_person_typed_to_it() {
+    let host = Fake::default().with("Ann", vec![says(finds("one"))]).with(
+        CHECKER,
+        vec![
+            says(keeps(&["n1"], "action")),
+            Turn::Typed(MINUTE / 2, MINUTE, keeps(&["n1"], "blocker")),
+        ],
+    );
+    let did = review(host, &["Ann"]).await;
+    let read = did.read.expect("a whole review");
+    assert_eq!(read.open[0].finding.severity, Severity::Blocker);
+    assert_eq!(did.host.started(), ["Ann", CHECKER]);
+    assert!(did.host.sent().is_empty());
+    assert!(did.host.all_ended());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_person_typing_gives_a_session_no_more_time() {
+    let chat = || vec![Turn::Hangs, Turn::Typed(MINUTE, 60 * MINUTE, finds("late"))];
+    let host = Fake::default().with("Ann", chat()).with("Ann", chat());
+    let did = review(host, &["Ann"]).await;
+    let why = did.read.expect_err("incomplete");
+    assert!(why.contains("12 minutes"), "{why}");
+    assert!(did.took <= 25 * MINUTE, "{:?}", did.took);
+    assert!(did.host.all_ended());
 }
 
 #[tokio::test(start_paused = true)]

@@ -128,6 +128,17 @@ fn names_of_commits_become_their_ids_and_the_files_are_read() {
 }
 
 #[test]
+fn a_review_is_of_the_pull_request_named_or_of_none() {
+    let (dir, ..) = repo();
+    let commits = ["--base", "HEAD~1", "--head", "HEAD"];
+    let none = in_repo(dir.path(), &commits);
+    assert_eq!(asked(&none, id()).unwrap().pull_request, None);
+    let named = [&commits[..], &["--pull-request", "7"]].concat();
+    let named = in_repo(dir.path(), &named);
+    assert_eq!(asked(&named, id()).unwrap().pull_request, Some(7));
+}
+
+#[test]
 fn a_name_that_is_no_commit_is_refused_by_name() {
     let (dir, ..) = repo();
     for wrong in ["nowhere", "--all", "HEAD:a.txt"] {
