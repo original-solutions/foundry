@@ -28,7 +28,7 @@ If your browser loses its link to the daemon, a notice at the top says the numbe
 
 ## Storage
 
-**Storage** on a card opens that machine's own page, at `/machines/<id>/storage`. It shows what takes the space on its disk, why each workspace is still there, and which workspaces' worktrees and build files Foundry deleted. You delete nothing from this page. To remove a workspace, archive it on the Flow board.
+**Storage** on a card opens that machine's own page, at `/machines/<id>/storage`. On a phone, **Storage** on the machine's page under [Settings → Machines](settings.md#a-machines-page) opens it too. It shows what takes the space on its disk, why each workspace is still there, and which workspaces' worktrees and build files Foundry deleted. You delete nothing from this page. To remove a workspace, archive it on the Flow board.
 
 - **Disk.** The same bar, sizes and age as the card. When Foundry could not open some folders, it says how many, such as `3 folders could not be read.`
 - **Workspaces.** The workspaces on this machine, largest first, each with its project, the size of its worktree, of its build files, and both together. A name opens the workspace's newest open terminal, and is plain text when it has none. **Large build files** marks a workspace in use with 20 GB or more of build files. A workspace made since the last measurement reads `Not measured yet`. **Why it is here** says why Foundry has not removed it:
