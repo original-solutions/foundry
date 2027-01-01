@@ -580,18 +580,27 @@ mod session {
 
     mod a_ticket_s_stop {
         use super::*;
+        use crate::factory::runs::directing::EDITED_TICKET;
         use crate::factory::tests::tickets::{BODY, COMMENT, TITLE, Tickets, ticket};
+
+        fn stopping(rig: &mut Rig) -> (Arc<Tickets>, RunId) {
+            drafting(rig);
+            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
+            rig.tracker = posted_over(tickets.over(rig.hub.clone()), Arc::default());
+            let run = stopped(rig, ticket(), 1, Stop::default());
+            (tickets, run)
+        }
+
+        fn with_a_slot(rig: &mut Rig) {
+            rig.fleet_settings(|f| f.max_gates = 2);
+            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
+        }
 
         #[test]
         fn is_drafted_from_the_claimed_text_and_the_comments_that_instruct() {
             let mut rig = Rig::new();
-            drafting(&mut rig);
-            rig.fleet_settings(|f| f.max_gates = 2);
-            rig.view = fleet_for(Some(SANDBOX_SINCE), vec![], None);
-            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
-            tickets.edited();
-            rig.tracker = posted_over(tickets.over(rig.hub.clone()), Arc::default());
-            let run = stopped(&rig, ticket(), 1, Stop::default());
+            let (_, run) = stopping(&mut rig);
+            with_a_slot(&mut rig);
             directed(&mut rig, DIRECTOR);
             let held = record(&rig, &run).expect("a record");
             assert_eq!(held.title_digest, crate::factory::text::sha256(TITLE));
@@ -614,16 +623,63 @@ mod session {
         #[test]
         fn is_recorded_with_the_claimed_text_while_it_waits_for_a_slot() {
             let mut rig = Rig::new();
-            drafting(&mut rig);
-            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:needs-info", LABELED_AT));
-            tickets.edited();
-            rig.tracker = posted_over(tickets.over(rig.hub.clone()), Arc::default());
-            let run = stopped(&rig, ticket(), 1, Stop::default());
+            let (_, run) = stopping(&mut rig);
             directed(&mut rig, DIRECTOR);
             assert!(sends(&rig).is_empty());
             let held = record(&rig, &run).expect("a record");
             assert_eq!(held.title_digest, crate::factory::text::sha256(TITLE));
             assert_eq!(held.body_digest, crate::factory::text::sha256(BODY));
+        }
+
+        fn left_as_edited(rig: &Rig, run: &RunId) {
+            assert_eq!(
+                state_of(rig, run),
+                Some(("left_for_person", Some(EDITED_TICKET.into())))
+            );
+            assert!(sends(rig).is_empty());
+        }
+
+        #[test]
+        fn is_left_for_a_person_when_the_ticket_was_edited_after_its_claim() {
+            type Edit = fn(&Tickets);
+            let edits: [Edit; 3] = [Tickets::edited, Tickets::edit_title, Tickets::edit_body];
+            for edit in edits {
+                let mut rig = Rig::new();
+                let (tickets, run) = stopping(&mut rig);
+                with_a_slot(&mut rig);
+                edit(&tickets);
+                directed(&mut rig, DIRECTOR);
+                left_as_edited(&rig, &run);
+            }
+        }
+
+        #[test]
+        fn is_left_for_a_person_when_the_ticket_is_edited_while_it_waits_for_a_slot() {
+            let mut rig = Rig::new();
+            let (tickets, run) = stopping(&mut rig);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("waiting", Some(NO_SLOT.into())))
+            );
+            tickets.edited();
+            with_a_slot(&mut rig);
+            directed(&mut rig, DIRECTOR);
+            left_as_edited(&rig, &run);
+        }
+
+        #[test]
+        fn is_not_drafted_while_its_ticket_cannot_be_read() {
+            let mut rig = Rig::new();
+            let (tickets, run) = stopping(&mut rig);
+            with_a_slot(&mut rig);
+            tickets.fail_text(1);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(record(&rig, &run), None);
+            assert!(sends(&rig).is_empty());
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run).map(|s| s.0), Some("drafting"));
+            assert_eq!(sends(&rig).len(), 1);
         }
     }
 
@@ -6759,13 +6815,17 @@ mod retry {
         stuck_on_a_server_error_at(rig, issue, 1)
     }
 
-    pub(super) fn stuck_on_a_server_error_at(rig: &Rig, issue: u64, attempt: u32) -> RunId {
+    pub(super) fn stuck_on_a_server_error_at(
+        rig: &Rig,
+        issue: impl Into<IssueKey>,
+        attempt: u32,
+    ) -> RunId {
         stuck_on_a_server_error_after(rig, issue, attempt, Vec::new())
     }
 
     pub(super) fn stuck_on_a_server_error_after(
         rig: &Rig,
-        issue: u64,
+        issue: impl Into<IssueKey>,
         attempt: u32,
         before: Vec<Event>,
     ) -> RunId {
@@ -6829,6 +6889,78 @@ mod retry {
             rig.ledger.write(&run, &event, &cause).unwrap();
         }
         run
+    }
+
+    mod of_a_ticket {
+        use super::*;
+        use crate::factory::runs::directing::EDITED_TICKET;
+        use crate::factory::tests::tickets::{Tickets, ticket};
+
+        fn ticketed(rig: &mut Rig) -> (Arc<Tickets>, RunId) {
+            retrying(rig, StuckRetryMode::Draft);
+            let tickets = Arc::new(Tickets::new(REPO, LOGIN, "factory:stuck", LABELED_AT));
+            rig.tracker = posted_over(tickets.over(rig.hub.clone()), Arc::default());
+            let run = stuck_on_a_server_error_at(rig, ticket(), 1);
+            (tickets, run)
+        }
+
+        #[test]
+        fn that_was_not_edited_is_drafted() {
+            let mut rig = Rig::new();
+            let (_, run) = ticketed(&mut rig);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(state_of(&rig, &run), Some(("drafted", None)));
+        }
+
+        #[test]
+        fn edited_after_its_claim_is_left_for_a_person() {
+            let mut rig = Rig::new();
+            let (tickets, run) = ticketed(&mut rig);
+            tickets.edited();
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(EDITED_TICKET.into())))
+            );
+            assert_eq!(record(&rig, &run).unwrap().draft, None);
+        }
+
+        #[test]
+        fn edited_while_its_record_waits_with_no_draft_is_left_for_a_person() {
+            let mut rig = Rig::new();
+            let (tickets, run) = ticketed(&mut rig);
+            put(
+                &rig,
+                me(),
+                DirectorRecord {
+                    stop: DirectorStop::StuckRetry {
+                        mode: StuckRetryMode::Draft,
+                    },
+                    ..held(&run, 1, DirectorState::Waiting)
+                },
+            );
+            tickets.edited();
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(EDITED_TICKET.into())))
+            );
+        }
+
+        #[test]
+        fn that_cannot_be_compared_gets_no_record_until_it_can() {
+            let mut rig = Rig::new();
+            let (tickets, run) = ticketed(&mut rig);
+            tickets.edited();
+            tickets.fail_text_after(1);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(record(&rig, &run), None);
+            directed(&mut rig, DIRECTOR);
+            assert_eq!(
+                state_of(&rig, &run),
+                Some(("left_for_person", Some(EDITED_TICKET.into())))
+            );
+        }
     }
 
     fn the_retry() -> DirectorDraft {

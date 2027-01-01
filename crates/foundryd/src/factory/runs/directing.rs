@@ -40,6 +40,8 @@ pub const NO_CRITERIA: &str =
     "The issue has no acceptance criteria, and a comment cannot add them.";
 pub const REVIEWED: &str = "The run stopped after a review sent it back.";
 pub const ANSWERED: &str = "The Director has already posted its answers on this issue.";
+pub const EDITED_TICKET: &str =
+    "The ticket was edited after the factory claimed it, so a draft on it could not be sent.";
 pub const ON_VIMS: &str = "The run was built on a Vims host.";
 pub const PAUSED: &str = "The Director is paused.";
 pub const LEFT_LABEL: &str = "The issue left factory:needs-info before a draft was made.";
@@ -392,7 +394,14 @@ impl Director<'_> {
             answered: answered(&records),
             answers_per_issue: self.settings.answers_per_issue.get(),
         };
-        let (state, reason) = match left_for_person(&stopped) {
+        let left = match left_for_person(&stopped) {
+            Some(reason) => Some(reason),
+            None => match self.edited(run) {
+                Some(edited) => edited,
+                None => return Ok(false),
+            },
+        };
+        let (state, reason) = match left {
             Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
             None => (
                 DirectorState::Waiting,
@@ -594,9 +603,10 @@ impl Director<'_> {
         };
         let (state, reason) = match &draft {
             None => (DirectorState::NotDrafted, None),
-            Some(_) => match self.leaves(run.issue(), held) {
-                Some(reason) => (DirectorState::LeftForPerson, Some(reason)),
-                None => (DirectorState::Waiting, None),
+            Some(_) => match self.leaves(run, held) {
+                Some(Some(reason)) => (DirectorState::LeftForPerson, Some(reason)),
+                Some(None) => (DirectorState::Waiting, None),
+                None => return Ok(Ok(false)),
             },
         };
         let reason = reason.map(|reason| self.tracker.hide(&reason));
@@ -650,7 +660,10 @@ impl Director<'_> {
                 Move::to(DirectorState::NotDrafted),
             )));
         };
-        if let Some(reason) = self.leaves(run.issue(), held) {
+        let Some(left) = self.leaves(run, held) else {
+            return Ok(Ok(false));
+        };
+        if let Some(reason) = left {
             return Ok(moved(records.move_to(
                 run,
                 DirectorStateName::Waiting,
@@ -717,11 +730,30 @@ impl Director<'_> {
         ))
     }
 
-    fn leaves(&self, issue: IssueKey, held: &[StoredDirector]) -> Option<String> {
-        self.held(issue).or_else(|| {
+    fn leaves(&self, run: &RunId, held: &[StoredDirector]) -> Option<Option<String>> {
+        let reason = self.held(run.issue()).or_else(|| {
             (answered(held) >= usize::from(self.settings.answers_per_issue.get()))
                 .then(|| ANSWERED.to_owned())
-        })
+        });
+        match reason {
+            Some(reason) => Some(Some(reason)),
+            None => self.edited(run),
+        }
+    }
+
+    fn edited(&self, run: &RunId) -> Option<Option<String>> {
+        let issue = RunIssue::new(self.tracker, &self.project.repo, run.issue());
+        match issue.edited_since_claim() {
+            Ok(edited) => Some(edited.then(|| EDITED_TICKET.to_owned())),
+            Err(error) => {
+                tracing::warn!(
+                    project = %self.project.id,
+                    run = %run,
+                    "factory: the ticket could not be compared with its claimed text, so the stop is not directed this pass: {error}"
+                );
+                None
+            }
+        }
     }
 
     fn holding(&self) -> Option<String> {

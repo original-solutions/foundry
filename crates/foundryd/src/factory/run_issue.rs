@@ -38,6 +38,14 @@ impl<'a> RunIssue<'a> {
         self.text().map(Some)
     }
 
+    pub fn edited_since_claim(&self) -> Result<bool, TrackerError> {
+        let Some(claimed) = self.claimed()? else {
+            return Ok(false);
+        };
+        let live = self.host.issue(self.repo, self.issue)?;
+        Ok(live.title != claimed.title || live.body != claimed.body)
+    }
+
     pub fn comments(&self, instructors: &[String]) -> Result<InstructorComments, TrackerError> {
         self.host
             .instructor_comments(self.repo, self.issue, instructors)

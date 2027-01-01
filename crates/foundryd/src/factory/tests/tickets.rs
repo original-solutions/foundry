@@ -26,21 +26,26 @@ pub struct Tickets {
     host: FakeGitHub,
     repo: String,
     claimed: IssueText,
+    passing_texts: AtomicUsize,
     failing_texts: AtomicUsize,
     failing_comments: AtomicUsize,
 }
 
-fn failing(left: &AtomicUsize, what: &str) -> Result<(), TrackerError> {
-    let taken = left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+fn taken(left: &AtomicUsize) -> bool {
+    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
         left.checked_sub(1)
-    });
-    match taken {
-        Ok(_) => Err(TrackerError::Other {
+    })
+    .is_ok()
+}
+
+fn failing(left: &AtomicUsize, what: &str) -> Result<(), TrackerError> {
+    if taken(left) {
+        return Err(TrackerError::Other {
             kind: OtherKind::Parse,
             message: format!("the ticket's {what} could not be read"),
-        }),
-        Err(_) => Ok(()),
+        });
     }
+    Ok(())
 }
 
 impl Tickets {
@@ -74,6 +79,7 @@ impl Tickets {
                 title: TITLE.into(),
                 body: BODY.into(),
             },
+            passing_texts: AtomicUsize::new(0),
             failing_texts: AtomicUsize::new(0),
             failing_comments: AtomicUsize::new(0),
         }
@@ -81,6 +87,11 @@ impl Tickets {
 
     pub fn fail_text(&self, times: usize) {
         self.failing_texts.store(times, Ordering::SeqCst);
+    }
+
+    pub fn fail_text_after(&self, reads: usize) {
+        self.passing_texts.store(reads, Ordering::SeqCst);
+        self.fail_text(1);
     }
 
     pub fn fail_comments(&self, times: usize) {
@@ -98,7 +109,15 @@ impl Tickets {
     }
 
     pub fn edited(&self) {
+        self.edit_title();
+        self.edit_body();
+    }
+
+    pub fn edit_title(&self) {
         self.host.set_title(&self.repo, ticket(), EDITED_TITLE);
+    }
+
+    pub fn edit_body(&self) {
         self.host.set_body(&self.repo, ticket(), EDITED);
     }
 
@@ -128,7 +147,9 @@ impl IssueHost for Tickets {
 
     fn issue_text(&self, _: &str, issue: IssueKey) -> Result<IssueText, TrackerError> {
         assert_eq!(issue, self.claimed.key);
-        failing(&self.failing_texts, "text")?;
+        if !taken(&self.passing_texts) {
+            failing(&self.failing_texts, "text")?;
+        }
         Ok(self.claimed.clone())
     }
 
