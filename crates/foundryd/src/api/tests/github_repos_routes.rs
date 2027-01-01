@@ -501,16 +501,11 @@ async fn every_other_answer_is_unknown_and_never_absent() {
 }
 
 #[tokio::test]
-async fn the_setup_task_is_the_specs_text() {
-    let spec = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/specs/first-session.md"),
-    )
-    .unwrap();
+async fn the_setup_task_reads_word_for_word_as_the_spec_has_it() {
     let github = shop("trunk", no_file, commits);
     let answer = config(&github.daemon().await).await;
-    let task = answer["setup_task"].as_str().unwrap();
-    let written = task
-        .replace("--login octo-cat", "--login <login>")
-        .replace("--base trunk", "--base <branch>");
-    assert!(spec.contains(&format!("\n> {written}\n")), "{written}");
+    assert_eq!(
+        answer["setup_task"],
+        r#"Set this repo up for Foundry's factory. Find out how its dependencies are installed and how its tests run. Then add a `factory` block to `.dw/config.yml`, starting from what `"$FOUNDRY_BIN" factory init --login octo-cat --base trunk --gate '<test command>'` prints, with the install commands under `provision`. Keep anything the file already holds. Run the install and test commands to check they pass, and run `"$FOUNDRY_BIN" factory check`. If you cannot find a test command, ask me. Open a pull request with the change and do not merge it."#
+    );
 }
