@@ -9,7 +9,7 @@ Journey J1: persona PA (a Claude Pro or Max subscription), one Mac, gateway off,
 1. **A clean account.** Make a new macOS user account for this walk, on a Mac with Apple silicon, and log in to it. Clean means nothing of Foundry or Claude Code is in it: no `~/.local/share/foundry`, no `~/Library/LaunchAgents/io.github.original-solutions.foundryd.plist`, no `~/.claude` and no `~/rawphp-skills`. Do not reuse an account an earlier walk used.
 2. **The one credential.** PA's credential is a Claude Pro or Max subscription. It is signed in during C2, through Claude Code's own `claude auth login`, and nowhere before. Being signed in to claude.ai in the browser is fine. No other credential that reaches a model may be present: no other Claude login, no `ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL` or `ANTHROPIC_AUTH_TOKEN` in the shell, no `FOUNDRY_GATEWAY_URL` and no gateway key. `env | grep -i -e anthropic -e foundry_gateway` prints nothing.
 3. **What installing needs besides it.** As [What you need](../../install.md#what-you-need) says: Tailscale signed in, `gh` logged in to a GitHub account, and Claude Code on the `PATH` of this user. The GitHub login is not an AI credential. It is also the login the factory acts as in C5, so it needs write access to the test repo.
-4. **A test repo.** A repo at `https://github.com/<owner>/<repo>` that the GitHub login can push to, with a test command that passes on its default branch. The factory gate runs that command in C5.
+4. **A test repo.** A repo at `https://github.com/<owner>/<repo>` that the GitHub login can push to, with a test command that passes on its default branch. The factory gate runs that command in C5. That branch must have no `.dw/config.yml` with a `factory` block, or C4 opens with an empty task box. A repo from an earlier walk has one: remove the file from the default branch first.
 5. **Names used below.** `<home>` is the data directory, `~/.local/share/foundry` unless `FOUNDRY_HOME` is set. `<login>` is the GitHub login. `<tag>` is the release being walked.
 6. **A clock.** Note the time as you run the first command of C1. The Record block asks for the minutes from then to the first pull request.
 
@@ -60,7 +60,7 @@ Record: what the row read, whether each dialog closed by itself, and any sign-in
 
 ## C3 Project
 
-1. **Pick the repo.** Under **Pick a repo**, open **Choose a repo**, type part of the test repo's name in **Search by owner or name** and press `Enter` on it. If it is not in the list, note what the line under the list says, then press **Use a repo address instead** and paste `https://github.com/<owner>/<repo>`.
+1. **Pick the repo.** Under **Pick a repo**, the list is already open with the cursor in **Search by owner or name**. Type part of the test repo's name and press `Enter` on it. If it is not in the list, note what the line under the list says, then press **Use a repo address instead** and paste `https://github.com/<owner>/<repo>`.
 2. **Check it arrived.** The step gets a tick with the project's face and repo, and **Start your first task** opens without waiting for the download. The step reads `Downloading <repo>…` until the download is done. A refusal or a failed download says why, and a failed download offers **Try again**.
 
 Passes when: a repo picked from the list on the first-run screen, or given there by its address, is added as an `https://github.com/` project, and the task step opens on it

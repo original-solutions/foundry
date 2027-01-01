@@ -6,7 +6,7 @@ Source: web/src/Launchpad.tsx, web/src/slashSkills.ts, web/src/FirstPrompt.tsx, 
 
 ## Sub-features
 
-- **First-run screen**: with no workspaces and no factory run live, held up or ready to build, `/` opens on heading `Four steps to Claude at work` and the list `Getting started`: `Sign in to Claude`, `Sign in to GitHub`, `Pick a repo` and `Start your first task`. A done step's heading ends in `(done)`, and the first step not done is open. With a project, `Start your first task` is open and holds heading `What should Claude work on?` with the task box, project, base, model and workspace fields, and the list `What you will see`.
+- **First-run screen**: with no workspaces and no factory run live, held up or ready to build, `/` opens on heading `Four steps to Claude at work` and the list `Getting started`: `Sign in to Claude`, `Sign in to GitHub`, `Pick a repo` and `Start your first task`. A done step's heading ends in `(done)`, and the first step not done is open. With a project, and Claude signed in on this machine, a gateway, or another agent that can start here, `Start your first task` is open and holds heading `What should Claude work on?` with the task box, project, base, model and workspace fields, and the list `What you will see`.
 - **Sign-in and repo steps**: with no project, the first step not done is open. The sign-in steps open the dialogs Settings uses, which close by themselves here. `Pick a repo` is a dropdown of the repos this machine's GitHub logins can push to, and `Use a repo address instead` shows textbox `Repo URL`. A picked repo with no factory config fills the task box with the setup task. A reload before `Start` fills it again.
 - **Dialog start**: the top bar's button `New task` opens dialog `New task`.
 - **Name and branch**: the task text names the workspace and branch. A name typed into `Workspace name` replaces it.
@@ -74,7 +74,7 @@ Preconditions:
 ## Gotchas
 
 - The first-run screen shows whenever the fleet has no workspaces and no factory work, including after every workspace is archived. A live factory run, such as one waiting for its pull request to merge, a held-up run or an issue ready to build keeps `/` on the Flow columns.
-- The sign-in and repo steps are open only on a fleet with no project, which is the fresh app. `demo` must stay on a plain launch. Likewise the `Projects` dialog's `Add a project` only shows with no projects.
+- The GitHub and repo steps are open only on a fleet with no project, which is the fresh app. `Sign in to Claude` is also open on a fleet with a project, while this machine has no Claude account, no gateway and no other agent that can start here. `demo` must stay on a plain launch. Likewise the `Projects` dialog's `Add a project` only shows with no projects.
 - The `Machine` combobox replaces `on this machine` only with a second machine or Vims. Paste or drop and the Share messages were not driven. Attaching 12 files keeps 10 and alerts `At most 10 files. Left out many-11.txt, many-12.txt.`; removing a chip clears that alert and moves the keyboard to the next chip's `Remove` button, or to `Attach files` after the last.
 - A task text matching an existing workspace is not refused. The name is numbered instead (`fm-newtask-custom-2`). Only a name typed into `Workspace name` is refused.
 - With a fleet alert or an idle session, link `Flow` in navigation `Foundry` is named `Flow, <n> needs you` / `Flow, <n> need you`. Match it as `role=link[name=/^Flow/]`; the exact name `Flow` finds nothing.
