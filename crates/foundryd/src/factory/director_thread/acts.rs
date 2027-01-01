@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::director_thread::{
@@ -16,6 +16,7 @@ use serde_json::{Value, json};
 use super::conversation::Part;
 use super::sessions::ThreadSessions;
 use super::{DirectorThreadError, settled};
+use crate::factory::director_comments::{closing, comment};
 use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::factory::lifecycle::State;
@@ -43,6 +44,10 @@ const LABEL_MOVED: &str =
 const ANSWER_UNFINISHED: &str = "Foundry stopped before the answer was known to be posted and the run resumed. The run's card shows what is left.";
 const ANSWERS_POSTED: &str =
     "The answers were posted on the pull request, but the run is not known to have been resumed.";
+const EMPTY_COMMENT: &str = "Give the text of the comment.";
+const HALF_DONE: &str = "The coordinator moved while this was done, so it may be half done.";
+const WAITS: u32 = 150;
+pub const NO_LEASE: &str = "no_lease";
 const NO_REPLY: &str = "The Release Manager did not reply to the note.";
 const NOTE_LOST: &str = "The note is not known to have reached the merge queue.";
 const NOTE_LATE: &str =
@@ -113,7 +118,7 @@ fn act(item: Value) -> DirectorAct {
     let refused = |name: String, reason: String| DirectorAct::NotTaken { name, reason };
     if !matches!(
         name.as_str(),
-        "retry" | "resume" | "answer" | "stop" | "label" | "queue_note"
+        "retry" | "resume" | "answer" | "stop" | "label" | "comment" | "close" | "queue_note"
     ) {
         return refused(name, NOT_AN_ACTION.to_owned());
     }
@@ -140,6 +145,33 @@ fn act(item: Value) -> DirectorAct {
             answers,
             ..
         }) if !answers.is_empty() => refused(name, "Give text or answers, not both.".to_owned()),
+        Ok(DirectorAct::Comment { text, .. }) if comment(&text).is_none() => {
+            refused(name, EMPTY_COMMENT.to_owned())
+        }
+        Ok(DirectorAct::Comment { repo, issue, text }) => DirectorAct::Comment {
+            repo: github_repo(&repo).unwrap_or(repo),
+            issue,
+            text,
+        },
+        Ok(DirectorAct::Close {
+            repo,
+            issue,
+            reason,
+            other,
+            why,
+        }) => {
+            let repo = github_repo(&repo).unwrap_or(repo);
+            match closing(&repo, issue, reason, other.as_deref(), why.as_deref()) {
+                Ok(closing) => DirectorAct::Close {
+                    repo,
+                    issue,
+                    reason,
+                    other: closing.other.map(|named| named.to_string()),
+                    why,
+                },
+                Err(error) => refused(name, error),
+            }
+        }
         Ok(act) => act,
         Err(error) => refused(name, format!("The action could not be read: {error}")),
     }
@@ -162,7 +194,9 @@ fn prefixed(act: &DirectorAct) -> bool {
         | DirectorAct::Resume { run, .. }
         | DirectorAct::Answer { run, .. }
         | DirectorAct::Stop { run } => run.issue(),
-        DirectorAct::Label { issue, .. } => *issue,
+        DirectorAct::Label { issue, .. }
+        | DirectorAct::Comment { issue, .. }
+        | DirectorAct::Close { issue, .. } => *issue,
         DirectorAct::QueueNote { .. } | DirectorAct::NotTaken { .. } | DirectorAct::Unknown => {
             return false;
         }
@@ -179,6 +213,8 @@ fn settles(act: &DirectorAct) -> bool {
                     .iter()
                     .any(|answer| answer.kind == AnswerKind::Settle || settling_line(&answer.text))
         }
+        DirectorAct::Comment { text, .. } => settling_line(text),
+        DirectorAct::Close { why, .. } => why.as_deref().is_some_and(settling_line),
         _ => false,
     }
 }
@@ -225,6 +261,24 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
             issue,
             label,
         },
+        DirectorAct::Comment { repo, issue, text } => DirectorAct::Comment {
+            repo: hide(&repo),
+            issue,
+            text: hide(&text),
+        },
+        DirectorAct::Close {
+            repo,
+            issue,
+            reason,
+            other,
+            why,
+        } => DirectorAct::Close {
+            repo: hide(&repo),
+            issue,
+            reason,
+            other: other.map(|other| hide(&other)),
+            why: why.map(|why| hide(&why)),
+        },
         DirectorAct::QueueNote { repo, note } => DirectorAct::QueueNote {
             repo: hide(&repo),
             note: hide(&note),
@@ -266,6 +320,12 @@ impl Results {
         self.held
             .get(&(reply.place, index))
             .map_or(&DirectorActionState::Asked, |action| &action.state)
+    }
+
+    pub fn releases(&self, reply: &DirectorReply, index: u32) -> &[String] {
+        self.held
+            .get(&(reply.place, index))
+            .map_or(&[], |action| &action.releases)
     }
 
     pub fn said(&self, reply: &DirectorReply, index: u32) -> Option<&str> {
@@ -333,6 +393,20 @@ enum Looked {
     Posted(Option<String>),
 }
 
+fn repo_of(act: &DirectorAct) -> Option<&str> {
+    match act {
+        DirectorAct::Retry { run }
+        | DirectorAct::Resume { run, .. }
+        | DirectorAct::Answer { run, .. }
+        | DirectorAct::Stop { run } => Some(run.repo()),
+        DirectorAct::Label { repo, .. }
+        | DirectorAct::Comment { repo, .. }
+        | DirectorAct::Close { repo, .. }
+        | DirectorAct::QueueNote { repo, .. } => Some(repo),
+        DirectorAct::NotTaken { .. } | DirectorAct::Unknown => None,
+    }
+}
+
 struct Quiet {
     revision: (u64, i64),
     waiting: Vec<(String, DirectorAction)>,
@@ -347,6 +421,7 @@ pub struct Acting {
     owed: Option<DirectorAction>,
     quiet: Option<Quiet>,
     notes: HashMap<(Stamp, u32), u64>,
+    waits: HashMap<(Stamp, u32), u32>,
 }
 
 impl Part for Acting {
@@ -359,6 +434,7 @@ impl Part for Acting {
     fn stop(&mut self, _: &dyn ThreadSessions) {
         self.quiet = None;
         self.notes.clear();
+        self.waits.clear();
     }
 }
 
@@ -379,6 +455,7 @@ impl Acting {
             owed: None,
             quiet: None,
             notes: HashMap::new(),
+            waits: HashMap::new(),
         }
     }
 
@@ -409,12 +486,16 @@ impl Acting {
             .collect();
         replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
         let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
+        let mut held_back: HashSet<String> = HashSet::new();
         for reply in &replies {
             for (index, act, state) in results.each(reply) {
                 if state.ended() {
                     continue;
                 }
-                let begun = results.held.get(&(reply.place, index));
+                let key = (reply.place, index);
+                let begun = results.held.get(&key);
+                let repo = repo_of(act).map(str::to_ascii_lowercase);
+                let behind = repo.as_ref().is_some_and(|repo| held_back.contains(repo));
                 let ended = match (act, begun) {
                     (DirectorAct::QueueNote { repo, .. }, _)
                         if waiting
@@ -430,12 +511,22 @@ impl Acting {
                         };
                         ended
                     }
+                    _ if behind => continue,
                     _ => self.act(&settings, reply, index, act, begun.cloned(), &results)?,
                 };
+                let noted = matches!(act, DirectorAct::QueueNote { .. });
+                if !noted && ended.state == DirectorActionState::Asked {
+                    *self.waits.entry(key).or_default() += 1;
+                    held_back.extend(repo);
+                    continue;
+                }
+                self.waits.remove(&key);
                 return self.end(ended);
             }
         }
-        self.quiet = Some(Quiet { revision, waiting });
+        if held_back.is_empty() {
+            self.quiet = Some(Quiet { revision, waiting });
+        }
         Ok(())
     }
 
@@ -511,9 +602,20 @@ impl Acting {
             at: format_ts((self.wall)()),
             act: act.clone(),
             before: None,
+            releases: Vec::new(),
             result: None,
             state: DirectorActionState::Asked,
         };
+        let half_done = begun.is_some()
+            && matches!(act, DirectorAct::Comment { .. } | DirectorAct::Close { .. });
+        let not_pressed = |reason: &str| {
+            if half_done {
+                unknown(&format!("{HALF_DONE} {reason}"))
+            } else {
+                refused(reason)
+            }
+        };
+        let held = begun.clone();
         if let Some(begun) = begun {
             match self.look(act, begun.before.as_deref())? {
                 Looked::Done => return Ok(ended(begun, DirectorActionState::Done)),
@@ -537,17 +639,27 @@ impl Acting {
             None
         };
         if let Some(reason) = refusal {
-            return Ok(ended(fresh, refused(reason)));
+            return Ok(ended(fresh, not_pressed(reason)));
         }
-        let (path, body) = match self.card(settings, act, (reply.place, index)) {
+        let (path, body) = match self.card(settings, &fresh) {
             Ok(card) => card,
-            Err(reason) => return Ok(ended(fresh, refused(&(self.hide)(&reason)))),
+            Err(reason) => return Ok(ended(fresh, not_pressed(&(self.hide)(&reason)))),
         };
-        let asked = DirectorAction {
+        let mut asked = DirectorAction {
             before: self.before(act)?,
             ..fresh
         };
-        self.write(asked.clone())?;
+        let written = held.is_some_and(|held| {
+            half_done
+                && held
+                    == DirectorAction {
+                        at: held.at.clone(),
+                        ..asked.clone()
+                    }
+        });
+        if !written {
+            self.write(asked.clone())?;
+        }
         let pressed = self.cards.press(&path, body.as_ref());
         let noted = matches!(act, DirectorAct::QueueNote { .. });
         let state = match pressed {
@@ -557,7 +669,10 @@ impl Acting {
                 ..
             } if noted => return Ok(asked),
             Pressed::Answered { status, body } => match (status, not_given(&body)) {
-                (200..=299, None) => DirectorActionState::Done,
+                (200..=299, None) => {
+                    asked.releases = released(&body).map(|issue| (self.hide)(issue)).collect();
+                    DirectorActionState::Done
+                }
                 (200..=299, Some(reason)) if posted(&body) => {
                     unknown(&(self.hide)(&only_posted(Some(reason))))
                 }
@@ -566,7 +681,16 @@ impl Acting {
                 }
                 (200..=299, Some(reason)) => refused(&(self.hide)(&reason)),
                 (500 | 502 | 504, _) => self.checked(act, &asked, said(status, &body))?,
-                _ => refused(&(self.hide)(&said(status, &body))),
+                _ if half_done
+                    && self
+                        .waits
+                        .get(&(reply.place, index))
+                        .is_none_or(|n| *n < WAITS)
+                    && no_holder(status, &body) =>
+                {
+                    DirectorActionState::Asked
+                }
+                _ => not_pressed(&(self.hide)(&said(status, &body))),
             },
             Pressed::Lost(reason) => self.checked(act, &asked, reason)?,
         };
@@ -590,10 +714,21 @@ impl Acting {
     fn card(
         &self,
         settings: &SharedSettings,
-        act: &DirectorAct,
-        (place, index): (Stamp, u32),
+        action: &DirectorAction,
     ) -> Result<(String, Option<Value>), String> {
-        Ok(match act {
+        let key = || {
+            let place = action.reply;
+            format!("{}-{}-{}", place.seq, place.by, action.index)
+        };
+        let project = |repo: &str| {
+            project_of(settings, repo)
+                .map(|project| format!("/api/projects/{}", project.0))
+                .ok_or_else(|| format!("No project works {repo}."))
+        };
+        let of_issue = |repo: &str, issue: IssueKey, what: &str| {
+            project(repo).map(|project| format!("{project}/issues/{issue}/{what}"))
+        };
+        Ok(match &action.act {
             DirectorAct::Retry { run } => (format!("/api/attention/run_stuck:{run}/retry"), None),
             DirectorAct::Resume { run, message } => (
                 format!("/api/factory/runs/{run}/resume"),
@@ -610,22 +745,33 @@ impl Acting {
                 text.as_ref().map(|text| json!({ "text": text })),
             ),
             DirectorAct::Stop { run } => (format!("/api/factory/runs/{run}/stop"), None),
-            DirectorAct::Label { repo, issue, label } => {
-                let project = project_of(settings, repo)
-                    .ok_or_else(|| format!("No project works {repo}."))?;
-                (
-                    format!("/api/projects/{}/issues/{issue}/state-label", project.0),
-                    Some(json!({ "label": label })),
-                )
+            DirectorAct::Label { repo, issue, label } => (
+                of_issue(repo, *issue, "state-label")?,
+                Some(json!({ "label": label })),
+            ),
+            DirectorAct::Comment { repo, issue, text } => (
+                of_issue(repo, *issue, "director-comment")?,
+                Some(json!({ "key": key(), "text": text })),
+            ),
+            DirectorAct::Close {
+                repo,
+                issue,
+                reason,
+                other,
+                why,
+            } => {
+                let mut body = json!({ "key": key(), "reason": reason });
+                for (name, value) in [("other", other), ("why", why)] {
+                    if let Some(value) = value {
+                        body[name] = json!(value);
+                    }
+                }
+                (of_issue(repo, *issue, "director-close")?, Some(body))
             }
-            DirectorAct::QueueNote { repo, note } => {
-                let project = project_of(settings, repo)
-                    .ok_or_else(|| format!("No project works {repo}."))?;
-                (
-                    format!("/api/projects/{}/merge-queue/note", project.0),
-                    Some(json!({ "reply": place, "index": index, "note": note })),
-                )
-            }
+            DirectorAct::QueueNote { repo, note } => (
+                format!("{}/merge-queue/note", project(repo)?),
+                Some(json!({ "reply": action.reply, "index": action.index, "note": note })),
+            ),
             DirectorAct::NotTaken { reason, .. } => return Err(reason.clone()),
             DirectorAct::Unknown => return Err(NEWER_ACT.to_owned()),
         })
@@ -706,9 +852,11 @@ impl Acting {
                 Some(labels) if before == Some(states(&labels).as_str()) => Looked::NotDone,
                 Some(_) => Looked::Unsure(LABEL_MOVED),
             },
-            DirectorAct::QueueNote { .. } | DirectorAct::NotTaken { .. } | DirectorAct::Unknown => {
-                Looked::NotDone
-            }
+            DirectorAct::Comment { .. }
+            | DirectorAct::Close { .. }
+            | DirectorAct::QueueNote { .. }
+            | DirectorAct::NotTaken { .. }
+            | DirectorAct::Unknown => Looked::NotDone,
         })
     }
 
@@ -787,6 +935,11 @@ fn replies(thread: &[FactoryBody]) -> impl Iterator<Item = &DirectorReply> {
     })
 }
 
+fn released(body: &Value) -> impl Iterator<Item = &str> {
+    let issues = body.get("releases").and_then(Value::as_array);
+    issues.into_iter().flatten().filter_map(Value::as_str)
+}
+
 fn states(labels: &[String]) -> String {
     let mut held: Vec<_> = labels
         .iter()
@@ -817,6 +970,10 @@ fn said(status: u16, body: &Value) -> String {
     body.get("error")
         .and_then(Value::as_str)
         .map_or_else(|| format!("Foundry answered {status}."), str::to_owned)
+}
+
+fn no_holder(status: u16, body: &Value) -> bool {
+    status == 503 || body.get("reason").and_then(Value::as_str) == Some(NO_LEASE)
 }
 
 fn only_posted(reason: Option<String>) -> String {

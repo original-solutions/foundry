@@ -19,7 +19,7 @@ fn path() -> String {
     )
 }
 
-fn held(machine: &Served, generation: u64) {
+pub(super) fn held(machine: &Served, generation: u64) {
     machine.hold(
         LeaseState::Held { generation },
         Arc::new(AlwaysHeld(generation)),
@@ -101,7 +101,7 @@ async fn asks(machine: &Served, label: &str) -> (u16, Value) {
     machine.post(&path(), Some(json!({"label": label}))).await
 }
 
-fn error_of(answer: &Value) -> String {
+pub(super) fn error_of(answer: &Value) -> String {
     answer["error"].as_str().unwrap_or_default().to_owned()
 }
 
@@ -331,6 +331,7 @@ async fn a_call_already_carried_or_with_no_holder_is_409() {
         error_of(&answer).contains("no machine is known to hold the lease"),
         "{answer}"
     );
+    assert_eq!(answer["reason"], "no_lease");
     held(second, 1);
     second.write_status(holding(1, 1));
     until(|| first.statuses().len() == 1).await;
@@ -344,6 +345,8 @@ async fn a_call_already_carried_or_with_no_holder_is_409() {
         .await;
     assert_eq!(status, 409, "{body}");
     assert!(body.contains("lease"), "{body}");
+    let answer: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(answer["reason"], "no_lease");
     assert_eq!(first.hub.calls(), []);
     assert_eq!(
         second.hub.labels(REPO, ISSUE),

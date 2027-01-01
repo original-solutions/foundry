@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use foundry_proto::director_thread::{DirectorAct, DirectorActionState};
 use foundry_proto::factory::{
     DirectorCitation, DirectorDecided, DirectorDecision, DirectorDraft, DirectorLearning,
     DirectorRecord, DirectorState, DirectorStateName, DirectorStop, FactoryBody, IssueKey,
@@ -8,6 +9,7 @@ use foundry_proto::factory::{
 use foundry_proto::ids::MachineId;
 use foundry_proto::settings::Stamp;
 
+use crate::factory::director_thread::acts::Results;
 use crate::factory::director_thread::{DirectorThread, Happened};
 use crate::factory::ledger::read::issue_events;
 use crate::factory::ledger::{Hide, WallClock};
@@ -28,6 +30,14 @@ pub fn add_app(apps: &mut Vec<String>, login: &str) {
     if is_app_login(login) && !names_app(apps, login) {
         apps.push(login.to_owned());
     }
+}
+
+pub const SAID_ID: &str = "director:";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub id: String,
+    pub text: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -135,6 +145,24 @@ impl DirectorRecords {
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub fn comments_on(&self, repo: &str, issue: IssueKey) -> Result<Vec<Said>, StoreError> {
+        let results = Results::of(self.lock().director_actions_on(repo, issue)?);
+        Ok(results
+            .records()
+            .filter(|action| action.state == DirectorActionState::Done)
+            .filter_map(|action| match &action.act {
+                DirectorAct::Comment { text, .. } => Some(Said {
+                    id: format!(
+                        "{SAID_ID}{}-{}-{}",
+                        action.reply.seq, action.reply.by, action.index
+                    ),
+                    text: text.clone(),
+                }),
+                _ => None,
+            })
+            .collect())
     }
 
     pub fn thread(&self) -> DirectorThread {
@@ -442,6 +470,48 @@ pub fn newest_decided(
         .filter(|decision| !matches!(decision, DirectorDecision::Director))
         .take(sample)
         .collect())
+}
+
+#[cfg(test)]
+impl DirectorRecords {
+    pub fn keep_act(
+        &self,
+        seq: u64,
+        act: foundry_proto::director_thread::DirectorAct,
+        state: foundry_proto::director_thread::DirectorActionState,
+    ) {
+        let action = foundry_proto::director_thread::DirectorAction {
+            message: foundry_proto::director_thread::DirectorMessageId(uuid::Uuid::from_u128(1)),
+            reply: Stamp { seq, by: self.me },
+            index: 0,
+            at: "2026-12-30T14:00:00Z".into(),
+            act,
+            before: None,
+            releases: Vec::new(),
+            result: None,
+            state,
+        };
+        self.lock()
+            .write_own_factory(self.me, FactoryBody::DirectorAction(action))
+            .unwrap();
+    }
+
+    pub fn keep_comment(
+        &self,
+        repo: &str,
+        issue: u64,
+        seq: u64,
+        text: &str,
+        state: foundry_proto::director_thread::DirectorActionState,
+    ) -> String {
+        let act = foundry_proto::director_thread::DirectorAct::Comment {
+            repo: repo.to_owned(),
+            issue: issue.into(),
+            text: text.to_owned(),
+        };
+        self.keep_act(seq, act, state);
+        format!("director:{seq}-{}-0", self.me)
+    }
 }
 
 #[cfg(test)]
