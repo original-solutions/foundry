@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use foundry_proto::director_thread::{
@@ -486,7 +486,7 @@ impl Acting {
             .collect();
         replies.sort_by(|a, b| in_thread_order(&a.place, &b.place));
         let mut waiting: Vec<(String, DirectorAction)> = Vec::new();
-        let mut held_back: Vec<&str> = Vec::new();
+        let mut held_back: HashSet<String> = HashSet::new();
         for reply in &replies {
             for (index, act, state) in results.each(reply) {
                 if state.ended() {
@@ -494,10 +494,8 @@ impl Acting {
                 }
                 let key = (reply.place, index);
                 let begun = results.held.get(&key);
-                let repo = repo_of(act);
-                let behind = repo.is_some_and(|repo| {
-                    held_back.iter().any(|held| held.eq_ignore_ascii_case(repo))
-                });
+                let repo = repo_of(act).map(str::to_ascii_lowercase);
+                let behind = repo.as_ref().is_some_and(|repo| held_back.contains(repo));
                 let ended = match (act, begun) {
                     (DirectorAct::QueueNote { repo, .. }, _)
                         if waiting
