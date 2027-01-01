@@ -881,6 +881,7 @@ describe("TerminalPane", () => {
 
       act(() => link.hover!(click(), link.text));
       const peek = screen.getByRole("tooltip");
+      expect(peek.parentElement).toBe(document.body);
       expect(peek.textContent).toContain("src/version.ts");
       expect(peek.textContent).toContain("+1");
       expect(peek.textContent).toContain("uncommitted");
