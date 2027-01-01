@@ -13,13 +13,13 @@ The AI accounts page was built to a design under a pixel test: a left-aligned pa
 - `Row` draws its label, help and rule in the `--set-*` palette at the accounts page's sizes.
 - `SettingsPage` sets each page but AI accounts in a left-aligned column at the accounts page's inset, in the Inter face. Factory, Projects and Machines fill the settings pane, since their cards and tables use the width. The others are no wider than the settings main area at the pixel test's size. AI accounts keeps its own frame, so the pixel test is untouched. A project's Workflow page fills the pane as Projects does and draws its own head, the project's name with a trail under it and a link back, since it is drawn to its own pixel design.
 - The menu is 260.5px wide, its border included, and overlaps the page by half a pixel, so that at 1440 the page is the 1180px its design frames draw. `web/e2e/settings-visual.ts` compares a page at that size.
-- Below 720px the menu is hidden and `SettingsBack` is a row that stays above the scrolling page. On a category's page it opens the list of all settings. On a machine's page, an open project, its Workflow page and When nobody is watching it goes to the parent, and the sliders icon beside it, named All settings, opens the list, so every category stays within two presses.
+- Below 720px the menu is hidden and `SettingsBack` is a row that stays above the scrolling page. On a category's page it opens the list of all settings. On a machine's page, an open project, its Workflow page and When nobody is watching it goes to the parent, and the sliders icon beside it, named All settings, opens the list, so every category stays within two presses. A page part that takes the whole page on a phone puts its own way back in that row, in place of the page's: the token form on Credentials goes back to the accounts.
 
 ## Code
 
 - `web/src/SettingsRow.tsx`: `Page`, `Section`, `pageAction`, `Row`
 - `web/src/SettingsPage.tsx`: `SettingsPage`
-- `web/src/SettingsMap.tsx`: `SettingsBack`
+- `web/src/SettingsMap.tsx`: `SettingsBack`, `BackTo`
 - `web/src/SettingsCredentials.tsx`: `SettingsCredentials`
 - `web/src/SettingsLabs.tsx`: `SettingsLabs`
 - `web/src/CouncilMembers.tsx`: `CouncilMembers`
