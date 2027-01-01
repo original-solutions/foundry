@@ -135,7 +135,9 @@ pub const COUNCIL_MEMBERS_SINCE: u16 = 86;
 pub const DIRECTOR_SIGHT_SINCE: u16 = 87;
 pub const DIRECTOR_ACTS_SINCE: u16 = 88;
 pub const ISSUE_KEYS_SINCE: u16 = 89;
-pub const SCRIPTS_SINCE: u16 = 90;
+pub const QUEUE_NOTE_SINCE: u16 = 90;
+
+pub const SCRIPTS_SINCE: u16 = 91;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2519,12 +2521,23 @@ mod director_acts {
 }
 
 #[cfg(test)]
+mod queue_note {
+    use super::*;
+
+    #[test]
+    fn a_note_to_the_merge_queue_comes_after_an_issues_key() {
+        assert_eq!(QUEUE_NOTE_SINCE, ISSUE_KEYS_SINCE + 1);
+        const { assert!(PROTOCOL >= QUEUE_NOTE_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod scripts {
     use super::*;
 
     #[test]
     fn a_fleet_s_scripts_need_the_protocol_that_is_today_s() {
-        assert_eq!(SCRIPTS_SINCE, ISSUE_KEYS_SINCE + 1);
+        assert_eq!(SCRIPTS_SINCE, QUEUE_NOTE_SINCE + 1);
         assert_eq!(PROTOCOL, SCRIPTS_SINCE);
     }
 }

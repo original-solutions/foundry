@@ -139,7 +139,7 @@ mod settings;
 mod worker;
 
 use queue::{
-    issue_labels, issue_state_label, merge_run, pull_run, queue_run, queue_try_again,
+    issue_labels, issue_state_label, merge_run, pull_run, queue_note, queue_run, queue_try_again,
     resolve_conflicts_run,
 };
 pub(super) use settings::{GATE_NOT_YET, codex_sent, known_efforts};
@@ -343,6 +343,7 @@ pub fn view_router(view: View) -> Router {
             "/api/projects/{id}/issues/{issue}/state-label",
             post(issue_state_label),
         )
+        .route("/api/projects/{id}/merge-queue/note", post(queue_note))
         .route(
             "/api/projects/{id}/merge-queue/try-again",
             post(queue_try_again),

@@ -9,7 +9,7 @@ use super::session_job::{
     plain_factory, remove_stale, write_new, write_result,
 };
 use crate::factory::messages::Message;
-use crate::factory::release_manager::{self, Candidate};
+use crate::factory::release_manager::{self, Candidate, Noted};
 use crate::factory::worker::{ReleaseManagerResult, ReleaseManagerStart};
 use crate::secrets::redact;
 use crate::sessions::factory::ArbiterStart;
@@ -94,6 +94,14 @@ fn no_answer(why: &str) -> ReleaseManagerResult {
     ReleaseManagerResult::NoAnswer {
         why: why.to_owned(),
     }
+}
+
+fn noted(Noted { reply, order }: Noted) -> ReleaseManagerResult {
+    let (order, why) = match order {
+        Ok(order) => (order, String::new()),
+        Err(why) => (Vec::new(), why.to_owned()),
+    };
+    ReleaseManagerResult::Noted { reply, order, why }
 }
 
 fn hidden(candidates: &[Candidate]) -> Vec<Candidate> {
@@ -215,9 +223,13 @@ impl Job {
     }
 
     fn files(&self) -> Files {
+        let (waiting, testing) = (hidden(&self.start.waiting), hidden(&self.start.testing));
         Files {
             head: self.start.head.clone(),
-            body: release_manager::body(&hidden(&self.start.waiting), &hidden(&self.start.testing)),
+            body: match &self.start.note {
+                Some(note) => release_manager::body_with_a_note(&waiting, &testing, &redact(note)),
+                None => release_manager::body(&waiting, &testing),
+            },
         }
     }
 
@@ -227,7 +239,10 @@ impl Job {
             effort: self.start.effort.clone(),
         };
         let first = Message {
-            line: release_manager::first_message(),
+            line: match self.start.note {
+                Some(_) => release_manager::first_message_with_a_note(),
+                None => release_manager::first_message(),
+            },
             body: None,
         };
         let message = match self.reader.hear(start, first).await {
@@ -241,7 +256,11 @@ impl Job {
             Heard::NoLastMessage => return no_answer(NO_LAST_MESSAGE),
         };
         let waiting: Vec<u64> = self.start.waiting.iter().map(|c| c.number).collect();
-        match release_manager::order(&redact(&message), &waiting) {
+        let message = redact(&message);
+        if self.start.note.is_some() {
+            return noted(release_manager::noted(&message, &waiting));
+        }
+        match release_manager::order(&message, &waiting) {
             Ok(order) => ReleaseManagerResult::Order { order },
             Err(why) => no_answer(why),
         }
@@ -438,6 +457,7 @@ mod tests {
             head: HEAD.into(),
             waiting: vec![candidate(7, "feat: a"), candidate(8, "feat: b")],
             testing: vec![candidate(6, "feat: c")],
+            note: None,
         }
     }
 
@@ -590,6 +610,31 @@ mod tests {
                 read_result(&text, HEAD),
                 Some(ReleaseManagerResult::Order { .. })
             ));
+        }
+
+        #[tokio::test]
+        async fn a_notes_secret_and_its_replys_are_hidden_before_they_are_written() {
+            let rig = rig(Script::EndsWith(format!(
+                "ORDER: 8 7\nWHY 8: see {SECRET}\nWHY 7: it can wait\nNOTE: see {SECRET}\n"
+            )));
+
+            let text = rig
+                .run(ReleaseManagerStart {
+                    note: Some(format!("#8 first, see {SECRET}")),
+                    ..start()
+                })
+                .await;
+
+            let body = rig.file(BODY_PATH);
+            assert!(body.contains("#8 first, see "), "{body}");
+            assert!(!body.contains("pw0123secret"), "{body}");
+            assert!(!text.contains("pw0123secret"), "{text}");
+            let Some(ReleaseManagerResult::Noted { reply, order, .. }) = read_result(&text, HEAD)
+            else {
+                panic!("{text}");
+            };
+            assert!(reply.unwrap().starts_with("see "));
+            assert_eq!(order.len(), 2);
         }
 
         #[tokio::test]

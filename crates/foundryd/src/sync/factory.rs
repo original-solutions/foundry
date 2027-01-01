@@ -2201,6 +2201,7 @@ mod tests {
                     at: "2026-12-31T09:00:00.000Z".into(),
                     act: DirectorAct::Unknown,
                     before: None,
+                    result: None,
                     state: DirectorActionState::Asked,
                 }),
             }
