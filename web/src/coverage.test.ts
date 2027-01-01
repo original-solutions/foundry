@@ -42,7 +42,7 @@ describe("coverage", () => {
     expect(coverage("  ", { a: held(["os-factory"]) }, machines)).toBeNull();
   });
 
-  it("matches a login whatever its letter case, as the daemon does", () => {
+  it("matches a login whatever its letter case", () => {
     const found = coverage("OS-Factory", { a: held(["os-factory"]) }, [machine("a")]);
     expect(found).toEqual({ holding: ["a"], missing: [], unknown: [], none: false });
   });
