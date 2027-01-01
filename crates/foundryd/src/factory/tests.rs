@@ -1586,6 +1586,7 @@ fn the_trackers_bot_is_the_slug_of_the_app_held_for_the_owner() {
             Ok(crate::github_http::Reply {
                 status: 200,
                 body: r#"{"id":5972789,"slug":"original-solutions-foundry"}"#.into(),
+                more: false,
             })
         }
 

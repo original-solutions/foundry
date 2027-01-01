@@ -32,7 +32,7 @@ use futures::future::BoxFuture;
 use super::message::Message;
 use super::{
     Inner, Live, Resume, SessionError, Sessions, blocking, claude, codex, grok, has_ended, lock,
-    turns,
+    told, turns,
 };
 use crate::git_auth::{self, GITHUB_WEB, GitAuth};
 use crate::github_http::{Http, Method, Request};
@@ -2573,7 +2573,7 @@ impl Inner {
         };
         let keys = bytes::Bytes::from(claude::typed_prompt(&line));
         // A file of a send that was not typed stays: the sweeper removes it with the folder.
-        match self.terminals.input(body.terminal, keys).await {
+        match self.terminals.prompt(body.terminal, keys).await {
             Ok(()) => Ok(prompts),
             Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => {
                 Err(SendRefused::NoSuchSession)
@@ -2701,11 +2701,12 @@ impl Inner {
                 ended.retain(|(id, _)| *id != session);
             }
         }
-        let data = self.data.clone();
+        let (data, dir, now) = (self.data.clone(), self.dir.clone(), self.wall_now());
         let ended: Vec<(SessionId, WorkspaceId)> = blocking(move || {
             ended
                 .into_iter()
                 .filter(|(id, _)| !crate::skills::folder(&data, *id).exists())
+                .filter(|(id, _)| !told::holds_open(&dir, *id, now))
                 .collect()
         })
         .await

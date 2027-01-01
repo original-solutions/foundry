@@ -77,6 +77,7 @@ pub mod result_line;
 pub mod state;
 #[cfg(test)]
 mod tests;
+pub mod told;
 pub mod turns;
 mod unsettle;
 mod walk;
@@ -2393,7 +2394,11 @@ impl Inner {
             .await?;
         let (folder, argv, env) = match agent {
             Agent::Claude(launch) => {
-                let (argv, env) = launch.command(&self.config.claude, model, factory);
+                let (argv, mut env) = launch.command(&self.config.claude, model, factory);
+                if factory.is_none() {
+                    let foundryd = self.config.foundryd.to_string_lossy().into_owned();
+                    env.push((FOUNDRY_BIN.to_owned(), foundryd));
+                }
                 (worktree, argv, env)
             }
             Agent::Codex(launch) => {
@@ -2726,9 +2731,26 @@ impl Inner {
                 cut_off: body.cut_off || (next.is_ended() && live.cut_off.load(Ordering::SeqCst)),
                 ..body.clone()
             };
-            self.write(changed.clone()).await?;
             let moved = next != body.state;
+            let asks = moved && next == SessionState::WaitingForYou;
+            if moved && body.state == SessionState::Idle {
+                self.terminals.roused(body.terminal).await;
+            }
+            if asks {
+                self.terminals.asking(body.terminal).await;
+            } else if moved && body.state == SessionState::WaitingForYou {
+                self.terminals.answered(body.terminal).await;
+            }
+            if let Err(error) = self.write(changed.clone()).await {
+                if asks {
+                    self.terminals.answered(body.terminal).await;
+                }
+                return Err(error);
+            }
             *body = changed;
+            if moved && next == SessionState::Idle {
+                self.terminals.settled(body.terminal).await;
+            }
             if moved && let Some(to) = trail_state(next) {
                 let waiting_for = (next == SessionState::WaitingForYou)
                     .then(|| Self::waiting_for(live))
@@ -2754,12 +2776,7 @@ impl Inner {
             live.activity.send_replace(Instant::now());
             if matches!(event, Event::Exited(_)) {
                 self.limit_ended(body).await;
-                let hider = live
-                    .given
-                    .iter()
-                    .chain(&live.also_hide)
-                    .cloned()
-                    .fold(self.hider().also(live.token.clone()), turns::Hider::also);
+                let hider = self.hider_of(live);
                 // The child is gone: nothing more can come from it, so a late hook is refused
                 // like one for an unknown session.
                 lock(&self.live).remove(&live.id);
@@ -3468,7 +3485,7 @@ impl Drop for FirstPrompt {
 /// Types the first prompt's keys. They are sent once: a prompt the holder does not take is
 /// lost, and the session goes on without it.
 async fn type_first(inner: &Inner, terminal: TerminalId, keys: Bytes) -> bool {
-    match inner.terminals.input(terminal, keys).await {
+    match inner.terminals.prompt(terminal, keys).await {
         Ok(()) => true,
         Err(
             error @ (TerminalError::Gone(_)
@@ -3622,6 +3639,8 @@ fn files(dir: &Path, id: SessionId) -> (PathBuf, PathBuf, PathBuf) {
         dir.join(format!("{id}{GIVEN}")),
     )
 }
+
+const FOUNDRY_BIN: &str = "FOUNDRY_BIN";
 
 const GIVEN: &str = ".given";
 

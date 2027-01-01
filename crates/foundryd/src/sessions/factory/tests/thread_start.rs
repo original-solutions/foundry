@@ -4,6 +4,7 @@ const SCRIPT: &str = r"
 - print_env: GH_TOKEN
 - print_env: GITHUB_TOKEN
 - print_env: FOUNDRY_GIT_TOKEN
+- print_env: FOUNDRY_BIN
 - print_env: DISABLE_AUTO_COMPACT
 - hook: {event: SessionStart}
 - wait_prompt
@@ -94,10 +95,12 @@ async fn it_starts_read_only_on_the_arbiters_model_with_no_autocompact_and_no_to
     for name in ["GH_TOKEN=", "GITHUB_TOKEN="] {
         assert_eq!(value(&seen, name).as_deref(), Some(""), "{seen}");
     }
-    assert!(
-        value(&seen, "FOUNDRY_GIT_TOKEN=").is_none_or(|v| v.is_empty()),
-        "{seen}"
-    );
+    for name in ["FOUNDRY_GIT_TOKEN=", "FOUNDRY_BIN="] {
+        assert!(
+            value(&seen, name).is_none_or(|v| v.is_empty()),
+            "{name} {seen}"
+        );
+    }
     assert_eq!(
         value(&seen, "DISABLE_AUTO_COMPACT=").as_deref(),
         Some("1"),

@@ -14,6 +14,7 @@ impl Http for Offline {
             return Ok(GithubReply {
                 status: 200,
                 body: r#"{"login":"octocat"}"#.into(),
+                more: false,
             });
         }
         Err("no test calls GitHub".into())

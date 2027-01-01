@@ -1,6 +1,6 @@
 # 196. A check is kept by the digest of its folder
 
-Status: superseded by [ADR 0211](0211-foundry-has-no-plugins-in-v1.md)
+Status: superseded by [ADR 0212](0212-foundry-has-no-plugins-in-v1.md)
 
 ## Context
 

@@ -7,6 +7,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 use super::super::brief::StepKind;
+use super::super::told::{Heard, Tell};
 use super::unsettle::{ended, put};
 use super::*;
 
@@ -1333,4 +1334,144 @@ async fn a_process_that_ends_while_no_daemon_runs_is_recorded_from_its_journal()
 
     agy.f.until_state(id, SessionState::Finished).await;
     assert_the_conversation_is_recorded(&agy, id);
+}
+
+mod told {
+    use super::*;
+
+    const ANSWERS: &str = "- wait_prompt
+- stop: {last_assistant_message: Ready.}
+- wait_prompt
+- wait_line: go
+- stop: {last_assistant_message: Port 7000.}
+- wait_line: never
+";
+
+    fn ask(session: SessionId) -> Tell {
+        Tell {
+            key: "00000000-0000-0000-0000-000000000001-4-0".into(),
+            session,
+            text: "Which port?".into(),
+            answer: true,
+            send: true,
+        }
+    }
+
+    async fn tell(agy: &Agy, id: SessionId) -> Heard {
+        agy.f.sessions.tell(ask(id)).await.unwrap()
+    }
+
+    async fn typed_into(agy: &Agy) -> SessionId {
+        let id = agy.start(Some("fix it")).await;
+        agy.f.until_state(id, SessionState::Idle).await;
+        id
+    }
+
+    async fn until_sent(agy: &Agy, id: SessionId) {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            match tell(agy, id).await {
+                Heard::Sent => return,
+                Heard::Typed => assert!(Instant::now() < deadline, "never counted as sent"),
+                other => panic!("not sent: {other:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    async fn typed_once(agy: &Agy, id: SessionId) {
+        let seen = agy.printed(id, "LINE=\"go\"").await;
+        assert_eq!(seen.matches("PROMPT=\"Which port?\"").count(), 1, "{seen}");
+    }
+
+    #[tokio::test]
+    async fn an_antigravity_session_answers_with_the_turn_after_the_message() {
+        let agy = Agy::new(ANSWERS).await;
+        let id = typed_into(&agy).await;
+
+        assert_eq!(tell(&agy, id).await, Heard::Typed);
+        until_sent(&agy, id).await;
+        agy.types(id, "go").await;
+        agy.f.until_state(id, SessionState::Idle).await;
+
+        assert_eq!(tell(&agy, id).await, Heard::Answered("Port 7000.".into()));
+        typed_once(&agy, id).await;
+    }
+
+    #[tokio::test]
+    async fn a_prompt_replayed_at_a_restart_does_not_end_a_slash_command_s_hold() {
+        let mut agy = Agy::new(
+            "- wait_prompt
+- stop: {last_assistant_message: Ready.}
+- wait_line: /help
+- wait_line: never
+",
+        )
+        .await;
+        let id = typed_into(&agy).await;
+        let terminal = agy.f.record(id).unwrap().body.terminal;
+        let line = crate::terminals::Typed::Input(Bytes::from_static(b"/help\r"));
+        let typed = agy.f.terminals.type_into(terminal, None, line);
+        typed.await.unwrap();
+        let before = tell(&agy, id).await;
+        assert!(matches!(before, Heard::Waiting(_)), "{before:?}");
+
+        agy.loses_posts().await;
+        agy.restarted().await;
+
+        assert_eq!(tell(&agy, id).await, before);
+    }
+
+    #[tokio::test]
+    async fn lines_taken_as_one_prompt_hold_nothing_back_once_one_read_has_it_and_its_stop() {
+        let mut agy = Agy::new(
+            "- wait_prompt
+- stop: {last_assistant_message: Ready.}
+- wait_prompt
+- wait_line: two
+- stop: {last_assistant_message: Both.}
+- wait_prompt
+- wait_line: never
+",
+        )
+        .await;
+        let id = typed_into(&agy).await;
+        agy.loses_posts().await;
+        let terminal = agy.f.record(id).unwrap().body.terminal;
+        for line in ["one\r", "two\r"] {
+            let line = crate::terminals::Typed::Input(Bytes::from_static(line.as_bytes()));
+            let typed = agy.f.terminals.type_into(terminal, None, line);
+            typed.await.unwrap();
+        }
+        agy.journaled(id, "Both.").await;
+        assert_eq!(agy.count(id, StepKind::Done), 1);
+
+        let live = agy.f.sessions.inner.live(id).unwrap();
+        agy.f.sessions.inner.read_journal(&live).await.unwrap();
+
+        let deadline = Instant::now() + WAIT;
+        while let waits @ Heard::Waiting(_) = tell(&agy, id).await {
+            assert!(Instant::now() < deadline, "held back: {waits:?}");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        agy.printed(id, "PROMPT=\"Which port?\"").await;
+    }
+
+    #[tokio::test]
+    async fn an_answer_only_the_journal_holds_is_read_after_a_restart() {
+        let mut agy = Agy::new(ANSWERS).await;
+        let id = typed_into(&agy).await;
+        agy.loses_posts().await;
+
+        assert_eq!(tell(&agy, id).await, Heard::Typed);
+        agy.printed(id, "PROMPT=\"Which port?\"").await;
+        agy.types(id, "go").await;
+        agy.journaled(id, "Port 7000.").await;
+        assert_eq!(tell(&agy, id).await, Heard::Typed);
+
+        agy.restarted().await;
+
+        assert_eq!(tell(&agy, id).await, Heard::Answered("Port 7000.".into()));
+        typed_once(&agy, id).await;
+    }
 }
