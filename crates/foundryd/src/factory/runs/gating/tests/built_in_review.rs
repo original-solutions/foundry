@@ -332,6 +332,26 @@ fn a_refused_start_says_why_and_the_next_start_takes_the_settings_that_mend_it()
 }
 
 #[test]
+fn a_refusal_that_repeats_the_token_is_recorded_without_it() {
+    let mut flow = switched(true);
+    flow.rig
+        .worker
+        .on_start_review(Err(WorkerError::Failed(format!("refused with {TOKEN}"))));
+    flow.gate_passes();
+    asked_again(&mut flow);
+    assert!(
+        flow.steps()
+            .iter()
+            .any(|step| step.contains("could not be started: refused with ")),
+        "{:#?}",
+        flow.steps()
+    );
+    for event in flow.rig.events(&flow.run) {
+        assert!(!event.data.to_string().contains(TOKEN), "{event:?}");
+    }
+}
+
+#[test]
 fn an_incomplete_review_names_what_gave_no_answer_and_five_leave_the_run_stuck() {
     let why = "the Security persona gave no answer in 12 minutes";
     let mut flow = switched(true);
