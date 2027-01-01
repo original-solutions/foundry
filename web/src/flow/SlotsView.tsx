@@ -115,6 +115,7 @@ export function SlotsView({
   machines,
   reachOf,
   held,
+  used,
   projects,
   max,
   qualifier,
@@ -129,6 +130,7 @@ export function SlotsView({
   machines: MachineView[];
   reachOf: ReachOf;
   held: Record<string, MachineHeld>;
+  used: boolean;
   projects: Project[];
   max: number | undefined;
   qualifier: string;
@@ -218,7 +220,7 @@ export function SlotsView({
             <ul aria-label="Machines with no run" className="flex flex-col gap-1.5 px-2 pt-1 text-xs text-(--flow-muted)">
               {empty.map((m) => {
                 const waits = m.status === "unknown";
-                const note = machineNote(m, held, waits);
+                const note = machineNote(m, held, used, waits);
                 return <li key={m.id}>{waits || note.off || note.stopped ? note.why : `${m.name} is online`}</li>;
               })}
             </ul>

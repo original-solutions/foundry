@@ -3445,11 +3445,7 @@ mod tests {
 
     #[test]
     fn the_http_transport_reports_a_refused_connection_as_failed() {
-        let port = TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = crate::test_ports::free_port();
         let got = Http.post(&format!("http://127.0.0.1:{port}/x"), &[], b"{}");
         assert!(matches!(got, Err(Unreached::Failed)));
     }

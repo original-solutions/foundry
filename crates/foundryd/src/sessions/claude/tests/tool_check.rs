@@ -151,9 +151,7 @@ fn standing_in(dir: &Path, program: &str, script: &str) -> String {
 fn nothing_listening_is_tried_again_and_then_printed_as_unanswered() {
     for event in EVENTS {
         let dir = tempfile::tempdir().unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
+        let port = crate::test_ports::free_port();
         let curl = dir.path().join("s.curl");
         write_curl_config(&curl, &format!("http://127.0.0.1:{port}/"), TOKEN).unwrap();
         let slept = dir.path().join("slept");
