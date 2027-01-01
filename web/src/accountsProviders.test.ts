@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { accountsAtLimit, accountsSummary, addKey, fullOrder, groupAccounts, moved, providerLabel, saveOrder, sendAction, startSignIn, withAction, withOrder } from "./accounts";
+import { accountsAtLimit, accountsSummary, addKey, antigravityInUse, fullOrder, groupAccounts, moved, providerLabel, saveOrder, sendAction, startSignIn, withAction, withOrder, type AgentFleet } from "./accounts";
 import type { AccountKind, AccountRecord, AccountSettings, Provider } from "./generated/wire";
+import { ANTIGRAVITY_SINCE } from "./generated/limits";
 import { fakeDaemon, json } from "./test-utils";
 
 
@@ -10,6 +11,24 @@ afterEach(() => {
 
 const record = (provider: Provider, identity: string, kind?: AccountKind, owner = "w4"): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email: identity, directory: `/h/${identity}`, status: "ready", ...(kind ? { kind } : {}) });
 const names = (records: AccountRecord[], settings: AccountSettings | undefined, provider?: Provider) => groupAccounts(records, settings, undefined, provider).enabled.map((i) => i.identity);
+
+describe("Antigravity in use", () => {
+  const machines = [{ id: "m1" }, { id: "m2" }];
+  const agent = (signed_in: boolean) => ({ agents: [{ provider: "antigravity" as const, signed_in }] });
+  const fleet = (m2: object, speaks = ANTIGRAVITY_SINCE) => ({ synced: true, protocol: ANTIGRAVITY_SINCE, protocols: { m2: speaks }, held: { m1: agent(false), m2 } }) as unknown as AgentFleet;
+
+  it("is in use once one machine is signed in to it", () => {
+    expect(antigravityInUse(fleet(agent(true)), "m1", machines)).toBe(true);
+  });
+
+  it.each([
+    ["signed out everywhere", fleet(agent(false))],
+    ["not read on the other machine", fleet({ agents: [], unread_agents: ["antigravity"] })],
+    ["signed in on a machine whose build is too old for it", fleet(agent(true), ANTIGRAVITY_SINCE - 1)],
+  ])("is not in use while it is %s", (_, read) => {
+    expect(antigravityInUse(read, "m1", machines)).toBe(false);
+  });
+});
 
 describe("accounts of each provider", () => {
   const both = [record("claude", "org/a"), record("codex", "chatgpt/Work"), record("codex", "key/1", "api_key")];

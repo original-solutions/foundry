@@ -54,7 +54,7 @@ const project = ({ id, name }: Named, stopped: boolean) => ({
   name,
   factory: { on: true, logins: ["alex"], login: "alex", paused: false, priority: "normal" },
   writer: me,
-  status: { project: id, pass: 3, holds: true, generation: 7, not_holding: null, idle: null, owner_ignored: stopped, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "app" } },
+  status: { project: id, pass: 3, holds: true, generation: 7, not_holding: null, idle: stopped ? "no machine has room" : null, owner_ignored: false, ready: [], feedback_waiting: [], runs: [], held_up: [], gate_infra: [], finished: [], foreign: [], credential: { kind: "app" } },
 });
 
 const drawn = {

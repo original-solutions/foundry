@@ -307,13 +307,23 @@ describe("SettingsPage's stopped projects", () => {
   }
 
   it("counts a project whose factory has a problem that stops it", async () => {
-    const link = await entry(project("p1", { owner_ignored: true }), project("p2", {}));
+    const link = await entry(project("p1", { idle: "no machine has room" }), project("p2", {}));
     await waitFor(() => expect(link.textContent).toContain("2 projects · 1 stopped"));
     expect(within(link).getByTitle("1 stopped").textContent).toContain("1");
   });
 
   it("does not count a project that only signs in as a person", async () => {
-    const link = await entry(project("p1", { owner_ignored: true }), project("p2", { credential: { kind: "login", login: "tom" } }));
+    const link = await entry(project("p1", { idle: "no machine has room" }), project("p2", { credential: { kind: "login", login: "tom" } }));
+    await waitFor(() => expect(link.textContent).toContain("2 projects · 1 stopped"));
+  });
+
+  it("does not count a project whose repo sets an owner that Foundry ignores, since its builds go on", async () => {
+    const link = await entry(project("p1", { idle: "no machine has room" }), project("p2", { owner_ignored: true }));
+    await waitFor(() => expect(link.textContent).toContain("2 projects · 1 stopped"));
+  });
+
+  it("counts a project that is stopped and also sets an ignored owner", async () => {
+    const link = await entry(project("p1", { idle: "no machine has room", owner_ignored: true }), project("p2", {}));
     await waitFor(() => expect(link.textContent).toContain("2 projects · 1 stopped"));
   });
 });
@@ -392,8 +402,10 @@ describe("unattended work", () => {
   const THIRD = "third";
   const machines = [ME, OTHER, THIRD].map((id, rank): MachineView => ({ id, name: `box ${rank + 1}`, listed: true, status: "online", sample: { update_refused: null, version: null, update_ready: null }, workspaces: [], rank, acting: id === ME }));
 
-  async function open(path: string, away?: AwaySettings) {
-    const held = { [ME]: { notify_webhook: false } as MachineHeld, [OTHER]: { notify_webhook: true } as MachineHeld };
+  const saved: AwaySettings = { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] };
+
+  async function open(path: string, away?: AwaySettings, holder: string | null = OTHER) {
+    const held = Object.fromEntries([ME, OTHER].map((id) => [id, { notify_webhook: id === holder } as MachineHeld]));
     const state = { ...emptyState, synced: true, settings: settings({ ...(away && { away }) }), held };
     mockFetch(json(200, overview), json(200, overview), json(200, overview));
     return renderApp(<SettingsPage {...pageProps({ state, machines, here: ME })} />, path);
@@ -401,11 +413,21 @@ describe("unattended work", () => {
   const line = "digest 07:30 · webhook on 1 of 3 · not on the coordinator";
 
   it("sums up the digest and the webhook beside the way to When nobody is watching, and not in the menu", async () => {
-    await open("/settings/browser", { digest_at: "07:30", zone: "Europe/Warsaw", notify: [] });
+    await open("/settings/browser", saved);
     const head = screen.getByRole("region", { name: "This browser" }).querySelector("header")!;
     expect(within(head).getByText(line)).toBeDefined();
     expect(within(head).getByRole("link", { name: "When nobody is watching →" }).getAttribute("href")).toBe("/settings/watching");
     expect(nav().textContent).not.toContain("digest");
+  });
+
+  it("gives This browser's entry a badge while it is set up and no machine holds the webhook", async () => {
+    await open("/settings/browser", saved, null);
+    expect(within(nav()).getByRole("link", { name: /^This browser/ }).textContent).toContain("no webhook");
+  });
+
+  it("gives This browser's entry no webhook badge once one machine holds it", async () => {
+    await open("/settings/browser", saved);
+    expect(within(nav()).getByRole("link", { name: /^This browser/ }).textContent).not.toContain("webhook");
   });
 
   it("shows nothing beside the button until that setting has been saved once", async () => {
