@@ -1,0 +1,1925 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter%3Awght%40100..900&family=JetBrains+Mono%3Awght%40100..800&display=swap"
+      rel="stylesheet"
+    />
+
+    <style>
+      *, ::before, ::after {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+      }
+    </style>
+  </head>
+  <body style="background-color: #F5F6F7">
+    <div
+      data-pencil-name="Mobile · Labs · Default (light)"
+      style="align-items: flex-start; background-color: #F5F6F7; box-sizing: border-box; display: flex; flex-direction: column; gap: 0px; height: 1050px; justify-content: flex-start; overflow: hidden; position: relative; width: 390px"
+    >
+      <div
+        data-pencil-name="Status Bar"
+        style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 62px; justify-content: space-between; padding: 0px 30px; position: relative; width: 100%; z-index: 0"
+      >
+        <div
+          data-pencil-name="12:12 Text"
+          style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 16px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+        >
+          12:12
+        </div>
+        <div
+          data-pencil-name="Status Icons"
+          style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 6px; height: fit-content; justify-content: flex-start; width: fit-content"
+        >
+          <svg
+            data-pencil-name="signal icon"
+            viewBox="0 0 17 17"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="signal"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 17px; overflow: visible; width: 17px"
+          >
+            <path
+              d="M15.419 2.142q-.17 .049-.316 .186-.145 .137-.195 .307-.033 .121-.033 5.865 0 5.744 .033 5.865 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-5.798 0-5.661-.033-5.798-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016zM11.932 4.98q-.22 .017-.381 .179-.162 .162-.195 .382-.034 .137-.034 4.395 0 4.258 .034 4.362 .033 .22 .186 .357 .241 .237 .561 .212 .323-.025 .51-.299l.033-.033q.054-.067 .071-.237 .016-.203 .033-.971v-7.786l-.05-.116q-.104-.258-.307-.374-.203-.12-.461-.071zM8.313 7.819q-.307 .104-.46 .374l-.05 .104v6.001l.033 .116q.104 .258 .357 .395 .12 .049 .307 .049 .187 0 .307-.049 .253-.137 .357-.395l.033-.116v-6.001l-.049-.104q-.121-.22-.341-.324-.104-.05-.274-.058-.17-.008-.22 .008zM4.794 10.642q-.17 .049-.316 .186-.145 .137-.195 .308-.033 .12-.033 1.626 0 1.503 .033 1.603 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-1.548 0-1.411-.033-1.548-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016zM1.307 13.48q-.286 .034-.464 .283-.179 .245-.113 .535 .034 .22 .187 .357 .204 .203 .511 .203 .17 0 .29-.049 .253-.121 .345-.357 .095-.241 .037-.486-.058-.249-.282-.39-.22-.145-.511-.096z"
+              fill="#111316"
+            />
+          </svg>
+          <svg
+            data-pencil-name="wifi icon"
+            viewBox="0 0 17 17"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="wifi"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 17px; overflow: visible; width: 17px"
+          >
+            <path
+              d="M8.039 2.855q-1.917 .071-3.714 .777-1.793 .701-3.254 1.979-.22 .187-.291 .332-.066 .141-.066 .295 0 .307 .212 .511 .211 .203 .535 .186 .154 0 .253-.05 .104-.049 .378-.273 .494-.407 .917-.698 2.021-1.357 4.462-1.602 2.44-.249 4.702 .635 1.461 .594 2.735 1.665 .274 .224 .374 .273 .104 .05 .257 .05 .324 .017 .536-.186 .211-.204 .211-.511 0-.154-.07-.295-.067-.145-.287-.332-1.701-1.481-3.876-2.195-1.511-.511-2.993-.561l-.477-.016q-.116 0-.544 .016zM7.923 6.392q-1.158 .087-2.262 .518-1.104 .432-2.042 1.183-.253 .204-.456 .407-.204 .203-.237 .291-.087 .149-.087 .319 0 .17 .075 .324 .078 .153 .24 .257 .162 .1 .332 .116 .171 .017 .303-.041 .137-.058 .307-.212 1.258-1.174 2.823-1.565 1.564-.39 3.092-.016 1.531 .373 2.706 1.428 .324 .274 .465 .348 .145 .075 .332 .058 .186-.016 .34-.116 .154-.104 .228-.245 .079-.145 .079-.332 0-.191-.079-.332-.074-.145-.473-.494-.398-.348-.793-.606-1.104-.73-2.345-1.05-1.24-.323-2.548-.24zM7.956 9.961q-.664 .087-1.257 .357-.407 .187-.818 .502-.407 .316-.494 .519-.133 .307 0 .598 .137 .286 .461 .39 .357 .099 .714-.224 .834-.764 1.938-.764 1.104 0 1.938 .764 .357 .323 .731 .224 .307-.104 .44-.39 .137-.291 .004-.598-.087-.203-.498-.519-.407-.315-.814-.502-.527-.253-1.158-.345-.626-.095-1.187-.012zM8.38 13.48q-.22 .034-.39 .204-.254 .257-.187 .614 .066 .357 .39 .511 .12 .049 .307 .049 .307 0 .511-.203 .153-.154 .186-.357 .067-.373-.191-.627-.253-.257-.626-.191z"
+              fill="#111316"
+            />
+          </svg>
+          <svg
+            data-pencil-name="battery-full icon"
+            viewBox="0 0 17 17"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="battery-full"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 17px; overflow: visible; width: 17px"
+          >
+            <path
+              d="M2.399 3.586q-.681 .153-1.133 .656-.448 .502-.536 1.199-.033 .187-.033 3.059 0 2.872 .033 3.059 .034 .373 .204 .714 .187 .394 .535 .685 .349 .286 .793 .423l.187 .066 8.616-.016q.664 0 .768-.034 .593-.17 .992-.568 .402-.403 .573-.996 .033-.104 .033-.577l.016-2.756-.016-2.756q0-.473-.033-.577-.154-.593-.557-.992-.398-.402-.975-.572l-.17-.05h-8.484q-.68 .016-.813 .033zM11.613 5.014q.253 .12 .373 .373l.05 .121v5.984l-.05 .121q-.17 .336-.527 .407-.12 .033-4.37 .033-4.25 0-4.379-.025-.124-.025-.211-.067-.083-.045-.171-.137-.083-.095-.137-.195l-.049-.12v-6.018l.049-.12q.071-.154 .204-.262 .137-.112 .307-.129 .12-.033 4.453-.016h4.337zM4.08 6.392q-.154 .033-.291 .161-.132 .129-.203 .283-.033 .083-.033 .303v1.361 1.361q0 .22 .033 .303 .104 .258 .357 .395 .12 .049 .307 .049 .187 0 .307-.049 .253-.137 .357-.395 .033-.083 .033-.303v-1.361-1.361q0-.22-.033-.303-.104-.241-.344-.366-.237-.128-.49-.078zM6.919 6.392q-.17 .049-.316 .186-.145 .137-.195 .307-.033 .121-.033 1.627 0 1.503 .033 1.603 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-1.548 0-1.411-.033-1.548-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016zM9.741 6.392q-.137 .033-.266 .137-.124 .099-.186 .22-.058 .12-.075 .386-.017 .261-.017 1.365 0 1.104 .017 1.37 .017 .261 .066 .381 .054 .083 .146 .171 .095 .083 .195 .137 .29 .132 .585 0 .299-.137 .386-.444 .033-.1 .033-1.615 0-1.515-.033-1.615-.071-.219-.241-.348-.17-.129-.39-.145-.137-.017-.22 0zM15.419 6.392q-.17 .049-.316 .186-.145 .137-.195 .307-.033 .121-.033 1.627 0 1.503 .033 1.603 .071 .257 .282 .394 .212 .133 .457 .108 .249-.025 .436-.212 .153-.154 .187-.357 .033-.137 .033-1.548 0-1.411-.033-1.548-.034-.203-.187-.357-.121-.137-.307-.187-.187-.05-.357-.016z"
+              fill="#111316"
+            />
+          </svg>
+        </div>
+      </div>
+      <svg
+        data-pencil-name="chevron-left"
+        viewBox="0 0 20 20"
+        preserveAspectRatio="xMidYMid meet"
+        data-icon-name="chevron-left"
+        data-icon-set="lucide"
+        xmlns="http://www.w3.org/2000/svg"
+        style="box-sizing: border-box; height: 20px; left: 13px; overflow: visible; position: absolute; top: 71px; width: 20px; z-index: 1"
+      >
+        <path
+          d="M12.28 4.199q-.122 .039-.278 .161-.2 .181-.762 .738l-1.841 1.821q-2.597 2.602-2.661 2.725-.058 .117-.058 .356 0 .239 .068 .371 .073 .127 2.661 2.72 2.593 2.588 2.72 2.661 .132 .068 .352 .068 .219 0 .336-.048 .123-.054 .259-.191 .142-.142 .191-.259 .053-.122 .053-.342 0-.219-.063-.336-.059-.122-2.315-2.383l-2.26-2.261 2.26-2.261q2.256-2.261 2.315-2.378 .063-.122 .063-.341 0-.22-.053-.337-.049-.122-.166-.264-.24-.22-.562-.239-.2 0-.259 .019z"
+          fill="#5c8a0c"
+        />
+      </svg>
+      <div
+        data-pencil-name="Settings"
+        style="box-sizing: border-box; color: #5C8A0C; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 600; left: 36px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 72px; white-space: nowrap; z-index: 2"
+      >
+        Settings
+      </div>
+      <div
+        data-pencil-name="Tab Bar"
+        style="align-items: flex-start; background-color: #F5F6F7; border-color: #E0E3E8; border-style: solid; border-width: 1px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: row; gap: 0px; height: 55.5px; justify-content: flex-start; left: 0px; margin: -0.5px 0px 0px 0px; padding: 0px 16px 22px 16px; position: absolute; top: 966px; width: 358px; z-index: 3"
+      >
+        <div
+          data-pencil-name="Flow Tab"
+          style="align-items: center; border-color: #00000000; border-style: solid; border-width: 2px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 5px; height: 37px; justify-content: flex-start; margin: -1px 0px 0px 0px; padding: 10px 0px 8px 0px; width: 119.333px"
+        >
+          <div
+            data-pencil-name="Flow Icon Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="kanban icon"
+              viewBox="0 0 20 20"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="kanban"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 20px; overflow: visible; width: 20px"
+            >
+              <path
+                d="M3.901 1.719q-.341 .122-.503 .483l-.058 .117v5.923q-.02 5.918 .019 6.079 .039 .259 .22 .42 .283 .279 .659 .249 .381-.029 .601-.351l.039-.039q.063-.078 .083-.298 .019-.283 .039-1.323l-.02-10.699-.058-.141q-.064-.118-.195-.235-.127-.122-.259-.171-.127-.053-.298-.053-.171 0-.269 .039zM9.78 1.699q-.361 .122-.542 .44l-.058 .122v7.06l.039 .137q.122 .303 .42 .464 .141 .058 .361 .058 .22 0 .361-.058 .298-.161 .42-.464l.039-.137v-7.06l-.058-.122q-.142-.259-.401-.381-.122-.059-.322-.069-.2-.009-.259 .01zM15.542 1.719q-.142 .063-.273 .185-.127 .117-.191 .235l-.058 .141v15.44l.058 .141q.181 .381 .601 .45 .42 .068 .722-.21 .118-.122 .201-.259l.058-.161v-15.362l-.058-.161q-.142-.278-.42-.42-.122-.058-.313-.058-.19 0-.327 .039z"
+                fill="#111316"
+              />
+            </svg>
+            <div
+              data-pencil-name="Need Badge"
+              style="align-items: center; background-color: #9DD12A; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 0px; height: 16px; justify-content: flex-start; padding: 0px 5px; width: fit-content"
+            >
+              <div
+                data-pencil-name="2 Text"
+                style="box-sizing: border-box; color: #0E0F11; font-family: Inter, system-ui, sans-serif; font-size: 10px; font-style: normal; font-weight: 700; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+              >
+                2
+              </div>
+            </div>
+          </div>
+          <div
+            data-pencil-name="Flow Text"
+            style="box-sizing: border-box; color: #5A616C; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Flow
+          </div>
+        </div>
+        <div
+          data-pencil-name="Machines Tab"
+          style="align-items: center; border-color: #00000000; border-style: solid; border-width: 2px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 5px; height: 37px; justify-content: flex-start; margin: -1px 0px 0px 0px; padding: 10px 0px 8px 0px; width: 119.333px"
+        >
+          <div
+            data-pencil-name="Machines Icon Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="server icon"
+              viewBox="0 0 20 20"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="server"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 20px; overflow: visible; width: 20px"
+            >
+              <path
+                d="M3.081 .859q-.42 .039-.84 .24-.42 .2-.722 .522-.44 .479-.621 1.157-.039 .181-.058 .464v3.779l.058 .24q.103 .361 .259 .63 .161 .268 .42 .532 .264 .259 .532 .42 .269 .156 .63 .259l.24 .058h14.043l.239-.058q.361-.103 .63-.259 .268-.161 .527-.42 .264-.264 .42-.532 .161-.269 .264-.63l.058-.24v-4.043l-.058-.239q-.181-.659-.62-1.098-.64-.699-1.622-.801-.239-.02-6.879-.02-6.641 0-6.9 .039zM17.002 2.578q.278 .142 .42 .42l.059 .142v3.72l-.04 .122q-.18 .376-.542 .479-.117 .039-6.899 .039-6.782 0-6.899-.039-.362-.103-.542-.479l-.039-.122v-3.72l.058-.142q.161-.356 .542-.459 .122-.039 6.939-.039l6.801 .019zM4.78 4.199q-.361 .122-.542 .44-.058 .122-.058 .341 0 .22 .049 .342 .053 .117 .19 .259 .22 .22 .571 .239 .352 .02 .601-.229 .249-.249 .249-.591 0-.342-.239-.571-.24-.23-.562-.249-.2 0-.259 .019zM3.081 10.859q-.42 .039-.84 .24-.42 .2-.722 .542-.44 .459-.621 1.137-.039 .181-.058 .464v3.78l.058 .239q.103 .361 .259 .63 .161 .268 .42 .532 .264 .259 .532 .42 .269 .156 .63 .259l.24 .058h14.043l.239-.058q.361-.103 .63-.259 .268-.161 .527-.42 .264-.264 .42-.532 .161-.269 .264-.63l.058-.239v-4.043l-.058-.24q-.181-.659-.62-1.118-.64-.679-1.622-.781-.239-.02-6.879-.02-6.641 0-6.9 .039zM17.002 12.578q.278 .142 .42 .42l.059 .142v3.72l-.04 .122q-.18 .376-.542 .479-.117 .039-6.899 .039-6.782 0-6.899-.039-.362-.103-.542-.479l-.039-.122v-3.72l.058-.142q.161-.356 .542-.459 .122-.039 6.939-.039l6.801 .02zM4.78 14.199q-.361 .122-.542 .44-.058 .122-.058 .341 0 .22 .049 .342 .053 .117 .19 .259 .22 .22 .571 .239 .352 .02 .601-.229 .249-.249 .249-.591 0-.342-.239-.571-.24-.23-.562-.249-.2 0-.259 .019z"
+                fill="#878e99"
+              />
+            </svg>
+          </div>
+          <div
+            data-pencil-name="Machines Text"
+            style="box-sizing: border-box; color: #878E99; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Machines
+          </div>
+        </div>
+        <div
+          data-pencil-name="Settings Tab"
+          style="align-items: center; border-color: #111316; border-style: solid; border-width: 2px 0px 0px 0px; box-sizing: content-box; display: flex; flex-direction: column; flex: 1 1 0; gap: 5px; height: 37px; justify-content: flex-start; margin: -1px 0px 0px 0px; padding: 10px 0px 8px 0px; width: 119.333px"
+        >
+          <div
+            data-pencil-name="Settings Icon Wrap"
+            style="align-items: center; box-sizing: border-box; display: flex; flex-direction: row; flex-shrink: 0; gap: 4px; height: fit-content; justify-content: flex-start; width: fit-content"
+          >
+            <svg
+              data-pencil-name="sliders-horizontal icon"
+              viewBox="0 0 20 20"
+              preserveAspectRatio="xMidYMid meet"
+              data-icon-name="sliders-horizontal"
+              data-icon-set="lucide"
+              xmlns="http://www.w3.org/2000/svg"
+              style="box-sizing: border-box; flex-shrink: 0; height: 20px; overflow: visible; width: 20px"
+            >
+              <path
+                d="M11.401 1.719q-.341 .122-.503 .483-.039 .078-.058 .317l-.02 1.563q0 1.738 .02 1.88 .078 .356 .356 .547 .284 .19 .625 .132 .137-.02 .235-.069 .102-.053 .2-.161 .102-.112 .151-.22 .054-.112 .064-.2 .01-.093 .029-.469v-.522l5.22-.02 .141-.058q.381-.181 .459-.601 .079-.42-.219-.722-.201-.201-.479-.24-.161-.039-2.641-.039h-2.481v-.522q-.019-.376-.029-.464-.01-.093-.064-.2-.049-.113-.18-.23-.127-.122-.259-.171-.127-.053-.298-.053-.171 0-.269 .039zM2.358 3.359q-.258 .039-.459 .24-.297 .302-.219 .722 .078 .42 .459 .601l.141 .058h6.26l.142-.058q.117-.064 .224-.161 .113-.103 .161-.2 .054-.103 .074-.259 .058-.283-.074-.523-.127-.239-.405-.381l-.141-.058h-3.023q-3.018-.02-3.14 .019zM6.46 7.52q-.2 .058-.371 .229-.171 .171-.22 .352-.049 .18-.049 .639v.44h-3.559l-.122 .078q-.259 .141-.401 .381-.058 .122-.058 .361 0 .239 .058 .352 .064 .107 .181 .229 .122 .117 .22 .181l.122 .058h3.559v.44q0 .459 .049 .639 .049 .181 .21 .342 .283 .279 .659 .249 .381-.029 .601-.351l.019-.02q.083-.098 .103-.215 .02-.122 .039-.503v-2.783q-.019-.4-.039-.517-.02-.122-.103-.22v-.02q-.136-.2-.4-.298-.259-.102-.498-.043zM9.78 9.199q-.161 .039-.312 .171-.147 .132-.22 .264-.068 .127-.068 .366 0 .239 .058 .352 .064 .107 .181 .229 .122 .117 .22 .181l.122 .058h7.978l.122-.058q.098-.064 .215-.181 .122-.122 .181-.229 .063-.113 .063-.352 0-.239-.058-.361-.142-.24-.401-.381l-.122-.078h-3.96q-3.94 0-3.999 .019zM13.179 13.359q-.181 .02-.352 .152-.166 .127-.249 .307l-.058 .142v3.76l.058 .141q.181 .381 .601 .45 .42 .068 .722-.21 .118-.122 .201-.259 .039-.122 .048-.21 .01-.093 .03-.454v-.498l3.501-.02 .161-.058q.298-.162 .415-.459 .122-.303 .01-.601-.108-.303-.406-.464l-.141-.058-3.54-.02v-.42q0-.42-.039-.561-.059-.337-.332-.528-.269-.19-.63-.132zM2.3 15.02q-.181 .039-.342 .19-.156 .151-.239 .332-.098 .298 .019 .61 .122 .308 .42 .45l.161 .058h7.862l.161-.058q.298-.162 .415-.459 .122-.303 .01-.601-.108-.303-.406-.464l-.141-.058-3.902-.02q-3.896 0-4.018 .02z"
+                fill="#878e99"
+              />
+            </svg>
+          </div>
+          <div
+            data-pencil-name="Settings Text"
+            style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 400; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Settings
+          </div>
+        </div>
+      </div>
+      <div
+        data-pencil-name="Labs"
+        style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 26px; font-style: normal; font-weight: 700; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 108px; white-space: nowrap; z-index: 4"
+      >
+        Labs
+      </div>
+      <div
+        data-pencil-name="Try new features in this browser.
+    Experi"
+        style="box-sizing: border-box; color: #5A616C; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 149px; white-space: nowrap; z-index: 5"
+      >
+        Try new features in this browser.
+        <br />
+        Experiments start off.
+      </div>
+      <div
+        data-pencil-name="What this unlocks"
+        style="background-color: #FFFFFF; border-radius: 14px; box-sizing: border-box; height: 716px; left: 16px; outline-offset: -0.5px; outline: 1px solid #E0E3E8; position: absolute; top: 210px; width: 358px; z-index: 6"
+      >
+        <svg
+          data-pencil-name="git-fork"
+          viewBox="0 0 18 18"
+          preserveAspectRatio="xMidYMid meet"
+          data-icon-name="git-fork"
+          data-icon-set="lucide"
+          xmlns="http://www.w3.org/2000/svg"
+          style="box-sizing: border-box; height: 18px; left: 16px; overflow: visible; position: absolute; top: 18px; width: 18px; z-index: 0"
+        >
+          <path
+            d="M4.034 1.547q-1.156 .198-1.854 1.063-.238 .286-.374 .576-.132 .29-.242 .668-.035 .141-.043 .25-.009 .106-.009 .396 0 .36 .035 .558 .035 .198 .145 .488 .233 .628 .716 1.107 .488 .475 1.138 .69l.216 .075v.519q0 .54 .044 .738 .048 .198 .127 .334 .079 .136 .251 .307 .171 .172 .307 .251 .136 .079 .352 .136 .123 .035 .395 .035h3.024v.844l-.216 .075q-.65 .215-1.138 .694-.483 .475-.716 1.103-.11 .29-.145 .488-.035 .198-.035 .558 0 .36 .035 .558 .035 .198 .145 .488 .215 .611 .681 1.081 .47 .466 1.081 .681 .29 .11 .488 .145 .198 .035 .558 .035 .36 0 .558-.035 .198-.035 .488-.145 .611-.215 1.077-.681 .47-.47 .685-1.081 .11-.29 .145-.488 .035-.198 .035-.558 0-.36-.035-.558-.035-.198-.145-.488-.233-.628-.721-1.103-.483-.479-1.133-.694l-.216-.075v-.844h3.024q.268 0 .395-.035 .216-.057 .361-.136 .145-.079 .307-.242 .163-.162 .242-.307 .079-.145 .136-.361 .035-.18 .035-.72v-.519l.216-.075q.65-.215 1.133-.69 .488-.479 .721-1.107 .11-.29 .145-.488 .035-.198 .035-.558 0-.36-.035-.558-.035-.198-.145-.488-.233-.611-.721-1.094-.483-.488-1.116-.686-.268-.092-.457-.127-.189-.035-.514-.035-.325 0-.514 .035-.189 .035-.457 .127-.633 .198-1.121 .686-.483 .483-.716 1.094-.11 .29-.145 .488-.035 .198-.035 .558 0 .36 .035 .558 .035 .198 .145 .488 .233 .628 .716 1.107 .488 .475 1.138 .69l.216 .075v.844h-7.524v-.844l.216-.075q.65-.215 1.133-.69 .488-.479 .721-1.107 .11-.29 .145-.488 .035-.198 .035-.558 0-.36-.035-.558-.035-.198-.145-.488-.268-.716-.857-1.222-.584-.505-1.34-.668-.18-.035-.549-.044-.37-.008-.528 .027zM4.878 3.041q.36 .092 .672 .409 .317 .312 .409 .672 .035 .163 .035 .378 0 .215-.035 .36-.092 .378-.391 .686-.295 .303-.69 .413-.145 .035-.378 .035-.233 0-.378-.035-.395-.11-.694-.413-.295-.308-.387-.686-.035-.145-.035-.36 0-.215 .035-.378 .075-.29 .29-.558 .215-.268 .523-.413 .448-.233 1.024-.11zM13.878 3.041q.36 .092 .672 .409 .317 .312 .409 .672 .035 .163 .035 .378 0 .215-.035 .36-.092 .378-.391 .686-.295 .303-.69 .413-.145 .035-.378 .035-.233 0-.378-.035-.395-.11-.694-.413-.295-.308-.387-.686-.035-.145-.035-.36 0-.215 .035-.378 .075-.29 .29-.558 .215-.268 .523-.413 .448-.233 1.024-.11zM9.378 12.041q.36 .092 .672 .409 .317 .312 .409 .672 .035 .163 .035 .378 0 .215-.035 .36-.092 .378-.391 .686-.295 .303-.69 .413-.145 .035-.378 .035-.233 0-.378-.035-.395-.11-.694-.413-.295-.308-.387-.686-.035-.145-.035-.36 0-.215 .035-.378 .075-.29 .29-.558 .215-.268 .523-.413 .448-.233 1.024-.11z"
+            fill="#914066"
+          />
+        </svg>
+        <div
+          data-pencil-name="UP NEXT"
+          style='box-sizing: border-box; color: #914066; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 700; left: 42px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 19px; white-space: nowrap; z-index: 1'
+        >
+          UP NEXT
+        </div>
+        <div
+          data-pencil-name="What this unlocks"
+          style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 19px; font-style: normal; font-weight: 400; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 53px; white-space: nowrap; z-index: 2"
+        >
+          What this unlocks
+        </div>
+        <div
+          data-pencil-name="Off"
+          style="box-sizing: border-box; color: #5A616C; font-family: Inter, system-ui, sans-serif; font-size: 15px; font-style: normal; font-weight: 400; left: 260px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 48px; white-space: nowrap; z-index: 3"
+        >
+          Off
+        </div>
+        <div
+          data-pencil-name="What this unlocks switch"
+          style="background-color: #F5F6F7; border-radius: 14px; box-sizing: border-box; height: 28px; left: 294px; outline-offset: -0.5px; outline: 1px solid #878E99; position: absolute; top: 44px; width: 48px; z-index: 4"
+        >
+          <div
+            data-pencil-name="Thumb"
+            style="background-color: #5A616C; border-radius: 50%; box-sizing: border-box; height: 20px; left: 4px; position: absolute; top: 4px; width: 20px; z-index: 0"
+          ></div>
+        </div>
+        <div
+          data-pencil-name="See which waiting issues can start when
+    "
+          style="box-sizing: border-box; color: #5A616C; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 400; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 92px; white-space: nowrap; z-index: 5"
+        >
+          See which waiting issues can start when
+          <br />
+          a task finishes. Queue order stays the same.
+        </div>
+        <div
+          data-pencil-name="Dependency preview"
+          style="background-color: #F5F6F7; border-radius: 10px; box-sizing: border-box; height: 428px; left: 16px; outline-offset: -0.5px; outline: 1px solid #E0E3E8; position: absolute; top: 155px; width: 326px; z-index: 6"
+        >
+          <div
+            data-pencil-name="Dependency grid"
+            style="box-sizing: border-box; height: 428px; left: 0px; overflow: hidden; position: absolute; top: 0px; width: 326px; z-index: 0"
+          >
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 128.695px; position: absolute; top: 26.695px; width: 0.611px; z-index: 0"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.62px; left: 145.69px; position: absolute; top: 26.69px; width: 0.62px; z-index: 1"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.623px; left: 162.689px; position: absolute; top: 26.689px; width: 0.623px; z-index: 2"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.62px; left: 179.69px; position: absolute; top: 26.69px; width: 0.62px; z-index: 3"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 196.695px; position: absolute; top: 26.695px; width: 0.611px; z-index: 4"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 77.695px; position: absolute; top: 43.695px; width: 0.611px; z-index: 5"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.638px; left: 94.681px; position: absolute; top: 43.681px; width: 0.638px; z-index: 6"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.66px; left: 111.67px; position: absolute; top: 43.67px; width: 0.66px; z-index: 7"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.676px; left: 128.662px; position: absolute; top: 43.662px; width: 0.676px; z-index: 8"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.685px; left: 145.657px; position: absolute; top: 43.657px; width: 0.685px; z-index: 9"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 162.656px; position: absolute; top: 43.656px; width: 0.688px; z-index: 10"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.685px; left: 179.657px; position: absolute; top: 43.657px; width: 0.685px; z-index: 11"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.676px; left: 196.662px; position: absolute; top: 43.662px; width: 0.676px; z-index: 12"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.66px; left: 213.67px; position: absolute; top: 43.67px; width: 0.66px; z-index: 13"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.638px; left: 230.681px; position: absolute; top: 43.681px; width: 0.638px; z-index: 14"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 247.695px; position: absolute; top: 43.695px; width: 0.611px; z-index: 15"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 60.683px; position: absolute; top: 60.683px; width: 0.635px; z-index: 16"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 77.665px; position: absolute; top: 60.665px; width: 0.669px; z-index: 17"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 94.651px; position: absolute; top: 60.651px; width: 0.698px; z-index: 18"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 111.639px; position: absolute; top: 60.639px; width: 0.722px; z-index: 19"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 128.631px; position: absolute; top: 60.631px; width: 0.739px; z-index: 20"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 145.625px; position: absolute; top: 60.625px; width: 0.749px; z-index: 21"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.753px; left: 162.623px; position: absolute; top: 60.623px; width: 0.753px; z-index: 22"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 179.625px; position: absolute; top: 60.625px; width: 0.749px; z-index: 23"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 196.631px; position: absolute; top: 60.631px; width: 0.739px; z-index: 24"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 213.639px; position: absolute; top: 60.639px; width: 0.722px; z-index: 25"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 230.651px; position: absolute; top: 60.651px; width: 0.698px; z-index: 26"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 247.665px; position: absolute; top: 60.665px; width: 0.669px; z-index: 27"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 264.683px; position: absolute; top: 60.683px; width: 0.635px; z-index: 28"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.602px; left: 26.699px; position: absolute; top: 77.699px; width: 0.602px; z-index: 29"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 43.676px; position: absolute; top: 77.676px; width: 0.647px; z-index: 30"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 60.656px; position: absolute; top: 77.656px; width: 0.688px; z-index: 31"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 77.637px; position: absolute; top: 77.637px; width: 0.725px; z-index: 32"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 94.622px; position: absolute; top: 77.622px; width: 0.757px; z-index: 33"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 111.609px; position: absolute; top: 77.609px; width: 0.782px; z-index: 34"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 128.599px; position: absolute; top: 77.599px; width: 0.801px; z-index: 35"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 145.594px; position: absolute; top: 77.594px; width: 0.813px; z-index: 36"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.817px; left: 162.592px; position: absolute; top: 77.592px; width: 0.817px; z-index: 37"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 179.594px; position: absolute; top: 77.594px; width: 0.813px; z-index: 38"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 196.599px; position: absolute; top: 77.599px; width: 0.801px; z-index: 39"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 213.609px; position: absolute; top: 77.609px; width: 0.782px; z-index: 40"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 230.622px; position: absolute; top: 77.622px; width: 0.757px; z-index: 41"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 247.637px; position: absolute; top: 77.637px; width: 0.725px; z-index: 42"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 264.656px; position: absolute; top: 77.656px; width: 0.688px; z-index: 43"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 281.676px; position: absolute; top: 77.676px; width: 0.647px; z-index: 44"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.602px; left: 298.699px; position: absolute; top: 77.699px; width: 0.602px; z-index: 45"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 26.676px; position: absolute; top: 94.676px; width: 0.647px; z-index: 46"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.695px; left: 43.653px; position: absolute; top: 94.653px; width: 0.695px; z-index: 47"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 60.631px; position: absolute; top: 94.631px; width: 0.739px; z-index: 48"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 77.611px; position: absolute; top: 94.611px; width: 0.778px; z-index: 49"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 94.594px; position: absolute; top: 94.594px; width: 0.813px; z-index: 50"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 111.58px; position: absolute; top: 94.58px; width: 0.841px; z-index: 51"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 128.569px; position: absolute; top: 94.569px; width: 0.862px; z-index: 52"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 145.563px; position: absolute; top: 94.563px; width: 0.875px; z-index: 53"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.879px; left: 162.56px; position: absolute; top: 94.56px; width: 0.879px; z-index: 54"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 179.563px; position: absolute; top: 94.563px; width: 0.875px; z-index: 55"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 196.569px; position: absolute; top: 94.569px; width: 0.862px; z-index: 56"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 213.58px; position: absolute; top: 94.58px; width: 0.841px; z-index: 57"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 230.594px; position: absolute; top: 94.594px; width: 0.813px; z-index: 58"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 247.611px; position: absolute; top: 94.611px; width: 0.778px; z-index: 59"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 264.631px; position: absolute; top: 94.631px; width: 0.739px; z-index: 60"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.695px; left: 281.653px; position: absolute; top: 94.653px; width: 0.695px; z-index: 61"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 298.676px; position: absolute; top: 94.676px; width: 0.647px; z-index: 62"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 9.683px; position: absolute; top: 111.683px; width: 0.635px; z-index: 63"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 26.656px; position: absolute; top: 111.656px; width: 0.688px; z-index: 64"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 43.631px; position: absolute; top: 111.631px; width: 0.739px; z-index: 65"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.786px; left: 60.607px; position: absolute; top: 111.607px; width: 0.786px; z-index: 66"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 77.586px; position: absolute; top: 111.586px; width: 0.829px; z-index: 67"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 94.567px; position: absolute; top: 111.567px; width: 0.866px; z-index: 68"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 111.551px; position: absolute; top: 111.551px; width: 0.898px; z-index: 69"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 128.539px; position: absolute; top: 111.539px; width: 0.921px; z-index: 70"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 145.532px; position: absolute; top: 111.532px; width: 0.936px; z-index: 71"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.941px; left: 162.529px; position: absolute; top: 111.529px; width: 0.941px; z-index: 72"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 179.532px; position: absolute; top: 111.532px; width: 0.936px; z-index: 73"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 196.539px; position: absolute; top: 111.539px; width: 0.921px; z-index: 74"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 213.551px; position: absolute; top: 111.551px; width: 0.898px; z-index: 75"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 230.567px; position: absolute; top: 111.567px; width: 0.866px; z-index: 76"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 247.586px; position: absolute; top: 111.586px; width: 0.829px; z-index: 77"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.786px; left: 264.607px; position: absolute; top: 111.607px; width: 0.786px; z-index: 78"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 281.631px; position: absolute; top: 111.631px; width: 0.739px; z-index: 79"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 298.656px; position: absolute; top: 111.656px; width: 0.688px; z-index: 80"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 315.683px; position: absolute; top: 111.683px; width: 0.635px; z-index: 81"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 9.665px; position: absolute; top: 128.665px; width: 0.669px; z-index: 82"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 26.637px; position: absolute; top: 128.637px; width: 0.725px; z-index: 83"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 43.611px; position: absolute; top: 128.611px; width: 0.778px; z-index: 84"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 60.586px; position: absolute; top: 128.586px; width: 0.829px; z-index: 85"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 77.563px; position: absolute; top: 128.563px; width: 0.875px; z-index: 86"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 94.542px; position: absolute; top: 128.542px; width: 0.916px; z-index: 87"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 111.524px; position: absolute; top: 128.524px; width: 0.952px; z-index: 88"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 128.51px; position: absolute; top: 128.51px; width: 0.979px; z-index: 89"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 145.502px; position: absolute; top: 128.502px; width: 0.997px; z-index: 90"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 162.499px; position: absolute; top: 128.499px; width: 1.003px; z-index: 91"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 179.502px; position: absolute; top: 128.502px; width: 0.997px; z-index: 92"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 196.51px; position: absolute; top: 128.51px; width: 0.979px; z-index: 93"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 213.524px; position: absolute; top: 128.524px; width: 0.952px; z-index: 94"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 230.542px; position: absolute; top: 128.542px; width: 0.916px; z-index: 95"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 247.563px; position: absolute; top: 128.563px; width: 0.875px; z-index: 96"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 264.586px; position: absolute; top: 128.586px; width: 0.829px; z-index: 97"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 281.611px; position: absolute; top: 128.611px; width: 0.778px; z-index: 98"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 298.637px; position: absolute; top: 128.637px; width: 0.725px; z-index: 99"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 315.665px; position: absolute; top: 128.665px; width: 0.669px; z-index: 100"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 9.651px; position: absolute; top: 145.651px; width: 0.698px; z-index: 101"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 26.622px; position: absolute; top: 145.622px; width: 0.757px; z-index: 102"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 43.594px; position: absolute; top: 145.594px; width: 0.813px; z-index: 103"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 60.567px; position: absolute; top: 145.567px; width: 0.866px; z-index: 104"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 77.542px; position: absolute; top: 145.542px; width: 0.916px; z-index: 105"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.962px; left: 94.519px; position: absolute; top: 145.519px; width: 0.962px; z-index: 106"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 111.499px; position: absolute; top: 145.499px; width: 1.003px; z-index: 107"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 128.483px; position: absolute; top: 145.483px; width: 1.035px; z-index: 108"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 145.472px; position: absolute; top: 145.472px; width: 1.056px; z-index: 109"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.063px; left: 162.468px; position: absolute; top: 145.468px; width: 1.063px; z-index: 110"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 179.472px; position: absolute; top: 145.472px; width: 1.056px; z-index: 111"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 196.483px; position: absolute; top: 145.483px; width: 1.035px; z-index: 112"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 213.499px; position: absolute; top: 145.499px; width: 1.003px; z-index: 113"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.962px; left: 230.519px; position: absolute; top: 145.519px; width: 0.962px; z-index: 114"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 247.542px; position: absolute; top: 145.542px; width: 0.916px; z-index: 115"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 264.567px; position: absolute; top: 145.567px; width: 0.866px; z-index: 116"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 281.594px; position: absolute; top: 145.594px; width: 0.813px; z-index: 117"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 298.622px; position: absolute; top: 145.622px; width: 0.757px; z-index: 118"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 315.651px; position: absolute; top: 145.651px; width: 0.698px; z-index: 119"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 9.639px; position: absolute; top: 162.639px; width: 0.722px; z-index: 120"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 26.609px; position: absolute; top: 162.609px; width: 0.782px; z-index: 121"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 43.58px; position: absolute; top: 162.58px; width: 0.841px; z-index: 122"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 60.551px; position: absolute; top: 162.551px; width: 0.898px; z-index: 123"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 77.524px; position: absolute; top: 162.524px; width: 0.952px; z-index: 124"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 94.499px; position: absolute; top: 162.499px; width: 1.003px; z-index: 125"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.049px; left: 111.476px; position: absolute; top: 162.476px; width: 1.049px; z-index: 126"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 128.457px; position: absolute; top: 162.457px; width: 1.087px; z-index: 127"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 145.443px; position: absolute; top: 162.443px; width: 1.114px; z-index: 128"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.123px; left: 162.438px; position: absolute; top: 162.438px; width: 1.123px; z-index: 129"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 179.443px; position: absolute; top: 162.443px; width: 1.114px; z-index: 130"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 196.457px; position: absolute; top: 162.457px; width: 1.087px; z-index: 131"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.049px; left: 213.476px; position: absolute; top: 162.476px; width: 1.049px; z-index: 132"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 230.499px; position: absolute; top: 162.499px; width: 1.003px; z-index: 133"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 247.524px; position: absolute; top: 162.524px; width: 0.952px; z-index: 134"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 264.551px; position: absolute; top: 162.551px; width: 0.898px; z-index: 135"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 281.58px; position: absolute; top: 162.58px; width: 0.841px; z-index: 136"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 298.609px; position: absolute; top: 162.609px; width: 0.782px; z-index: 137"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 315.639px; position: absolute; top: 162.639px; width: 0.722px; z-index: 138"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 9.631px; position: absolute; top: 179.631px; width: 0.739px; z-index: 139"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 26.599px; position: absolute; top: 179.599px; width: 0.801px; z-index: 140"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 43.569px; position: absolute; top: 179.569px; width: 0.862px; z-index: 141"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 60.539px; position: absolute; top: 179.539px; width: 0.921px; z-index: 142"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 77.51px; position: absolute; top: 179.51px; width: 0.979px; z-index: 143"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 94.483px; position: absolute; top: 179.483px; width: 1.035px; z-index: 144"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 111.457px; position: absolute; top: 179.457px; width: 1.087px; z-index: 145"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.133px; left: 128.433px; position: absolute; top: 179.433px; width: 1.133px; z-index: 146"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 145.416px; position: absolute; top: 179.416px; width: 1.169px; z-index: 147"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.183px; left: 162.409px; position: absolute; top: 179.409px; width: 1.183px; z-index: 148"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 179.416px; position: absolute; top: 179.416px; width: 1.169px; z-index: 149"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.133px; left: 196.433px; position: absolute; top: 179.433px; width: 1.133px; z-index: 150"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 213.457px; position: absolute; top: 179.457px; width: 1.087px; z-index: 151"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 230.483px; position: absolute; top: 179.483px; width: 1.035px; z-index: 152"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 247.51px; position: absolute; top: 179.51px; width: 0.979px; z-index: 153"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 264.539px; position: absolute; top: 179.539px; width: 0.921px; z-index: 154"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 281.569px; position: absolute; top: 179.569px; width: 0.862px; z-index: 155"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 298.599px; position: absolute; top: 179.599px; width: 0.801px; z-index: 156"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 315.631px; position: absolute; top: 179.631px; width: 0.739px; z-index: 157"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 9.625px; position: absolute; top: 196.625px; width: 0.749px; z-index: 158"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 26.594px; position: absolute; top: 196.594px; width: 0.813px; z-index: 159"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 43.563px; position: absolute; top: 196.563px; width: 0.875px; z-index: 160"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 60.532px; position: absolute; top: 196.532px; width: 0.936px; z-index: 161"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 77.502px; position: absolute; top: 196.502px; width: 0.997px; z-index: 162"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 94.472px; position: absolute; top: 196.472px; width: 1.056px; z-index: 163"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 111.443px; position: absolute; top: 196.443px; width: 1.114px; z-index: 164"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 128.416px; position: absolute; top: 196.416px; width: 1.169px; z-index: 165"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.217px; left: 145.391px; position: absolute; top: 196.391px; width: 1.217px; z-index: 166"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.242px; left: 162.379px; position: absolute; top: 196.379px; width: 1.242px; z-index: 167"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.217px; left: 179.391px; position: absolute; top: 196.391px; width: 1.217px; z-index: 168"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 196.416px; position: absolute; top: 196.416px; width: 1.169px; z-index: 169"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 213.443px; position: absolute; top: 196.443px; width: 1.114px; z-index: 170"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 230.472px; position: absolute; top: 196.472px; width: 1.056px; z-index: 171"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 247.502px; position: absolute; top: 196.502px; width: 0.997px; z-index: 172"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 264.532px; position: absolute; top: 196.532px; width: 0.936px; z-index: 173"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 281.563px; position: absolute; top: 196.563px; width: 0.875px; z-index: 174"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 298.594px; position: absolute; top: 196.594px; width: 0.813px; z-index: 175"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 315.625px; position: absolute; top: 196.625px; width: 0.749px; z-index: 176"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.753px; left: 9.623px; position: absolute; top: 213.623px; width: 0.753px; z-index: 177"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.817px; left: 26.592px; position: absolute; top: 213.592px; width: 0.817px; z-index: 178"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.879px; left: 43.56px; position: absolute; top: 213.56px; width: 0.879px; z-index: 179"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.941px; left: 60.529px; position: absolute; top: 213.529px; width: 0.941px; z-index: 180"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 77.499px; position: absolute; top: 213.499px; width: 1.003px; z-index: 181"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.063px; left: 94.468px; position: absolute; top: 213.468px; width: 1.063px; z-index: 182"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.123px; left: 111.438px; position: absolute; top: 213.438px; width: 1.123px; z-index: 183"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.183px; left: 128.409px; position: absolute; top: 213.409px; width: 1.183px; z-index: 184"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.242px; left: 145.379px; position: absolute; top: 213.379px; width: 1.242px; z-index: 185"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.3px; left: 162.35px; position: absolute; top: 213.35px; width: 1.3px; z-index: 186"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.242px; left: 179.379px; position: absolute; top: 213.379px; width: 1.242px; z-index: 187"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.183px; left: 196.409px; position: absolute; top: 213.409px; width: 1.183px; z-index: 188"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.123px; left: 213.438px; position: absolute; top: 213.438px; width: 1.123px; z-index: 189"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.063px; left: 230.468px; position: absolute; top: 213.468px; width: 1.063px; z-index: 190"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 247.499px; position: absolute; top: 213.499px; width: 1.003px; z-index: 191"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.941px; left: 264.529px; position: absolute; top: 213.529px; width: 0.941px; z-index: 192"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.879px; left: 281.56px; position: absolute; top: 213.56px; width: 0.879px; z-index: 193"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.817px; left: 298.592px; position: absolute; top: 213.592px; width: 0.817px; z-index: 194"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.753px; left: 315.623px; position: absolute; top: 213.623px; width: 0.753px; z-index: 195"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 9.625px; position: absolute; top: 230.625px; width: 0.749px; z-index: 196"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 26.594px; position: absolute; top: 230.594px; width: 0.813px; z-index: 197"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 43.563px; position: absolute; top: 230.563px; width: 0.875px; z-index: 198"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 60.532px; position: absolute; top: 230.532px; width: 0.936px; z-index: 199"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 77.502px; position: absolute; top: 230.502px; width: 0.997px; z-index: 200"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 94.472px; position: absolute; top: 230.472px; width: 1.056px; z-index: 201"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 111.443px; position: absolute; top: 230.443px; width: 1.114px; z-index: 202"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 128.416px; position: absolute; top: 230.416px; width: 1.169px; z-index: 203"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.217px; left: 145.391px; position: absolute; top: 230.391px; width: 1.217px; z-index: 204"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.242px; left: 162.379px; position: absolute; top: 230.379px; width: 1.242px; z-index: 205"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.217px; left: 179.391px; position: absolute; top: 230.391px; width: 1.217px; z-index: 206"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 196.416px; position: absolute; top: 230.416px; width: 1.169px; z-index: 207"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 213.443px; position: absolute; top: 230.443px; width: 1.114px; z-index: 208"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 230.472px; position: absolute; top: 230.472px; width: 1.056px; z-index: 209"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 247.502px; position: absolute; top: 230.502px; width: 0.997px; z-index: 210"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 264.532px; position: absolute; top: 230.532px; width: 0.936px; z-index: 211"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 281.563px; position: absolute; top: 230.563px; width: 0.875px; z-index: 212"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 298.594px; position: absolute; top: 230.594px; width: 0.813px; z-index: 213"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 315.625px; position: absolute; top: 230.625px; width: 0.749px; z-index: 214"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 9.631px; position: absolute; top: 247.631px; width: 0.739px; z-index: 215"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 26.599px; position: absolute; top: 247.599px; width: 0.801px; z-index: 216"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 43.569px; position: absolute; top: 247.569px; width: 0.862px; z-index: 217"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 60.539px; position: absolute; top: 247.539px; width: 0.921px; z-index: 218"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 77.51px; position: absolute; top: 247.51px; width: 0.979px; z-index: 219"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 94.483px; position: absolute; top: 247.483px; width: 1.035px; z-index: 220"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 111.457px; position: absolute; top: 247.457px; width: 1.087px; z-index: 221"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.133px; left: 128.433px; position: absolute; top: 247.433px; width: 1.133px; z-index: 222"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 145.416px; position: absolute; top: 247.416px; width: 1.169px; z-index: 223"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.183px; left: 162.409px; position: absolute; top: 247.409px; width: 1.183px; z-index: 224"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.169px; left: 179.416px; position: absolute; top: 247.416px; width: 1.169px; z-index: 225"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.133px; left: 196.433px; position: absolute; top: 247.433px; width: 1.133px; z-index: 226"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 213.457px; position: absolute; top: 247.457px; width: 1.087px; z-index: 227"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 230.483px; position: absolute; top: 247.483px; width: 1.035px; z-index: 228"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 247.51px; position: absolute; top: 247.51px; width: 0.979px; z-index: 229"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 264.539px; position: absolute; top: 247.539px; width: 0.921px; z-index: 230"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 281.569px; position: absolute; top: 247.569px; width: 0.862px; z-index: 231"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 298.599px; position: absolute; top: 247.599px; width: 0.801px; z-index: 232"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 315.631px; position: absolute; top: 247.631px; width: 0.739px; z-index: 233"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 9.639px; position: absolute; top: 264.639px; width: 0.722px; z-index: 234"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 26.609px; position: absolute; top: 264.609px; width: 0.782px; z-index: 235"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 43.58px; position: absolute; top: 264.58px; width: 0.841px; z-index: 236"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 60.551px; position: absolute; top: 264.551px; width: 0.898px; z-index: 237"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 77.524px; position: absolute; top: 264.524px; width: 0.952px; z-index: 238"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 94.499px; position: absolute; top: 264.499px; width: 1.003px; z-index: 239"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.049px; left: 111.476px; position: absolute; top: 264.476px; width: 1.049px; z-index: 240"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 128.457px; position: absolute; top: 264.457px; width: 1.087px; z-index: 241"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 145.443px; position: absolute; top: 264.443px; width: 1.114px; z-index: 242"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.123px; left: 162.438px; position: absolute; top: 264.438px; width: 1.123px; z-index: 243"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.114px; left: 179.443px; position: absolute; top: 264.443px; width: 1.114px; z-index: 244"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.087px; left: 196.457px; position: absolute; top: 264.457px; width: 1.087px; z-index: 245"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.049px; left: 213.476px; position: absolute; top: 264.476px; width: 1.049px; z-index: 246"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 230.499px; position: absolute; top: 264.499px; width: 1.003px; z-index: 247"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 247.524px; position: absolute; top: 264.524px; width: 0.952px; z-index: 248"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 264.551px; position: absolute; top: 264.551px; width: 0.898px; z-index: 249"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 281.58px; position: absolute; top: 264.58px; width: 0.841px; z-index: 250"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 298.609px; position: absolute; top: 264.609px; width: 0.782px; z-index: 251"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 315.639px; position: absolute; top: 264.639px; width: 0.722px; z-index: 252"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 9.651px; position: absolute; top: 281.651px; width: 0.698px; z-index: 253"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 26.622px; position: absolute; top: 281.622px; width: 0.757px; z-index: 254"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 43.594px; position: absolute; top: 281.594px; width: 0.813px; z-index: 255"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 60.567px; position: absolute; top: 281.567px; width: 0.866px; z-index: 256"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 77.542px; position: absolute; top: 281.542px; width: 0.916px; z-index: 257"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.962px; left: 94.519px; position: absolute; top: 281.519px; width: 0.962px; z-index: 258"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 111.499px; position: absolute; top: 281.499px; width: 1.003px; z-index: 259"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 128.483px; position: absolute; top: 281.483px; width: 1.035px; z-index: 260"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 145.472px; position: absolute; top: 281.472px; width: 1.056px; z-index: 261"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.063px; left: 162.468px; position: absolute; top: 281.468px; width: 1.063px; z-index: 262"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.056px; left: 179.472px; position: absolute; top: 281.472px; width: 1.056px; z-index: 263"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.035px; left: 196.483px; position: absolute; top: 281.483px; width: 1.035px; z-index: 264"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 213.499px; position: absolute; top: 281.499px; width: 1.003px; z-index: 265"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.962px; left: 230.519px; position: absolute; top: 281.519px; width: 0.962px; z-index: 266"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 247.542px; position: absolute; top: 281.542px; width: 0.916px; z-index: 267"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 264.567px; position: absolute; top: 281.567px; width: 0.866px; z-index: 268"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 281.594px; position: absolute; top: 281.594px; width: 0.813px; z-index: 269"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 298.622px; position: absolute; top: 281.622px; width: 0.757px; z-index: 270"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 315.651px; position: absolute; top: 281.651px; width: 0.698px; z-index: 271"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 9.665px; position: absolute; top: 298.665px; width: 0.669px; z-index: 272"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 26.637px; position: absolute; top: 298.637px; width: 0.725px; z-index: 273"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 43.611px; position: absolute; top: 298.611px; width: 0.778px; z-index: 274"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 60.586px; position: absolute; top: 298.586px; width: 0.829px; z-index: 275"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 77.563px; position: absolute; top: 298.563px; width: 0.875px; z-index: 276"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 94.542px; position: absolute; top: 298.542px; width: 0.916px; z-index: 277"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 111.524px; position: absolute; top: 298.524px; width: 0.952px; z-index: 278"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 128.51px; position: absolute; top: 298.51px; width: 0.979px; z-index: 279"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 145.502px; position: absolute; top: 298.502px; width: 0.997px; z-index: 280"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 1.003px; left: 162.499px; position: absolute; top: 298.499px; width: 1.003px; z-index: 281"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.997px; left: 179.502px; position: absolute; top: 298.502px; width: 0.997px; z-index: 282"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.979px; left: 196.51px; position: absolute; top: 298.51px; width: 0.979px; z-index: 283"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.952px; left: 213.524px; position: absolute; top: 298.524px; width: 0.952px; z-index: 284"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.916px; left: 230.542px; position: absolute; top: 298.542px; width: 0.916px; z-index: 285"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 247.563px; position: absolute; top: 298.563px; width: 0.875px; z-index: 286"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 264.586px; position: absolute; top: 298.586px; width: 0.829px; z-index: 287"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 281.611px; position: absolute; top: 298.611px; width: 0.778px; z-index: 288"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 298.637px; position: absolute; top: 298.637px; width: 0.725px; z-index: 289"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 315.665px; position: absolute; top: 298.665px; width: 0.669px; z-index: 290"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 9.683px; position: absolute; top: 315.683px; width: 0.635px; z-index: 291"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 26.656px; position: absolute; top: 315.656px; width: 0.688px; z-index: 292"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 43.631px; position: absolute; top: 315.631px; width: 0.739px; z-index: 293"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.786px; left: 60.607px; position: absolute; top: 315.607px; width: 0.786px; z-index: 294"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 77.586px; position: absolute; top: 315.586px; width: 0.829px; z-index: 295"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 94.567px; position: absolute; top: 315.567px; width: 0.866px; z-index: 296"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 111.551px; position: absolute; top: 315.551px; width: 0.898px; z-index: 297"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 128.539px; position: absolute; top: 315.539px; width: 0.921px; z-index: 298"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 145.532px; position: absolute; top: 315.532px; width: 0.936px; z-index: 299"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.941px; left: 162.529px; position: absolute; top: 315.529px; width: 0.941px; z-index: 300"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.936px; left: 179.532px; position: absolute; top: 315.532px; width: 0.936px; z-index: 301"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.921px; left: 196.539px; position: absolute; top: 315.539px; width: 0.921px; z-index: 302"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.898px; left: 213.551px; position: absolute; top: 315.551px; width: 0.898px; z-index: 303"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.866px; left: 230.567px; position: absolute; top: 315.567px; width: 0.866px; z-index: 304"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.829px; left: 247.586px; position: absolute; top: 315.586px; width: 0.829px; z-index: 305"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.786px; left: 264.607px; position: absolute; top: 315.607px; width: 0.786px; z-index: 306"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 281.631px; position: absolute; top: 315.631px; width: 0.739px; z-index: 307"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 298.656px; position: absolute; top: 315.656px; width: 0.688px; z-index: 308"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 315.683px; position: absolute; top: 315.683px; width: 0.635px; z-index: 309"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 26.676px; position: absolute; top: 332.676px; width: 0.647px; z-index: 310"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.695px; left: 43.653px; position: absolute; top: 332.653px; width: 0.695px; z-index: 311"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 60.631px; position: absolute; top: 332.631px; width: 0.739px; z-index: 312"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 77.611px; position: absolute; top: 332.611px; width: 0.778px; z-index: 313"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 94.594px; position: absolute; top: 332.594px; width: 0.813px; z-index: 314"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 111.58px; position: absolute; top: 332.58px; width: 0.841px; z-index: 315"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 128.569px; position: absolute; top: 332.569px; width: 0.862px; z-index: 316"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 145.563px; position: absolute; top: 332.563px; width: 0.875px; z-index: 317"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.879px; left: 162.56px; position: absolute; top: 332.56px; width: 0.879px; z-index: 318"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.875px; left: 179.563px; position: absolute; top: 332.563px; width: 0.875px; z-index: 319"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.862px; left: 196.569px; position: absolute; top: 332.569px; width: 0.862px; z-index: 320"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.841px; left: 213.58px; position: absolute; top: 332.58px; width: 0.841px; z-index: 321"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 230.594px; position: absolute; top: 332.594px; width: 0.813px; z-index: 322"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.778px; left: 247.611px; position: absolute; top: 332.611px; width: 0.778px; z-index: 323"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 264.631px; position: absolute; top: 332.631px; width: 0.739px; z-index: 324"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.695px; left: 281.653px; position: absolute; top: 332.653px; width: 0.695px; z-index: 325"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 298.676px; position: absolute; top: 332.676px; width: 0.647px; z-index: 326"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.602px; left: 26.699px; position: absolute; top: 349.699px; width: 0.602px; z-index: 327"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 43.676px; position: absolute; top: 349.676px; width: 0.647px; z-index: 328"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 60.656px; position: absolute; top: 349.656px; width: 0.688px; z-index: 329"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 77.637px; position: absolute; top: 349.637px; width: 0.725px; z-index: 330"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 94.622px; position: absolute; top: 349.622px; width: 0.757px; z-index: 331"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 111.609px; position: absolute; top: 349.609px; width: 0.782px; z-index: 332"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 128.599px; position: absolute; top: 349.599px; width: 0.801px; z-index: 333"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 145.594px; position: absolute; top: 349.594px; width: 0.813px; z-index: 334"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.817px; left: 162.592px; position: absolute; top: 349.592px; width: 0.817px; z-index: 335"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.813px; left: 179.594px; position: absolute; top: 349.594px; width: 0.813px; z-index: 336"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.801px; left: 196.599px; position: absolute; top: 349.599px; width: 0.801px; z-index: 337"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.782px; left: 213.609px; position: absolute; top: 349.609px; width: 0.782px; z-index: 338"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.757px; left: 230.622px; position: absolute; top: 349.622px; width: 0.757px; z-index: 339"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.725px; left: 247.637px; position: absolute; top: 349.637px; width: 0.725px; z-index: 340"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 264.656px; position: absolute; top: 349.656px; width: 0.688px; z-index: 341"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.647px; left: 281.676px; position: absolute; top: 349.676px; width: 0.647px; z-index: 342"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.602px; left: 298.699px; position: absolute; top: 349.699px; width: 0.602px; z-index: 343"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 60.683px; position: absolute; top: 366.683px; width: 0.635px; z-index: 344"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 77.665px; position: absolute; top: 366.665px; width: 0.669px; z-index: 345"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 94.651px; position: absolute; top: 366.651px; width: 0.698px; z-index: 346"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 111.639px; position: absolute; top: 366.639px; width: 0.722px; z-index: 347"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 128.631px; position: absolute; top: 366.631px; width: 0.739px; z-index: 348"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 145.625px; position: absolute; top: 366.625px; width: 0.749px; z-index: 349"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.753px; left: 162.623px; position: absolute; top: 366.623px; width: 0.753px; z-index: 350"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.749px; left: 179.625px; position: absolute; top: 366.625px; width: 0.749px; z-index: 351"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.739px; left: 196.631px; position: absolute; top: 366.631px; width: 0.739px; z-index: 352"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.722px; left: 213.639px; position: absolute; top: 366.639px; width: 0.722px; z-index: 353"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.698px; left: 230.651px; position: absolute; top: 366.651px; width: 0.698px; z-index: 354"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.669px; left: 247.665px; position: absolute; top: 366.665px; width: 0.669px; z-index: 355"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.635px; left: 264.683px; position: absolute; top: 366.683px; width: 0.635px; z-index: 356"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 77.695px; position: absolute; top: 383.695px; width: 0.611px; z-index: 357"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.638px; left: 94.681px; position: absolute; top: 383.681px; width: 0.638px; z-index: 358"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.66px; left: 111.67px; position: absolute; top: 383.67px; width: 0.66px; z-index: 359"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.676px; left: 128.662px; position: absolute; top: 383.662px; width: 0.676px; z-index: 360"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.685px; left: 145.657px; position: absolute; top: 383.657px; width: 0.685px; z-index: 361"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.688px; left: 162.656px; position: absolute; top: 383.656px; width: 0.688px; z-index: 362"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.685px; left: 179.657px; position: absolute; top: 383.657px; width: 0.685px; z-index: 363"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.676px; left: 196.662px; position: absolute; top: 383.662px; width: 0.676px; z-index: 364"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.66px; left: 213.67px; position: absolute; top: 383.67px; width: 0.66px; z-index: 365"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.638px; left: 230.681px; position: absolute; top: 383.681px; width: 0.638px; z-index: 366"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 247.695px; position: absolute; top: 383.695px; width: 0.611px; z-index: 367"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 128.695px; position: absolute; top: 400.695px; width: 0.611px; z-index: 368"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.62px; left: 145.69px; position: absolute; top: 400.69px; width: 0.62px; z-index: 369"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.623px; left: 162.689px; position: absolute; top: 400.689px; width: 0.623px; z-index: 370"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.62px; left: 179.69px; position: absolute; top: 400.69px; width: 0.62px; z-index: 371"
+            ></div>
+            <div
+              data-pencil-name="Dot"
+              style="background-color: #62799945; border-radius: 50%; box-sizing: border-box; height: 0.611px; left: 196.695px; position: absolute; top: 400.695px; width: 0.611px; z-index: 372"
+            ></div>
+          </div>
+          <div
+            data-pencil-name="PREVIEW"
+            style='box-sizing: border-box; color: #5A616C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 600; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 15px; white-space: nowrap; z-index: 1'
+          >
+            PREVIEW
+          </div>
+          <div
+            data-pencil-name="API reference access rules"
+            style="background-color: #FFFFFF; border-radius: 10px; box-sizing: border-box; height: 78px; left: 14px; outline-offset: -0.5px; outline: 1px solid #E0E3E8; position: absolute; top: 50px; width: 298px; z-index: 2"
+          >
+            <div
+              data-pencil-name="#2411"
+              style='box-sizing: border-box; color: #5A616C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; left: 12px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 10px; white-space: nowrap; z-index: 0'
+            >
+              #2411
+            </div>
+            <div
+              data-pencil-name="Up next"
+              style="box-sizing: border-box; color: #914066; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 600; left: 205px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 11px; white-space: nowrap; z-index: 1"
+            >
+              Up next
+            </div>
+            <div
+              data-pencil-name="API reference access rules"
+              style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 600; left: 12px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 38px; white-space: nowrap; z-index: 2"
+            >
+              API reference access rules
+            </div>
+          </div>
+          <div
+            data-pencil-name="Dependency"
+            style="background-color: #914066; border-radius: 1px; box-sizing: border-box; height: 216px; left: 38px; position: absolute; top: 128px; width: 2px; z-index: 3"
+          ></div>
+          <div
+            data-pencil-name="Dependency"
+            style="background-color: #914066; border-radius: 1px; box-sizing: border-box; height: 2px; left: 38px; position: absolute; top: 235px; width: 28px; z-index: 4"
+          ></div>
+          <div
+            data-pencil-name="Dependency"
+            style="background-color: #914066; border-radius: 1px; box-sizing: border-box; height: 2px; left: 38px; position: absolute; top: 343px; width: 28px; z-index: 5"
+          ></div>
+          <div
+            data-pencil-name="Dependency junction"
+            style="background-color: #914066; border-radius: 50%; box-sizing: border-box; height: 8px; left: 35px; position: absolute; top: 232px; width: 8px; z-index: 6"
+          ></div>
+          <div
+            data-pencil-name="Dependency junction"
+            style="background-color: #914066; border-radius: 50%; box-sizing: border-box; height: 8px; left: 35px; position: absolute; top: 340px; width: 8px; z-index: 7"
+          ></div>
+          <div
+            data-pencil-name="When #2411 finishes"
+            style="box-sizing: border-box; color: #5A616C; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; left: 56px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 150px; white-space: nowrap; z-index: 8"
+          >
+            When #2411 finishes
+          </div>
+          <div
+            data-pencil-name="Publish the API reference"
+            style="background-color: #FFFFFF; border-radius: 10px; box-sizing: border-box; height: 78px; left: 64px; outline-offset: -0.5px; outline: 1px solid #E0E3E8; position: absolute; top: 196px; width: 247px; z-index: 9"
+          >
+            <div
+              data-pencil-name="#2424"
+              style='box-sizing: border-box; color: #5A616C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; left: 12px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 10px; white-space: nowrap; z-index: 0'
+            >
+              #2424
+            </div>
+            <div
+              data-pencil-name="Ready"
+              style="box-sizing: border-box; color: #914066; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 600; left: 154px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 11px; white-space: nowrap; z-index: 1"
+            >
+              Ready
+            </div>
+            <div
+              data-pencil-name="Publish the API reference"
+              style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 600; left: 12px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 38px; white-space: nowrap; z-index: 2"
+            >
+              Publish the API reference
+            </div>
+          </div>
+          <div
+            data-pencil-name="Test guest access"
+            style="background-color: #FFFFFF; border-radius: 10px; box-sizing: border-box; height: 78px; left: 64px; outline-offset: -0.5px; outline: 1px solid #E0E3E8; position: absolute; top: 304px; width: 247px; z-index: 10"
+          >
+            <div
+              data-pencil-name="#2427"
+              style='box-sizing: border-box; color: #5A616C; font-family: "JetBrains Mono", system-ui, sans-serif; font-size: 12px; font-style: normal; font-weight: 400; left: 12px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 10px; white-space: nowrap; z-index: 0'
+            >
+              #2427
+            </div>
+            <div
+              data-pencil-name="Ready"
+              style="box-sizing: border-box; color: #914066; font-family: Inter, system-ui, sans-serif; font-size: 11px; font-style: normal; font-weight: 600; left: 154px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 11px; white-space: nowrap; z-index: 1"
+            >
+              Ready
+            </div>
+            <div
+              data-pencil-name="Test guest access"
+              style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 600; left: 12px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 38px; white-space: nowrap; z-index: 2"
+            >
+              Test guest access
+            </div>
+          </div>
+        </div>
+        <div
+          data-pencil-name="Off by default"
+          style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 15px; font-style: normal; font-weight: 400; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 602px; white-space: nowrap; z-index: 7"
+        >
+          Off by default
+        </div>
+        <div
+          data-pencil-name="Turn on to see these issues in Up next."
+          style="box-sizing: border-box; color: #5A616C; font-family: Inter, system-ui, sans-serif; font-size: 13px; font-style: normal; font-weight: 400; left: 16px; letter-spacing: 0px; line-height: normal; position: absolute; text-align: left; top: 626px; white-space: nowrap; z-index: 8"
+        >
+          Turn on to see these issues in Up next.
+        </div>
+        <div
+          data-pencil-name="Open Up next"
+          style="align-items: center; background-color: #FFFFFF; border-radius: 8px; box-sizing: border-box; display: flex; flex-direction: row; gap: 10px; height: 44px; justify-content: center; left: 16px; outline-offset: -0.5px; outline: 1px solid #E0E3E8; position: absolute; top: 655px; width: 326px; z-index: 9"
+        >
+          <div
+            data-pencil-name="Open Up next"
+            style="box-sizing: border-box; color: #111316; font-family: Inter, system-ui, sans-serif; font-size: 14px; font-style: normal; font-weight: 600; letter-spacing: 0px; line-height: normal; text-align: left; white-space: nowrap"
+          >
+            Open Up next
+          </div>
+          <svg
+            data-pencil-name="Open"
+            viewBox="0 0 16 16"
+            preserveAspectRatio="xMidYMid meet"
+            data-icon-name="arrow-right"
+            data-icon-set="lucide"
+            xmlns="http://www.w3.org/2000/svg"
+            style="box-sizing: border-box; flex-shrink: 0; height: 16px; overflow: visible; width: 16px"
+          >
+            <path
+              d="M7.887 2.687q-.207 .032-.367 .192-.129 .129-.168 .32-.039 .192 .023 .367 .031 .098 .297 .371 .266 .27 1.559 1.567 1.808 1.808 1.808 1.824 0 .016-3.949 .016h-3.938l-.097 .047q-.254 .129-.344 .386-.086 .254 .008 .496 .066 .11 .16 .207 .098 .094 .191 .137 .098 .039 .61 .039h3.441q3.918 0 3.918 .016 0 .016-1.808 1.824-1.293 1.297-1.559 1.57-.266 .27-.297 .368-.062 .175-.023 .367 .039 .191 .168 .32 .207 .207 .48 .207h.047q.129 0 .226-.062 .161-.114 .59-.532l1.922-1.918q2.414-2.402 2.461-2.496 .082-.144 .082-.32 0-.176-.082-.32-.047-.094-2.457-2.493-2.406-2.402-2.488-2.441-.078-.043-.27-.074-.047 0-.144 .015z"
+              fill="#111316"
+            />
+          </svg>
+        </div>
+      </div>
+      <div data-pencil-name="Page" style="height: 877px; left: 0px; pointer-events: none; position: absolute; top: 89px; width: 390px; z-index: 999"></div>
+    </div>
+  </body>
+</html>

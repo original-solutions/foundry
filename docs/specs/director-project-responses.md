@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to [director.md](director.md) D1, D8, D12 and D16. Each project can have its own response to each kind of stop the Director takes, and a project can let the Director send an answer to missing information with no person reading it first. Today the responses are one setting for the whole fleet, and `send` for missing information is refused.
 
-Status: draft, waiting for Tom's approval. Drafted by Claude on 2026-12-31 for #2827, against `main` at `0ef2bb0af`. Not read by the council. It stays a draft when its pull request merges: the merge queue can merge it with no press, and that is not Tom's approval. No issue of its [Cut](#cut) is filed before he approves it. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2027-01-01 in chat. Drafted by Claude on 2026-12-31 for #2827, against `main` at `0ef2bb0af`. Not read by the council. [The screens](#the-screens) were changed on 2027-01-01 to follow the Director frames he drew that day. See [docs/specs/README.md](README.md) for build status.
 
 ## What Tom decided
 
@@ -11,9 +11,9 @@ Tom, 2026-12-31. This spec records these and does not ask them again:
 - The Director may answer a run's missing information and send the answer with no person reading it first.
 - It does so only in a project where a person chose `Send`. The default stays `Off`.
 
-Tom's drawing `director-council` in [council-decisions/](council-decisions/) shows a list of projects that follow a default or override it, each with `Off`, `Draft` or `Send`, and gives most of the copy below.
+Tom's drawing `director-council` in [council-decisions/](council-decisions/) shows a list of projects that follow a default or override it, each with `Off`, `Draft` or `Send`, and gives most of the copy below. On 2027-01-01 he redrew the Director's pages, and the frames `director`, `responses-off`, `director-off`, `missing-information` and `missing-information-off` in [settings-design/](settings-design/) replace that drawing for the screens.
 
-Everything else is this spec's own choice. The Decisions table marks each row **Tom**, **Drawn** or **Own**. An **Own** row is what an approval of this spec approves, and the one to change if it is wrong.
+Everything else is this spec's own choice. The Decisions table marks each row **Tom**, **Drawn** or **Own**. An **Own** row is what the approval of this spec approved, and the one to change if it is wrong.
 
 ## Why
 
@@ -95,7 +95,7 @@ A switch turned off and on again between two passes is not seen, and neither is 
 
 ### While the Director is off
 
-"Off" here is the fleet switch **Run the Director** being off, which reads `Paused` (D15). Every override is kept as it is, can still be changed, and counts again when the switch is on.
+"Off" here is the Director's fleet switch being off (D15's Pause). Every override is kept as it is, can still be changed, and counts again when the switch is on.
 
 | # | Kind | While it is off | When it is on again |
 |---|------|-----------------|---------------------|
@@ -107,7 +107,7 @@ DP18 to DP20 are **Own**. The sentence the page shows is **Drawn**.
 
 ## What it changes in other decisions
 
-A draft changes nothing. Once Tom approves this spec, the issue named makes each edit together with its code.
+The issue named makes each edit together with its code.
 
 | Document | Today | After | Issue |
 |----------|-------|-------|-------|
@@ -116,6 +116,7 @@ A draft changes nothing. Once Tom approves this spec, the issue named makes each
 | director.md D8 | `send` is "For `stuck_retry` only" | Also for `needs_info`, in a project a person set to `send`, within DP7 to DP13 and the rules of [The mode a stop keeps](#the-mode-a-stop-keeps) | 2 |
 | director.md D9c | The comment is the answer, the learnings used and who sent it. An answer readies the issue only when a person sent it | The comment also names its sources, and has DP15's last line when no person sent it. An answer the Director sent readies the issue and reaches the next run (DP13) | 2 |
 | director.md D12 | Shows drafts sent unchanged | Adds how many were sent without a person (DP14) | 2 |
+| director.md D15 | The switch reads `Running` or `Paused` | It reads `On` or `Off` | 3 |
 | director.md D15 | What the switch stops | Adds DP18's rule for a stop that came while it was off, and for an answer not posted when it was turned off | 2 |
 | director.md D16 | The modes "are fleet settings" | The fleet holds the defaults and a project may hold its own. The rest of the row stands | 1 |
 | director.md Goal, Scope Out and Risks | "no answer is posted that a person did not send"; "`needs_info: send`. A later spec"; a kind under 20 drafts keeps `send` off; "every text answer is sent by a person" | Each names this spec as the exception. The 20 drafts were the trial's rule, and no number locks `Send` in a project | 2 |
@@ -150,48 +151,50 @@ Each is `PROTOCOL + 1` as `main` has it on the day it is built. There are two be
 
 ## The screens
 
-The drawing wins on looks and this section on behaviour and copy. Quoted copy is exact. `<n>` is a number and `<project>` a project's name.
+The frames win on looks and this section on behaviour, by the rules of [settings-design.md](settings-design.md). Copy a frame draws is the frame's. Quoted copy that no frame draws is exact here. `<n>` is a number and `<project>` a project's name.
 
 ### Director settings
 
-In `/settings/director`, the section **What it may answer** keeps its heading, and its help changes as given below the table. Its three radio groups become three rows, so that each default is edited in one place. A row is a link with the kind's name, its present help, and at the right `Default: <value> · <n> overrides` (`1 override` for one, and nothing after the value for none).
+`/settings/director` follows `director`, `responses-off` and `director-off`.
 
-| Row | Opens |
-|-----|-------|
-| `Missing information` (today `Run needs info`) | `/settings/director/missing-information` |
-| `Stuck on a fault that is not the run's` | `/settings/director/stuck-retry` |
-| `Disputed finding` | `/settings/director/disputed-finding` |
+- **The switch** at the top right is today's **Run the Director**. It reads `On` or `Off` and saves at once.
+- **The card** has one row per kind of stop: `Missing information`, `External failure` (today `Stuck on a fault that is not the run's`) and `Disputed review finding` (today `Disputed finding`). Each row edits the fleet's default in its segments, and **What happens next** says what the chosen default does. A default is edited here and nowhere else.
+- **`Send` for missing information** is drawn and cannot be chosen (DP4). Its title and accessible description are `Send is chosen in each project.`
+- **The card's head** says how many defaults are on and how many projects differ. The count, `1 override` or `<n> overrides`, counts projects and not words. It is absent when there are none. While the switch is off its second line is `Project overrides are saved. All stops go to you while the Director is off.`, or `All stops go to you while the Director is off.` with no overrides.
+- **`Project overrides`** in the Council strip opens `/settings/director/missing-information`. The other two rows end their help with a link of the same name, to `/settings/director/stuck-retry` and `/settings/director/disputed-finding`. The frame does not draw those two links.
+- **Limits** and **Who has the final say?** are as drawn. **Learnings**, with its project picker, stays under them. The trust line of D12 moves to each kind's page.
+- On a phone the page follows `mobile-director` without **Last 7 days**, since Foundry keeps no such count.
 
-The section's help changes its last sentence: `Each kind of stop earns its own trust. Draft shows you the answer first. Send goes without you.`
-
-The caption under **Director** in the Settings menu gains ` · <n> project overrides` when there are any (`1 project override` for one). It counts projects, not words. The rest of the page does not change.
+The caption under **Director** in the Settings menu is `running` or `off`, then ` · <n> project overrides` when there are any (`1 project override` for one).
 
 ### A kind's page at 1440 wide
 
-The three pages share one layout, and only the drawn one has a picture. From the top of the content column:
+The three pages share one layout. `missing-information` and `missing-information-off` draw the first. From the top of the content column:
 
-1. **Header.** Title `Director`. Under it, for missing information, `Choose how the Director handles missing information in each project.` For the others, `Choose how the Director handles a fault that is not the run's in each project.` and `Choose how the Director handles a disputed finding in each project.` At the right, the **Run the Director** switch with its words `Running` and `Paused`. It is the same switch as on `/settings/director` and saves at once.
+1. **Header.** Title `Director`. Under it, for missing information, `Choose how the Director handles missing information in each project.` For the others, `Choose how the Director handles an external failure in each project.` and `Choose how the Director handles a disputed review finding in each project.` While the switch is off, all three read `Project settings apply when you turn the Director back on.` At the right, the same switch as on `/settings/director`.
 2. **Crumb.** At the left, `← Director settings`, a link, then `/ Missing information`. At the right, `<n> inherit the default · <n> overrides`, `1 override` for one.
 3. **One card in two columns**, with a line between them.
-   - **Left, 343px.** A first row `All projects`, with `Default response` under it and the default's value at the right. Then one row of 72px per project, in the order of Settings → Projects: its two-letter tile, its name, and its effective value at the right. An override's value is in the accent colour. An inherited value is grey. The selected row has the accent bar at its left edge. The column scrolls by itself when it is taller than the card.
+   - **Left.** A first row `All projects`, with `Default response` under it and the default's value at the right. Then one row per project, in the order of Settings → Projects: its two-letter tile, its name, and its effective value at the right. The selected row is marked as drawn. The column scrolls by itself when it is taller than the card.
    - **Right, the rest.** The selected row's response.
+4. **Under the card**, for missing information only, `The Director can answer once per issue. If the run asks again, the question comes back to you.`, and at the right the link `Council settings`.
 
 The right column for a **project**:
 
 - its name as the heading. Under it, `Project override`, with the button `Use default` at the right, or `Inherits the default` with no button;
 - `Missing information`, with `Applies to this project only.` under it, and at the right the segments `Off`, `Draft` and `Send`. The chosen segment is the effective value. Choosing any segment stores an override, the one already shown included (DP3);
-- with `Send` chosen: `Director sends without approval`, and under it `The Director can answer once per issue. If the run asks again, the question comes back to you.`;
+- for missing information, the panel **Ask Council before answering** with its switch. #2790 puts that switch in an open project in Settings → Projects, before this page exists. It moves here, so that it is in one place;
+- with `Send` chosen: `Director sends without approval`;
 - the trust line of D12, `<n> of last <n> sent unchanged` or `no drafts decided yet`, and under it `<n> sent without you` when there are any.
 
 The right column for **All projects**:
 
 - the heading `All projects`, with `Default response` under it;
-- `Missing information`, with `Applies to each project with no override.` under it, and the segments `Off` and `Draft`;
-- `Send is chosen in each project.`, where the third segment would be explained (DP4).
+- `Missing information`, with `Applies to each project with no override.` under it, and the default's value as text;
+- the link `Change the default`, to `/settings/director`, where a default is edited.
 
-For the other two kinds the segments are `Off`, `Draft` and `Send`, and `Off` and `Rule`, for a project and for the default alike. The line `Send is chosen in each project.` and the once-per-issue text do not appear. A disputed finding has no trust line, as today.
+For the other two kinds a project's segments are `Off`, `Draft` and `Send`, and `Off` and `Rule`. The Council panel and the once-per-issue text do not appear. A disputed finding has no trust line, as today.
 
-A choice saves through the review bar, as the Director's modes do today ([P3-settings.md](P3-settings.md), "Saving"). Each choice, and each `Use default`, adds one change to the bar, and the bar names the project and the kind. Until it is saved the pane shows the new value, and after `Use default` that is the inherited one. A refused save stays in the bar with its reason. Only the switch **Run the Director** saves at once.
+A choice saves through the review bar, as the Director's modes do today ([P3-settings.md](P3-settings.md), "Saving"). Each choice, and each `Use default`, adds one change to the bar, and the bar names the project and the kind. Until it is saved the pane shows the new value, and after `Use default` that is the inherited one. A refused save stays in the bar with its reason. Only the Director's switch and **Ask Council before answering** save at once.
 
 The page opens on **All projects**. `?project=<id>` selects a project, so a selection can be linked and survives a reload. With no projects, the left column holds only `All projects`.
 
@@ -199,10 +202,10 @@ The page opens on **All projects**. `?project=<id>` selects a project, so a sele
 
 One column, with 16px at each side, in this order:
 
-1. the back link `‹ Director`, then the title `Missing information`, and the switch **Run the Director** at the right of the back link's row;
+1. the back link `‹ Director`, then the title `Missing information`, and the Director's switch at the right of the back link's row;
 2. `Project`, a select with `All projects` first and then each project;
-3. `Project response` (`Default response` for all projects), and the segments across the full width, each at least 44px high;
-4. with `Send` chosen: `Director sends without approval`, and `A second question always comes back to you.`;
+3. `Project response`, and the segments across the full width, each at least 44px high, or `Default response` with its value and the link `Change the default` for all projects;
+4. for missing information, `Ask Council first` with its switch, and with `Send` chosen: `Director sends without approval`, and `A second question always comes back to you.`;
 5. the trust lines;
 6. `Use default` across the full width, only when the project has an override;
 7. `Other projects`, a list of every project but the selected one, with the value at the right: `Inherited`, or the override's word in the accent colour. A row selects that project and moves to the top of the page.
@@ -211,11 +214,7 @@ Nothing scrolls sideways. A long project name is cut with an ellipsis, and its v
 
 ### While the Director is off
 
-At both widths the switch reads an amber `Paused`, and one line stands above the card, or above `Project` at 390:
-
-`Project overrides are saved. All stops go to you while the Director is off.`
-
-The values stay shown and stay editable, in grey and not in the accent colour, so that a `Send` does not look active. With no overrides the line is `All stops go to you while the Director is off.`
+At both widths the switch reads `Off`. The values stay shown and stay editable, and a `Send` is not shown in the accent colour in the list of projects, so that it does not look active. At 390 the header's line stands above `Project`.
 
 ### Search
 
@@ -225,12 +224,10 @@ Settings search finds the three pages by their names, by `project override` and 
 
 | Drawn | Here |
 |-------|------|
-| The panel **Ask Council before answering**, on the phone **Ask Council first**, with `If Council cannot answer, the run waits for you.`, and the link `Council settings` | Not built by this spec. The setting is #2790's, in Settings → Projects |
 | `Example from issue #2384`, `Preview only` and its three steps | Left out. It is a sample, not a setting. Its line `Director sends without approval` is kept, beside `Send` |
 | `Posted as foundry-director` | Left out, because it is wrong: an answer is posted through the project's own GitHub connection (D10) |
-| The switch's word `On` | `Running`, as D15 has it. One switch does not get two sets of words |
-| The menu with Director under **Plugins**, and its `2 drafts` badge | Issue N of [plugins.md](plugins.md) (#2800) owns the menu. Only the caption's count of overrides is here |
-| `All projects` with `Off`, `Draft` and `Send` alike | `Send` is not offered as the default for missing information (DP4) |
+| `Send` as the default for missing information | Drawn, and cannot be chosen (DP4) |
+| On the phone, **Last 7 days** and its counts | Left out. Foundry keeps no such count |
 | No save bar on either page | The review bar, as on every settings page that holds shared settings |
 | The filter icon at the top right of the phone | Left out. The select already picks a project |
 | On Flow, the chip `Director On · 2 drafts · sent 9 this week` | Does not belong to this spec. Flow's top bar is [flow-board.md](flow-board.md)'s. The counts it needs are a project's here and would have to be added up over the fleet and by week. No issue owns it, and Tom can ask for one |
@@ -261,16 +258,16 @@ Settings search finds the three pages by their names, by `project override` and 
 - **Count:** answers sent without a person change neither number of D12 and are in `<n> sent without you`.
 - **Off and on again:** a stop that came while the Director was off, and one whose answer was `waiting` or `drafting` when it was turned off, are drafted and not sent afterwards, and the overrides are unchanged.
 - **Undo:** after a stop by hand and a Retry, the launch message holds no Director paragraph.
-- **Page:** each kind at 1440 and 390, on a project that inherits, one that overrides and `All projects`, with the switch on and off, no projects, a locked page, a choice and a `Use default` waiting in the review bar, and a save that is refused. At 390 nothing scrolls sideways. Copy is compared with this spec, not with the drawing.
+- **Page:** each kind at 1440 and 390, on a project that inherits, one that overrides and `All projects`, with the switch on and off, no projects, a locked page, a choice and a `Use default` waiting in the review bar, and a save that is refused. At 390 nothing scrolls sideways. The pixel test compares the five frames, in both themes.
 
 No test spends model calls.
 
 ## Cut
 
-Three issues, filed only after Tom approves this spec. Each edits the documents that [What it changes](#what-it-changes-in-other-decisions) gives it, and is one pull request.
+Three issues. Each edits the documents that [What it changes](#what-it-changes-in-other-decisions) gives it, and is one pull request.
 
 1. **A project's own response.** `director_responses` and `director_stamps`, `DIRECTOR_RESPONSES_SINCE` with its refusals and its merge, the effective value and every reader of a mode, and the save through the API (DP1 to DP6, DP19, DP20, Wire). `needs_info` takes `off` and `draft` only. No page. Code: `crates/foundry-proto/src/factory.rs`, `settings.rs` and `messages.rs`; `crates/foundryd/src/coordinator/merge.rs` and `edit_rules.rs`; `crates/foundryd/src/factory/pass.rs`, `runs/directing.rs`, `runs/directing/desk.rs` and `runs/ruling.rs`; `crates/foundryd/src/attention.rs`, whose Director line names the modes; `crates/foundryd/src/api/`. Depends on nothing.
 2. **Send for missing information.** The word `send`, `DIRECTOR_ANSWERS_SINCE`, the post with no person, once per issue, the council on and off, the count, the comment's sources and last line, the thread entry, the mode a stop keeps, and the claim and the launch message that accept an answer no person sent (DP7 to DP18). Code: `crates/foundry-proto/src/settings.rs`, and `crates/foundry-proto/src/factory.rs` for the mode a record holds; `crates/foundry-proto/src/messages.rs` and `crates/foundryd/src/coordinator/edit_rules.rs`, for `DIRECTOR_ANSWERS_SINCE`, `PROTOCOL`, and the refusals of a save and of a machine that is too old; `crates/foundryd/src/factory/pass.rs`, which today sends a held comment only for a stuck stop, and counts a `waiting` record's issue as gone when the listing does not show it; `crates/foundryd/src/factory/runs/start.rs`, for `readied_for` and `director_paragraph`; `crates/foundryd/src/factory/runs/directing.rs`, whose `sweep` ends that record, `runs/directing/desk.rs` and `director.rs`; `crates/foundryd/src/factory/runs/directing/drafter.rs`, which today makes every finished answer a draft for a person and would show an `off` record on the card; `crates/foundryd/src/factory/director_thread/conversation.rs`, for the "sent" entry and for leaving `off` records out of the thread; `crates/foundryd/src/factory/director_records.rs`; `crates/foundryd/src/api/director_settings.rs`, for the count and for taking the word. After 1, and after #2790, so that a project with Ask Council on is never answered without it.
-3. **The pages.** The three rows, the three pages at both widths, the line while the Director is off, the menu's caption, search, and the feature map's `settings-director.md`. Code: `web/src/SettingsDirector.tsx`, `web/src/SettingsPage.tsx`, `web/src/directorApi.ts`, `web/src/settingsNav.ts`, `web/src/settingSpots.ts`. After 2.
+3. **The pages.** The Director page and the three kinds' pages as [settings-design.md](settings-design.md) says, with their pixel test, the switch of #2790 moved to its page, the menu's caption, search, and the feature map's `settings-director.md`. Code: `web/src/SettingsDirector.tsx`, `web/src/SettingsPage.tsx`, `web/src/directorApi.ts`, `web/src/settingsNav.ts`, `web/src/settingSpots.ts`, `web/src/SettingsProjects.tsx`. After 2, and after the shared page frame of settings-design.md.
 
 Until 3 is built, a project's value can be changed only through the API. Nothing is `Send` until a person sets it.
