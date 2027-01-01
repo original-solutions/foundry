@@ -3,7 +3,7 @@ import path from "node:path";
 import { expect, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import { ANTIGRAVITY_SINCE } from "../src/generated/limits";
 import { compareSettings, openSettings, settingsTest, type Theme, themes } from "./settings-visual";
-import type { Api, Guard, Snapshot } from "./visual";
+import { settle, type Api, type Guard, type Snapshot } from "./visual";
 
 interface Held {
   logins: string[];
@@ -299,28 +299,32 @@ for (const theme of themes) {
   });
 }
 
-for (const width of [320, 390, 1280]) {
-  test(`at ${width} wide two long logins with the same start are each shown whole`, async ({ page, guard }) => {
-    const long = ["eu", "us"].flatMap((end) => [`acme-platform-release-automation-bot-${end}`, `acmeplatformreleaseautomationbotfor${end}`]);
-    await page.routeWebSocket(/\/api\/events/, (socket) => socket.send(JSON.stringify({ ...drawn.snapshot, held: perMachine(NAMES, () => held([DEFAULT, ...long])) })));
+test("at 320, 390 and 1280 wide long logins with the same start are each shown whole", async ({ page, guard }) => {
+  const long = ["eu", "us"].flatMap((end) => [`acme-platform-release-automation-bot-${end}`, `acmeplatformreleaseautomationbotfor${end}`]);
+  await page.routeWebSocket(/\/api\/events/, (socket) => socket.send(JSON.stringify({ ...drawn.snapshot, held: perMachine(NAMES, () => held([DEFAULT, ...long])) })));
+  await page.setViewportSize({ width: 320, height: 900 });
+  const pane = await openSettings(page, guard, "light", "/settings/credentials");
+  for (const width of [320, 390, 1280]) {
     await page.setViewportSize({ width, height: 900 });
-    const pane = await openSettings(page, guard, "light", "/settings/credentials");
+    await settle(page, guard);
     for (const login of long) {
       const words = account(page, login).getByText(login, { exact: true });
-      await expect(words).toBeVisible();
-      expect(await words.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+      await expect(words, `${login} at ${width} wide`).toBeVisible();
+      expect(await words.evaluate((el) => el.scrollWidth - el.clientWidth), `${login} at ${width} wide`).toBeLessThanOrEqual(0);
     }
-    expect(await pane.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
-  });
-}
+    expect(await pane.evaluate((el) => el.scrollWidth - el.clientWidth), `the page at ${width} wide`).toBeLessThanOrEqual(0);
+  }
+});
 
-for (const width of [768, 860, 1024, 1280]) {
-  test(`at ${width} wide the chosen account's login and count each stay on one line`, async ({ page, guard }) => {
+test("from 768 to 1280 wide the chosen account's login and count each stay on one line", async ({ page, guard }) => {
+  await page.setViewportSize({ width: 768, height: 900 });
+  await openSettings(page, guard, "light", "/settings/credentials");
+  const login = page.getByRole("heading", { name: DEFAULT });
+  for (const width of [768, 860, 1024, 1280]) {
     await page.setViewportSize({ width, height: 900 });
-    await openSettings(page, guard, "light", "/settings/credentials");
-    const login = page.getByRole("heading", { name: DEFAULT });
+    await settle(page, guard);
     await expect(page.getByRole("link", { name: "Project defaults →" })).toBeVisible();
-    expect((await login.boundingBox())!.height).toBe(28);
-    expect((await page.getByText("5 of 7 machines confirmed").boundingBox())!.height).toBeLessThan(28);
-  });
-}
+    expect((await login.boundingBox())!.height, `the login at ${width} wide`).toBe(28);
+    expect((await page.getByText("5 of 7 machines confirmed").boundingBox())!.height, `the count at ${width} wide`).toBeLessThan(28);
+  }
+});
