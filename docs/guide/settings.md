@@ -174,7 +174,7 @@ Each seat you add costs its own model calls on every review. There is no upper l
 
 Keep a seat on each built-in lens if the factory [merges on its own](factory.md#let-the-factory-merge) where the council decides. Without one, its pull request waits for you. For a project the council decides for, whose merge queue is on `auto`, the page names a built-in lens with no seat: `No seat checks intent. shop can merge without it.`
 
-**Agent & account** sets what a seat runs on. A seat on **Claude**, **Codex** or **Grok** with no account named uses whichever account Foundry finds on the machine. A seat on a named account runs only where that account is signed in. Changing a seat's agent clears its account, its model and its effort.
+**Agent & account** sets what a seat runs on. A seat on **Claude**, **Codex** or **Grok** with no account named uses whichever account Foundry finds on the machine. A seat on a named account runs only where that account is signed in. Changing a seat's agent clears its account, its model and its effort. Foundry keeps the model and effort a saved seat last had on Claude, and fills them in again when you move the seat back to Claude.
 
 - A seat on **Claude** with no model or effort of its own uses the **Model** and **Effort** on [Factory](#factory).
 - A seat on **Codex** needs a model and an effort: a save without one is refused with `Choose a Codex model and an effort for this seat.` It runs on an OpenAI API key or an endpoint only, never on a ChatGPT plan. Add one under [AI accounts](#ai-accounts).
@@ -210,9 +210,16 @@ Click a project to open it. The address names the project, so you can link to it
 
 - **Override** gives the project its own value, starting from the default. It keeps that value when the default changes, even while the two are equal.
 - **Use default** goes back to the default, and follows it from then on.
-- **Reset all to defaults** does the same for all six.
+- **Reset all to defaults** does the same for all six. A **Council review** value the repo's file sets is not counted and is not reset.
 
 A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button.
+
+Foundry reads that file before it lets you change **Council review**, and the row says `Checking .dw/config.yml…` while it does. When it cannot tell what the file says, the row cannot be changed, gives the reason and offers **Try again**:
+
+- `Foundry could not read .dw/config.yml, which may set this.` The daemon's reason follows. A GitHub project, for example, needs a factory login that can read the repo.
+- `.dw/config.yml does not load, so Foundry cannot tell whether it sets this.` Fix the file in the repo first.
+
+**Reset all to defaults** waits for the file too when the project has its own **Council review** value.
 
 The table's last row is **Build workflow**, the skill a build session of the project runs. It has no value for all projects, so it reads `Set per project` in that column. The list offers `factory-build`, which is what a project runs until you choose another, and the skills the project's machines hold in their skills hub. [Build workflows](build-workflows.md) says what a skill has to do to be one. The **Build** row of the project's Workflow page names the skill, and its **Change** link opens this row.
 
