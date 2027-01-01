@@ -9,10 +9,10 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE,
     CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_LIST_SINCE, COUNCIL_MEMBERS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE,
-    MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE,
-    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE,
-    SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
+    DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE, GROK_SEATS_OPEN_SINCE, LESSONS_SINCE,
+    MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE, OVERFLOW_SINCE, POOL_SINCE,
+    PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE,
+    REVIEW_PERSONAS_SINCE, SCHEDULE_CHANGES_SINCE, SCHEDULE_EFFORT_SINCE, TRACKERS_SINCE,
 };
 use foundry_proto::settings::{
     CODEX_KEYS, CouncilGate, CouncilLens, CouncilSeat, CouncilSettings, Edit, KeptFactory,
@@ -152,6 +152,9 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(verdict) = tracker_verdict(held, edit) {
+        return Ok(verdict);
+    }
+    if let Some(verdict) = responses_verdict(held, edit, facts) {
         return Ok(verdict);
     }
     if let Some(refusal) = listing_refusal(store, held, edit)? {
@@ -331,6 +334,37 @@ fn tracker_verdict(held: &SharedSettings, edit: &Edit) -> Option<Verdict> {
     Some(Verdict::Breaks(Refusal::of(why, Some(field::TRACKER))))
 }
 
+fn responses_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetProjectFactory {
+        project,
+        factory,
+        fields,
+        ..
+    } = edit
+    else {
+        return None;
+    };
+    let stored = held.project_factory.get(project).cloned();
+    let stored = stored.unwrap_or_default();
+    if !stored.sets_response(stored.responses_with(factory, fields)) {
+        return None;
+    }
+    let behind = held.names_behind(facts.me, &facts.protocols, DIRECTOR_RESPONSES_SINCE);
+    let named = held.project(*project);
+    let named = named.map_or_else(|| project.to_string(), |known| known.name.clone());
+    let why = responses_wait(&behind, &named)?;
+    let refusal = Refusal::of(why, Some(field::DIRECTOR_RESPONSES));
+    Some(Verdict::Breaks(refusal))
+}
+
+pub(crate) fn responses_wait(behind: &[String], project: &str) -> Option<String> {
+    let waits = entry::waits_for(behind)?;
+    let waits = waits.trim_end_matches('.');
+    Some(format!(
+        "{waits} before {project} can have its own Director responses."
+    ))
+}
+
 fn next_tracker(
     held: &SharedSettings,
     project: &ProjectId,
@@ -414,7 +448,12 @@ pub(super) fn codex_listing_refusal(
     let seat = has_codex_seat(&held.council);
     let list = !held.council.one_per_lens();
     let extra = holds_council_extra(held);
+    let responses = held
+        .project_factory
+        .iter()
+        .any(|(id, factory)| held.project(*id).is_some() && !factory.director_responses.is_empty());
     let needs = [
+        responses.then_some(DIRECTOR_RESPONSES_SINCE),
         extra.then_some(COUNCIL_MEMBERS_SINCE),
         list.then_some(COUNCIL_LIST_SINCE),
         agent,
@@ -425,7 +464,13 @@ pub(super) fn codex_listing_refusal(
     .flatten()
     .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
-        || !(extra || list || agent.is_some() || builds || seat || holds_codex(store, held)?)
+        || !(responses
+            || extra
+            || list
+            || agent.is_some()
+            || builds
+            || seat
+            || holds_codex(store, held)?)
     {
         return Ok(None);
     }
@@ -1025,6 +1070,23 @@ pub(super) fn held_back_for_tracker(edit: &Edit, speaks: u16, held: Held) -> boo
     changes_tracker(edit, held) && speaks < TRACKERS_SINCE && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn changes_responses(edit: &Edit, held: Held) -> bool {
+    let Edit::SetProjectFactory {
+        factory, fields, ..
+    } = edit
+    else {
+        return false;
+    };
+    let stored = held.project.cloned().unwrap_or_default();
+    stored.responses_with(factory, fields) != stored.director_responses
+}
+
+pub(super) fn held_back_for_responses(edit: &Edit, speaks: u16, held: Held) -> bool {
+    changes_responses(edit, held)
+        && speaks < DIRECTOR_RESPONSES_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
 pub(super) fn changes_schedule(edit: &Edit) -> bool {
     matches!(edit, Edit::ChangeSchedule { .. })
 }
@@ -1129,6 +1191,9 @@ pub(super) fn keep_unnamed(
                 name != ProjectFactory::TRACKER && name != ProjectFactory::TRACKER_TICKETS
             });
         }
+        if speaks < DIRECTOR_RESPONSES_SINCE {
+            fields.retain(|name| !ProjectFactory::RESPONSES.contains(&name.as_str()));
+        }
     }
     let sent = factory.clone();
     let stored = held.project_factory.get(project);
@@ -1142,6 +1207,8 @@ pub(super) fn keep_unnamed(
     }
     fill_unnamed(held, project, factory, keeps);
     factory.tracker = next_tracker(held, project, &sent, fields);
+    let stored = held.project_factory.get(project).cloned();
+    factory.director_responses = stored.unwrap_or_default().responses_with(&sent, fields);
     if let Some(why) = taken_default_refusal(held, project, &sent, factory) {
         return Err(why);
     }
@@ -1452,6 +1519,13 @@ pub(super) fn passed_on_refusal_of(
         return format!(
             "cannot pass a project's tracker on to {acting}, the acting coordinator, which speaks \
              protocol {speaks}: a project's tracker needs protocol {TRACKERS_SINCE}"
+        );
+    }
+    if held_back_for_responses(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's Director responses on to {acting}, the acting coordinator, \
+             which speaks protocol {speaks}: a project's Director responses need protocol \
+             {DIRECTOR_RESPONSES_SINCE}"
         );
     }
     if held_back_for_schedule_change(edit, speaks) {

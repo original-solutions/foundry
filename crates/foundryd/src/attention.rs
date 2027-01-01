@@ -1186,6 +1186,19 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
                     text.push_str(&format!(", own {name} {own}"));
                 }
             }
+            let own = factory.director_responses;
+            for (name, word) in [
+                ("needs info", own.needs_info.map(|word| word.as_str())),
+                ("retry", own.stuck_retry.map(|word| word.as_str())),
+                (
+                    "disputed finding",
+                    own.disputed_finding.map(|word| word.as_str()),
+                ),
+            ] {
+                if let Some(word) = word {
+                    text.push_str(&format!(", own {name} {word}"));
+                }
+            }
             let followed: Vec<&str> = [
                 (factory.follows.login, "login"),
                 (factory.follows.on, "factory"),

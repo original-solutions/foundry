@@ -461,6 +461,7 @@ pub(crate) fn settings() -> SharedSettings {
         project_factory: BTreeMap::new(),
         own_stamps: BTreeMap::new(),
         tracker_stamps: BTreeMap::new(),
+        director_stamps: BTreeMap::new(),
         factory_seen: Box::default(),
         host: BTreeMap::new(),
         project_host: BTreeMap::new(),
@@ -2800,6 +2801,7 @@ pub(crate) fn settings_with_director() -> SharedSettings {
 }
 
 mod director;
+mod director_responses;
 
 pub(crate) mod director_learnings {
     use super::*;
