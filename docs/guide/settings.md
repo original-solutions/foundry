@@ -603,7 +603,7 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 
 ![Settings → Vims with the pool's use, its settings and each machine's token](images/settings-integrations.png)
 
-**Pool capacity** shows how much of the vCPU limit is in use now. The bar has one part for each workspace running on Vims, with its issue and size below, and what is still available. After you lower the limit, the use can be above it: the card shows the true number and a full bar. When Foundry cannot tell the use, for example because Vims cannot be reached, the card says why and shows no number.
+**Pool capacity** shows how much of the vCPU limit is in use now. The bar has one part for each workspace running on Vims, with its issue and size below, and what is still available. A workspace with no issue, such as one started by hand, shows its own name instead. After you lower the limit, the use can be above it: the card shows the true number and a full bar. When Foundry cannot tell the use, for example because Vims cannot be reached, the card says why and shows no number.
 
 **Project overflow** opens **Settings → Projects**, where you choose which projects run on Vims when the fleet is full.
 
