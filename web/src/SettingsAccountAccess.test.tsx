@@ -2,7 +2,7 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, GROK_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, ANTIGRAVITY_SINCE, GROK_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld } from "./generated/wire";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { settings } from "./test-fixtures";
@@ -131,6 +131,21 @@ describe("Account access", () => {
     expect(buttons(of("mac"))).toEqual(["Sign in"]);
     expect(of("bare").getByText("Not installed")).toBeTruthy();
     expect(of("bare").getByRole("link", { name: /Machine settings/ }).getAttribute("href")).toBe("/settings/machines/bare");
+  });
+
+  it.each([
+    ["it is signed in", true, INSTALL_CLI_SINCE, [], []],
+    ["it is signed out", false, INSTALL_CLI_SINCE, ["Sign in"], []],
+    ["its sign-in is not known yet", undefined, INSTALL_CLI_SINCE, [], ["Machine settings →"]],
+    ["it is signed in on an older Foundry", true, ANTIGRAVITY_SINCE - 1, [], []],
+    ["it is signed out on an older Foundry", false, ANTIGRAVITY_SINCE - 1, [], ["Machine settings →"]],
+    ["its sign-in is not known yet on an older Foundry", undefined, ANTIGRAVITY_SINCE - 1, [], ["Machine settings →"]],
+  ] as const)("gives a machine with agy what the design says when %s", async (_, signed_in, w5, signIns, links) => {
+    await page([], { machines: [machine("w5")], held: { w5: holds({ provider: "antigravity", version: "1.6.4", signed_in }) }, protocols: { w5 } });
+    const row = rowOf("Antigravity", "name-w5");
+    expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(signIns);
+    expect(row.queryAllByRole("link").map((link) => link.textContent)).toEqual(links);
+    for (const link of row.queryAllByRole("link")) expect(link.getAttribute("href")).toBe("/settings/machines/w5");
   });
 
   it("holds the switch, the order and Remove while the coordinator is older, and says why", async () => {

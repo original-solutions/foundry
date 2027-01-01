@@ -147,18 +147,20 @@ function Desktop({ accounts }: { accounts: Accounts }) {
                   </span>
                   <span className={detail}>{status}</span>
                 </Words>
-                {older && <Older>{older}</Older>}
-                <div className="pt-4">
-                  {signIn && (
-                    <RowAction wide onClick={signIn}>
-                      Sign in
-                    </RowAction>
-                  )}
-                  {settings && (
-                    <Link to="/settings/machines/$machine" params={{ machine: id }} className={`${look} w-[180px]`}>
-                      Machine settings →
-                    </Link>
-                  )}
+                <div className="flex flex-col items-end">
+                  {older && <Older>{older}</Older>}
+                  <div className={older ? "pt-2" : "pt-4"}>
+                    {signIn && (
+                      <RowAction wide onClick={signIn}>
+                        Sign in
+                      </RowAction>
+                    )}
+                    {settings && (
+                      <Link to="/settings/machines/$machine" params={{ machine: id }} className={`${look} w-[180px]`}>
+                        Machine settings →
+                      </Link>
+                    )}
+                  </div>
                 </div>
               </li>
             ))}

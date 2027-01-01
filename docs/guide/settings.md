@@ -537,7 +537,7 @@ On **AI accounts**, Antigravity has one row, **Google account**, with a cell for
 - **Signed in**: a session can start there.
 - **Signed out**: press **Sign in**.
 - **Not installed**: press **Sign in**. The terminal installs `agy` first, with Google's own installer from `https://antigravity.google/cli/install.sh`, into `~/.local/bin` on that machine, then goes on to the sign-in. A machine without `agy` that is offline, or whose Foundry is too old to install it, has **Machine settings →** in place of **Sign in**.
-- **Not known yet**: Foundry has no answer from `agy` yet. A start is not refused for this, and `agy` asks for the sign-in itself if it needs one.
+- **Not known yet**: Foundry has no answer from `agy` yet. A start is not refused for this, and `agy` asks for the sign-in itself if it needs one. **Machine settings →** opens the machine's page.
 
 **To sign in**, press **Sign in** and work in the terminal that opens. On a Linux machine `agy` prints a link that you can open in any browser. Then finish its first-run setup: a colour scheme, Google's Terms of Service and a choice about data use. Foundry answers none of it for you. Type `/exit` when it is done, and the dialog says `Antigravity is signed in on <machine>.` Closing the dialog ends the terminal, and so do 15 minutes without a finished sign-in. A signed-out machine has the same **Sign in** button in **New session** and **New task**.
 

@@ -2,8 +2,8 @@ import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeMenu, menuWords, openRowMenu, problemLines } from "./account-test-utils";
 import type { SharedSettings } from "./api";
-import { emptyState, type MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
+import { emptyState, type FleetState, type MachineView } from "./fleet";
+import { ACCOUNTS_SINCE, ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord } from "./generated/wire";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
@@ -30,9 +30,9 @@ const record = (provider: "claude" | "codex" | "grok", owner: string, email: str
 });
 const order = (emails: string[], disabled: string[] = []) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`), disabled: disabled.map((e) => `org/${e}`) } } } });
 
-const page = (Shown: typeof SettingsAccounts, accounts: AccountRecord[], shared?: Partial<SharedSettings>, w5 = INSTALL_CLI_SINCE) =>
+const page = (Shown: typeof SettingsAccounts, accounts: AccountRecord[], shared?: Partial<SharedSettings>, w5 = INSTALL_CLI_SINCE, held: FleetState["held"] = {}) =>
   renderApp(
-    withFleet(<Shown {...pageProps({ state: { ...emptyState, synced: true, accounts, records: [], settings: settings(shared), protocols: { w5 }, protocol: INSTALL_CLI_SINCE }, machines: [machine("w4"), { ...machine("w5"), acting: true }], here: "w4" })} />),
+    withFleet(<Shown {...pageProps({ state: { ...emptyState, synced: true, accounts, records: [], settings: settings(shared), held, protocols: { w5 }, protocol: INSTALL_CLI_SINCE }, machines: [machine("w4"), { ...machine("w5"), acting: true }], here: "w4" })} />),
     Shown === SettingsAccounts ? "/settings/accounts" : "/settings/accounts/access",
   );
 const list = (name: string) => screen.getByRole("list", { name });
@@ -105,6 +105,20 @@ describe("Account access on a phone", () => {
     closeMenu();
     openRowMenu(rows("Claude and Codex accounts")[1]);
     expect(menuWords()).toEqual(["Remove"]);
+  });
+
+  it.each([
+    ["Signed in", true, INSTALL_CLI_SINCE, [], []],
+    ["Signed out", false, INSTALL_CLI_SINCE, ["Sign in"], []],
+    ["Not known yet", undefined, INSTALL_CLI_SINCE, [], ["Not known yet. Machine settings for name-w5"]],
+    ["Signed out", false, ANTIGRAVITY_SINCE - 1, [], ["Signed out. Machine settings for name-w5"]],
+  ] as const)("says %s once on a machine with agy, with Sign in or its settings", async (words, signed_in, w5, signIns, links) => {
+    await page(SettingsAccountAccess, [], undefined, w5, { w5: { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [{ provider: "antigravity", signed_in }] } });
+    const row = within(rows("Antigravity machines").find((li) => li.textContent?.startsWith("name-w5"))!);
+    expect(row.getAllByText(words)).toHaveLength(1);
+    expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(signIns);
+    expect(row.queryAllByRole("link").map((l) => l.getAttribute("aria-label"))).toEqual(links);
+    for (const link of row.queryAllByRole("link")) expect(link.getAttribute("href")).toBe("/settings/machines/w5");
   });
 
   it("turns an account off, and shows a refused edit's reason", async () => {

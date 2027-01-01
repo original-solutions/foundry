@@ -78,15 +78,15 @@ export function antigravityLines({ state, machines, here, signInToAntigravity }:
     if (agent === undefined) return [];
     const missing = agent === "missing";
     const signedIn = missing ? undefined : agent.signed_in;
-    const offered = missing ? installs && status === "online" : signedIn === false;
+    const offered = !older && (missing ? installs && status === "online" : signedIn === false);
     return [
       {
         id,
         name,
         status: missing ? "Not installed" : signedIn === undefined ? "Not known yet" : signedIn ? "Signed in" : "Signed out",
         older: older ? olderForAntigravity(name) : undefined,
-        signIn: offered && !older ? () => signInToAntigravity({ id, name }) : undefined,
-        settings: missing && !offered && !older,
+        signIn: offered ? () => signInToAntigravity({ id, name }) : undefined,
+        settings: !offered && signedIn !== true,
       },
     ];
   });

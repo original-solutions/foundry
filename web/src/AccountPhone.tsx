@@ -297,10 +297,12 @@ export function PhoneAccess({ accounts }: { accounts: Accounts }) {
         {antigravity.map(({ id, name, status, older, signIn, settings }, at) => (
           <li key={id} className="relative flex min-h-[54px] items-center gap-3 px-3.5">
             {at > 0 && <Divider inset="left-3.5" />}
-            <span title={name} className="min-w-0 flex-1 truncate text-[15px] text-(--set-text)">
-              {name}
+            <span className={`flex min-w-0 flex-1 flex-col gap-1 ${older ? "py-2" : ""}`}>
+              <span title={name} className="truncate text-[15px] text-(--set-text)">
+                {name}
+              </span>
+              {older && <span className="text-[12px] text-(--set-muted)">{older}</span>}
             </span>
-            {older && <span className="w-40 py-2 text-[12px] text-(--set-muted)">{older}</span>}
             {!settings && <span className="shrink-0 text-[14px] text-(--set-muted)">{status}</span>}
             {signIn && (
               <button type="button" className={act} onClick={signIn}>

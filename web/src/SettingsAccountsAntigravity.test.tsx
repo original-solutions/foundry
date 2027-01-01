@@ -53,7 +53,7 @@ describe("Settings, AI accounts, Antigravity", () => {
     await page();
     const shown = await section();
     expect(within(shown).getByRole("heading", { level: 3 }).textContent).toBe("Antigravity");
-    expect(within(shown).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings →"]);
+    expect(within(shown).getAllByRole("listitem").map((row) => row.textContent)).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yetMachine settings →", "name-bareNot installedMachine settings →"]);
   });
 
   it("has no button but Sign in", async () => {
@@ -68,6 +68,7 @@ describe("Settings, AI accounts, Antigravity", () => {
     const row = await rowOf("w5");
     expect(row.textContent).toContain("name-w5 runs an older Foundry, which cannot run Antigravity. Update it first.");
     expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).getByRole("link", { name: "Machine settings →" }).getAttribute("href")).toBe("/settings/machines/w5");
   });
 });
 
@@ -85,7 +86,8 @@ describe("Settings, AI accounts, an agy that has not been read yet", () => {
     };
     await renderApp(withFleet(<SettingsAccountAccess {...pageProps({ state, machines: [machine("w4")], here: "w4" })} />), "/settings/accounts/access");
     const row = await rowOf("w4");
-    expect(row.textContent).toBe("name-w4Not known yet");
+    expect(row.textContent).toBe("name-w4Not known yetMachine settings →");
+    expect(within(row).getByRole("link").getAttribute("href")).toBe("/settings/machines/w4");
     expect(within(row).queryByRole("button")).toBeNull();
   });
 });
@@ -101,7 +103,7 @@ describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
       "POST /api/machines/bare/accounts/sign-in/s1/cancel": () => json(200, {}),
     });
     await page(since(INSTALL_CLI_SINCE));
-    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedSign in"]);
+    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yetMachine settings →", "name-bareNot installedSign in"]);
     fireEvent.click(within(await rowOf("bare")).getByRole("button", { name: "Sign in" }));
     const terminal = within(await screen.findByTestId("sign-in-terminal-modal"));
     expect(terminal.getByText("terminal t1 on bare")).toBeDefined();
@@ -115,7 +117,7 @@ describe("Settings, AI accounts, Antigravity on a machine without agy", () => {
     ["it is offline", since(INSTALL_CLI_SINCE), ["bare"]],
   ] as const)("links to the machine's settings while %s", async (_, protocols, offline) => {
     await page(protocols, true, [...offline]);
-    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yet", "name-bareNot installedMachine settings →"]);
+    expect(await names()).toEqual(["name-w4Signed in", "name-w5Signed outSign in", "name-macNot known yetMachine settings →", "name-bareNot installedMachine settings →"]);
   });
 });
 
