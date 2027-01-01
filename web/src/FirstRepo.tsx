@@ -2,9 +2,10 @@ import { useMutation } from "@tanstack/react-query";
 import { useRef, useState, type FormEvent } from "react";
 import { inlineField, primaryButton } from "./Modal";
 import { addProject, newId } from "./projectApi";
+import { repoAddress } from "./repoAddress";
 
 export function repoName(repo: string): string {
-  const last = repo.trim().replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
+  const last = repoAddress(repo).replace(/\/+$/, "").split(/[/:]/).pop() ?? "";
   return last.replace(/\.git$/i, "");
 }
 

@@ -3,9 +3,10 @@ import { useState } from "react";
 import { post, refused, setProjectFactory, setProjectHost, type Priority, type ProjectFactory, type ProjectHost, type ProjectHostEdit } from "./api";
 import type { FollowsAsk } from "./generated/rest";
 import type { MergeQueue } from "./generated/wire";
+import { repoAddress } from "./repoAddress";
 
 export async function addProject({ name, repo, id }: { name: string; repo: string; id: string }): Promise<string> {
-  const { status, json } = await post("/api/projects", { name, repo, id });
+  const { status, json } = await post("/api/projects", { name, repo: repoAddress(repo), id });
   if (status !== 201) throw refused(status, json);
   return String(json.id);
 }
