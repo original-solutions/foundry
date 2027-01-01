@@ -69,14 +69,15 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
+        const [, names = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
         const found = document.querySelectorAll<HTMLElement>(
-          path
+          names
             .split("/")
             .map((name) => `[data-pencil-name="${name}"]`)
             .join(" "),
         );
-        if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
-        return found.length === 1 ? found[0]! : undefined;
+        if (found.length !== Number(count)) wrong.push(`${path}: ${found.length}`);
+        return found.length === Number(count) ? found[Number(nth) - 1] : undefined;
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);

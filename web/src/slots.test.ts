@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FactoryStatus, FactoryWaiting, LiveRun } from "./api";
-import { rightNow, runDead, slotCounts } from "./slots";
+import { NO_MAX_SESSIONS } from "./generated/limits";
+import { rightNow, runDead, slotCounts, slotRoom } from "./slots";
 import { ME, session } from "./test-fixtures";
 
 const run = (n: number, extra: Partial<LiveRun> = {}): LiveRun => ({
@@ -117,6 +118,38 @@ describe("rightNow", () => {
   });
 
   it("has no average with nothing building", () => {
-    expect(rightNow([])).toEqual({ runs: 0, gates: 0, building: 0, buildMinutes: undefined, waiting: 0, blocked: 0 });
+    expect(rightNow([])).toEqual({ runs: 0, gates: 0, building: 0, buildMinutes: undefined, freeing: 0, waiting: 0, blocked: 0 });
+  });
+
+  it("counts a run asked to stop as freeing up only while it holds a slot and no gate", () => {
+    const stop = { stop_requested: true };
+    const now = rightNow([status([run(1), run(2, stop), run(3, { ...stop, holds_gate: true }), run(4, { ...stop, holds_slot: false })])]);
+    expect(now).toMatchObject({ runs: 3, building: 2, freeing: 1 });
+  });
+});
+
+describe("slotRoom", () => {
+  const machine = (max_sessions: number | undefined, over: Partial<Parameters<typeof slotRoom>[1][number]> = {}) => ({
+    listed: true,
+    status: "online" as const,
+    ...(max_sessions !== undefined && { limits: { max_sessions, max_load_per_core: 2, min_free_disk: 0 } }),
+    ...over,
+  });
+
+  it("is Runs at once, or what the machines hold together when that is less", () => {
+    expect(slotRoom(20, [machine(10), machine(6)], false)).toBe(16);
+    expect(slotRoom(12, [machine(10), machine(6)], false)).toBe(12);
+    expect(slotRoom(12, [machine(0), machine(6)], false)).toBe(6);
+  });
+
+  it("leaves out a machine that is offline or not in the fleet", () => {
+    expect(slotRoom(20, [machine(10), machine(6, { status: "offline" }), machine(3, { listed: false })], false)).toBe(10);
+  });
+
+  it("is Runs at once when no machine is known, one has no limit, or builds can go to Vims", () => {
+    expect(slotRoom(20, [], false)).toBe(20);
+    expect(slotRoom(20, [machine(4), machine(NO_MAX_SESSIONS)], false)).toBe(20);
+    expect(slotRoom(20, [machine(4), machine(undefined)], false)).toBe(20);
+    expect(slotRoom(20, [machine(4)], true)).toBe(20);
   });
 });

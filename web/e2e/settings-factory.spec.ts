@@ -1,0 +1,64 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const openFactory = async (page: Page) => {
+  await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/factory`);
+  await expect(page.getByRole("spinbutton", { name: "Runs at once" })).toHaveValue(/^\d+$/);
+};
+const bar = (page: Page) => page.getByRole("region", { name: "Unsaved changes" });
+const save = async (page: Page) => {
+  await bar(page).getByRole("button", { name: /^Save/ }).click();
+  await expect(bar(page)).toHaveCount(0);
+};
+
+test("Settings → Factory keeps Runs at once and Hold back across a reload, and turning claiming off greys its banner", async ({ page }) => {
+  await openFactory(page);
+  const runs = page.getByRole("spinbutton", { name: "Runs at once" });
+  const hold = page.getByRole("combobox", { name: "Hold back" });
+  const claiming = page.getByRole("switch", { name: "Claim new issues" });
+  const banner = page.locator('[data-land="paused"]');
+  const before = { runs: await runs.inputValue(), hold: await hold.inputValue() };
+  const raised = String(Number(before.runs) + 2);
+  await expect(claiming).toBeChecked();
+  await expect(banner).toContainText("looks for issues every");
+  const green = await banner.evaluate((one) => getComputedStyle(one).backgroundColor);
+
+  await runs.fill(raised);
+  await hold.selectOption("defer_bulk");
+  await claiming.click();
+  await save(page);
+  try {
+    await page.reload();
+    await expect(runs).toHaveValue(raised);
+    await expect(hold).toHaveValue("defer_bulk");
+    await expect(claiming).not.toBeChecked();
+    await expect(banner.getByText("Active runs will finish.").filter({ visible: true })).toHaveCount(1);
+    await expect(banner).not.toContainText("looks for issues every");
+    expect(await banner.evaluate((one) => getComputedStyle(one).backgroundColor)).not.toBe(green);
+  } finally {
+    await openFactory(page);
+    await runs.fill(before.runs);
+    await hold.selectOption(before.hold);
+    if (!(await claiming.isChecked())) await claiming.click();
+    if (await bar(page).count()) await save(page);
+  }
+});
+
+test.describe("Settings → Factory on a phone", () => {
+  test.use({ viewport: { width: 390, height: 1307 } });
+
+  test("follows the drawn order with no sideways scroll, and opens a row's help in place", async ({ page }) => {
+    await openFactory(page);
+    const names = ["Runs", "When the model pool is spent", "Timing", "Related settings", "Build agent", "Status"];
+    const tops = await Promise.all(["Factory", ...names].map(async (name) => (await page.getByTestId("settings-content").getByRole("heading", { name, exact: true }).first().boundingBox())!.y));
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+    const content = page.getByTestId("settings-content");
+    expect(await content.evaluate((pane) => pane.scrollWidth - pane.clientWidth)).toBe(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+    expect(await content.evaluate((pane) => [...pane.querySelectorAll<HTMLElement>("*")].filter((one) => one.getBoundingClientRect().right > window.innerWidth).length)).toBe(0);
+
+    const help = page.getByText("How many runs build at the same time across the fleet.");
+    await expect(help).toBeHidden();
+    await page.getByRole("button", { name: "About Runs at once" }).click();
+    await expect(help).toBeVisible();
+  });
+});
