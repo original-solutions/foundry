@@ -34,17 +34,18 @@ interface Fleet {
   elsewhere?: AgentHeld[];
   accounts?: AccountRecord[];
   gateway?: GatewayKeys | null;
+  disabled?: string[];
 }
 
 let update: (next: Fleet) => void;
 
 function Box({ first, schedulable }: { first: Fleet; schedulable: boolean }) {
   const launch = useCreateWorkspace();
-  const [{ agents = [], elsewhere = [], accounts, gateway = null }, setFleet] = useState(first);
+  const [{ agents = [], elsewhere = [], accounts, gateway = null, disabled = [] }, setFleet] = useState(first);
   useEffect(() => {
     update = setFleet;
   }, []);
-  const given = settings();
+  const given = settings({ accounts: { providers: { codex: { disabled } } } });
   const held = { logins: [], skill: false, default: null, gateway, vims: null, agents };
   const protocol = Math.max(ANTIGRAVITY_SINCE, GROK_SINCE);
   return withFleet(<Composer id="task" projects={[demo]} workspaces={[]} launch={launch} onCreated={() => {}} doneLabel="Close" settings={given} held={held} schedulable={schedulable} />, {
@@ -246,6 +247,14 @@ describe("the agent the new task form starts on", () => {
     await pick("gpt-5-codex");
     await pick("Codex");
     expect(await started(again)).toMatchObject({ provider: "codex", account: "codex/z" });
+  });
+
+  it("drops a picked Codex account that is disabled before Start, and sends the one that can start", async () => {
+    const reads = await show({ agents: [codex], accounts: [work, second] });
+    await modelButton("gpt-5-codex");
+    await pick("Codex");
+    act(() => update({ agents: [codex], accounts: [work, second], disabled: ["codex/work"] }));
+    expect(await started(reads)).toMatchObject({ provider: "codex", account: "codex/z" });
   });
 
   it("keeps the Codex account when Codex is picked again and no other can start", async () => {
