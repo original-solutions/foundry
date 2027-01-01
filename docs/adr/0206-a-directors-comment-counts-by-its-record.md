@@ -12,21 +12,21 @@ ADR 0199 has the Director press the card's own buttons. No card has a button tha
 
 - `comment` and `close` each get a route on the machine that holds the project's lease: `POST /api/projects/{id}/issues/{issue}/director-comment` and `/director-close`. The acting coordinator presses them over loopback, as ADR 0199 has it for the others.
 - A build is given the text from the action record, and only from one that is `done`. The comment on GitHub is the public copy. A press of the route by itself posts a comment and leaves no record, so it reaches no session.
-- Each text has an id made from its action's key. The run's ledger keeps the id when the text is sent or put in a launch message, so a run has each text once. The ids are compared, never the times.
+- Each text has an id made from its action's key. The run's ledger keeps the id when the text is sent or put in a launch message, so a run has each text once. The ids are compared, never the times. A text put in a launch message counts as had only when a session started after it, so a run whose launch failed gives the text again.
 - The Director's texts follow the instructors' ones, and the launch message says that the issue's body and an instructor's comment win.
 - A comment does not resume a stuck run. `retry` and `resume` are actions of their own, and a person who wants both asks for both.
 - The marker holds the action's key: `<!-- foundry-director-act {key} -->`. A route that finds a comment with that marker by the project's own identity does not post it again. A stranger's copy of the marker is not found.
 - Because the routes look before they post, a `comment` or `close` found as `asked` is pressed again. This differs from ADR 0199, where one is only looked at. The press finishes a close whose comment is already there.
 - A close reads the issues it releases before it closes, from GitHub's links and from the `Depends on` lines of the project's open issues, and again when it finds the issue closed with its own comment.
-- A close reads the issue's runs, labels and open pull requests again right before it comments, and again right before it closes. A run claimed during the one GitHub call that follows a read is not seen. A lock shared with the claim was not added for that.
-- While no machine holds the project's lease, the route refuses with the reason `no_lease`. A `comment` or `close` found as `asked` and refused so stays `asked` and is pressed again on each look, up to 150 looks, about 5 minutes, which is longer than a lease takes to pass to another machine. After that its result is `unknown`. A first press refused so is `refused`, because nothing was posted.
+- A close reads the issue's open pull requests, and then its runs, again right before it comments, and again right before it closes. A run claimed, or a pull request opened, during the one GitHub call that follows a read is not seen. A lock shared with the claim was not added for that.
+- While no machine holds the project's lease, the route refuses with the reason `no_lease`. A `comment` or `close` found as `asked` and refused so stays `asked` and is pressed again on each look, up to 150 looks, about 5 minutes, which is longer than a lease takes to pass to another machine. After that its result is `unknown`. The looks are counted for each action and start again when a coordinator takes the role again. While one waits, later actions on the same project wait behind it and other projects' actions go on. A first press refused so is `refused`, because nothing was posted.
 - A build reads only the actions on its own issue, through an index on the repo and the issue. A `done` comment is kept when a summary covers its reply, because a later attempt still needs it. It goes with a later summary once the Director has closed the issue after the comment.
 
 ## Consequences
 
 - A comment whose result is `unknown` reaches no build, though it may be on GitHub. A person reads the line and asks again.
 - The comment that closes an issue is an explanation and never an instruction, so no build is given it.
-- A Director's comment on an issue whose pull request is open starts one feedback round, as an instructor's does, and keeps the pull request out of the queue until the round passes. That begins when the factory reads the comment, once every `feedback_seconds`. Until then the pull request can merge (ADR 0181).
+- A Director's comment on an issue whose pull request is open starts one feedback round, as an instructor's does, and keeps the pull request out of the queue until the round passes. That begins when the factory reads the comment, at the fleet's **Check PRs for feedback every** setting. Until then the pull request can merge (ADR 0181).
 - The store holds no record of an issue that a merge or a person closed. A comment on one is kept, as one small record that only a build of that issue reads.
 - An issue closed and later opened again does not give its next build the comments that went. They are still on GitHub.
 - An older machine is sent neither record, and is asked for neither call.
@@ -38,6 +38,6 @@ ADR 0199 has the Director press the card's own buttons. No card has a button tha
 - `crates/foundryd/src/factory/director_records.rs`: `comments_on`, `Said`
 - `crates/foundryd/src/store/factory.rs`: `director_actions_on`, `outlives_its_summary`
 - `crates/foundryd/src/factory/director_thread/acts.rs`: `NO_LEASE`, `WAITS`
-- `crates/foundryd/src/factory/runs/director_says.rs`: `unsent`, `give_at_launch`, `paragraph`
+- `crates/foundryd/src/factory/runs/director_says.rs`: `unsent`, `had_by`, `give_at_launch`, `paragraph`
 - `crates/foundryd/src/factory/messages.rs`: `directors_comments_paragraph`
 - `crates/foundry-proto/src/messages.rs`: `DIRECTOR_COMMENTS_SINCE`
