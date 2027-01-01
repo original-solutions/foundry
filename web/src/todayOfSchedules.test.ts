@@ -53,6 +53,8 @@ describe("todayOf", () => {
     const later = { every: "day", hour: 18, minute: 0 } as const;
     expect(marks([schedule({ paused: true, next: null, when: later })])).toEqual([]);
     expect(marks([schedule({ paused: true, next: null, when: later, fired: at(10, 8) })])).toEqual(["08:00 fired"]);
+    const stillListed = today([schedule({ paused: true, next: at(10, 18), when: later })]);
+    expect(stillListed).toMatchObject({ marks: [], next: undefined });
   });
 
   it("has no mark and no next run for a schedule whose project was removed", () => {
