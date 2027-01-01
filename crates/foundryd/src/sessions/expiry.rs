@@ -611,6 +611,7 @@ mod tests {
                 body.account = Some(SessionAccount {
                     identity: IdentityKey::new("grok", "a"),
                     directory: home.to_string_lossy().into_owned(),
+                    past_gateway: false,
                 });
             });
             let effort = "high".to_owned();

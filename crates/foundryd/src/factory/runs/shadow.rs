@@ -2,27 +2,28 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::factory::{HostKind, Provider, RunEvent, RunId};
+use foundry_proto::factory::{HostKind, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
 
 use super::binding;
 use super::faults::Faults;
 use super::gating::{
-    COUNCIL_LOST, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
-    reviewed_by_review_gate,
+    COUNCIL_LOST, COUNCIL_NOT_STARTED, COUNCIL_START_EVERY, CouncilOf, SEAT_SILENT, UNSEEN_PASSES,
+    reviewed_by_review_gate, with_its_reviewer,
 };
 use super::merging;
 use super::progress::{Seen, read_progress, run_of_build_name, step_text};
 use super::{RunContext, RunError};
 use crate::factory::config::Review;
-use crate::factory::council::{self, MergeFacts, SeatVerdict};
+use crate::factory::council::{self, MergeFacts, SeatVerdict, ready};
 use crate::factory::gate;
 use crate::factory::github::{CouncilPoster, PullRequest};
 use crate::factory::ledger::LedgerError;
 use crate::factory::ledger::events::{Cause, CauseStep};
 use crate::factory::ledger::steps::{CouncilKind, CouncilSeatEnd, Step};
 use crate::factory::placing::{self, GateRoom};
+use crate::factory::text::has_word;
 use crate::factory::worker::{
     CouncilDone, CouncilFindingState, CouncilReviewRead, CouncilReviewStart, CouncilSeatStart,
     Target, WorkerError,
@@ -32,6 +33,39 @@ const TURNS: usize = 2;
 const SEATS_OF_AN_OLD_RECORD: usize = CouncilLens::ALL.len();
 const COMMENT: &str = "the shadow review's comment";
 const NOT_SHOWN: &str = "its workspace is not in the fleet";
+const NO_MACHINE_READY: &str = "no machine has every account and agent the council's seats need";
+const MACHINE_NOT_READY: &str =
+    "its machine no longer has every account and agent the council's seats need";
+const ACCOUNT_NOT_USED: &str = "an account a seat runs on could not be used";
+const MACHINE_COULD_NOT: &str = "its machine could not run the council";
+
+const WORKSPACE_NOT_MADE: &str = "the council's workspace could not be made: ";
+const STATE_NOT_READ: &str = "the council review's state could not be read: ";
+
+#[derive(Clone, Debug)]
+struct Refused {
+    whole: String,
+    quoted: String,
+}
+
+impl Refused {
+    fn after(fixed: &str, quoted: String) -> Self {
+        Self {
+            whole: format!("{fixed}{quoted}"),
+            quoted,
+        }
+    }
+
+    fn by_the_worker(reason: String, quoted: Option<String>) -> Self {
+        let quoted = quoted
+            .filter(|quoted| reason.contains(quoted.as_str()))
+            .unwrap_or_else(|| reason.clone());
+        Self {
+            whole: reason,
+            quoted,
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Shadows {
@@ -92,7 +126,7 @@ struct Kept {
     created: bool,
     machine: Option<MachineId>,
     sent: Option<Sent>,
-    refused: Option<String>,
+    refused: Option<Refused>,
 }
 
 impl Kept {
@@ -400,11 +434,11 @@ impl Driver<'_, '_> {
             return self.archive(shadow);
         }
         let refused = self.kept(&shadow.name).and_then(|kept| kept.refused);
-        self.incomplete(
-            shadow,
-            &read_progress(&events),
-            refused.or(gone).as_deref().unwrap_or(NOT_SHOWN),
-        )
+        let seen = read_progress(&events);
+        match refused {
+            Some(refused) => self.incomplete(shadow, &seen, &refused),
+            None => self.incomplete_as_said(shadow, &seen, gone.as_deref().unwrap_or(NOT_SHOWN)),
+        }
     }
 
     fn kept(&self, name: &str) -> Option<Kept> {
@@ -436,12 +470,13 @@ impl Driver<'_, '_> {
         if placed_in.is_some_and(|placed| placed != workspace.to_string()) {
             return self.ctx.archive(workspace);
         }
-        let could_not = |why: &str| self.incomplete(shadow, &read_progress(&events), why);
+        let could_not = |why: &Refused| self.incomplete(shadow, &read_progress(&events), why);
+        let as_said = |why: &str| self.incomplete_as_said(shadow, &read_progress(&events), why);
         if let Some(reason) = kept.as_ref().and_then(|kept| kept.refused.as_ref()) {
             return could_not(reason);
         }
         if let Some(reason) = self.machine_gone(shadow) {
-            return could_not(&reason);
+            return as_said(&reason);
         }
         if let Some(kept) = kept.as_ref().filter(|kept| kept.sent.is_none()) {
             return self.send(shadow, workspace, kept.clone());
@@ -462,19 +497,24 @@ impl Driver<'_, '_> {
             {
                 self.send(shadow, workspace, self.fresh(shadow, &events)?)
             }
-            Ok(CouncilReviewRead::Lost) => could_not(COUNCIL_LOST),
-            Ok(CouncilReviewRead::CouldNotRun { reason, .. }) => could_not(&reason),
+            Ok(CouncilReviewRead::Lost) => as_said(COUNCIL_LOST),
+            Ok(CouncilReviewRead::CouldNotRun { reason, quoted, .. }) => {
+                could_not(&Refused::by_the_worker(reason, quoted))
+            }
             Ok(CouncilReviewRead::Done(done)) => {
                 self.complete(shadow, &events, kept.as_ref(), done)
             }
             Ok(CouncilReviewRead::Unknown) if self.reads_left(shadow) => Ok(()),
             Ok(CouncilReviewRead::Unknown) => {
-                could_not("the council review's state is one this build does not know")
+                as_said("the council review's state is one this build does not know")
             }
             Err(error) if self.reads_left(shadow) => Err(error.into()),
-            Err(error) => could_not(&format!(
-                "the council review's state could not be read: {error}"
-            )),
+            Err(error) => {
+                let whole = error.to_string();
+                let said = error.into_reason();
+                let kind = whole.strip_suffix(&said).unwrap_or_default();
+                could_not(&Refused::after(&format!("{STATE_NOT_READ}{kind}"), said))
+            }
         }
     }
 
@@ -550,6 +590,13 @@ impl Driver<'_, '_> {
         kept.created = true;
         kept.machine = shadow.machine.or(kept.machine);
         self.keep(&shadow.name, kept.clone());
+        if let Some(reason) = kept.machine.and_then(|machine| {
+            self.ctx
+                .seats_missing_on(self.shared, &kept.start.seats, machine)
+        }) {
+            let events = self.ctx.ledger.read(&shadow.run)?;
+            return self.could_not_run(shadow, &read_progress(&events), MACHINE_NOT_READY, &reason);
+        }
         let given = open_in(&kept.start);
         let last =
             put(&self.ctx.ledger.read(&shadow.run)?, shadow.k).filter(|put| put.given == given);
@@ -580,7 +627,7 @@ impl Driver<'_, '_> {
                 return Ok(());
             }
             Err(WorkerError::Unreachable(_) | WorkerError::NotRouted(_)) => kept.sent = None,
-            Err(error) => kept.refused = Some(self.ctx.council_refused(error)),
+            Err(error) => kept.refused = Some(self.refused(COUNCIL_NOT_STARTED, error)),
         }
         self.keep(&shadow.name, kept);
         Ok(())
@@ -592,6 +639,10 @@ impl Driver<'_, '_> {
         let Some(pr) = pull_request_of(&seen).filter(|_| !seen.finished) else {
             return Ok(());
         };
+        let config = with_its_reviewer(self.ctx, run, &events, self.ctx.config.clone())?;
+        if config.review != Review::Shadow {
+            return Ok(());
+        }
         let mut taken = recorded(&events);
         taken.extend(
             live.iter()
@@ -666,12 +717,15 @@ impl Driver<'_, '_> {
         let ctx = self.ctx;
         let poster = self.poster()?;
         let recorded = seats_started(&ctx.ledger.read(&shadow.run)?, shadow.k);
-        let mut wanted =
-            placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id);
-        if let Some(seats) = &recorded {
-            let providers: Vec<Provider> = seats.iter().map(|seat| seat.provider).collect();
-            wanted = wanted.seats_on(self.shared, &providers);
+        let seats = recorded
+            .clone()
+            .unwrap_or_else(|| ctx.council_seats(self.shared));
+        if let Some(missing) = ctx.seats_not_ready(self.shared, &seats) {
+            let reason = format!("no machine can run the council's seats: {missing}");
+            return self.could_not_run(shadow, seen, NO_MACHINE_READY, &reason);
         }
+        let wanted = placing::For::project(&ctx.project.fleet_login, self.shared, ctx.project.id)
+            .ready_for(self.shared, ready::wanted(&seats));
         let Ok(machine) = self.room.place(
             ctx.view,
             self.shared,
@@ -724,10 +778,7 @@ impl Driver<'_, '_> {
             Ok(workspace) => self.send(shadow, workspace, kept)?,
             Err(RunError::Worker(WorkerError::Unreachable(_))) => {}
             Err(RunError::Worker(error)) => {
-                let reason = format!(
-                    "the council's workspace could not be made: {}",
-                    ctx.hide(&error.into_reason())
-                );
+                let reason = self.refused(WORKSPACE_NOT_MADE, error);
                 kept.refused = Some(reason.clone());
                 self.keep(&shadow.name, kept);
                 self.incomplete(shadow, seen, &reason)?;
@@ -842,11 +893,77 @@ impl Driver<'_, '_> {
         Ok(poster.post(self.ctx.repo(), pr, &text, &marker)?)
     }
 
-    fn incomplete(&self, shadow: &Shadow, seen: &Seen, reason: &str) -> Result<(), RunError> {
+    fn refused(&self, before: &str, error: WorkerError) -> Refused {
+        Refused::after(before, self.ctx.hide(&error.into_reason()))
+    }
+
+    fn incomplete(&self, shadow: &Shadow, seen: &Seen, refused: &Refused) -> Result<(), RunError> {
+        let public = if self.names_an_account(shadow, &refused.quoted)? {
+            ACCOUNT_NOT_USED
+        } else if self.names_a_machine(&refused.quoted) {
+            MACHINE_COULD_NOT
+        } else {
+            &refused.whole
+        };
+        self.could_not_run(shadow, seen, public, &refused.whole)
+    }
+
+    fn incomplete_as_said(
+        &self,
+        shadow: &Shadow,
+        seen: &Seen,
+        reason: &str,
+    ) -> Result<(), RunError> {
+        self.could_not_run(shadow, seen, reason, reason)
+    }
+
+    fn names_a_machine(&self, reason: &str) -> bool {
+        let reason = reason.to_lowercase();
+        self.shared
+            .machines
+            .iter()
+            .any(|machine| has_word(&reason, &machine.name.to_lowercase(), char::is_alphanumeric))
+    }
+
+    fn names_an_account(&self, shadow: &Shadow, reason: &str) -> Result<bool, RunError> {
+        let reason = reason.to_lowercase();
+        let seats = seats_started(&self.ctx.ledger.read(&shadow.run)?, shadow.k);
+        let of_seats = seats
+            .into_iter()
+            .flatten()
+            .filter_map(|seat| seat.account)
+            .map(|account| account.email().to_lowercase());
+        let of_fleet = self
+            .ctx
+            .view
+            .accounts()
+            .iter()
+            .map(|account| account.email.to_lowercase());
+        Ok(of_seats
+            .chain(of_fleet)
+            .any(|email| has_word(&reason, &email, char::is_alphanumeric)))
+    }
+
+    fn could_not_run(
+        &self,
+        shadow: &Shadow,
+        seen: &Seen,
+        public: &str,
+        full: &str,
+    ) -> Result<(), RunError> {
         let comment = self.posted(shadow, self.pull_request(seen)?, |hide| {
-            Ok(council::shadow_incomplete_text(reason, hide))
+            Ok(council::shadow_incomplete_text(public, hide))
         })?;
-        self.record(shadow, seen, Vec::new(), false, comment)?;
+        let why = (public != full).then(|| self.ctx.hide(full));
+        if let Some(why) = &why {
+            tracing::warn!(
+                run = %shadow.run,
+                review = shadow.k,
+                "factory: a shadow review could not run: {why}"
+            );
+        }
+        let kept = why.map(|why| Step::CouncilShadowWhy { k: shadow.k, why });
+        self.record(shadow, seen, kept.into_iter().collect(), false, comment)?;
         self.archive(shadow)
     }
 
@@ -888,11 +1005,11 @@ impl Driver<'_, '_> {
         let ctx = self.ctx;
         let seen = read_progress(events);
         let Some(said) = ctx.council_said(done.seats)? else {
-            return self.incomplete(shadow, &seen, SEAT_SILENT);
+            return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         };
         let started = seats_started(events, shadow.k);
         if !council::all_answered(started.as_deref(), &said.seats) {
-            return self.incomplete(shadow, &seen, SEAT_SILENT);
+            return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         }
         let pr = self.pull_request(&seen)?;
         let tip = if merging::queued(self.shared, ctx.project.id) {
@@ -933,10 +1050,12 @@ impl Driver<'_, '_> {
                 .flatten()
                 .filter_map(|id| after.get(id))
                 .collect();
+            let started = started.as_deref().unwrap_or_default();
             let Some(tip) = &tip else {
                 return Ok(council::shadow_text_while_queued(
                     diff_facts.as_deref(),
                     &said.seats,
+                    started,
                     &held,
                     hide,
                 ));
@@ -950,7 +1069,13 @@ impl Driver<'_, '_> {
                 base_is_tip: given.as_ref().map(|given| given.base == *tip),
                 ..self.as_it_stands(shadow, events, &seen, pr, pull.as_ref())?
             };
-            Ok(council::shadow_text(&facts, &said.seats, &held, hide))
+            Ok(council::shadow_text(
+                &facts,
+                &said.seats,
+                started,
+                &held,
+                hide,
+            ))
         })?;
         let written = match given {
             Some(given) if !saved(events, |review| review == shadow.k) => {
@@ -1073,6 +1198,7 @@ impl Driver<'_, '_> {
             Step::CouncilShadowChosen { .. } => "council-shadow-chosen",
             Step::CouncilShadowAsked { .. } => "council-shadow-asked",
             Step::CouncilShadowStarted { .. } => "council-shadow-started",
+            Step::CouncilShadowWhy { .. } => "council-shadow-why",
             _ => "council-shadow",
         };
         match self

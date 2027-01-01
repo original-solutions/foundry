@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use foundry_proto::factory::RunEvent;
 
-use super::{Gate, Kind, Log, gate_pass, read_progress};
+use super::{Gate, Kind, Log, passed_by, read_progress};
 use crate::factory::config::Review;
 use crate::factory::github::TrackerError;
 use crate::factory::github::read::{Comparison, MAX_COMPARED_FILES};
@@ -136,7 +136,7 @@ fn started_once(since: &[RunEvent]) -> bool {
 }
 
 fn really_reviewed(round: &ConflictRound<'_>, review: Review) -> Option<String> {
-    let pass = gate_pass(round.before, review)?;
+    let pass = passed_by(round.before, review)?;
     if !pass.reviewed || !pass.head.eq_ignore_ascii_case(&round.head) {
         return None;
     }

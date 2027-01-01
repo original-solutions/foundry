@@ -47,6 +47,10 @@ fn raised(id: &str, site: Option<(&str, u32)>, text: &str) -> Step {
 }
 
 fn configured(machine: &Served, review: &str) {
+    configured_with(machine, &format!("review: {review}"));
+}
+
+fn configured_with(machine: &Served, review: &str) {
     machine.hub.set_tip(REPO, "main", HEAD);
     machine.hub.put_file(
         REPO,
@@ -54,7 +58,7 @@ fn configured(machine: &Served, review: &str) {
         HEAD,
         &format!(
             "factory:\n  instructors: [softfac-bot]\n  base: main\n  provision: []\n  \
-                     gate: [cargo test]\n  review: {review}\n  \
+                     gate: [cargo test]\n  {review}\n  \
                      limits: {{ minutes: 90, gate_retries: 2 }}\n  autonomy: pr\n"
         ),
     );
@@ -715,5 +719,50 @@ async fn a_closed_finding_and_one_no_saved_review_lists_are_neither_read_nor_set
         assert_eq!(answer["field"], json!("ids"), "{answer}");
         let error = answer["error"].as_str().unwrap();
         assert!(error.contains(id) && !error.contains("c1"), "{answer}");
+    }
+}
+
+mod the_council_gate {
+    use super::*;
+    use foundry_proto::settings::CouncilGate;
+
+    fn at(gate: CouncilGate) -> Option<ProjectFactory> {
+        Some(ProjectFactory {
+            council_gate: Some(gate),
+            ..on().unwrap()
+        })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn an_open_finding_is_settled_while_the_council_decides_and_after_it_is_off() {
+        for gate in [CouncilGate::Decides, CouncilGate::Off] {
+            let fleet = fleet(1, &format!("https://github.com/{REPO}"), at(gate)).await;
+            configured_with(&fleet[0], "review_gate: true");
+            stuck(&fleet[0]);
+            let ask = json!({ "ids": ["c1", "c2"], "reason": "fine" });
+            let (status, answer) = fleet[0].post(&path("settle"), Some(ask)).await;
+            assert_eq!(status, 200, "{gate:?}: {answer}");
+            let settled: Vec<String> = settles(&fleet[0])
+                .into_iter()
+                .map(|settle| settle.finding)
+                .collect();
+            assert_eq!(settled, ["c1", "c2"], "{gate:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_file_that_names_review_gate_still_refuses_a_settle_under_any_gate() {
+        let fleet = fleet(
+            1,
+            &format!("https://github.com/{REPO}"),
+            at(CouncilGate::Decides),
+        )
+        .await;
+        configured(&fleet[0], "review-gate");
+        stuck(&fleet[0]);
+        let ask = json!({ "ids": ["c1"], "reason": "fine" });
+        let (status, answer) = fleet[0].post(&path("settle"), Some(ask)).await;
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(settles(&fleet[0]), Vec::new());
     }
 }
