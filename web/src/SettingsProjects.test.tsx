@@ -2897,6 +2897,38 @@ describe("SettingsProjects setting access", () => {
       expect(region.textContent).toBe(result);
     });
 
+    it("keeps one project's Try again out of the next project, which is not on GitHub", async () => {
+      const { reply } = heldReads();
+      await show({ factory: both, council: "advises" }, "foundry");
+      await reply(1, 502, { error: "GitHub did not answer" });
+      fireEvent.click(await tryAgain());
+      await reply(2, 200, config);
+      await waitFor(() => expect(statuses()).toBe("Foundry read .dw/config.yml. It does not set this."));
+      await go("demo");
+      expect(within(settingRow("demo", "Council review")).getByRole("status").textContent).toBe("");
+    });
+
+    it("keeps one project's Try again out of the next project's first read", async () => {
+      const answers: ((reply: Response) => void)[] = [];
+      fakeDaemon({
+        "GET /api/projects/p2/factory-config": () => json(502, { error: "GitHub did not answer" }),
+        "GET /api/projects/p1/factory-config": () => new Promise<Response>((answer) => answers.push(answer)),
+      });
+      const projects: Project[] = [{ id: "p1", name: "demo", repo: "https://github.com/o/demo.git" }, { id: "p2", name: "foundry", repo: "https://github.com/o/foundry.git" }];
+      await show({ projects, factory: both, council: "advises" }, "foundry");
+      fireEvent.click(await tryAgain());
+      await go("demo");
+      const next = () => settingRow("demo", "Council review");
+      await within(next()).findByText(checking);
+      await waitFor(() => expect(answers).toHaveLength(1));
+      (document.activeElement as HTMLElement).blur();
+      expect(document.activeElement).toBe(document.body);
+      await act(async () => answers[0](json(200, config)));
+      await within(next()).findByText("Inherited");
+      expect(within(next()).getByRole("status").textContent).toBe("");
+      expect(document.activeElement).toBe(document.body);
+    });
+
     it("leaves the focus where the person moved it while Try again reads", async () => {
       const { reply } = heldReads();
       await show({ factory: both, council: "advises" }, "foundry");

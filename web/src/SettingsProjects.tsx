@@ -799,7 +799,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
             {SETTINGS.map((setting) => (
               <SettingRow key={setting} project={p} saved={saved} factoryOn={claimsWork(saved, now, p.id)} status={shown?.status ?? status} setting={setting} draft={draft} state={state} machines={machines} logins={logins} />
             ))}
-            <CouncilRow project={p} draft={draft} file={file} source={source} />
+            <CouncilRow key={p.id} project={p} draft={draft} file={file} source={source} />
             <BuilderRow project={p} draft={draft} state={state} machines={machines} />
           </tbody>
         </table>
