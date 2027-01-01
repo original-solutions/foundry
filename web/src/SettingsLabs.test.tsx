@@ -126,6 +126,7 @@ describe("the Labs page", () => {
     fireEvent.click(open());
     await waitFor(() => expect(screen.getByLabelText("path").textContent).toBe("/"));
     expect(inView(["merge", "next"])).toBe("next");
+    expect(inView(["merge", "next", "building"])).toBe("next");
   });
 
   it("lands on the switch from Jump to", async () => {
