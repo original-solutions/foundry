@@ -138,6 +138,7 @@ async fn its_profile_and_folder_go_with_it_and_another_machines_session_is_untou
         account: Some(SessionAccount {
             identity: IdentityKey::new("org", "a@example.com"),
             directory: f.home.path().to_string_lossy().into_owned(),
+            past_gateway: false,
         }),
         ..unsettled(&f)
     };

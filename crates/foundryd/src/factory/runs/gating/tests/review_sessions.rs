@@ -8648,6 +8648,141 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         );
                     }
 
+                    mod the_council_gate {
+                        use super::*;
+                        use crate::factory::config::Review;
+                        use crate::factory::ledger::steps::Step;
+                        use crate::factory::runs::gating::with_its_reviewer;
+                        use foundry_proto::settings::CouncilGate;
+
+                        fn paused_with_the_council(flow: &mut Flow, gateway: bool) -> GateStep {
+                            flow.rig.config.review = Review::Council;
+                            with_the_council(flow, gateway, true)
+                        }
+
+                        fn with_the_council(
+                            flow: &mut Flow,
+                            gateway: bool,
+                            paused: bool,
+                        ) -> GateStep {
+                            let mut held =
+                                super::super::super::super::super::gate_session_in_ci::gate_machine(
+                                );
+                            if !gateway {
+                                held.gateway = None;
+                            }
+                            let mut settings = shared();
+                            if paused {
+                                settings.paused.extend([builder(), machine()]);
+                            }
+                            flow.rig.view = StoreView::builder()
+                                .online(builder())
+                                .online(machine())
+                                .sample(sample(builder(), 0))
+                                .sample(sample(machine(), 0))
+                                .held(builder(), held.clone())
+                                .speaks(builder(), foundry_proto::messages::COUNCIL_GATE_SINCE)
+                                .held(machine(), held)
+                                .speaks(machine(), foundry_proto::messages::COUNCIL_GATE_SINCE)
+                                .session(session_record(
+                                    builder(),
+                                    session(),
+                                    workspace(),
+                                    SessionState::Idle,
+                                ))
+                                .turn(SessionTurn {
+                                    session: session(),
+                                    workspace: workspace(),
+                                    project: project_id(),
+                                    turn: 2,
+                                    prompts: 2,
+                                    question: false,
+                                })
+                                .build();
+                            advance(
+                                &flow.rig.ctx(),
+                                &flow.run,
+                                &settings,
+                                &mut open_slots(),
+                                &Alone,
+                            )
+                            .unwrap()
+                        }
+
+                        #[test]
+                        fn a_ruled_gate_that_moved_to_a_council_whose_seats_are_missing_could_not_run_though_its_machines_are_paused()
+                         {
+                            let mut flow = arbitrated();
+                            wrong(&mut flow);
+                            let step = paused_with_the_council(&mut flow, false);
+                            assert!(matches!(step, GateStep::BackingOff { .. }), "{step:?}");
+                            let steps = flow.rig.steps(&flow.run);
+                            assert!(
+                                steps
+                                    .iter()
+                                    .any(|step| step.starts_with("review-could-not-run ")
+                                        && step.contains("with the council's seats: ")),
+                                "{steps:?}"
+                            );
+                            no_ruled_gate(&flow);
+                        }
+
+                        fn reviewer_at(flow: &Flow, gate: CouncilGate) -> Review {
+                            flow.rig.reads.lock().unwrap().begin_pass();
+                            let config = flow.rig.config.clone().with_gate(gate);
+                            let events = flow.rig.events(&flow.run);
+                            with_its_reviewer(&flow.rig.ctx(), &flow.run, &events, config)
+                                .unwrap()
+                                .review
+                        }
+
+                        #[test]
+                        fn a_ruled_gate_placed_for_the_council_is_marked_first_and_stays_with_it() {
+                            let mut flow = arbitrated();
+                            wrong(&mut flow);
+                            flow.rig.config.review_gate = true;
+                            flow.rig.config.review_set = false;
+                            flow.rig.config =
+                                flow.rig.config.clone().with_gate(CouncilGate::Decides);
+                            let mut step = with_the_council(&mut flow, true, false);
+                            for _ in 0..4 {
+                                if has_step(&flow.rig, &flow.run, "ruling-gate-requested ") {
+                                    break;
+                                }
+                                step = with_the_council(&mut flow, true, false);
+                            }
+                            let steps = flow.rig.steps(&flow.run);
+                            let at = |start: &str| {
+                                steps.iter().rposition(|step| step.starts_with(start))
+                            };
+                            let requested = at("ruling-gate-requested ")
+                                .unwrap_or_else(|| panic!("{step:?}: {steps:#?}"));
+                            let Step::RulingGateRequested { k, .. } =
+                                Step::parse(&steps[requested])
+                            else {
+                                panic!("{}", steps[requested]);
+                            };
+                            let marked = at(&format!("gate-session-reviewer {k} council"))
+                                .unwrap_or_else(|| panic!("{steps:#?}"));
+                            assert!(marked < requested, "{steps:#?}");
+                            for gate in
+                                [CouncilGate::Decides, CouncilGate::Advises, CouncilGate::Off]
+                            {
+                                assert_eq!(reviewer_at(&flow, gate), Review::Council, "{gate:?}");
+                            }
+                        }
+
+                        #[test]
+                        fn a_ruled_gate_that_moved_to_a_ready_council_waits_for_a_paused_machine() {
+                            let mut flow = arbitrated();
+                            wrong(&mut flow);
+                            let step = paused_with_the_council(&mut flow, true);
+                            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+                            assert!(!has_step(&flow.rig, &flow.run, "review-could-not-run "));
+                            no_ruled_gate(&flow);
+                        }
+                    }
+
                     mod machine_pause {
                         use super::*;
 

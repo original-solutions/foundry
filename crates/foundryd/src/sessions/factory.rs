@@ -23,9 +23,9 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use foundry_proto::factory::{Provider, RunId};
+use foundry_proto::factory::{IdentityKey, Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::settings::{CouncilLens, LensSeat, SharedSettings};
+use foundry_proto::settings::{AddedLens, CouncilLens, LensSeat, SharedSettings};
 use foundry_proto::state::SessionState;
 use futures::future::BoxFuture;
 
@@ -128,9 +128,11 @@ pub struct CouncilStart {
     pub provider: Provider,
     pub project: ProjectId,
     pub lens: CouncilLens,
+    pub added: Option<AddedLens>,
     pub label: String,
     pub model: String,
     pub effort: String,
+    pub account: Option<IdentityKey>,
 }
 
 impl CouncilStart {
@@ -157,9 +159,16 @@ impl CouncilStart {
                     provider,
                     project,
                     lens: *lens,
+                    added: settings
+                        .council
+                        .lenses
+                        .iter()
+                        .find(|added| CouncilLens::Added(added.id) == *lens)
+                        .cloned(),
                     label,
                     model,
                     effort,
+                    account: seat.account.clone(),
                 }
             })
             .collect()
@@ -423,12 +432,14 @@ pub(super) struct FactoryLaunch {
     pub run: Option<RunId>,
     pub suite_elsewhere: bool,
     pub builder: String,
+    pub account: Option<IdentityKey>,
 }
 
 struct GateKind {
     mark: Mark,
     args: FactoryArgs,
     provider: Provider,
+    account: Option<IdentityKey>,
 }
 
 impl GateKind {
@@ -437,10 +448,11 @@ impl GateKind {
             mark,
             args,
             provider: Provider::Claude,
+            account: None,
         }
     }
 
-    fn council(provider: Provider, project: ProjectId) -> Self {
+    fn council(provider: Provider, project: ProjectId, account: Option<IdentityKey>) -> Self {
         Self {
             mark: Mark {
                 owner: MarkOwner::Project(project),
@@ -448,6 +460,7 @@ impl GateKind {
             },
             args: FactoryArgs::Council,
             provider,
+            account,
         }
     }
 
@@ -466,6 +479,7 @@ impl GateKind {
             hub: None,
             run: None,
             suite_elsewhere: false,
+            account: self.account,
         }
     }
 }
@@ -1672,7 +1686,7 @@ pub(super) async fn resumed_seat(
                 "this council seat's workspace has no record, so it cannot be resumed.".into(),
             )
         })?;
-    let seat = GateKind::council(resume.provider, project);
+    let seat = GateKind::council(resume.provider, project, None);
     Ok(Some(seat.launch(effort, generation, None)))
 }
 
@@ -1757,6 +1771,7 @@ async fn local_launch(
         hub: Some(hub),
         run: start.run,
         suite_elsewhere: start.suite_elsewhere,
+        account: None,
     })
 }
 
@@ -1954,13 +1969,14 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let name = start.label.replace('_', " ");
-        let provider = start.provider;
+        let (provider, account) = (start.provider, start.account);
         let start = GateStart {
             project: start.project,
             model: start.model,
             effort: start.effort,
         };
-        self.start_seat(workspace, worktree, provider, &name, start, first)
+        let kind = GateKind::council(provider, start.project, account);
+        self.start_named(workspace, worktree, &name, start, first, kind)
             .await
     }
 
@@ -1973,7 +1989,20 @@ impl Sessions {
         start: GateStart,
         first: Message,
     ) -> Result<SessionId, SessionError> {
-        let kind = GateKind::council(provider, start.project);
+        let kind = GateKind::council(provider, start.project, None);
+        self.start_named(workspace, worktree, name, start, first, kind)
+            .await
+    }
+
+    async fn start_named(
+        &self,
+        workspace: WorkspaceId,
+        worktree: &Path,
+        name: &str,
+        start: GateStart,
+        first: Message,
+        kind: GateKind,
+    ) -> Result<SessionId, SessionError> {
         let seat = self
             .start_gate_kind(workspace, worktree, start, first, kind)
             .await?;
@@ -1983,16 +2012,23 @@ impl Sessions {
         Ok(seat)
     }
 
-    pub async fn codex_factory_ready(&self) -> Result<(), SessionError> {
+    pub async fn codex_factory_ready(
+        &self,
+        account: Option<&IdentityKey>,
+    ) -> Result<(), SessionError> {
         self.inner
             .login
-            .choose_codex_for_factory_work(false)
+            .choose_codex_for_factory_work(account, false)
             .await
             .map(drop)
     }
 
-    pub async fn grok_seat_ready(&self) -> Result<(), SessionError> {
-        self.inner.login.choose_grok_for_a_seat().await.map(drop)
+    pub async fn grok_seat_ready(&self, account: Option<&IdentityKey>) -> Result<(), SessionError> {
+        self.inner
+            .login
+            .choose_grok_for_a_seat(account)
+            .await
+            .map(drop)
     }
 
     pub async fn antigravity_factory_ready(&self) -> Result<(), SessionError> {
@@ -2072,6 +2108,7 @@ impl Sessions {
                 run: None,
                 comment: None,
                 suite_elsewhere: false,
+                account: None,
             };
             inner
                 .start_kind(

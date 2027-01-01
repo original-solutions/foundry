@@ -4,9 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::{Provider, RunId};
+use foundry_proto::factory::{IdentityKey, Provider, RunId};
 use foundry_proto::ids::{SessionId, WorkspaceId};
-use foundry_proto::settings::CouncilLens;
 use futures::future::BoxFuture;
 use tokio::time::Instant;
 
@@ -118,7 +117,11 @@ pub(crate) trait CouncilHost: Send + Sync + 'static {
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>>;
 
-    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>>;
+    fn provider_ready(
+        &self,
+        provider: Provider,
+        account: Option<IdentityKey>,
+    ) -> BoxFuture<'static, Result<(), Refused>>;
 
     fn look(&self, session: SessionId, turn: u64) -> BoxFuture<'static, Result<Look, FailedTurn>>;
 
@@ -222,12 +225,16 @@ impl CouncilHost for LiveCouncil {
         })
     }
 
-    fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+    fn provider_ready(
+        &self,
+        provider: Provider,
+        account: Option<IdentityKey>,
+    ) -> BoxFuture<'static, Result<(), Refused>> {
         let sessions = self.sessions.clone();
         Box::pin(async move {
             match provider {
-                Provider::Codex => sessions.codex_factory_ready().await,
-                Provider::Grok => sessions.grok_seat_ready().await,
+                Provider::Codex => sessions.codex_factory_ready(account.as_ref()).await,
+                Provider::Grok => sessions.grok_seat_ready(account.as_ref()).await,
                 Provider::Antigravity => sessions.antigravity_factory_ready().await,
                 Provider::Claude | Provider::Unknown => Ok(()),
             }
@@ -613,6 +620,21 @@ fn could(kind: CouncilNoRun, reason: impl Into<String>, turn: Option<u64>) -> Co
     CouncilReviewRead::CouldNotRun {
         kind,
         reason: reason.into(),
+        quoted: None,
+        turn,
+    }
+}
+
+fn could_quoting(
+    kind: CouncilNoRun,
+    reason: impl Into<String>,
+    quoted: impl ToString,
+    turn: Option<u64>,
+) -> CouncilReviewRead {
+    CouncilReviewRead::CouldNotRun {
+        kind,
+        reason: reason.into(),
+        quoted: Some(quoted.to_string()),
         turn,
     }
 }
@@ -620,11 +642,12 @@ fn could(kind: CouncilNoRun, reason: impl Into<String>, turn: Option<u64>) -> Co
 fn no_verdict(parsed: &[Result<Verdict, NoVerdict>], turn: u64) -> Option<CouncilReviewRead> {
     parsed.iter().enumerate().find_map(|(at, answer)| {
         answer.as_ref().err().map(|no| {
-            let reason = match no {
-                NoVerdict::Missing => format!("seat {}: no verdict block", at + 1),
-                NoVerdict::Malformed(why) => format!("seat {}: {why}", at + 1),
+            let why = match no {
+                NoVerdict::Missing => "no verdict block",
+                NoVerdict::Malformed(why) => why,
             };
-            could(CouncilNoRun::NoVerdict, reason, Some(turn))
+            let reason = format!("seat {}: {why}", at + 1);
+            could_quoting(CouncilNoRun::NoVerdict, reason, "", Some(turn))
         })
     })
 }
@@ -725,28 +748,33 @@ impl Job {
         };
         let asked = &self.start.seats;
         if asked.is_empty() {
-            return could(
+            return could_quoting(
                 CouncilNoRun::StartFailed,
                 "the council has no seat".to_owned(),
+                "",
                 None,
             );
         }
         let count = asked.len();
-        let lenses: Vec<CouncilLens> = asked.iter().map(|seat| seat.lens).collect();
-        let labels = CouncilLens::labels(&lenses);
+        let labels = council::seat_labels(asked, &str::to_owned);
         for (provider, agent) in [(Provider::Codex, "Codex"), (Provider::Grok, "Grok")] {
-            if !asked.iter().any(|seat| seat.provider == provider) {
-                continue;
-            }
-            match self.host.provider_ready(provider).await {
-                Ok(()) => {}
-                Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
-                Err(Refused::Other(why)) => {
-                    return could(
-                        CouncilNoRun::StartFailed,
-                        format!("a {agent} seat's account was not read: {why}"),
-                        None,
-                    );
+            let named: BTreeSet<_> = asked
+                .iter()
+                .filter(|seat| seat.provider == provider)
+                .map(|seat| seat.account.clone())
+                .collect();
+            for account in named {
+                match self.host.provider_ready(provider, account).await {
+                    Ok(()) => {}
+                    Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
+                    Err(Refused::Other(why)) => {
+                        return could_quoting(
+                            CouncilNoRun::StartFailed,
+                            format!("a {agent} seat's account was not read: {why}"),
+                            why,
+                            None,
+                        );
+                    }
                 }
             }
         }
@@ -757,22 +785,23 @@ impl Job {
             match instructs {
                 Ok(None) => {}
                 Ok(Some(path)) => {
+                    let path = path.escape_debug();
                     let why = format!(
-                        "this pull request changes {}, which Antigravity would follow as an \
-                         instruction, so an Antigravity council seat cannot review it.",
-                        path.escape_debug()
+                        "this pull request changes {path}, which Antigravity would follow as an \
+                         instruction, so an Antigravity council seat cannot review it."
                     );
-                    return could(CouncilNoRun::StartFailed, why, None);
+                    return could_quoting(CouncilNoRun::StartFailed, why, path, None);
                 }
                 Err(why) => return could(CouncilNoRun::Unprepared, why, None),
             }
-            match self.host.provider_ready(Provider::Antigravity).await {
+            match self.host.provider_ready(Provider::Antigravity, None).await {
                 Ok(()) => {}
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
-                    return could(
+                    return could_quoting(
                         CouncilNoRun::StartFailed,
                         format!("an Antigravity seat is not ready: {why}"),
+                        why,
                         None,
                     );
                 }
@@ -782,39 +811,41 @@ impl Job {
         opening.sort_by_key(|(_, seat)| matches!(seat.provider, Provider::Codex | Provider::Grok));
         let mut opened: Vec<(usize, CouncilSeatStart, SessionId)> = Vec::new();
         for (at, seat) in opening {
-            let lens = seat.lens;
             let brief = match seat.provider {
                 Provider::Codex | Provider::Grok | Provider::Antigravity => {
                     match tokio::fs::canonicalize(worktree).await {
                         Ok(whole) => match seat.provider {
-                            Provider::Codex => council::codex_brief(lens, count, &whole),
-                            Provider::Grok => council::grok_brief(lens, count, &whole),
-                            _ => council::antigravity_brief(lens, count, &whole),
+                            Provider::Codex => council::codex_brief(seat, count, &whole),
+                            Provider::Grok => council::grok_brief(seat, count, &whole),
+                            _ => council::antigravity_brief(seat, count, &whole),
                         },
                         Err(error) => {
                             let why = format!("the worktree is not resolved: {error}");
-                            return could(CouncilNoRun::Unprepared, why, None);
+                            return could_quoting(CouncilNoRun::Unprepared, why, error, None);
                         }
                     }
                 }
-                Provider::Claude | Provider::Unknown => council::brief(lens, count),
+                Provider::Claude | Provider::Unknown => council::brief(seat, count),
             };
             let start = CouncilStart {
                 provider: seat.provider,
                 project: self.start.project,
-                lens,
+                lens: seat.lens,
+                added: seat.added.clone(),
                 label: labels[at].clone(),
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
+                account: seat.account.clone(),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
                 Ok(session) => opened.push((at, seat.clone(), session)),
                 Err(Refused::Account(reason)) => return CouncilReviewRead::Waits { reason },
                 Err(Refused::Other(why)) => {
-                    return could(
+                    return could_quoting(
                         CouncilNoRun::StartFailed,
                         format!("the {} seat did not start: {why}", labels[at]),
+                        why,
                         None,
                     );
                 }
@@ -867,9 +898,10 @@ impl Job {
         }
         let Some(follow_up) = council::follow_up_within(&first, BODY_LIMIT, &|text| redact(text))
         else {
-            return could(
+            return could_quoting(
                 CouncilNoRun::Unprepared,
                 "the first turn's verdicts are too long to send to the seats",
+                "",
                 Some(2),
             );
         };
@@ -948,16 +980,18 @@ impl Job {
                         }
                         let seat = at + 1;
                         tracing::warn!(%session, seat, turn, %cause, "a council seat's turn failed");
-                        return Err(could(
+                        return Err(could_quoting(
                             CouncilNoRun::Ended,
                             format!("seat {seat}'s turn {turn} failed{after}: {cause}"),
+                            cause,
                             Some(turn),
                         ));
                     }
                     Ok(Look::Gone) => {
-                        return Err(could(
+                        return Err(could_quoting(
                             CouncilNoRun::Ended,
                             format!("seat {} ended before its turn {turn} answer", at + 1),
+                            "",
                             Some(turn),
                         ));
                     }
@@ -965,9 +999,10 @@ impl Job {
             }
             for (at, session) in sessions.iter().enumerate() {
                 if self.host.reads_refused(*session) > 0 {
-                    return Err(could(
+                    return Err(could_quoting(
                         CouncilNoRun::ReadRefused,
                         format!("seat {} tried to read outside its workspace", at + 1),
+                        "",
                         Some(turn),
                     ));
                 }
@@ -977,12 +1012,13 @@ impl Job {
             }
             let now = Instant::now();
             if now >= cap {
-                return Err(could(CouncilNoRun::TimedOut, CAP, None));
+                return Err(could_quoting(CouncilNoRun::TimedOut, CAP, "", None));
             }
             if now >= until {
-                return Err(could(
+                return Err(could_quoting(
                     CouncilNoRun::TimedOut,
                     format!("turn {turn} did not end in its time"),
+                    "",
                     Some(turn),
                 ));
             }
@@ -1017,15 +1053,24 @@ impl Job {
             line: SERVER_ERROR_RETRY.to_owned(),
             body: None,
         };
-        let reason = match self.host.send(session, message).await {
+        let (reason, quoted) = match self.host.send(session, message).await {
             Ok(()) => return Ok(true),
             Err(Unsent::Busy) => return Ok(false),
-            Err(Unsent::Gone) => format!("seat {seat} ended before its turn {turn} answer"),
-            Err(Unsent::Failed(why)) => {
-                format!("seat {seat} was not sent its turn {turn} retry: {why}")
-            }
+            Err(Unsent::Gone) => (
+                format!("seat {seat} ended before its turn {turn} answer"),
+                String::new(),
+            ),
+            Err(Unsent::Failed(why)) => (
+                format!("seat {seat} was not sent its turn {turn} retry: {why}"),
+                why,
+            ),
         };
-        Err(could(CouncilNoRun::Ended, reason, Some(turn)))
+        Err(could_quoting(
+            CouncilNoRun::Ended,
+            reason,
+            quoted,
+            Some(turn),
+        ))
     }
 
     async fn send(
@@ -1041,21 +1086,23 @@ impl Job {
                 Err(Unsent::Busy) => {
                     let now = Instant::now();
                     if now >= cap {
-                        return Err(could(CouncilNoRun::TimedOut, CAP, None));
+                        return Err(could_quoting(CouncilNoRun::TimedOut, CAP, "", None));
                     }
                     tokio::time::sleep(self.look_every.min(cap - now)).await;
                 }
                 Err(Unsent::Gone) => {
-                    return Err(could(
+                    return Err(could_quoting(
                         CouncilNoRun::Ended,
                         format!("seat {seat} ended before its turn 2"),
+                        "",
                         Some(2),
                     ));
                 }
                 Err(Unsent::Failed(why)) => {
-                    return Err(could(
+                    return Err(could_quoting(
                         CouncilNoRun::Ended,
                         format!("seat {seat} was not sent its turn 2: {why}"),
+                        why,
                         Some(2),
                     ));
                 }
@@ -1071,14 +1118,16 @@ impl Job {
     ) -> Result<(), CouncilReviewRead> {
         match snapshot(worktree).await {
             Ok(now) if now == before => Ok(()),
-            Ok(_) => Err(could(
+            Ok(_) => Err(could_quoting(
                 CouncilNoRun::Wrote,
                 format!("the worktree changed during turn {turn}"),
+                "",
                 Some(turn),
             )),
-            Err(why) => Err(could(
+            Err(why) => Err(could_quoting(
                 CouncilNoRun::Wrote,
                 format!("the worktree could not be read after turn {turn}: {why}"),
+                why,
                 Some(turn),
             )),
         }
@@ -1157,7 +1206,11 @@ pub(crate) mod test_hosts {
             Box::pin(async { Err(Refused::Other("no workspace".to_owned())) })
         }
 
-        fn provider_ready(&self, _provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+        fn provider_ready(
+            &self,
+            _provider: Provider,
+            _account: Option<IdentityKey>,
+        ) -> BoxFuture<'static, Result<(), Refused>> {
             Box::pin(async { Ok(()) })
         }
 
@@ -1206,8 +1259,12 @@ pub(crate) mod test_hosts {
             Unfound.start(workspace, start, first)
         }
 
-        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
-            Unfound.provider_ready(provider)
+        fn provider_ready(
+            &self,
+            provider: Provider,
+            account: Option<IdentityKey>,
+        ) -> BoxFuture<'static, Result<(), Refused>> {
+            Unfound.provider_ready(provider, account)
         }
 
         fn look(
@@ -1589,7 +1646,7 @@ mod live_codex_account {
 
         async fn ready(&self) -> Result<(), Refused> {
             LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
-                .provider_ready(Provider::Codex)
+                .provider_ready(Provider::Codex, None)
                 .await
         }
     }
@@ -1653,7 +1710,7 @@ mod live_antigravity {
         )
         .unwrap();
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .provider_ready(Provider::Antigravity)
+            .provider_ready(Provider::Antigravity, None)
             .await
     }
 
@@ -1677,6 +1734,8 @@ mod tests {
     use std::collections::HashSet;
 
     use foundry_proto::ids::ProjectId;
+
+    use foundry_proto::settings::CouncilLens;
 
     use super::*;
     use crate::factory::council::{Risk, Win};
@@ -1800,6 +1859,8 @@ mod tests {
                     lens,
                     model: format!("model-{}", lens.as_str()),
                     effort: "high".to_owned(),
+                    account: None,
+                    added: None,
                 })
                 .collect(),
         }
@@ -1825,6 +1886,7 @@ mod tests {
         busy_sends: u32,
         writes: bool,
         commits: bool,
+        breaks_git: Option<u64>,
         hold: Option<Arc<tokio::sync::Notify>>,
     }
 
@@ -1844,6 +1906,7 @@ mod tests {
         busy: HashMap<SessionId, u32>,
         starting: usize,
         refused_once: bool,
+        asked: Vec<(Provider, Option<IdentityKey>)>,
     }
 
     struct Inner {
@@ -1934,6 +1997,10 @@ mod tests {
         fn ended(&self) -> Vec<SessionId> {
             lock(&self.0.seen).ended.clone()
         }
+
+        fn asked(&self) -> Vec<(Provider, Option<IdentityKey>)> {
+            lock(&self.0.seen).asked.clone()
+        }
     }
 
     impl CouncilHost for Scripted {
@@ -1993,7 +2060,12 @@ mod tests {
             })
         }
 
-        fn provider_ready(&self, provider: Provider) -> BoxFuture<'static, Result<(), Refused>> {
+        fn provider_ready(
+            &self,
+            provider: Provider,
+            account: Option<IdentityKey>,
+        ) -> BoxFuture<'static, Result<(), Refused>> {
+            lock(&self.0.seen).asked.push((provider, account));
             let refused = match provider {
                 Provider::Codex => self.0.codex.clone(),
                 Provider::Grok => self.0.grok.clone(),
@@ -2017,6 +2089,9 @@ mod tests {
                 }
                 if script.commits && turn == 1 {
                     git(&worktree, &["commit", "-q", "--allow-empty", "-m", "seat"]);
+                }
+                if script.breaks_git == Some(turn) {
+                    std::fs::rename(worktree.join(".git"), worktree.join("git-gone")).unwrap();
                 }
                 if script.gone == Some(turn) {
                     return Ok(Look::Gone);
@@ -2117,7 +2192,16 @@ mod tests {
 
     fn could_not_run(read: &CouncilReviewRead) -> (CouncilNoRun, String, Option<u64>) {
         match read {
-            CouncilReviewRead::CouldNotRun { kind, reason, turn } => (*kind, reason.clone(), *turn),
+            CouncilReviewRead::CouldNotRun {
+                kind, reason, turn, ..
+            } => (*kind, reason.clone(), *turn),
+            other => panic!("not a could-not-run: {other:?}"),
+        }
+    }
+
+    fn quoted(read: &CouncilReviewRead) -> Option<&str> {
+        match read {
+            CouncilReviewRead::CouldNotRun { quoted, .. } => quoted.as_deref(),
             other => panic!("not a could-not-run: {other:?}"),
         }
     }
@@ -2300,9 +2384,10 @@ mod tests {
 
                 assert_eq!(
                     read,
-                    could(
+                    could_quoting(
                         CouncilNoRun::StartFailed,
                         "a Grok seat's account was not read: the store is gone".to_owned(),
+                        "the store is gone",
                         None,
                     )
                 );
@@ -2384,10 +2469,11 @@ mod tests {
 
                     assert_eq!(
                         read,
-                        could(
+                        could_quoting(
                             CouncilNoRun::StartFailed,
                             "an Antigravity seat is not ready: Antigravity is not signed in on w1."
                                 .to_owned(),
+                            "Antigravity is not signed in on w1.",
                             None,
                         )
                     );
@@ -2427,12 +2513,13 @@ mod tests {
             }
 
             fn instructed_by(path: &str) -> CouncilReviewRead {
-                could(
+                could_quoting(
                     CouncilNoRun::StartFailed,
                     format!(
                         "this pull request changes {path}, which Antigravity would follow as an \
                          instruction, so an Antigravity council seat cannot review it."
                     ),
+                    path,
                     None,
                 )
             }
@@ -2834,13 +2921,56 @@ mod tests {
 
                 assert_eq!(
                     read,
-                    could(
+                    could_quoting(
                         CouncilNoRun::StartFailed,
                         "a Codex seat's account was not read: the store is gone".to_owned(),
+                        "the store is gone",
                         None,
                     )
                 );
                 assert!(host.started().is_empty());
+            }
+
+            #[tokio::test]
+            async fn each_seat_starts_on_the_account_it_names_and_each_account_is_asked_once() {
+                let on = |label: &str| Some(IdentityKey::new("key", label));
+                for (named, asked) in [
+                    (["one", "two"], vec!["one", "two"]),
+                    (["one", "one"], vec!["one"]),
+                ] {
+                    let repo = repo();
+                    let host = Scripted::new(&repo, vec![answers(yes(), None); 3]);
+                    let mut start = codex_on(&repo, &CouncilLens::ALL[..2]);
+                    for (seat, label) in start.seats.iter_mut().zip([named[0], named[1], "claude"])
+                    {
+                        seat.account = on(label);
+                    }
+
+                    let read = read_of(&host, &repo, start).await;
+
+                    assert!(matches!(read, CouncilReviewRead::Done(_)), "{read:?}");
+                    let asked: Vec<_> = asked
+                        .into_iter()
+                        .map(|label| (Provider::Codex, on(label)))
+                        .collect();
+                    assert_eq!(host.asked(), asked);
+                    let mut started: Vec<_> = host
+                        .started()
+                        .into_iter()
+                        .map(|(_, start, _)| (start.lens, start.provider, start.account))
+                        .collect();
+                    started.sort_by_key(|(lens, ..)| {
+                        CouncilLens::ALL.iter().position(|named| named == lens)
+                    });
+                    assert_eq!(
+                        started,
+                        [
+                            (CouncilLens::ALL[0], Provider::Codex, on(named[0])),
+                            (CouncilLens::ALL[1], Provider::Codex, on(named[1])),
+                            (CouncilLens::ALL[2], Provider::Claude, on("claude")),
+                        ]
+                    );
+                }
             }
 
             #[tokio::test]
@@ -3046,6 +3176,32 @@ mod tests {
                 assert!(!format!("{message:?}").contains("pw0123"));
             }
         }
+
+        #[tokio::test]
+        async fn a_failed_seats_words_have_their_secrets_hidden_wherever_the_answer_holds_them() {
+            let repo = repo();
+            let host = Scripted::new(
+                &repo,
+                vec![
+                    Script {
+                        failed: Some((1, SECRET)),
+                        ..Script::default()
+                    },
+                    answers(yes(), Some(yes())),
+                    answers(yes(), Some(yes())),
+                ],
+            );
+
+            let (_, read) = review(&host, &repo).await;
+
+            let file = std::fs::read_to_string(repo.path.join(RESULT_PATH)).unwrap();
+            assert!(!file.contains("pw0123"), "{file}");
+            assert!(!format!("{read:?}").contains("pw0123"));
+            let (_, reason, _) = could_not_run(&read);
+            let its_words = quoted(&read).unwrap();
+            assert!(its_words.contains("github.com/a/b"), "{its_words}");
+            assert_eq!(reason, format!("seat 1's turn 1 failed: {its_words}"));
+        }
     }
 
     mod council_list {
@@ -3068,6 +3224,8 @@ mod tests {
                     lens: *lens,
                     model: "opus".to_owned(),
                     effort: "high".to_owned(),
+                    account: None,
+                    added: None,
                 })
                 .collect();
             start
@@ -3459,6 +3617,7 @@ mod tests {
             let (kind, reason, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::NoVerdict);
             assert!(reason.contains("STILL-OPEN names c99"), "{reason}");
+            assert_eq!(quoted(&read), Some(""));
             assert_eq!(turn, Some(2));
             all_started_are_ended(&host);
         }
@@ -3621,6 +3780,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::NoVerdict);
             assert_eq!(turn, Some(2));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3648,6 +3808,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::TimedOut);
             assert_eq!(turn, Some(1));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3698,6 +3859,7 @@ mod tests {
             assert_eq!(reason, CAP);
             assert_eq!(turn, None);
             assert!(begun.elapsed() < Duration::from_secs(30));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3722,6 +3884,7 @@ mod tests {
             assert_eq!(kind, CouncilNoRun::ReadRefused);
             assert_eq!(turn, Some(1));
             assert!(reason.contains("seat 3"), "{reason}");
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3745,6 +3908,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::Ended);
             assert_eq!(turn, Some(1));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3775,6 +3939,7 @@ mod tests {
                         Some(turn)
                     )
                 );
+                assert_eq!(quoted(&read), Some("model overloaded"));
                 all_started_are_ended(&host);
             }
         }
@@ -3822,6 +3987,7 @@ mod tests {
             let (kind, _, turn) = could_not_run(&read);
             assert_eq!(kind, CouncilNoRun::Wrote);
             assert_eq!(turn, Some(1));
+            assert_eq!(quoted(&read), Some(""));
             all_started_are_ended(&host);
         }
 
@@ -3855,6 +4021,38 @@ mod tests {
             assert_eq!(kind, CouncilNoRun::Wrote);
             assert_eq!(turn, Some(1));
             all_started_are_ended(&host);
+        }
+
+        #[tokio::test]
+        async fn a_worktree_that_cannot_be_read_after_a_turn_ends_the_review_with_gits_words() {
+            for turn in [1, 2] {
+                let repo = repo();
+                let host = Scripted::new(
+                    &repo,
+                    vec![
+                        answers(no_with("FINDING: new | - | x"), Some(yes())),
+                        Script {
+                            breaks_git: Some(turn),
+                            ..answers(yes(), Some(yes()))
+                        },
+                        answers(yes(), Some(yes())),
+                    ],
+                );
+
+                let (_, read) = review(&host, &repo).await;
+
+                let why = snapshot(&repo.path).await.unwrap_err();
+                assert_eq!(
+                    could_not_run(&read),
+                    (
+                        CouncilNoRun::Wrote,
+                        format!("the worktree could not be read after turn {turn}: {why}"),
+                        Some(turn)
+                    )
+                );
+                assert_eq!(quoted(&read), Some(why.as_str()));
+                all_started_are_ended(&host);
+            }
         }
 
         #[tokio::test]
@@ -3908,6 +4106,10 @@ mod tests {
             assert!(
                 reason.contains("intent") && reason.contains("no room"),
                 "{reason}"
+            );
+            assert!(
+                quoted(&read)
+                    .is_some_and(|quoted| quoted.contains("no room") && !quoted.contains("intent"))
             );
             assert_eq!(turn, None);
             assert_eq!(host.started().len(), 2);
@@ -4686,7 +4888,11 @@ mod tests {
                 (Provider::Antigravity, Err(refusal("antigravity"))),
                 (Provider::Claude, Ok(())),
             ] {
-                assert_eq!(host.provider_ready(provider).await, answer, "{provider:?}");
+                assert_eq!(
+                    host.provider_ready(provider, None).await,
+                    answer,
+                    "{provider:?}"
+                );
             }
         }
     }
@@ -4812,8 +5018,9 @@ mod tests {
             fn provider_ready(
                 &self,
                 provider: Provider,
+                account: Option<IdentityKey>,
             ) -> BoxFuture<'static, Result<(), Refused>> {
-                self.scripted.provider_ready(provider)
+                self.scripted.provider_ready(provider, account)
             }
 
             fn look(
@@ -4915,11 +5122,12 @@ mod tests {
             }
         }
 
-        fn ended_with(ran: &Ran, reason: &str, turn: u64) {
+        fn ended_with(ran: &Ran, reason: &str, its_words: &str, turn: u64) {
             assert_eq!(
                 could_not_run(&ran.read),
                 (CouncilNoRun::Ended, reason.to_owned(), Some(turn))
             );
+            assert_eq!(quoted(&ran.read), Some(its_words));
         }
 
         #[tokio::test(start_paused = true)]
@@ -5045,7 +5253,7 @@ mod tests {
             ])
             .await;
 
-            ended_with(&ran, "seat 3's turn 1 failed: rate_limit", 1);
+            ended_with(&ran, "seat 3's turn 1 failed: rate_limit", "rate_limit", 1);
             assert_eq!(ran.took, Duration::from_secs(30));
             assert_eq!(ran.retries(), [(2, 0)]);
         }
@@ -5063,6 +5271,7 @@ mod tests {
                 ended_with(
                     &ran,
                     &format!("seat 2's turn {turn} failed after 3 retries: server_error"),
+                    "server_error",
                     turn,
                 );
                 assert_eq!(ran.retries(), [(2, 0), (2, 70), (2, 200)]);
@@ -5085,7 +5294,12 @@ mod tests {
                     ])
                     .await;
 
-                    ended_with(&ran, &format!("seat 2's turn {turn} failed: {kind}"), turn);
+                    ended_with(
+                        &ran,
+                        &format!("seat 2's turn {turn} failed: {kind}"),
+                        kind,
+                        turn,
+                    );
                     assert_eq!(ran.retries(), []);
                     assert_eq!(ran.took, Duration::ZERO);
                 }
@@ -5101,7 +5315,7 @@ mod tests {
             ])
             .await;
 
-            ended_with(&ran, "seat 2's turn 1 failed: rate_limit", 1);
+            ended_with(&ran, "seat 2's turn 1 failed: rate_limit", "rate_limit", 1);
             assert_eq!(ran.retries(), [(2, 0)]);
         }
 
@@ -5121,6 +5335,7 @@ mod tests {
                 ended_with(
                     &ran,
                     &format!("seat 2 ended before its turn {turn} answer"),
+                    "",
                     turn,
                 );
                 assert_eq!(ran.took, Duration::from_secs(70));
@@ -5143,7 +5358,28 @@ mod tests {
             ended_with(
                 &ran,
                 "seat 2 was not sent its turn 1 retry: the terminal is closed",
+                "the terminal is closed",
                 1,
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_turn_two_that_cannot_be_sent_ends_the_review_with_why() {
+            let ran = council([
+                seat(vec![says(&unready())]),
+                Seat {
+                    refuses: |_| Some(Unsent::Failed("the terminal is closed".to_owned())),
+                    ..steady()
+                },
+                steady(),
+            ])
+            .await;
+
+            ended_with(
+                &ran,
+                "seat 2 was not sent its turn 2: the terminal is closed",
+                "the terminal is closed",
+                2,
             );
         }
 
@@ -5350,7 +5586,7 @@ mod live_grok_account {
             account(gate, gate.me, status);
         }
         LiveCouncil::new(gate.workspaces.clone(), gate.sessions.clone())
-            .provider_ready(Provider::Grok)
+            .provider_ready(Provider::Grok, None)
             .await
     }
 

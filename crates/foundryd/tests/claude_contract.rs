@@ -6613,6 +6613,8 @@ mod council_seat {
                     label: "correctness".into(),
                     model: model(),
                     effort: EFFORT.into(),
+                    account: None,
+                    added: None,
                 },
                 Message::new(FIRST_LINE.into(), body),
             )
@@ -7210,6 +7212,8 @@ mod council_review_seats {
                         label: lens.as_str().into(),
                         model: model(),
                         effort: EFFORT.into(),
+                        account: None,
+                        added: None,
                     },
                     Message::new(SEAT_LINE.into(), council::brief(lens, 3)),
                 )

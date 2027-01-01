@@ -563,8 +563,9 @@ impl CouncilLens {
     }
 
     pub fn labels(lenses: &[CouncilLens]) -> Vec<String> {
-        let count =
-            |lens: CouncilLens, of: &[CouncilLens]| of.iter().filter(|l| **l == lens).count();
+        let count = |lens: CouncilLens, of: &[CouncilLens]| {
+            of.iter().filter(|l| l.as_str() == lens.as_str()).count()
+        };
         lenses
             .iter()
             .enumerate()
@@ -1218,6 +1219,13 @@ fn is_unseen(seen: &BTreeMap<MachineId, u64>) -> bool {
 }
 
 impl SharedSettings {
+    pub fn council_gate(&self, project: ProjectId) -> CouncilGate {
+        self.project_factory
+            .get(&project)
+            .and_then(|factory| factory.council_gate)
+            .unwrap_or(self.council.gate)
+    }
+
     pub fn removed(&self) -> impl Iterator<Item = MachineId> + '_ {
         self.stamps.keys().filter_map(|key| match key {
             StampKey::Setting(SettingKey::Machine(id)) if self.machine(*id).is_none() => Some(*id),

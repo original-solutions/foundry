@@ -327,8 +327,12 @@ mod ci;
 pub(in crate::factory) mod failure;
 pub use ci::read_required_checks;
 mod reviewing;
-pub(super) use reviewing::{COUNCIL_LOST, CouncilOf, SEAT_SILENT, reviewed_by_review_gate};
+pub(super) use reviewing::{
+    COUNCIL_LOST, COUNCIL_NOT_STARTED, CouncilOf, SEAT_SILENT, reviewed_by_review_gate,
+};
 mod send_back;
+mod staying;
+pub(in crate::factory) use staying::with_its_reviewer;
 
 use std::cell::{Cell, OnceCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -360,7 +364,7 @@ use super::{
     without_session, workspace_id,
 };
 use crate::factory::config;
-use crate::factory::council;
+use crate::factory::council::{self, ready};
 use crate::factory::gate::{self, CommandResult, GateResult};
 use crate::factory::gate_spend::{self, Open, Tally};
 use crate::factory::github::{CheckState, CheckStatus, Mergeable, PullRequest};
@@ -571,8 +575,19 @@ pub(in crate::factory) struct GatePass {
 
 pub(in crate::factory) fn gate_pass(
     events: &[RunEvent],
-    review: config::Review,
+    config: &config::ProjectConfig,
 ) -> Option<GatePass> {
+    if !config.follows_the_gate() {
+        return passed_by(events, config.review);
+    }
+    let by_gate = passed_by(events, config::Review::ReviewGate)?;
+    if by_gate.reviewed {
+        return Some(by_gate);
+    }
+    passed_by(events, config::Review::Council)
+}
+
+fn passed_by(events: &[RunEvent], review: config::Review) -> Option<GatePass> {
     let seen = read_progress(events);
     let pass = seen.pass.filter(|_| seen.state == Some(State::PrOpen))?;
     let log = Log::read(events);
@@ -1026,6 +1041,7 @@ struct Req {
     needs_person: Vec<receipt::NeedsPerson>,
     needs_person_unread: bool,
     council: Option<CouncilReq>,
+    for_council: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -1194,6 +1210,7 @@ struct Log {
     last_ruling: Option<u32>,
     ruled_wrong: Option<u32>,
     ruled_gate: Option<RuledGate>,
+    placed_for: BTreeMap<u32, bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -1662,8 +1679,12 @@ impl Log {
                     machine: target,
                     session: true,
                     criteria,
+                    for_council: self.is_for_the_council(k),
                     ..Req::default()
                 });
+            }
+            Step::GateSessionReviewer { k, council } => {
+                self.placed_for.insert(k, council);
             }
             Step::GateSessionStarted { k, session } => {
                 if let Some(req) = self.req(Some(k)) {
@@ -2134,6 +2155,7 @@ impl Log {
             | Step::CouncilShadowAsked { .. }
             | Step::CouncilShadowChosen { .. }
             | Step::CouncilShadowStarted { .. }
+            | Step::CouncilShadowWhy { .. }
             | Step::CouncilShadow { .. }
             | Step::MergeWaiting { .. }
             | Step::MergeUnknown { .. }
@@ -2179,6 +2201,7 @@ impl Log {
                     receipt: Some(true),
                     needs_person,
                     needs_person_unread,
+                    for_council: self.is_for_the_council(k),
                     ..Req::default()
                 });
                 self.ruled_gate = Some(RuledGate {
@@ -2234,6 +2257,10 @@ impl Log {
                 .iter()
                 .all(|req| req.session && req.attempt == setup.attempt);
         (passed && sessions).then_some(setup)
+    }
+
+    fn is_for_the_council(&self, k: u32) -> bool {
+        self.placed_for.get(&k).copied().unwrap_or(false)
     }
 
     fn session_req(&self, attempt: u32) -> Option<&Req> {
@@ -2746,6 +2773,17 @@ impl Gate<'_, '_> {
         placing::Need::of_review(self.ctx.config.review)
     }
 
+    fn reviewer_not_ready(&self) -> Option<String> {
+        if self.session_need() != placing::Need::Council {
+            return None;
+        }
+        self.ctx
+            .seats_not_ready(self.shared, &self.ctx.council_seats(self.shared))
+            .map(|missing| {
+                format!("no machine can take the gate with the council's seats: {missing}")
+            })
+    }
+
     fn owes_settles(&self, k: u32) -> Result<bool, RunError> {
         Ok(self.ctx.settings.project.director.is_empty()
             && self.ctx.config.review_gate
@@ -2834,6 +2872,10 @@ impl Gate<'_, '_> {
             self.ctx.project.id,
         )
         .run_on(self.shared, self.provider);
+        if need == placing::Need::Council {
+            let seats = self.ctx.council_seats(self.shared);
+            who = who.ready_for(self.shared, ready::wanted(&seats));
+        }
         let reader = if self.owes_settles(k)? {
             placing::settles_reader(self.ctx.view, self.shared, who.clone(), need)
         } else {
@@ -3503,6 +3545,11 @@ impl Gate<'_, '_> {
             return Ok(Some(GateStep::Queued));
         }
         let k = log.max_k + 1;
+        if let Some(reason) = self.reviewer_not_ready() {
+            return self
+                .could_not_run_as(ReqKind::Review, log, attempt, k, &reason, None)
+                .map(Some);
+        }
         let target = match self.place_on(self.session_need(), k)? {
             Ok(target) => target,
             Err(refused) if refused.waits() => {
@@ -3521,6 +3568,7 @@ impl Gate<'_, '_> {
             }
         };
         slots.gates_free -= 1;
+        self.mark_reviewer(log, attempt, k)?;
         self.write(
             &Step::RulingGateRequested {
                 attempt,
@@ -4378,6 +4426,18 @@ impl Gate<'_, '_> {
                 Some(attempt),
             ),
         }
+    }
+
+    fn mark_reviewer(&self, log: &Log, attempt: u32, k: u32) -> Result<(), RunError> {
+        let council = self.council();
+        if log.is_for_the_council(k) == council {
+            return Ok(());
+        }
+        self.write(
+            &Step::GateSessionReviewer { k, council },
+            "gate-session-reviewer",
+            Some(attempt),
+        )
     }
 
     fn after_moved(&self, attempt: u32, log: &Log, kind: Move) -> Result<GateStep, RunError> {

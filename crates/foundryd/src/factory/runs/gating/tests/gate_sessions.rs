@@ -310,6 +310,11 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             skill: true,
             review: true,
             sandbox: Some(true),
+            gateway: Some(foundry_proto::factory::GatewayKeys {
+                key: true,
+                management: false,
+                url: foundry_proto::factory::GatewayUrlSource::Stored,
+            }),
             ..Default::default()
         }
     }
@@ -1261,7 +1266,7 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
             .build();
             rig.worker.on_create(Ok(gate_ws(1)));
             rig.worker.on_start_session(Ok(gsession(1)));
-            assert_eq!(go(&rig, &run), GateStep::Running);
+            assert_eq!(go_beside(&rig, &run, able), GateStep::Running);
             assert_eq!(starts(&rig).len(), 1);
             let targets: Vec<Target> = calls(&rig)
                 .into_iter()
@@ -1271,6 +1276,122 @@ pub(in crate::factory::runs::gating::tests) mod gate_session_in_ci {
                 })
                 .collect();
             assert_eq!(targets, [Target::Machine(able)]);
+        }
+
+        fn go_beside(rig: &Rig, run: &RunId, other: MachineId) -> GateStep {
+            let mut settings = shared();
+            settings
+                .machines
+                .push(crate::factory::runs::testing::named_machine(other, "able"));
+            advance(
+                &rig.ctx(),
+                run,
+                &settings,
+                &mut open_slots(),
+                &crate::factory::placing::Alone,
+            )
+            .unwrap()
+        }
+
+        #[test]
+        fn a_gate_session_goes_where_the_reviewer_that_decides_can_run() {
+            use crate::factory::config::Review;
+            let other = MachineId(uuid::Uuid::from_u128(0x4));
+            let no_review_gate = || MachineHeld {
+                review: false,
+                ..gate_machine()
+            };
+            let no_council = || MachineHeld {
+                gateway: None,
+                ..gate_machine()
+            };
+            for (review, first, second, chosen) in [
+                (Review::Council, no_council(), no_review_gate(), other),
+                (
+                    Review::ReviewGate,
+                    no_council(),
+                    no_review_gate(),
+                    machine(),
+                ),
+                (Review::Council, no_review_gate(), no_council(), machine()),
+                (Review::ReviewGate, no_review_gate(), no_council(), other),
+            ] {
+                let speaks = foundry_proto::messages::PROTOCOL;
+                let (mut rig, run, _hub) = on_with(gate_machine(), speaks);
+                rig.config.review = review;
+                rig.view = machine_as(StoreView::builder(), true, first, speaks)
+                    .online(other)
+                    .sample(sample(other, 3))
+                    .held(other, second)
+                    .speaks(other, speaks)
+                    .session(session_record(
+                        builder(),
+                        session(),
+                        workspace(),
+                        SessionState::Idle,
+                    ))
+                    .turn(SessionTurn {
+                        session: session(),
+                        workspace: workspace(),
+                        project: project_id(),
+                        turn: 1,
+                        prompts: 1,
+                        question: false,
+                    })
+                    .build();
+                rig.worker.on_create(Ok(gate_ws(1)));
+                rig.worker.on_start_session(Ok(gsession(1)));
+                assert_eq!(
+                    go_beside(&rig, &run, other),
+                    GateStep::Running,
+                    "{review:?}"
+                );
+                let targets: Vec<Target> = calls(&rig)
+                    .into_iter()
+                    .filter_map(|call| match call {
+                        Call::Create { target, .. } => Some(target),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(targets, [Target::Machine(chosen)], "{review:?}");
+            }
+        }
+
+        #[test]
+        fn a_gate_whose_council_seats_are_missing_could_not_run_though_its_machine_is_paused() {
+            use crate::factory::config::Review;
+            for (gateway, missing) in [(false, true), (true, false)] {
+                let held = MachineHeld {
+                    gateway: gate_machine().gateway.filter(|_| gateway),
+                    ..gate_machine()
+                };
+                let (mut rig, run, _hub) = on_with(held, foundry_proto::messages::PROTOCOL);
+                rig.config.review = Review::Council;
+                let mut settings = shared();
+                settings.paused.insert(machine());
+                let step = advance(
+                    &rig.ctx(),
+                    &run,
+                    &settings,
+                    &mut open_slots(),
+                    &crate::factory::placing::Alone,
+                )
+                .unwrap();
+                assert_eq!(
+                    matches!(step, GateStep::BackingOff { .. }),
+                    missing,
+                    "{step:?}"
+                );
+                assert_eq!(
+                    rig.steps(&run)
+                        .iter()
+                        .any(|step| step.contains("with the council's seats: ")),
+                    missing,
+                    "{:#?}",
+                    rig.steps(&run)
+                );
+                assert_eq!(creates(&rig), 0);
+            }
         }
     }
 

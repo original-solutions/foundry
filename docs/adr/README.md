@@ -208,4 +208,5 @@
 - [206. A Director's comment counts by its record, and closing says why first](0206-a-directors-comment-counts-by-its-record.md)
 - [207. The review prompts are compiled in from one generated file, and an edit is sent as a change](0207-the-review-prompts-are-compiled-in-from-one-generated-file.md)
 - [208. A port a test gives up is below every ephemeral range](0208-a-port-a-test-gives-up-is-below-every-ephemeral-range.md)
+- [209. The factory follows the council's gate](0209-the-factory-follows-the-council-s-gate.md)
 - [210. A review persona is a seat, and the gate's own code holds the checker](0210-a-review-persona-is-a-seat-and-the-gate-holds-its-checker.md)
