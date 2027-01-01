@@ -26,7 +26,7 @@ const NARROW = 700;
 
 const small = "text-[13px] font-medium text-(--set-muted)";
 const heading = "text-[18px] leading-[normal] font-semibold text-(--set-text)";
-const narrowHeading = "text-[17px] leading-[normal] text-(--set-text)";
+const narrowHeading = "ml-0.5 text-[17px] leading-[21px] text-(--set-text)";
 const card = `bg-(--set-card) ${outlined}`;
 const accentLink = "text-[13px] font-semibold text-(--set-accent-text)";
 const columns = "grid grid-cols-[141px_minmax(0,325fr)_minmax(0,274fr)_minmax(0,316fr)_44px]";
@@ -149,10 +149,10 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
   };
   const { factoryModel, factoryEffort, ...on } = fleet;
   const part = { ...on, texts, onChange: change, disabled: pending, className: `${rowBox} ${phoneBox} [&>select]:pt-0` };
-  const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:font-normal max-md:text-(--set-muted)";
+  const label = "text-[13px] leading-4 font-semibold text-(--set-text) max-md:ml-0.5 max-md:font-normal max-md:text-(--set-muted)";
   const listed = texts.account !== "" && offeredModels(texts, fleet.state, fleet.machines).length > 0;
   const accounts = (
-    <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? "mr-[5px] -mt-px flex items-center gap-2.5 text-[12px] font-semibold text-(--set-accent-text)" : `mt-6 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card}`}>
+    <Link to="/settings/$category" params={{ category: "accounts" }} className={roomy ? "mr-[5px] -mt-px flex items-center gap-2.5 text-[12px] font-semibold text-(--set-accent-text)" : `mt-8 flex h-[54px] items-center justify-between rounded-xl px-4 text-[15px] text-(--set-text) ${card}`}>
       {roomy ? "AI accounts" : "Manage AI accounts"}
       {roomy ? <ArrowUpRightSmallIcon className="-mt-px" /> : <ChevronRightIcon className="text-(--set-muted)" />}
     </Link>
@@ -169,7 +169,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
           <div className="flex min-h-0 grow flex-col overflow-y-auto max-md:px-4 max-md:pt-4 max-md:pb-6">
             {!roomy && <Dialog.Close className="self-start text-[14px] font-semibold text-(--set-accent-text)">‹ Council</Dialog.Close>}
             <div className="flex items-start justify-between md:px-[26px] md:pt-[23px]">
-              <Dialog.Title className="text-[22px] leading-[27px] font-semibold text-(--set-text) max-md:mt-4 max-md:text-[26px] max-md:leading-8 max-md:font-normal">{title}</Dialog.Title>
+              <Dialog.Title className="text-[22px] leading-[27px] font-semibold text-(--set-text) max-md:mt-5 max-md:text-[26px] max-md:leading-8 max-md:font-normal">{title}</Dialog.Title>
               {roomy && (
                 <Dialog.Close aria-label="Close" className="mt-[5px] mr-[3px] text-(--set-muted)">
                   <CloseIcon />
@@ -177,31 +177,31 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
               )}
             </div>
             <div className="flex flex-col md:px-[26px]">
-              <Dialog.Description className="mt-3 text-[13px] leading-4 font-medium text-(--set-muted) max-md:text-[14px] max-md:leading-[19px] max-md:font-normal">This member votes on every question sent to Council.</Dialog.Description>
-              <div className="mt-[34px] flex items-center justify-between max-md:mt-6">
+              <Dialog.Description className="mt-3 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-3.5 max-md:ml-0.5 max-md:max-w-[352px] max-md:text-[14px] max-md:leading-[19px] max-md:font-normal">This member votes on every question sent to Council.</Dialog.Description>
+              <div className="mt-[34px] flex items-center justify-between max-md:mt-[13px]">
                 <span id={`${id}-agent`} className={label}>
                   Agent & connected account
                 </span>
                 {roomy && accounts}
               </div>
-              <div className="mt-2.5">
+              <div className="mt-2.5 max-md:mt-[7px]">
                 <AgentField {...part} aria-labelledby={`${id}-agent`} />
               </div>
-              <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-5 md:grid-cols-2">
-                <div className="flex min-w-0 flex-col gap-2.5">
+              <div className="mt-8 grid grid-cols-1 gap-5 max-md:mt-4 max-md:gap-4 md:grid-cols-2">
+                <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
                   <span id={`${id}-model`} className={`truncate ${label}`}>
                     Model on {memberName(texts, fleet.state.accounts)}
                   </span>
                   <ModelField {...part} factoryModel={factoryModel} aria-labelledby={`${id}-model`} />
                 </div>
-                <div className="flex min-w-0 flex-col gap-2.5">
+                <div className="flex min-w-0 flex-col gap-2.5 max-md:gap-[7px]">
                   <span id={`${id}-effort`} className={label}>
                     Effort
                   </span>
                   <EffortField {...part} factoryEffort={factoryEffort} aria-labelledby={`${id}-effort`} />
                 </div>
               </div>
-              <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:text-[14px] max-md:font-normal`}>
+              <p className={`mt-[26px] flex min-h-4 items-center gap-2.5 text-[13px] leading-4 font-medium text-(--set-muted) max-md:mt-4 max-md:ml-0.5 max-md:text-[14px] max-md:leading-[19px] max-md:font-normal`}>
                 {listed && (
                   <>
                     <NoteIcon className="relative top-px shrink-0 max-md:hidden" />
@@ -212,7 +212,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
               {(missing ?? problem) && <Alert className="mt-3">{missing ?? problem}</Alert>}
               {!roomy && accounts}
             </div>
-            <div className="mt-[34px] flex items-center justify-end gap-[13px] border-t border-(--set-border) pt-[21px] pb-[21px] text-[13px] font-semibold max-md:mt-auto max-md:gap-2.5 max-md:border-0 max-md:text-[14px] md:px-[26px]">
+            <div className="mt-[34px] flex items-center justify-end gap-[13px] border-t border-(--set-border) pt-[21px] pb-[21px] text-[13px] font-semibold max-md:mt-3 max-md:gap-2.5 max-md:border-0 max-md:pt-0 max-md:text-[14px] md:px-[26px]">
               {member && (
                 <button type="button" disabled={pending} onClick={onRemove} className="mr-auto text-red-400 disabled:opacity-50">
                   Remove member
@@ -270,13 +270,13 @@ function NarrowRow({ at, fleet, texts, disabled, onOpen }: { at: number; fleet: 
     <li aria-label={`Member ${ordinal(at)}`}>
       <button type="button" aria-label={`Edit ${name}`} disabled={disabled} onClick={onOpen} className="flex min-h-[69px] w-full items-center pl-3 text-left disabled:opacity-50">
         <span className="mr-2.5 flex size-[30px] shrink-0 items-center justify-center rounded-lg bg-(--set-raised) font-mono text-[12px] text-(--set-text)">{ordinal(at)}</span>
-        <span className={`flex min-h-[69px] min-w-0 flex-1 items-center gap-2 py-3 pr-3 ${at > 0 ? "border-t border-(--set-border)" : ""}`}>
+        <span className={`flex min-h-[69px] min-w-0 flex-1 items-center gap-1.5 pr-[13px] pb-[17px] ${at > 0 ? "border-t border-(--set-border) pt-[11px]" : "pt-3"}`}>
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[15px] text-(--set-text)">{name}</span>
-            <span className="mt-1 block truncate text-[12.5px] text-(--set-muted)">{[factory ? "Factory effort" : "Effort", effort ?? (factory ? undefined : "none")].filter(Boolean).join(" · ")}</span>
+            <span className="block truncate text-[15px] leading-[18px] text-(--set-text)">{name}</span>
+            <span className="mt-[7px] block truncate text-[12.5px] leading-[15px] text-(--set-muted)">{[factory ? "Factory effort" : "Effort", effort ?? (factory ? undefined : "none")].filter(Boolean).join(" · ")}</span>
           </span>
-          <span className="max-w-[45%] truncate text-[14px] text-(--set-accent-text)">{texts.model || fleet.factoryModel || "Factory"}</span>
-          <ChevronRightIcon className="shrink-0 text-(--set-muted)" />
+          <span className="mt-px max-w-[45%] self-start truncate text-[14px] leading-[17px] text-(--set-accent-text)">{texts.model || fleet.factoryModel || "Factory"}</span>
+          <ChevronRightIcon className="mt-[5px] shrink-0 text-(--set-muted)" />
         </span>
       </button>
     </li>
@@ -318,20 +318,22 @@ function Example() {
 }
 
 function NarrowExample() {
-  const stage = "relative pl-6 before:absolute before:top-1 before:left-0 before:size-2.5 before:rounded-full before:bg-(--set-accent)";
+  const stage = "relative pl-[34px] before:absolute before:top-1 before:left-1 before:size-3 before:rounded-full before:bg-(--set-accent)";
+  const outcome = "text-[15px] leading-[18px] font-semibold text-(--set-text)";
+  const detail = "mt-1.5 text-[12.5px] leading-[15px] text-(--set-muted)";
   return (
-    <section aria-label="Example vote" data-testid="example-vote" className="mt-7">
+    <section aria-label="Example vote" data-testid="example-vote" className="mt-6">
       <h2 className={narrowHeading}>Example vote</h2>
-      <p className="mt-1.5 text-[14px] leading-[19px] text-(--set-muted)">{QUESTION}</p>
-      <div className={`mt-3 rounded-xl px-4 py-4 ${card}`}>
-        <p className="text-[13px] font-semibold text-(--set-muted)">Director / #2384</p>
-        <div className={`mt-3 ${stage}`}>
-          <p className="text-[15px] font-semibold text-(--set-text)">3 yes · 0 no</p>
-          <p className="mt-0.5 text-[12.5px] text-(--set-muted)">All three members voted independently.</p>
+      <p className="mt-[13px] ml-0.5 max-w-[352px] text-[14px] leading-[19px] text-(--set-muted)">{QUESTION}</p>
+      <div className={`mt-[13px] rounded-xl px-4 pt-3.5 pb-5 ${card}`}>
+        <p className="text-[13px] leading-4 font-semibold text-(--set-muted)">Director / #2384</p>
+        <div className={`mt-3.5 after:absolute after:top-2.5 after:left-[9px] after:h-[65px] after:w-0.5 after:bg-(--set-border) ${stage} before:z-10`}>
+          <p className={outcome}>3 yes · 0 no</p>
+          <p className={detail}>All three members voted independently.</p>
         </div>
-        <div className={`mt-4 ${stage}`}>
-          <p className="text-[15px] font-semibold text-(--set-text)">{DECISION}</p>
-          <p className="mt-0.5 text-[12.5px] text-(--set-muted)">{REASON}</p>
+        <div className={`mt-[26px] ${stage}`}>
+          <p className={outcome}>{DECISION}</p>
+          <p className={detail}>{REASON}</p>
         </div>
       </div>
     </section>
@@ -499,28 +501,28 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
   const slim = () => (
     <>
       <section aria-labelledby="council-readiness" className={`overflow-hidden rounded-[13px] px-4 pt-[15px] pb-[11px] ${card}`}>
-        <h2 id="council-readiness" className="text-[13px] leading-[18px] font-normal break-words text-(--set-muted)">
+        <h2 id="council-readiness" className="text-[13px] leading-4 font-normal break-words text-(--set-muted)">
           {readiness}
         </h2>
         <p className="mt-2 text-[22px] leading-[27px] text-(--set-text)">
           {plural(members.length, "member")} · {plural(providers.length, "provider")}
         </p>
-        <p className="mt-2 text-[13px] leading-4 text-(--set-muted)">Each member votes on the same question.</p>
+        <p className="mt-[7px] text-[13px] leading-[17px] text-(--set-muted)">Each member votes on the same question.</p>
         {members.length > 0 && (
-          <div aria-hidden="true" className="mt-3.5 flex gap-[3px]">
+          <div aria-hidden="true" className="mt-[13px] flex gap-[3px]">
             {held.map((texts, at) => (
               <span key={at} className={`h-1.5 flex-1 rounded-[3px] ${providerBar[texts.provider] ?? "bg-(--set-dim)"}`} />
             ))}
           </div>
         )}
       </section>
-      <div className="mt-7 flex items-baseline justify-between">
+      <div className="mt-[26px] flex items-baseline justify-between">
         <h2 className={narrowHeading}>Voting members</h2>
         <Link {...accountsLink} className={accentLink}>
           Accounts →
         </Link>
       </div>
-      <div data-testid="voting-roster" className={`mt-3 overflow-hidden rounded-xl ${card}`}>
+      <div data-testid="voting-roster" className={`mt-[13px] overflow-hidden rounded-xl ${card}`}>
         <ul aria-label="Voting members">
           {held.map((texts, at) => (
             <NarrowRow key={at} at={at} fleet={fleet} texts={texts} disabled={locked} onOpen={() => show({ at, base: JSON.stringify(members[at]) })} />
@@ -528,18 +530,18 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
         </ul>
         {members.length === 0 && empty}
       </div>
-      <button type="button" disabled={locked} onClick={() => show({})} className="mt-4 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
+      <button type="button" disabled={locked} onClick={() => show({})} className="mt-3 flex h-[46px] w-full items-center justify-center gap-1.5 rounded-[9px] bg-(--set-accent) text-[14px] font-semibold text-(--set-on-accent) disabled:opacity-50">
         <PlusIcon />
         Add member
       </button>
       {locking}
       {notice ? <Notice name={notice} className="mt-7" /> : <NarrowExample />}
-      <section aria-label="Council Review Gate" className="mt-7">
+      <section aria-label="Council Review Gate" className="mt-[26px]">
         <h2 className={narrowHeading}>Shadow review</h2>
-        <div className={`mt-3 flex items-center gap-3 rounded-xl px-4 py-3.5 ${card}`}>
+        <div className={`mt-[13px] flex gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>
           <div className="min-w-0 flex-1">
-            <p className="text-[15px] text-(--set-text)">Council Review Gate</p>
-            <p className="mt-1 text-[12.5px] text-(--set-muted)">Optional feedback alongside Review Gate.</p>
+            <p className="text-[15px] leading-[18px] text-(--set-text)">Council Review Gate</p>
+            <p className="mt-[7px] text-[12.5px] leading-[15px] text-(--set-muted)">Optional feedback alongside Review Gate.</p>
           </div>
           <span className="text-[14px] text-(--set-accent-text)">{off ? "Off" : saved.gate === "decides" ? "Decides" : "Advises"}</span>
         </div>
@@ -561,7 +563,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved, children }: { fl
           )
         }
       >
-        {narrow ? slim() : <div className="-mt-6">{wide()}</div>}
+        <div className={narrow ? "-mt-2" : "-mt-6"}>{narrow ? slim() : wide()}</div>
         <h2 className={`mt-12 ${heading}`}>Review seats</h2>
         {children}
       </Page>
