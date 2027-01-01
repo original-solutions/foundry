@@ -52,7 +52,7 @@ const snapshot: Snapshot = {
 
 const BOARDS: Record<Board, { viewport: { width: number; height: number }; keep: Keep }> = {
   workflow: {
-    viewport: { width: 1440, height: 1024 },
+    viewport: { width: 1416, height: 1024 },
     keep: {
       drop: [
         "acme-security Reviewer",

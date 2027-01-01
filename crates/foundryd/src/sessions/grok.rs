@@ -416,7 +416,7 @@ fn hooks() -> Value {
     json!({"hooks": events})
 }
 
-fn keep(folder: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), SessionError> {
+pub(super) fn keep(folder: &Path, name: &str, bytes: &[u8], mode: u32) -> Result<(), SessionError> {
     let path = folder.join(name);
     let is_kept = std::fs::read(&path).is_ok_and(|kept| kept == bytes)
         && std::fs::metadata(&path).is_ok_and(|kept| kept.permissions().mode() & 0o777 == mode);

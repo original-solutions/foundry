@@ -32,7 +32,7 @@ Source: web/src/SettingsMachines.tsx, web/src/SettingsMachine.tsx, web/src/Machi
 - Link `Settings` in the top bar (the bottom bar on a phone), then `Machines` in the Settings list. URL `/settings/machines`.
 - `Cmd+,` (Mac) or `Ctrl+,` opens Settings. In the jump palette, `Settings: Machines`.
 - In the jump palette, type `max sessions` (or `load`, `disk`): one option for the fleet, `Machines › All machines`, which opens `/settings/machines#max_sessions`, and one per listed machine under section `Settings`, reading `Machines › <name>` and its limit or `No limit`, opens `/settings/machines/<id>#max_sessions` (`#max_load_per_core`, `#min_free_disk_gb`) with that limit's control focused.
-- Link `Settings` opens `Machines` directly while a release waits, or an agent CLI update waits on a machine that is not offline (a blue dot shows). The link is named `Settings, release waiting` or `Settings, CLI update waiting`, and the machine's entry in the Settings list has the chip `update ready`, or `paused` while the machine is paused.
+- Link `Settings` opens `Machines` directly while a release waits, or an agent CLI update waits on a machine that is not offline (a blue dot shows). The link is named `Settings, release waiting` or `Settings, CLI update waiting`, and the `Machines` entry in the Settings list has the badge `1 update ready`, or `1 paused` while a machine is paused. The list names no machine.
 - A machine's page: click its name in list `Coordinator order`, or link `Settings` on its card at `/machines`, or URL `/settings/machines/<id>`.
 
 ## Driving it
@@ -66,7 +66,7 @@ Preconditions:
 
 - Joining needs a second machine running `foundryd join`, so the join command, `<name> joined`, a second place in `Coordinator order` and the `Reorder` buttons cannot be reached. The isolated stack's Tailscale resolves no names, so `Add` always refuses an unknown name.
 - Not drivable here: `Install the waiting release` with a release waiting, `Install` under `Update` on a machine page (needs `<tag> is ready`), and `Remove from fleet` (needs a second machine). Their behaviour above is from source only.
-- The rows of `Update agent CLIs`, the CLI rows under `Update` on a machine page and the dot and chip they light are not drivable here: no machine in this stack reports a CLI update. They were driven on this stack's UI in a browser that added `cli_updates` to the `held` records and answered the `cli-update` calls itself, so no CLI was updated.
+- The rows of `Update agent CLIs`, the CLI rows under `Update` on a machine page and the dot and badge they light are not drivable here: no machine in this stack reports a CLI update. They were driven on this stack's UI in a browser that added `cli_updates` to the `held` records and answered the `cli-update` calls itself, so no CLI was updated.
 - `Remove from fleet` is hidden on the machine serving the page, and on a machine not yet in the machine list. Never remove `fm-machine`.
 - The Rename step puts the name back to `fm-machine`; Cleanup does not. Leaving it renamed breaks later areas that look for the name.
 - A machine's limit left at the fleet's is `Inherited`; the card on `/machines` shows the limits in effect, its own and the fleet's together.
