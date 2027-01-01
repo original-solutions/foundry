@@ -71,6 +71,8 @@ mod test_log;
 #[cfg(test)]
 mod test_peer;
 #[cfg(test)]
+mod test_ports;
+#[cfg(test)]
 mod test_temp;
 pub mod update;
 pub mod usage;

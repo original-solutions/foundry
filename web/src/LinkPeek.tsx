@@ -1,4 +1,5 @@
 import { useMemo } from "react";
+import { createPortal } from "react-dom";
 import type { FileChange } from "./api";
 import { diffLines, leading, splitPath } from "./changes";
 import { CodeLine } from "./CodeLine";
@@ -18,14 +19,15 @@ export function LinkPeek({ peek }: { peek: Peeked }) {
   const left = Math.max(8, Math.min(peek.x + 12, window.innerWidth - width - 8));
   const below = peek.y < window.innerHeight * 0.6;
   const place = below ? { top: peek.y + 18 } : { bottom: window.innerHeight - peek.y + 12 };
-  return (
+  return createPortal(
     <div
       role="tooltip"
       style={{ left, maxWidth: `min(${width}px, calc(100vw - 16px))`, ...place }}
-      className="pointer-events-none fixed z-40 overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 text-xs text-neutral-200 shadow-xl shadow-black/50"
+      className="pointer-events-none fixed z-[60] overflow-hidden rounded-lg border border-neutral-700 bg-neutral-900 text-xs text-neutral-200 shadow-xl shadow-black/50"
     >
       {"url" in peek ? <Address url={peek.url} /> : <File file={peek.file} />}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

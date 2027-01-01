@@ -1,4 +1,4 @@
-# 208. A review persona is a seat, and the gate's own code holds the checker
+# 210. A review persona is a seat, and the gate's own code holds the checker
 
 Status: accepted, 2027-01-01
 

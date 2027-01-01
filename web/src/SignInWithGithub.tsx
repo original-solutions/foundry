@@ -103,19 +103,21 @@ export function SignInWithGithub({ machine, editable, here }: { machine: Machine
       )}
       <Dialog.Root open={running !== undefined} onOpenChange={(open) => !open && setRunning(undefined)}>
         <Dialog.Portal>
-          <Dialog.Overlay className={scrim} />
-          {running && (
-            <Signing
-              key={running.sign_in}
-              running={running}
-              name={machine.name}
-              title={TITLE}
-              here={here}
-              queryKey={keyOf(running)}
-              ask={() => ask(running)}
-              show={(outcome) => shown(outcome, machine.name)}
-            />
-          )}
+          <div>
+            <Dialog.Overlay className={scrim} />
+            {running && (
+              <Signing
+                key={running.sign_in}
+                running={running}
+                name={machine.name}
+                title={TITLE}
+                here={here}
+                queryKey={keyOf(running)}
+                ask={() => ask(running)}
+                show={(outcome) => shown(outcome, machine.name)}
+              />
+            )}
+          </div>
         </Dialog.Portal>
       </Dialog.Root>
     </>

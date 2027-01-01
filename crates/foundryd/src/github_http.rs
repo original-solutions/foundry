@@ -230,9 +230,7 @@ mod tests {
 
     #[test]
     fn the_http_client_says_why_github_could_not_be_reached_and_no_bearer() {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        drop(listener);
+        let base = format!("http://127.0.0.1:{}", crate::test_ports::free_port());
         let reason = UreqHttp::at(&base)
             .send(&Request {
                 method: Method::Get,
