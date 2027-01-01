@@ -57,6 +57,8 @@ async function signIn(page: Page) {
   await expect(page.getByRole("dialog")).toHaveCount(0);
 }
 
+const LONG = { owner: "firstrunorganisationwithalongloginname", name: "arepowhosenamehasnobreakinitanywhereandislongerthanaphoneiswide" };
+
 const gettingStarted = (page: Page) => page.getByRole("list", { name: "Getting started" });
 
 const steps = (page: Page) => gettingStarted(page).locator(":scope > li");
@@ -189,8 +191,18 @@ test("signed out of both, the four steps end in a Working session on the picked 
     await expect(steps(page).nth(1)).toContainText("first-run");
     const search = steps(page).nth(2).getByRole("combobox", { name: "Search repos" });
     await expect(search).toBeFocused();
-    await expect(steps(page).nth(2).getByRole("option")).toHaveText(["first-run/shopPrivate", "first-run/blank", "first-run-labs/site"]);
+    await expect(steps(page).nth(2).getByRole("option")).toHaveText(["first-run/shopPrivate", "first-run/blank", "first-run-labs/site", `${LONG.owner}/${LONG.name}Private`]);
     await expectFitsAPhone(page);
+    await search.fill(LONG.name);
+    await search.press("Enter");
+    await current(3);
+    await expect(steps(page).nth(2)).toContainText(`https://github.com/${LONG.owner}/${LONG.name}`);
+    await expect(steps(page).nth(2).getByRole("status")).toHaveCount(0, { timeout: 60_000 });
+    await expectFitsAPhone(page);
+    await removeProject(request, LONG.name);
+
+    await current(2);
+    await expect(search).toBeFocused();
     await search.fill("BLANK");
     await search.press("Enter");
     await expect(steps(page).nth(2)).toContainText("blank has no commits yet. Push one, then pick it again.");
@@ -217,6 +229,7 @@ test("signed out of both, the four steps end in a Working session on the picked 
     const rows = page.getByTestId(`pane-${page.url().split("/").at(-1)}`).locator(".xterm-rows");
     await expect(rows).toContainText('PROMPT="Set this repo up for Foundry');
   } finally {
+    await removeProject(request, LONG.name);
     await removeProject(request, "shop");
     await signOut(request);
   }

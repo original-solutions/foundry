@@ -12,6 +12,7 @@ const repos = [
   { owner: "first-run", name: "shop", private: true, pushed_at: "2026-12-30T10:00:00Z", files: { README: "shop\n" } },
   { owner: "first-run", name: "blank", private: false, pushed_at: "2026-12-20T10:00:00Z" },
   { owner: "first-run-labs", name: "site", private: false, pushed_at: "2026-12-10T10:00:00Z", files: { README: "site\n", ".dw/config.yml": "factory:\n  gate: [\"true\"]\n" } },
+  { owner: "firstrunorganisationwithalongloginname", name: "arepowhosenamehasnobreakinitanywhereandislongerthanaphoneiswide", private: true, pushed_at: "2026-12-05T10:00:00Z", files: { README: "long\n" } },
 ];
 const perPage = 2;
 
