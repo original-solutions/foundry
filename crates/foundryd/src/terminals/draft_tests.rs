@@ -445,6 +445,47 @@ fn a_session_that_goes_on_before_it_rests_keeps_its_queued_lines() {
 }
 
 #[test]
+fn each_path_line_left_over_from_a_joined_prompt_takes_one_more_prompt() {
+    let mut draft = Draft::default();
+    draft.typed(b"also run the tests\r");
+    draft.typed(b"fix src/main.rs\r");
+    draft.typed(b"fix src/lib.rs\r");
+    let mut clear = Vec::new();
+    for next in [&b"one\r"[..], b"two\r", b""] {
+        draft.prompted();
+        rest(&mut draft);
+        clear.push(draft.is_clear());
+        draft.typed(next);
+    }
+    assert_eq!(clear, [false, false, true]);
+}
+
+#[test]
+fn prompts_sent_before_a_rest_are_counted_as_the_lines_ahead_of_a_command() {
+    let prompts_until_clear = |rests_first: bool| {
+        let mut draft = Draft::default();
+        draft.typed(b"one\r");
+        draft.typed(b"two\r");
+        draft.typed(b"three\r");
+        draft.typed(b"/model\r");
+        draft.prompted();
+        if rests_first {
+            rest(&mut draft);
+        }
+        let mut more = 0;
+        while !draft.is_clear() && more < 9 {
+            draft.typed(b"next\r");
+            draft.prompted();
+            rest(&mut draft);
+            more += 1;
+        }
+        more
+    };
+    assert_eq!(prompts_until_clear(true), 1);
+    assert_eq!(prompts_until_clear(false), 2);
+}
+
+#[test]
 fn a_dialogs_enter_keeps_what_was_typed_before_the_dialog_as_it_was() {
     let mut draft = Draft::default();
     draft.typed(b"one\r");
