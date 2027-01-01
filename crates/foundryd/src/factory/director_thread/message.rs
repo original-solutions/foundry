@@ -362,6 +362,7 @@ impl Telling {
             at: format_ts((self.wall)()),
             act: act.clone(),
             before: None,
+            releases: Vec::new(),
             result: None,
             state: DirectorActionState::Asked,
         };

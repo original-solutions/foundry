@@ -266,6 +266,9 @@ struct DirectorReplyEntry {
 #[cfg_attr(test, derive(ts_rs::TS))]
 struct DirectorActionLine {
     act: DirectorAct,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<String>>"))]
+    releases: Vec<String>,
     #[serde(flatten)]
     state: DirectorActionState,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -282,6 +285,7 @@ fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionL
         .each(reply)
         .map(|(index, act, state)| DirectorActionLine {
             act: act.clone(),
+            releases: results.releases(reply, index).to_vec(),
             result: results.said(reply, index).map(str::to_owned),
             state: match state {
                 DirectorActionState::Later => DirectorActionState::Unknown {
@@ -1219,6 +1223,10 @@ mod tests {
                         at: AT.into(),
                         act: stop(u64::from(index) + 1),
                         before: None,
+                        releases: match index {
+                            0 => vec!["acme/app#6".into()],
+                            _ => Vec::new(),
+                        },
                         result: (index == 0).then(|| "It has stopped.".into()),
                         state,
                     }));
@@ -1231,7 +1239,7 @@ mod tests {
                 assert_eq!(
                     reply["actions"],
                     json!([
-                        { "act": act(1), "result": "It has stopped.", "state": "done" },
+                        { "act": act(1), "state": "done", "releases": ["acme/app#6"], "result": "It has stopped." },
                         { "act": act(2), "state": "refused", "reason": "the run is not live" },
                         {
                             "act": act(3),

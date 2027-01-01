@@ -350,7 +350,7 @@ fn sent_line(sent: &Sent) -> String {
     sent.line(|machine| for_github(machine).trim().to_string())
 }
 
-fn for_github_lines(text: &str) -> String {
+pub(crate) fn for_github_lines(text: &str) -> String {
     text.trim()
         .lines()
         .map(|line| for_github(line).trim_end().to_string())

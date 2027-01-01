@@ -40,11 +40,11 @@ use foundry_proto::hex::{self, Hex};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, CLI_UPDATE_SINCE, COUNCIL_SETTLE_SINCE, Call,
-    DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_MESSAGE_SINCE, DIRECTOR_SAVE_SINCE,
-    DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE,
-    FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL,
-    PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE, QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE,
-    RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
+    DIRECTOR_ACTS_SINCE, DIRECTOR_CALLS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE,
+    DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE,
+    FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE, ISSUE_SEARCH_SINCE,
+    MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE, QUEUE_RECORD_SINCE,
+    RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -122,6 +122,15 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "projects", _, "factory-config"]
         | ["", "api", "projects", _, "factory-config", "read"] => FACTORY_CONFIG_SINCE,
         ["", "api", "projects", _, "issues", _, "state-label"] => DIRECTOR_ACTS_SINCE,
+        [
+            "",
+            "api",
+            "projects",
+            _,
+            "issues",
+            _,
+            "director-comment" | "director-close",
+        ] => DIRECTOR_COMMENTS_SINCE,
         ["", "api", "sessions", _, "unsettle"] => SETTLE_SINCE,
         ["", "api", "sessions", _, "forget"] => FORGET_SINCE,
         ["", "api", "sessions", _, "factory", "resume"] if names_a_comment(body) => {
@@ -763,6 +772,32 @@ mod tests {
                 MIN_PROTOCOL,
                 "{other}"
             );
+        }
+    }
+
+    mod director_comments {
+        use super::*;
+        use foundry_proto::messages::DIRECTOR_COMMENTS_SINCE;
+
+        #[tokio::test]
+        async fn a_comment_or_close_call_to_a_machine_below_the_constant_names_it_and_is_never_sent()
+         {
+            for route in ["director-comment", "director-close"] {
+                let (me, old) = (MachineId::random(), MachineId::random());
+                let (_dir, peers, dialed) = listing(me, old);
+                peers.inner.heard_from(old);
+                let (link, _unread) = mpsc::channel(4);
+                let _open = peers.inner.opened(old, DIRECTOR_COMMENTS_SINCE - 1, link);
+                let path = format!("/api/projects/{}/issues/7/{route}", uuid::Uuid::new_v4());
+                match peers
+                    .call(old, &path, Some("application/json"), b"{}")
+                    .await
+                {
+                    Err(CallError::Older(name)) => assert_eq!(name, "peer"),
+                    other => panic!("{route} is not refused as older: {other:?}"),
+                }
+                assert!(lock(&dialed).is_empty());
+            }
         }
     }
 

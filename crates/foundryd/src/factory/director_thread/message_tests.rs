@@ -534,6 +534,7 @@ mod told {
             at: reply.at.clone(),
             act: reply.actions[0].clone(),
             before: None,
+            releases: Vec::new(),
             result: None,
             state: DirectorActionState::Asked,
         };

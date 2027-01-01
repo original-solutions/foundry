@@ -1,7 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { useId, useState, type ReactNode } from "react";
-import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry } from "./api";
+import { Fragment, useId, useState, type ReactNode } from "react";
+import { ApiError, directorThread, directorWork, isNotCarried, isOffline, sendDirectorMessage, type DirectorThreadEntry, type IssueKey } from "./api";
 import { DirectorProposals } from "./DirectorProposals";
 import { inRepo, issueShown, issueUrl, parseRun } from "./factory";
 import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limits";
@@ -252,7 +252,24 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
         <Target act={act} machines={machines} />
         <span className={`min-w-0 break-words ${stateLook[line.state]}`}>{stateOf(line)}</span>
       </p>
+      {act.do === "close" && act.reason !== "other" && (
+        <p className="break-words text-neutral-400">
+          {closedAs[act.reason]}
+          {act.other && <IssueLink name={act.other} />}
+        </p>
+      )}
       {says && <p className="line-clamp-3 whitespace-pre-line break-words text-neutral-400">{says}</p>}
+      {!!line.releases?.length && (
+        <p className="break-words text-neutral-400">
+          {"It was blocking "}
+          {line.releases.map((name, at) => (
+            <Fragment key={name}>
+              {at > 0 && ", "}
+              <IssueLink name={name} />
+            </Fragment>
+          ))}
+        </p>
+      )}
       {act.do === "message" && line.result !== undefined && (
         <blockquote aria-label="The session's answer" className="border-l-2 border-neutral-700 pl-3">
           <ReplyText text={line.result} />
@@ -265,18 +282,28 @@ function Action({ line, machines }: { line: DirectorActionLine; machines: Props[
 
 const linkLook = "min-w-0 break-all text-sky-300 hover:underline";
 
+const closedAs = { duplicate: "duplicate of ", replaced: "replaced by ", not_needed: "not needed" };
+
+function IssueLink({ name }: { name: string }) {
+  const [repo, issue] = name.split("#");
+  if (!issue) return <span className="min-w-0 break-all">{name}</span>;
+  return <IssueAt repo={repo} issue={Number(issue)} />;
+}
+
+function IssueAt({ repo: at, issue }: { repo: string; issue: IssueKey }) {
+  const [owner, repo] = at.split("/");
+  const href = issueUrl({ owner, repo, issue });
+  const named = inRepo(at, issue);
+  if (!href) return <span className="min-w-0 break-all">{named}</span>;
+  return (
+    <a href={href} target="_blank" rel="noreferrer" className={linkLook}>
+      {named}
+    </a>
+  );
+}
+
 function Target({ act, machines }: { act: DirectorAct; machines: Props["machines"] }) {
-  if (act.do === "label") {
-    const [owner, repo] = act.repo.split("/");
-    const href = issueUrl({ owner, repo, issue: act.issue });
-    const named = inRepo(act.repo, act.issue);
-    if (!href) return <span className="min-w-0 break-all">{named}</span>;
-    return (
-      <a href={href} target="_blank" rel="noreferrer" className={linkLook}>
-        {named}
-      </a>
-    );
-  }
+  if ("issue" in act) return <IssueAt repo={act.repo} issue={act.issue} />;
   if (act.do === "message") {
     const session = machines.flatMap((machine) => (machine.workspaces ?? []).flatMap((workspace) => workspace.sessions)).find(({ id }) => id === act.session);
     if (!session) return <span className="tabular-nums">{act.session.slice(0, 8)}</span>;
@@ -296,7 +323,7 @@ function Target({ act, machines }: { act: DirectorAct; machines: Props["machines
   );
 }
 
-const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", message: "Message a session", queue_note: "Note to the merge queue" };
+const deeds = { retry: "Retry", resume: "Resume", answer: "Send answer", stop: "Stop", comment: "Comment on", close: "Close", message: "Message a session", queue_note: "Note to the merge queue" };
 
 function deedOf(act: DirectorAct): string {
   if (act.do === "label") return `Label ${act.label}`;
@@ -307,6 +334,8 @@ function deedOf(act: DirectorAct): string {
 
 function wordsOf(act: DirectorAct): string | undefined {
   if (act.do === "resume") return act.message;
+  if (act.do === "comment") return act.text;
+  if (act.do === "close") return act.why;
   if (act.do === "message") return act.text;
   if (act.do === "queue_note") return act.note;
   if (act.do === "answer") return [act.text, ...(act.answers ?? []).map(({ id, text }) => `${id}: ${text}`)].filter(Boolean).join("\n");

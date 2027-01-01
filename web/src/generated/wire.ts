@@ -48,6 +48,8 @@ export type ClaudeCode = { version?: string, };
 
 export type CliUpdate = { provider: Provider, installed: string, latest: string, running?: boolean, failed?: string, };
 
+export type CloseReason = "duplicate" | "replaced" | "not_needed" | "other";
+
 export type CompactAt = number;
 
 export type ConnectionId = string;
@@ -66,9 +68,9 @@ export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
-export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
 
-export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, result?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
+export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, releases?: Array<string>, result?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
 
