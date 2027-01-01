@@ -7,8 +7,8 @@ import { repoAddress } from "./repoAddress";
 
 export const repoUnread = (error: unknown): boolean => refusedField(error, ["repo"]) !== undefined;
 
-export async function addProject({ name, repo, id, anyway }: { name: string; repo: string; id: string; anyway: boolean }): Promise<string> {
-  const { status, json } = await post("/api/projects", { name, repo: repoAddress(repo), id, ...(!anyway && { check: true }) });
+export async function addProject({ name, repo, id, anyway, signal }: { name: string; repo: string; id: string; anyway: boolean; signal?: AbortSignal }): Promise<string> {
+  const { status, json } = await post("/api/projects", { name, repo: repoAddress(repo), id, ...(!anyway && { check: true }) }, { signal });
   if (status !== 201) throw refused(status, json);
   return String(json.id);
 }

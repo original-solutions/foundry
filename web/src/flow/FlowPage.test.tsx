@@ -579,6 +579,14 @@ describe("slots strip", () => {
     expect(idle.map((row) => row.textContent)).toEqual(["studio is online", "rack is paused: its session limit is 0."]);
   });
 
+  it("calls a machine with no GitHub login paused while a project has only Overflow to Vims on", async () => {
+    const onVims = settings({ project_host: { p1: { on: true, paused: false, login: "bot", kind: "vims", template: "t", gate_template: "g" } } });
+    await showFlow(fleet({ held: { m1: { ...bot, logins: [] } }, factory: { p1: status("p1", { ready: [ready(10)] }) }, settings: onVims }, { machines: [machine("m1", "studio")] }));
+    expect(within(within(strip()).getByRole("list", { name: "Machines" })).getAllByRole("listitem")[0].textContent).toBe("studiopaused");
+    fireEvent.click(within(strip()).getByRole("button", { name: /^SLOTS/ }));
+    expect(within(screen.getByRole("list", { name: "Machines with no run" })).getByText(/^studio is paused for the factory/)).toBeDefined();
+  });
+
   it("adds a vims group for a project on Vims, counting its runs on a host that hold a slot", async () => {
     const host = { kind: "vims" as const, workspace: "vw", unreachable: false };
     const factory = { p1: status("p1", { runs: [holding(1, ME, { host }), holding(2, ME, { host }), holding(3), liveRun({ run: "o__r__4__1", host, holds_slot: false })] }) };

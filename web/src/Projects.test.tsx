@@ -169,14 +169,44 @@ describe("Projects", () => {
     await show();
     type("api", "o/typo");
     fireEvent.click(addButton());
+    const said = dialog().querySelector("form [aria-live=polite]")!;
+    expect(said.className).not.toContain("hidden");
     await waitFor(() => expect(repoField().disabled).toBe(true));
     expect(nameField().disabled).toBe(true);
-    expect(within(dialog()).getByText("Adding api to the fleet…").getAttribute("aria-live")).toBe("polite");
+    expect(said.textContent).toBe("Adding api to the fleet…");
     answer(json(422, { error: "Foundry could not read that repo from this machine.", field: "repo" }));
     await within(dialog()).findByRole("button", { name: "Add anyway" });
     expect(repoField().disabled).toBe(false);
     expect(nameField().disabled).toBe(false);
-    expect(within(dialog()).queryByText("Adding api to the fleet…")).toBeNull();
+    expect(said.isConnected && said.textContent).toBe("");
+  });
+
+  it("gives up the add when the dialog closes during the check, and picks no project", async () => {
+    let asked: AbortSignal | null | undefined;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        (_: string, init?: RequestInit) =>
+          new Promise<Response>((_, reject) => {
+            asked = init?.signal;
+            asked?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+          }),
+      ),
+    );
+    const added = vi.fn();
+    function Closes() {
+      const [open, setOpen] = useState(true);
+      return <Projects open={open} onOpenChange={setOpen} projects={projects} onAdded={added} />;
+    }
+    await renderApp(<Closes />);
+    type("api", "o/slow");
+    fireEvent.click(addButton());
+    await waitFor(() => expect(asked).toBeDefined());
+    expect(asked?.aborted).toBe(false);
+    fireEvent.click(within(dialog()).getByRole("button", { name: "Close" }));
+    await waitFor(() => expect(asked?.aborted).toBe(true));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(added).not.toHaveBeenCalled();
   });
 
   it("keeps Add disabled while the request is pending", async () => {

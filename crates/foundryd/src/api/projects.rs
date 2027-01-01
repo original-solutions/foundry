@@ -658,6 +658,8 @@ mod tests {
     use crate::sync::{Conn, Dialer, Peers};
     use foundry_proto::hex::Hex;
 
+    const SLOW_READ: Duration = Duration::from_secs(1);
+
     struct NoDial;
 
     impl Dialer for NoDial {
@@ -694,7 +696,14 @@ mod tests {
             let app = router(
                 coordinator,
                 store.clone(),
-                Arc::new(|repo: String| Box::pin(async move { !repo.contains("typo") })),
+                Arc::new(|repo: String| {
+                    Box::pin(async move {
+                        if repo.contains("slow") {
+                            tokio::time::sleep(SLOW_READ).await;
+                        }
+                        !repo.contains("typo")
+                    })
+                }),
             );
             let server = tokio::spawn(async move {
                 axum::serve(listener, app).await.unwrap();
@@ -904,6 +913,30 @@ mod tests {
 
         assert_eq!(served.add("typo", repo).await.0, 201);
         assert_eq!(served.settings().projects[0].repo, repo);
+    }
+
+    #[tokio::test]
+    async fn a_checked_add_whose_caller_goes_away_during_the_check_adds_nothing() {
+        let served = Served::new(|_, _| {}).await;
+        let checked = |name: &str| {
+            let repo = format!("https://github.com/o/slow-{name}");
+            Some(json!({ "name": name, "repo": repo, "check": true }))
+        };
+        let left = tokio::time::timeout(
+            SLOW_READ / 4,
+            served.post("/api/projects", checked("cancelled")),
+        )
+        .await;
+        assert!(left.is_err(), "answered before the caller left");
+        let (status, body) = served.post("/api/projects", checked("kept")).await;
+        assert_eq!(status, 201, "{body}");
+        let names: Vec<String> = served
+            .settings()
+            .projects
+            .into_iter()
+            .map(|p| p.name)
+            .collect();
+        assert_eq!(names, ["kept"]);
     }
 
     #[tokio::test]

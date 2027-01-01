@@ -1,5 +1,5 @@
 import { useMutation } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import type { Project } from "./api";
 import { button, dangerButton, field, inlineField, primaryButton } from "./Modal";
 import { Words } from "./AddAccount";
@@ -88,6 +88,8 @@ export function AddProjectForm({
   const [name, setName] = useState("");
   const [repo, setRepo] = useState("");
   const pendingId = useRef<string | null>(null);
+  const asking = useRef<AbortController | null>(null);
+  useEffect(() => () => asking.current?.abort(), []);
   const add = useMutation({
     mutationFn: addProject,
     onSuccess: (id) => {
@@ -110,7 +112,8 @@ export function AddProjectForm({
     event.preventDefault();
     if (!ready) return;
     pendingId.current ??= newId();
-    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current, anyway: unread });
+    asking.current = new AbortController();
+    add.mutate({ name: name.trim(), repo: repo.trim(), id: pendingId.current, anyway: unread, signal: asking.current.signal });
   };
 
   return (
@@ -133,7 +136,7 @@ export function AddProjectForm({
           className={`${field} font-mono`}
         />
       </label>
-      <p aria-live="polite" className="text-xs text-(--set-muted) empty:hidden">
+      <p aria-live="polite" className="min-h-4 text-xs text-(--set-muted)">
         {add.isPending && `Adding ${name.trim()} to the fleet…`}
       </p>
       {add.isError && (
