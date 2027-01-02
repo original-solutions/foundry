@@ -33,6 +33,7 @@ import { focusRing } from "./AccountDialog";
 import { FactoryConfigBlock, useFactoryConfig } from "./ProjectFactoryConfig";
 import { AddProjectForm, RemoveButtons, RemoveRefusal, RenameForm, RenameRefusal } from "./ProjectForms";
 import { MergeQueueBlock } from "./ProjectMergeQueue";
+import { ProjectCouncilFirst } from "./ProjectCouncilFirst";
 import { ChangedNote, ProjectNote } from "./ProjectNote";
 import { ChildRows, hasRuns } from "./ProjectRuns";
 import { VimsBlock } from "./ProjectVims";
@@ -807,6 +808,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
       ) : (
         <p className="px-6 py-4 text-xs text-(--set-dim)">The factory setting shows once the daemon&apos;s settings arrive.</p>
       )}
+      {saved && <ProjectCouncilFirst project={p} draft={draft} />}
       <p className="flex items-center gap-2.5 border-t border-(--set-border) px-6 py-4 text-[13px] text-(--set-muted)">
         <InfoIcon className="text-(--set-dim)" />
         {`Overrides apply only to ${p.name}. Choose Use default to follow future changes to All projects.`}
