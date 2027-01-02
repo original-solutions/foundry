@@ -564,12 +564,7 @@ async fn run(job: Job) {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
-        run: RunId::new(
-            &job.review.repo,
-            job.review.issue.clone(),
-            job.review.attempt,
-        )
-        .ok(),
+        run: RunId::new(&job.review.repo, job.review.issue, job.review.attempt).ok(),
     };
     let session = match host
         .start(workspace, gate, first, job.stopped.clone())

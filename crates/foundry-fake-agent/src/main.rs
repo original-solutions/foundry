@@ -12,7 +12,7 @@
 //! - hook: {event: PreToolUse, tool_name: Bash}   # claude, codex: extra keys join the payload
 //! - notify: "may I?"                    # claude, codex: fires Notification with that message
 //! - stop: {last_assistant_message: "done"}       # fires Stop; in agy and grok ends the turn
-//! - wait_line: "/factory-build"         # read lines until one starts with that; "" takes any
+//! - wait_line: "/factory-build"         # to a line that starts so ("" any); LINE=, no hook
 //! - sleep_ms: 200                       # all modes: also print: "text", print_args, exit: 3
 //! - print_env: ANTHROPIC_AUTH_TOKEN     # prints NAME=value, or "NAME unset"
 //! - sign_in                             # agy only: signs `$HOME` in; also at_once: [run: "ls"]
@@ -24,12 +24,11 @@
 //! - late_report: cancel                 # or stop, fail: for the turn with none; also new_session
 //! - spawn_subagent: explore             # then subagent: {subagent_type: explore, tools: [...]}
 //! ```
-//! A script is that list, or a mapping of `steps`, `version` (agy, grok), `models` (codex, agy) and
-//! `login` (what a login writes, or `cancelled` in grok mode) and `conversation` (claude: the
-//! transcript file every hook names, whose stem is its `session_id`). The end exits 0. `wait_prompt` reads
-//! one bracketed paste and its Enter, or one typed line, with echo off, prints `PROMPT=` and it as
-//! JSON, and fires `UserPromptSubmit` (agy: `PreInvocation`). Agy and grok take the prompt argument
-//! first, and end at `/exit` and `/quit`. `wait_line` prints `LINE=` and fires no hook.
+//! A script is that list, or a mapping of `steps`, `version` (agy, grok), `models` (codex, agy),
+//! `login` (what a login writes, or `cancelled`) and `conversation` (claude: the transcript file,
+//! named `<session_id>.jsonl`). The end exits 0. `wait_prompt` reads one bracketed paste and its
+//! Enter, or a typed line, echo off, prints `PROMPT=` and it as JSON, and fires `UserPromptSubmit`
+//! (agy: `PreInvocation`). Agy and grok take the prompt argument first and end at `/exit`, `/quit`.
 
 mod agy;
 mod grok;
