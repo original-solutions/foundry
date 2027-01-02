@@ -328,43 +328,9 @@ impl Eyes {
                 asks.entry(owner).or_default().insert(session);
             }
         }
-        let answers = std::thread::scope(|scope| {
-            let asked: Vec<_> = asks
-                .into_iter()
-                .map(|(machine, asked)| {
-                    let asked: Vec<SessionId> = asked.into_iter().collect();
-                    scope.spawn(move || {
-                        let answer = if machine == self.me || online.contains(&machine) {
-                            sessions
-                                .last_messages(machine, &asked)
-                                .map(|answer| answer.messages)
-                                .map_err(|error| error.to_string())
-                        } else {
-                            Err("its machine is offline".to_owned())
-                        };
-                        (asked, answer)
-                    })
-                })
-                .collect();
-            asked
-                .into_iter()
-                .filter_map(|one| one.join().ok())
-                .collect::<Vec<_>>()
-        });
-        let mut said = HashMap::new();
-        for (asked, answer) in answers {
-            match answer {
-                Ok(mut messages) => said.extend(
-                    asked
-                        .into_iter()
-                        .filter_map(|session| Some((session, Ok(messages.remove(&session)?)))),
-                ),
-                Err(why) => {
-                    said.extend(asked.into_iter().map(|session| (session, Err(why.clone()))));
-                }
-            }
-        }
-        Ok(said)
+        Ok(heard(sessions, asks, |machine| {
+            machine == self.me || online.contains(&machine)
+        }))
     }
 
     fn last_message(
@@ -662,20 +628,28 @@ impl Eyes {
     pub(super) fn last_words(
         &self,
         sessions: &dyn ThreadSessions,
-        run: &RunId,
-    ) -> Result<String, StoreError> {
-        let found = self.run_session(run)?;
-        let Some((machine, session)) = found else {
-            return Ok("The run has no session to read.".to_owned());
-        };
-        let answer = sessions.last_messages(machine, &[session]);
-        Ok(match answer {
-            Ok(last) => last.messages.get(&session).map_or_else(
-                || "Its session has written no message.".to_owned(),
-                |said| self.shown(said),
-            ),
-            Err(error) => self.shown(&format!("Its last message was not read: {error}")),
-        })
+        runs: &[RunId],
+    ) -> Result<Vec<String>, StoreError> {
+        let found = runs
+            .iter()
+            .map(|run| self.run_session(run))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut asks: BTreeMap<MachineId, BTreeSet<SessionId>> = BTreeMap::new();
+        for (machine, session) in found.iter().flatten() {
+            asks.entry(*machine).or_default().insert(*session);
+        }
+        let said = heard(sessions, asks, |_| true);
+        Ok(found
+            .into_iter()
+            .map(|found| match found.map(|(_, session)| said.get(&session)) {
+                None => "The run has no session to read.".to_owned(),
+                Some(None) => "Its session has written no message.".to_owned(),
+                Some(Some(Ok(text))) => self.shown(text),
+                Some(Some(Err(why))) => {
+                    self.shown(&format!("Its last message was not read: {why}"))
+                }
+            })
+            .collect())
     }
 
     #[cfg(test)]
@@ -712,6 +686,51 @@ impl Eyes {
             .max_by_key(|record| record.version);
         Ok(newest.map(|record| (record.owner, record.body.id)))
     }
+}
+
+fn heard(
+    sessions: &dyn ThreadSessions,
+    asks: BTreeMap<MachineId, BTreeSet<SessionId>>,
+    reached: impl Fn(MachineId) -> bool + Sync,
+) -> HashMap<SessionId, Result<String, String>> {
+    let reached = &reached;
+    let answers = std::thread::scope(|scope| {
+        let asked: Vec<_> = asks
+            .into_iter()
+            .map(|(machine, asked)| {
+                let asked: Vec<SessionId> = asked.into_iter().collect();
+                scope.spawn(move || {
+                    let answer = if reached(machine) {
+                        sessions
+                            .last_messages(machine, &asked)
+                            .map(|answer| answer.messages)
+                            .map_err(|error| error.to_string())
+                    } else {
+                        Err("its machine is offline".to_owned())
+                    };
+                    (asked, answer)
+                })
+            })
+            .collect();
+        asked
+            .into_iter()
+            .filter_map(|one| one.join().ok())
+            .collect::<Vec<_>>()
+    });
+    let mut said = HashMap::new();
+    for (asked, answer) in answers {
+        match answer {
+            Ok(mut messages) => said.extend(
+                asked
+                    .into_iter()
+                    .filter_map(|session| Some((session, Ok(messages.remove(&session)?)))),
+            ),
+            Err(why) => {
+                said.extend(asked.into_iter().map(|session| (session, Err(why.clone()))));
+            }
+        }
+    }
+    said
 }
 
 fn projects_off(settings: &SharedSettings, on: &[Watched]) -> Vec<Watched> {

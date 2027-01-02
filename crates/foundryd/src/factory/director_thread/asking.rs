@@ -426,8 +426,8 @@ impl Asking {
                 Box::new(move |most| capped(&learnings, most)),
             ));
         }
-        for run in runs {
-            let said = self.eyes.last_words(threads, run)?;
+        let said = self.eyes.last_words(threads, runs)?;
+        for (run, said) in runs.iter().zip(said) {
             let name = run_name(run);
             rest.push((
                 "## A run's last message",

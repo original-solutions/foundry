@@ -937,10 +937,14 @@ mod what_it_is_about {
     }
 
     fn works(rig: &Rig, owner: MachineId, id: SessionId, run: RunId) {
+        works_since(rig, owner, id, run, 1);
+    }
+
+    fn works_since(rig: &Rig, owner: MachineId, id: SessionId, run: RunId, version: u64) {
         let mut store = rig.store.lock().unwrap();
         let session = AnyRecord::Session(Record {
             owner,
-            version: 1,
+            version,
             deleted: false,
             body: Session {
                 id,
@@ -1039,6 +1043,78 @@ mod what_it_is_about {
             "{brief}"
         );
         assert!(!brief.contains("Another run's words."), "{brief}");
+    }
+
+    #[test]
+    fn of_two_live_sessions_of_a_run_the_newer_is_read() {
+        for (older, newer) in [(30, 31), (31, 30)] {
+            let mut rig = Rig::new();
+            works_since(&rig, machine(3), session(older), run(), 4);
+            works_since(&rig, machine(3), session(newer), run(), 9);
+            let said = [
+                (session(older), "I have only begun."),
+                (session(newer), "The suite is red."),
+            ];
+            says(&rig, machine(3), &said);
+            rig.asks(1, &[about_the_run()]);
+            rig.tick();
+
+            assert_eq!(
+                rig.threads.asked_for_messages(),
+                [(machine(3), vec![session(newer)])]
+            );
+            let brief = brief(&rig);
+            assert!(
+                brief.contains(&unverified_block("The suite is red.")),
+                "{brief}"
+            );
+            assert!(!brief.contains("I have only begun."), "{brief}");
+        }
+    }
+
+    #[test]
+    fn each_machine_is_asked_once_for_all_its_runs_and_they_are_told_in_the_questions_order() {
+        let mut rig = Rig::new();
+        let runs = [9, 7, 8, 10].map(|issue| RunId::new(REPO, issue, 1).unwrap());
+        works_since(&rig, machine(3), session(30), runs[0].clone(), 1);
+        works_since(&rig, machine(4), session(40), runs[1].clone(), 1);
+        works_since(&rig, machine(3), session(31), runs[2].clone(), 2);
+        let said = [
+            (session(30), "Words of nine."),
+            (session(31), "Words of eight."),
+        ];
+        says(&rig, machine(3), &said);
+        says(&rig, machine(4), &[(session(40), "Words of seven.")]);
+        let mut asked = question("Retry it?");
+        asked["runs"] = json!(runs);
+        rig.asks(1, &[asked]);
+        rig.tick();
+
+        let mut asked = rig.threads.asked_for_messages();
+        asked.sort_unstable();
+        assert_eq!(
+            asked,
+            [
+                (machine(3), vec![session(30), session(31)]),
+                (machine(4), vec![session(40)]),
+            ]
+        );
+        let brief = brief(&rig);
+        let told = [
+            "acme/app#9, attempt 1",
+            "Words of nine.",
+            "acme/app#7, attempt 1",
+            "Words of seven.",
+            "acme/app#8, attempt 1",
+            "Words of eight.",
+            "acme/app#10, attempt 1",
+            "The run has no session to read.",
+        ];
+        let places: Vec<_> = told.iter().map(|text| brief.find(text)).collect();
+        assert!(
+            places.iter().all(Option::is_some) && places.is_sorted(),
+            "{places:?} {brief}"
+        );
     }
 
     #[test]
