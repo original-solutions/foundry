@@ -163,6 +163,43 @@ describe("the composer with Antigravity accounts", () => {
     expect(await sent(calls)).toMatchObject({ provider: "antigravity", model: "gemini-4-neon-high", account: "antigravity/m2-Work" });
   });
 
+  it("keeps the account another machine showed when the machine was changed last", async () => {
+    const calls = await show({ accounts: [added("m2", "Work")] });
+    await onAntigravity();
+    on("m2");
+    expect(shown()).toBe("Machine login");
+    refresh({ there: signedOut, accounts: [added("m2", "Work")] });
+    expect(shown()).toBe("Machine login");
+    expect(screen.getByText("Antigravity is not signed in on laptop.")).toBeDefined();
+    expect(start().disabled).toBe(true);
+    pick("Work");
+    expect(await sent(calls)).toMatchObject({ provider: "antigravity", account: "antigravity/m2-Work" });
+  });
+
+  it("keeps each machine's own pick when the machine changes and changes back", async () => {
+    const calls = await show({ accounts: [added("m1", "Work"), added("m2", "Laptop")] });
+    await onAntigravity();
+    pick("Work");
+    on("m2");
+    pick("Laptop");
+    fireEvent.click(within(await screen.findByTestId("model-picker-popover")).getByRole("button", { name: "gemini-4-neon-high" }));
+    on("m1");
+    expect(shown()).toBe("Work");
+    on("m2");
+    expect(shown()).toBe("Laptop");
+    on("m1");
+    expect(await sent(calls)).toMatchObject({ model: "gemini-4-neon-high", account: "antigravity/m1-Work" });
+  });
+
+  it("does not hold an account when the machine changes before Antigravity was picked", async () => {
+    await show({ accounts: [added("m2", "Work")] });
+    on("m2");
+    refresh({ there: signedOut, accounts: [added("m2", "Work")] });
+    await onAntigravity();
+    expect(shown()).toBe("Work");
+    expect(start().disabled).toBe(false);
+  });
+
   it("keeps the picked account when only the model was picked after it", async () => {
     const calls = await show({ accounts: [added("m1", "Work")] });
     await onAntigravity();
