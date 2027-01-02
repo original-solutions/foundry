@@ -84,7 +84,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
       )}
       <DropdownMenu.Root modal={false}>
         <DropdownMenu.Trigger asChild>
-          <button ref={from} type="button" data-landing={identity?.identity} className={`flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-2.5 text-left ${insetRing}`}>
+          <button ref={from} type="button" data-landing={identity?.identity} className={`flex h-full min-w-0 flex-1 items-center gap-2 pr-3 ${ANTIGRAVITY_ACCOUNTS_OPEN && !identity ? "pl-[15px]" : "pl-2.5"} text-left ${insetRing}`}>
             <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span data-testid="account-email" title={row.name} className="truncate text-[15px] text-(--set-text)">
                 {row.name}
