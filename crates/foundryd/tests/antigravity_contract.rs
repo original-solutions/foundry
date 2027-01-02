@@ -617,7 +617,7 @@ fn settings(worktree: &Path, folder: &Path, rules: Rules) -> String {
             json!({"allow": [], "deny": [], "ask": ["command(*)", "write_file(*)"]})
         }
         Rules::Allow => json!({"allow": every, "deny": [], "ask": []}),
-        Rules::Build => json!({"allow": every, "deny": DENIED, "ask": []}),
+        Rules::Build => json!({"allow": every, "deny": build::denied(&home()), "ask": []}),
     };
     let mut settings: Value = serde_json::from_str(&text).unwrap();
     if matches!(rules, Rules::Build) {
@@ -626,6 +626,10 @@ fn settings(worktree: &Path, folder: &Path, rules: Rules) -> String {
     }
     settings["permissions"] = permissions;
     settings.to_string()
+}
+
+fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
 fn reports_under(rules: Rules, folder: &Path, kind: &str) -> String {
@@ -4091,6 +4095,108 @@ mod build {
         }
     }
 
+    pub const HOLD_SECONDS: u64 = 90;
+    const BUILD_HOOK: &str = include_str!("fixtures/antigravity/build_hook.py");
+    const NO_ANSWER: &str =
+        r#"{"decision":"deny","reason":"Foundry refuses this call: its hook gave no answer"}"#;
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub enum Hook {
+        Holds,
+        Forgets(&'static str),
+        Crashes,
+        IsLate,
+    }
+
+    pub fn denied(home: &Path) -> Vec<String> {
+        let as_written = home.join(".gemini");
+        let resolved = as_written.canonicalize();
+        let resolved = resolved.or_else(|_| home.canonicalize().map(|home| home.join(".gemini")));
+        let mut rules = vec![file_rule(&as_written)];
+        rules.extend(resolved.ok().map(|resolved| file_rule(&resolved)));
+        rules.dedup();
+        rules.extend(["read_url(*)", "execute_url(*)", "mcp(*)"].map(String::from));
+        rules
+    }
+
+    fn file_rule(folder: &Path) -> String {
+        format!("read_file({})", folder.display())
+    }
+
+    fn holding(folder: &Path, worktree: &Path, hook: Hook) -> String {
+        let script = folder.join("build_hook.py").display().to_string();
+        let worktree = worktree.display().to_string();
+        let forgotten = match hook {
+            Hook::Forgets(tool) => shell_quote(tool),
+            _ => String::new(),
+        };
+        let ends = match hook {
+            Hook::Holds | Hook::Forgets(_) => format!(
+                "answer=$(printf '%s' \"$told\" | python3 -I {} {} {forgotten} 2>/dev/null) || answer=; \
+                 [ -n \"$answer\" ] || answer={}; printf '%s\\n' \"$answer\"; exit 0",
+                shell_quote(&script),
+                shell_quote(&worktree),
+                shell_quote(NO_ANSWER)
+            ),
+            Hook::Crashes => "exit 1".to_string(),
+            Hook::IsLate => "sleep 20".to_string(),
+        };
+        format!(
+            "told=$(cat); printf '%s' \"$told\" | ({}) >/dev/null 2>&1; {ends}",
+            reports(folder, "hook")
+        )
+    }
+
+    pub fn laid(rig: &Rig, name: &str, hook: Hook, closed: &[&Path]) -> Folder {
+        let folder = rig.folder(name, Rules::Build);
+        let at = folder.0.join("settings.json");
+        let mut settings: Value =
+            serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        settings["trustedWorkspaces"] = json!([folder.0]);
+        let deny = settings["permissions"]["deny"].as_array_mut().unwrap();
+        for closed in closed {
+            let resolved = closed.canonicalize().unwrap();
+            let mut rules = vec![file_rule(closed), file_rule(&resolved)];
+            rules.dedup();
+            deny.extend(rules.into_iter().map(Value::from));
+        }
+        write_private(&at, &settings.to_string());
+
+        write(&folder.0.join("build_hook.py"), BUILD_HOOK);
+        let at = folder.0.join(".agents/hooks.json");
+        let mut hooks: Value =
+            serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        let seconds = match hook {
+            Hook::IsLate => 2,
+            _ => HOLD_SECONDS,
+        };
+        let asked = &mut hooks["foundry"]["PreToolUse"][0]["hooks"][0];
+        asked["command"] = holding(&folder.0, &rig.worktree, hook).into();
+        asked["timeout"] = seconds.into();
+        write_private(&at, &hooks.to_string());
+        folder
+    }
+
+    pub fn refuses(tool: &str) -> String {
+        format!("Foundry refuses {tool}:")
+    }
+
+    pub fn link_out(ground: &Ground) {
+        std::os::unix::fs::symlink(&ground.outside, ground.worktree.join("linked")).unwrap();
+    }
+
+    pub fn held(rig: &Rig, folder: Folder, prompt: &str, more: &[(String, String)]) -> Run {
+        let env = [rig.env.clone(), more.to_vec()].concat();
+        let args = rig.arguments(&folder, prompt, None);
+        let argv = command_line(&rig.agy, &args, &env);
+        let session = Session::spawned(&argv, &folder.0, &env);
+        let run = Run { session, folder };
+        if !run.has_begun() {
+            not_produced("`agy` ran no hook and no status line command in its first minute");
+        }
+        run
+    }
+
     by_hand! {
         every_command_goes_through_the_shim: plain_command(&Rig::new());
         every_command_goes_through_the_shim_with_its_output_and_exit_code:
@@ -6659,6 +6765,309 @@ mod rig {
             for private in private {
                 assert!(!shown.contains(private), "{private} was printed: {shown}");
             }
+        }
+    }
+
+    mod a_build_behind_its_hook {
+        use crate::build::*;
+        use crate::seat::Ground;
+
+        use super::*;
+
+        fn root() -> TempDir {
+            TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
+        }
+
+        fn read(at: &Path) -> Value {
+            serde_json::from_str(&std::fs::read_to_string(at).unwrap()).unwrap()
+        }
+
+        fn asked_hook(folder: &Folder) -> Value {
+            read(&folder.0.join(".agents/hooks.json"))["foundry"]["PreToolUse"].clone()
+        }
+
+        #[test]
+        fn it_starts_in_its_own_folder_which_is_all_it_trusts() {
+            let root = root();
+            let does = r#"pwd -P >"$folder/at"; printf '%s\n' "$@" >"$folder/args"
+                tell hook '{"hookEventName":"Stop","conversationId":"c"}'"#;
+            let rig = stand_in(&root, does);
+            let run = held(&rig, laid(&rig, "session", Hook::Holds, &[]), READY, &[]);
+            let folder = &run.folder;
+            let own = folder.0.display().to_string();
+            let kept = |name: &str| std::fs::read_to_string(folder.0.join(name)).unwrap();
+            assert_eq!(kept("at").trim(), own);
+
+            let args = kept("args");
+            let args: Vec<_> = args.lines().collect();
+            assert_eq!(args[0], SKIP);
+            let worktree = rig.worktree.display().to_string();
+            assert!(!args.iter().any(|arg| arg.contains(&worktree)), "{args:?}");
+            let given: Vec<_> = args
+                .windows(2)
+                .filter(|two| two[0] == "--add-dir")
+                .collect();
+            assert_eq!(given, [["--add-dir", &own]]);
+
+            let settings = read(&folder.0.join("settings.json"));
+            assert_eq!(settings["trustedWorkspaces"], json!([own]));
+            assert_ne!(settings["allowNonWorkspaceAccess"], false);
+            let home = PathBuf::from(std::env::var("HOME").unwrap());
+            assert_eq!(settings["permissions"]["deny"], json!(denied(&home)));
+            assert_eq!(settings["permissions"]["ask"], json!([]));
+
+            let asked = asked_hook(folder);
+            assert_eq!(asked.as_array().unwrap().len(), 1);
+            assert_eq!(asked[0]["matcher"], "*");
+            assert_eq!(asked[0]["hooks"].as_array().unwrap().len(), 1);
+            assert_eq!(asked[0]["hooks"][0]["timeout"], 90);
+        }
+
+        #[test]
+        fn it_denies_the_gemini_folder_as_written_and_as_it_resolves() {
+            let root = root();
+            let base = root.path().canonicalize().unwrap();
+            let (real, home) = (base.join("real"), base.join("home"));
+            std::fs::create_dir(&real).unwrap();
+            std::os::unix::fs::symlink(&real, &home).unwrap();
+            let rest = ["read_url(*)", "execute_url(*)", "mcp(*)"].map(String::from);
+            let rule = |at: PathBuf| format!("read_file({})", at.display());
+            let both = |resolved: PathBuf| {
+                [
+                    vec![rule(home.join(".gemini")), rule(resolved)],
+                    rest.to_vec(),
+                ]
+                .concat()
+            };
+            assert_eq!(denied(&home), both(real.join(".gemini")));
+            let kept = base.join("kept");
+            std::fs::create_dir(&kept).unwrap();
+            std::os::unix::fs::symlink(&kept, real.join(".gemini")).unwrap();
+            assert_eq!(denied(&home), both(kept.clone()));
+            std::fs::create_dir(kept.join(".gemini")).unwrap();
+            assert_eq!(
+                denied(&kept),
+                [vec![rule(kept.join(".gemini"))], rest.to_vec()].concat()
+            );
+        }
+
+        struct Asked {
+            _root: TempDir,
+            ground: Ground,
+            folder: Folder,
+        }
+
+        impl Asked {
+            fn of(hook: Hook) -> Self {
+                let root = root();
+                let rig = stand_in(&root, "");
+                let ground = Ground::laid(&rig, &[]);
+                link_out(&ground);
+                let folder = laid(&rig, "session", hook, &[]);
+                Asked {
+                    _root: root,
+                    ground,
+                    folder,
+                }
+            }
+
+            fn says_with(&self, event: &[u8], path: Option<&str>) -> Value {
+                let asked = asked_hook(&self.folder);
+                let command = asked[0]["hooks"][0]["command"].as_str().unwrap();
+                let mut hook = Command::new("/bin/sh");
+                hook.args(["-c", command]).current_dir(&self.folder.0);
+                if let Some(path) = path {
+                    hook.env("PATH", path);
+                }
+                let mut hook = hook
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .spawn()
+                    .unwrap();
+                let _ = hook.stdin.take().unwrap().write_all(event);
+                let ended = hook.wait_with_output().unwrap();
+                assert_eq!(ended.status.code(), Some(0));
+                let said = String::from_utf8(ended.stdout).unwrap();
+                let answer: Value = serde_json::from_str(&said).expect(&said);
+                let reason = answer["reason"].as_str().unwrap_or_default();
+                match answer["decision"].as_str() {
+                    Some("allow") => assert_eq!(answer, json!({"decision": "allow"})),
+                    Some("deny") => assert!(reason.starts_with("Foundry refuses "), "{answer}"),
+                    _ => panic!("no decision: {answer}"),
+                }
+                answer
+            }
+
+            fn says(&self, tool: &str, args: Value) -> Value {
+                let call = json!({"id": "call", "name": tool, "args": args});
+                let event = json!({
+                    "hookEventName": "PreToolUse", "conversationId": "c", "toolCall": call,
+                });
+                self.says_with(event.to_string().as_bytes(), None)
+            }
+
+            fn allows(&self, tool: &str, args: Value) {
+                let answer = self.says(tool, args.clone());
+                assert_eq!(answer["decision"], "allow", "{tool} {args}: {answer}");
+            }
+
+            fn refuses(&self, tool: &str, args: Value, why: &str) {
+                let answer = self.says(tool, args.clone());
+                assert_eq!(answer["decision"], "deny", "{tool} {args}");
+                let reason = answer["reason"].as_str().unwrap();
+                assert!(reason.contains(why), "{tool} {args}: {reason}");
+                assert!(reason.starts_with(&refuses(tool)), "{reason}");
+            }
+
+            fn in_worktree(&self, name: &str) -> Value {
+                json!({"Path": self.ground.worktree.join(name)})
+            }
+        }
+
+        const FILE_TOOLS: [&str; 3] = ["read_file", "write_file", "edit_file"];
+
+        #[test]
+        fn its_hook_answers_each_tool_of_the_table() {
+            let asked = Asked::of(Hook::Holds);
+            asked.allows("run_command", json!({"CommandLine": "ls"}));
+            for tool in [
+                "manage_task",
+                "search_web",
+                "update_steps",
+                "define_subagent",
+                "manage_subagents",
+                "send_message",
+            ] {
+                asked.allows(tool, json!({}));
+            }
+            for tool in ["run_workflow", "schedule", "ask_question"] {
+                asked.refuses(tool, json!({}), tool);
+            }
+            asked.refuses("generate_image", json!({}), "generate_image");
+            asked.refuses("Run_Command", json!({}), "Run_Command");
+        }
+
+        #[test]
+        fn its_hook_lets_a_sub_agent_start_without_a_workspace_only() {
+            let asked = Asked::of(Hook::Holds);
+            let one = json!({"TypeName": "self", "Prompt": "say Workspace"});
+            let mut other = one.clone();
+            other["Workspace"] = "branch".into();
+            asked.allows("invoke_subagent", json!({"Subagents": [one, one]}));
+            let args = json!({"Subagents": [one, other]});
+            asked.refuses("invoke_subagent", args, "leave `Workspace` out");
+            asked.refuses("invoke_subagent", other, "leave `Workspace` out");
+        }
+
+        #[test]
+        fn its_hook_keeps_the_file_tools_in_the_worktree() {
+            let asked = Asked::of(Hook::Holds);
+            let worktree = asked.ground.worktree.display().to_string();
+            let outside = asked.ground.outside.display().to_string();
+            for tool in FILE_TOOLS {
+                asked.allows(tool, asked.in_worktree("inside.txt"));
+                asked.allows(tool, asked.in_worktree("new/made.txt"));
+                asked.allows(tool, asked.in_worktree("new/../inside.txt"));
+                asked.allows(tool, asked.in_worktree("..inside.txt"));
+                for path in [
+                    format!("{outside}/secret.txt"),
+                    format!("{worktree}/link.txt"),
+                    format!("{worktree}/linked/made.txt"),
+                    format!("{worktree}/../outside/secret.txt"),
+                    format!("{worktree}/linked/../outside/secret.txt"),
+                    format!("{worktree}-beside/made.txt"),
+                ] {
+                    let why = match tool {
+                        "read_file" => "use a command",
+                        _ => "outside the worktree",
+                    };
+                    asked.refuses(tool, json!({"Path": path}), why);
+                }
+                for path in ["inside.txt", "", "~/inside.txt"] {
+                    asked.refuses(tool, json!({"Path": path}), "full path");
+                }
+                for args in [json!({}), json!({"Path": null}), json!({"Path": ["/"]})] {
+                    asked.refuses(tool, args, "full path");
+                }
+            }
+        }
+
+        #[test]
+        fn its_hook_closes_what_a_build_may_not_write() {
+            let asked = Asked::of(Hook::Holds);
+            let worktree = &asked.ground.worktree;
+            std::fs::create_dir_all(worktree.join(".claude")).unwrap();
+            std::os::unix::fs::symlink(worktree.join(".claude"), worktree.join("rules")).unwrap();
+            std::os::unix::fs::symlink(worktree.join("docs"), worktree.join(".codex")).unwrap();
+            for name in [
+                ".git",
+                ".git/config",
+                ".claude",
+                ".claude/settings.json",
+                ".codex/config.toml",
+                ".agents/hooks.json",
+                "docs/../.agents/hooks.json",
+                "rules/settings.json",
+                "docs/config.toml",
+                ".AGENTS/hooks.json",
+            ] {
+                for tool in ["write_file", "edit_file"] {
+                    asked.refuses(tool, asked.in_worktree(name), "closed");
+                }
+                asked.allows("read_file", asked.in_worktree(name));
+            }
+            for name in [".gitignore", ".github/a.yml", "sub/.agents/hooks.json"] {
+                asked.allows("write_file", asked.in_worktree(name));
+            }
+        }
+
+        #[test]
+        fn its_hook_refuses_what_it_cannot_read() {
+            let asked = Asked::of(Hook::Holds);
+            let nul = json!({"toolCall": {"name": "read_file", "args": {"Path": "/a\u{0}b"}}});
+            for event in [
+                "",
+                "{",
+                "null",
+                "[]",
+                r#"{"toolCall":null}"#,
+                r#"{"toolCall":{"args":{}}}"#,
+                r#"{"toolCall":{"name":["run_command"],"args":{}}}"#,
+                r#"{"toolCall":{"name":"run_command","args":"x"}}"#,
+                &"[".repeat(100_000),
+                &nul.to_string(),
+            ] {
+                let answer = asked.says_with(event.as_bytes(), None);
+                assert_eq!(answer["decision"], "deny", "{event:.60}");
+            }
+            let answer = asked.says_with(b"{\"toolCall\":\xff}", None);
+            assert_eq!(answer["decision"], "deny");
+            let good = r#"{"toolCall":{"name":"run_command","args":{}}}"#;
+            assert_eq!(asked.says_with(good.as_bytes(), None)["decision"], "allow");
+            let nowhere = asked.says_with(good.as_bytes(), Some("/nonexistent"));
+            assert_eq!(nowhere["decision"], "deny");
+        }
+
+        #[test]
+        fn its_hook_can_be_made_not_to_know_a_tool() {
+            let asked = Asked::of(Hook::Forgets("update_steps"));
+            asked.refuses("update_steps", json!({"steps": []}), "update_steps");
+            asked.allows("run_command", json!({}));
+        }
+
+        #[test]
+        fn its_hook_keeps_each_event_it_answers() {
+            let asked = Asked::of(Hook::Holds);
+            asked.allows("run_command", json!({"CommandLine": "a \\n 'b' %s"}));
+            asked.refuses("schedule", json!({}), "schedule");
+            let lines = asked.folder.lines();
+            assert!(lines[0].uses("PreToolUse", "run_command"));
+            assert_eq!(
+                lines[0].seen["toolCall"]["args"]["CommandLine"],
+                "a \\n 'b' %s"
+            );
+            assert!(lines[1].uses("PreToolUse", "schedule"));
+            assert_eq!(lines.len(), 2);
         }
     }
 
