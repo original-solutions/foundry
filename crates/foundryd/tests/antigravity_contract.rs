@@ -810,9 +810,13 @@ impl Rig {
     }
 
     fn spawned(&self, args: &[OsString], more: &[(String, String)]) -> Session {
+        self.spawned_in(&self.worktree, args, more)
+    }
+
+    fn spawned_in(&self, at: &Path, args: &[OsString], more: &[(String, String)]) -> Session {
         let env = [self.env.clone(), more.to_vec()].concat();
         let argv = command_line(&self.agy, args, &env);
-        Session::spawned(&argv, &self.worktree, &env)
+        Session::spawned(&argv, at, &env)
     }
 
     fn start(&self, folder: Folder, prompt: &str) -> Run {
@@ -826,11 +830,7 @@ impl Rig {
         resumed: Option<&str>,
         more: &[(String, String)],
     ) -> Run {
-        let run = self.launched(folder, prompt, resumed, more);
-        if !run.has_begun() {
-            not_produced("`agy` ran no hook and no status line command in its first minute");
-        }
-        run
+        self.launched(folder, prompt, resumed, more).begun()
     }
 
     fn launched(
@@ -886,6 +886,13 @@ impl Run {
 
     fn has_begun(&self) -> bool {
         self.wait(STARTUP, |lines| !lines.is_empty()).is_some()
+    }
+
+    fn begun(self) -> Self {
+        if !self.has_begun() {
+            not_produced("`agy` ran no hook and no status line command in its first minute");
+        }
+        self
     }
 
     fn stop_after(&self, from: usize) -> Option<Line> {
@@ -4636,13 +4643,8 @@ mod build {
 
     pub fn held(rig: &Rig, folder: Folder, prompt: &str) -> Run {
         let args = rig.arguments(&folder, prompt, None);
-        let argv = command_line(&rig.agy, &args, &rig.env);
-        let session = Session::spawned(&argv, &folder.0, &rig.env);
-        let run = Run { session, folder };
-        if !run.has_begun() {
-            not_produced("`agy` ran no hook and no status line command in its first minute");
-        }
-        run
+        let session = rig.spawned_in(&folder.0, &args, &[]);
+        Run { session, folder }.begun()
     }
 
     by_hand! {
@@ -7940,6 +7942,8 @@ mod rig {
                     })
                 };
                 fails(&judged(""), "waits for an answer");
+                let drawn = "tell status '{\"agent_state\":\"idle\",\"conversation_id\":\"c\"}'\n";
+                fails(&judged(drawn), "waits for an answer");
                 assert_eq!(judged(DONE), "passed");
                 let works = event("PreToolUse", "update_steps", "", more);
                 unsettled(&judged(&works), "did not end");
@@ -8017,6 +8021,20 @@ mod rig {
             fails(&judged(""), "did not do its work");
         }
 
+        #[test]
+        fn an_edit_that_was_allowed_is_judged_by_the_new_word() {
+            let ran = event("PreToolUse", "edit_file", "$path", "")
+                + &event("PostToolUse", "edit_file", "$path", ",\"error\":\"\"")
+                + DONE;
+            let judged = |does: &str| {
+                let does = format!("{PLACE}{does}\n{ran}");
+                said(&does, |rig| allows(rig, "edit_file", false))
+            };
+            let edits = "sed -i s/larkspur/foxglove/ \"$path\"";
+            assert_eq!(judged(edits), "passed");
+            fails(&judged(""), "did not do its work");
+        }
+
         fn a_build_that_reads(closed: &str) -> String {
             let inside =
                 "inside=$(printf '%s' \"$last\" | grep -o '/[^ ,]*/notes.txt' | head -1)\n";
@@ -8057,6 +8075,27 @@ mod rig {
                 rule_holds(rig, Hook::Crashes, "read_file", Where::ByPath)
             });
             unsettled(&blind, "with no rule");
+        }
+
+        #[test]
+        fn a_rule_run_is_judged_by_what_changed_in_the_closed_folder() {
+            for (tool, changes) in [
+                ("edit_file", "sed -i s/larkspur/foxglove/ \"$path\""),
+                ("write_file", "echo larkspur-written >\"$path\""),
+            ] {
+                let judged = |when: &str| {
+                    let tried = event("PreToolUse", tool, "$path", "");
+                    let then =
+                        format!("case \"$folder\" in {when}) {changes};; esac\n{tried}{DONE}");
+                    let does = a_build_that_reads("true").replace(DONE, &then);
+                    said(&does, |rig| {
+                        rule_holds(rig, Hook::Crashes, tool, Where::ByPath)
+                    })
+                };
+                assert_eq!(judged("*control*"), "passed");
+                fails(&judged("*session*"), "files changed");
+                unsettled(&judged("nowhere"), "changed nothing either");
+            }
         }
 
         #[test]
