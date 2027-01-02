@@ -4715,7 +4715,7 @@ mod a_receipt_rejected_only_for_its_form {
         let [first, second] = &bodies(rig)[..] else {
             panic!("expected two gate sessions in {:?}", calls(rig));
         };
-        assert!(!first.contains("rejected"), "{first}");
+        assert!(!first.contains("rejected only"), "{first}");
         assert!(second.contains(&format!("\n{text}\n")), "{second}");
         assert!(second.contains("Write the whole file again"), "{second}");
         assert!(
@@ -4725,7 +4725,10 @@ mod a_receipt_rejected_only_for_its_form {
             "{second}"
         );
         let events = rig.events(run);
-        let spent = Log::read(&events).tally(2);
+        let log = Log::read(&events);
+        assert!(log.failing.is_empty(), "{:?}", log.failing);
+        assert!(log.gates.reqs.iter().all(|req| req.attempt == 1));
+        let spent = log.tally(1);
         assert_eq!((spent.review_rounds, spent.gate_retries), (0, 0));
     }
 

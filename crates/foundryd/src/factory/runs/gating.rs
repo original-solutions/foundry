@@ -1042,7 +1042,10 @@ struct Req {
     needs_person_unread: bool,
     council: Option<CouncilReq>,
     for_council: bool,
+    asked_again: bool,
 }
+
+const REJECTED_FOR_ITS_FORM: &str = "the receipt was rejected only for its form";
 
 #[derive(Clone, Debug)]
 struct CouncilReq {
@@ -1455,6 +1458,11 @@ impl Log {
             .or_else(|| self.tails.get(&gate::review_name(run, k)))
     }
 
+    fn rejected_for_its_form(&self, req: &Req) -> Option<&String> {
+        let run = self.run.as_ref().filter(|_| req.asked_again)?;
+        self.tails.get(&gate::receipt_name(run, req.k))
+    }
+
     fn kind_of(&self, k: u32) -> ReqKind {
         if self.reviews.reqs.iter().any(|req| req.k == k) {
             ReqKind::Review
@@ -1750,9 +1758,12 @@ impl Log {
                     req.session_id = Some(session);
                 }
             }
-            Step::GateSessionRetried { attempt, k, .. } => {
+            Step::GateSessionRetried {
+                attempt, k, reason, ..
+            } => {
                 self.note(attempt, k);
                 if let Some(req) = self.req(Some(k)) {
+                    req.asked_again |= reason == REJECTED_FOR_ITS_FORM;
                     req.needs_person.clear();
                     req.needs_person_unread = false;
                     req.end_refused = 0;

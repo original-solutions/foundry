@@ -936,17 +936,25 @@ impl Gate<'_, '_> {
                 effort: ctx.settings.fleet.effort.clone(),
                 run: Some(self.run.clone()),
             };
-            match ctx.worker()?.start_gate_session(
-                workspace,
-                start,
-                messages::gate_session_first(
+            let (_, log) = self.fresh()?;
+            let first = match log.rejected_for_its_form(req) {
+                None => messages::gate_session_first(
                     BODY_PATH,
                     &req.criteria,
                     &issue_body,
                     &comments,
                     runs,
                 ),
-            ) {
+                Some(rejected) => messages::gate_session_asked_again(
+                    BODY_PATH,
+                    &req.criteria,
+                    &issue_body,
+                    &comments,
+                    runs,
+                    rejected,
+                ),
+            };
+            match ctx.worker()?.start_gate_session(workspace, start, first) {
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {
                         k: req.k,
@@ -1101,6 +1109,7 @@ impl Gate<'_, '_> {
         };
         let verdict = receipt::check(&attempt);
         if let Verdict::Rejected(rejections) = &verdict
+            && !req.asked_again
             && names_none(&body, rejections)
         {
             return self
@@ -1120,6 +1129,13 @@ impl Gate<'_, '_> {
             }
             Verdict::Rejected(rejections) => {
                 let text = messages::receipt_failure_text(&rejections, &[]);
+                if !req.asked_again
+                    && rejections
+                        .iter()
+                        .all(|rejection| rejection.reason.is_about_form())
+                {
+                    return self.ask_again(req, gated, &text).map(Some);
+                }
                 self.reject(req, pull, turn, &text).map(Some)
             }
             Verdict::Accepted => {
@@ -1215,6 +1231,24 @@ impl Gate<'_, '_> {
     }
 
     fn retry_turn(&self, req: &Req, gated: &Gated, reason: &str) -> Result<GateStep, RunError> {
+        self.retry_turn_recording(req, gated, reason, None)
+    }
+
+    fn ask_again(&self, req: &Req, gated: &Gated, rejected: &str) -> Result<GateStep, RunError> {
+        let rejected = Event::GateCleanupFailed {
+            dir: gate::receipt_name(self.run, req.k),
+            error: cut_output(rejected).to_owned(),
+        };
+        self.retry_turn_recording(req, gated, super::REJECTED_FOR_ITS_FORM, Some(rejected))
+    }
+
+    fn retry_turn_recording(
+        &self,
+        req: &Req,
+        gated: &Gated,
+        reason: &str,
+        rejected: Option<Event>,
+    ) -> Result<GateStep, RunError> {
         let (_, log) = self.fresh()?;
         let failures = log
             .could_not_run_count(ReqKind::Gate, req.attempt)
@@ -1228,6 +1262,9 @@ impl Gate<'_, '_> {
             && let Some(step) = self.waits_to_hear(machine)?
         {
             return Ok(step);
+        }
+        if let Some(rejected) = rejected {
+            self.record(rejected, "gate-receipt-rejected", req.attempt)?;
         }
         self.write(
             &Step::GateSessionRetried {
