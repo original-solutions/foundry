@@ -340,7 +340,7 @@ export function FlowPage({
     lookAt([idOf(card)]);
     window.open(card.issueUrl, "_blank", "noopener,noreferrer");
   };
-  const pick = (card: Placed, event: MouseEvent) => {
+  const pick = (card: Placed, event: MouseEvent, keep = false) => {
     if (event.metaKey || event.ctrlKey) {
       openLead(card);
       return;
@@ -350,6 +350,11 @@ export function FlowPage({
       return;
     }
     if (!hasPeek(card)) return;
+    if (!keep && event.detail > 1) return;
+    if (!keep && peeking?.key === card.key) {
+      closePeek(true);
+      return;
+    }
     view(card);
     choose(card);
     setPeekOpen(true);
@@ -533,7 +538,7 @@ export function FlowPage({
                 machines={machines}
                 typical={card.project === undefined ? undefined : factory?.[card.project]?.typical_minutes}
                 selected={card.key === selected?.key}
-                onPick={(event) => pick(card, event)}
+                onPick={(event, keep) => pick(card, event, keep)}
                 reach={reachOf(card)}
                 stranded={strandedBy(card)}
               />
