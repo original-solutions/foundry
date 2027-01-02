@@ -21,8 +21,8 @@ use crate::api::carry::{self, Owner, Worker};
 use crate::api::council_settings::SeatsOpen;
 use crate::api::hidden::{self, Unreadable, hide_strings};
 use crate::api::{
-    Api, ApiError, blocking, created, director_job, made_without_setup, no_route, on_store,
-    unprocessable,
+    Api, ApiError, blocking, council_question, created, director_job, made_without_setup, no_route,
+    on_store, unprocessable,
 };
 use crate::factory::Answering;
 use crate::factory::file_read::{Git, ReadError, file_read};
@@ -61,6 +61,7 @@ fn worker() -> Router<Api> {
     for path in carry::WORKER_ROUTES
         .into_iter()
         .chain(carry::RELEASE_MANAGER_ROUTES)
+        .chain(carry::QUESTION_ROUTES)
         .chain([
             carry::BASE_MERGE_ROUTE,
             carry::LAST_MESSAGES_ROUTE,
@@ -115,6 +116,9 @@ async fn here(api: &Api, worker: Worker, body: Bytes) -> Response {
         Worker::ThreadRead(machine) => director_job::read(api, machine, &body).await,
         Worker::ThreadEnd(machine) => director_job::end(api, machine, &body).await,
         Worker::ThreadMessage(machine) => director_job::message(api, machine, &body).await,
+        Worker::QuestionStart(machine) => council_question::start(api, machine, &body).await,
+        Worker::QuestionRead(machine) => council_question::read(api, machine, &body).await,
+        Worker::QuestionStop(machine) => council_question::stop(api, machine, &body).await,
         Worker::ThreadLastMessages(machine) => {
             director_job::last_messages(api, machine, &body).await
         }

@@ -1,18 +1,19 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useMutation } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
+import { type AnyRecord, type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
-import { TerminalActions } from "../TerminalMenu";
+import { TerminalActions, useTerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon as daemonWith, json, renderApp, type Routes, withFleet } from "../test-utils";
 import type { RunQueue, RunRuling } from "../generated/wire";
 import { FlowCard } from "./FlowCard";
 import { FactoryContext } from "../factory";
 import { FlowPeek } from "./FlowPeek";
+import { forgetPeekDrafts } from "./peekDraft";
 import type { Column, FlowCard as Placed, FlowSession, FlowShadow, FlowTerminal } from "./place";
 import { RECENT_KEY, recordViewed } from "./recent";
 
@@ -116,6 +117,7 @@ const stageLine = (name: string) => stage(name).querySelector("[data-line]") as 
 const rows = () => within(screen.getByRole("list", { name: "Terminals" })).queryAllByRole("listitem");
 
 beforeEach(() => {
+  forgetPeekDrafts();
   panes.seen = [];
   fakeDaemon({ "/api/workspaces/:id/changes": () => json(200, { base: "main", commits: [], files: [] } satisfies Changes) });
 });
@@ -214,27 +216,19 @@ describe("flow peek foot", () => {
   });
 });
 
-describe("flow peek steps", () => {
-  const ran = (text: string): Mark => ({ kind: "tool", tool: "Bash", text: `$ ${text}`, at: Date.now() - MIN });
-  const trails: Routes = { "POST /api/sessions/:id/trail": (_, url) => json(200, { steps: [ran(url.includes("s1") ? "npm test" : "review-gate run")] }) };
-  const two = () => {
-    const lead = sessionRow("working");
-    return runCard({ step: "building" }, "building", { lead, terminals: [lead, sessionRow("idle", { terminal: "t9", session: "s9" }), shellRow("running")] });
-  };
+describe("flow peek rows without the lanes (#3018)", () => {
+  const ran: Mark = { kind: "tool", tool: "Bash", text: "$ npm test", at: Date.now() - MIN };
+  const trails: Routes = { "POST /api/sessions/:id/trail": () => json(200, { steps: [ran] }) };
 
-  it("shows the open terminal's steps under its screen, above its controls, and follows the row you open", async () => {
+  it.each(["starting", "working", "idle", "waiting_for_you", "finished", "failed", "stuck", "unreachable"] as SessionState[])("shows a %s session's screen and controls with nothing between them, and reads no trail", async (state) => {
     const daemon = fakeDaemon(trails);
-    const { drawer } = await peek(two());
-    const steps = await within(drawer).findByRole("region", { name: "What it has done" });
-    expect(rows()[0].contains(steps)).toBe(true);
-    expect(steps.compareDocumentPosition(within(rows()[0]).getByRole("group", { name: "Terminal actions" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    await within(steps).findByText("npm test");
-    expect(daemon.reads.filter((r) => r.url.endsWith("/trail")).map((r) => r.url)).toEqual(["/api/sessions/s1/trail"]);
-    fireEvent.click(within(rows()[1]).getAllByRole("button")[0]);
-    await within(drawer).findByText("review-gate run");
-    expect(within(drawer).queryByText("npm test")).toBeNull();
-    fireEvent.click(within(rows()[2]).getAllByRole("button")[0]);
-    expect(within(drawer).queryByRole("region", { name: "What it has done" })).toBeNull();
+    const lead = sessionRow(state);
+    const { drawer } = await peek(runCard({ step: "building" }, "building", { lead, terminals: [lead] }));
+    const pane = within(rows()[0]).getByTestId("pane");
+    expect(pane.nextElementSibling).toBe(within(rows()[0]).getByRole("group", { name: "Terminal actions" }));
+    expect(within(drawer).queryByRole("region", { name: /has done/ })).toBeNull();
+    expect(within(drawer).queryByRole("slider")).toBeNull();
+    expect(daemon.reads.some((r) => r.url.endsWith("/trail"))).toBe(false);
   });
 
   it("does not ask for the steps of a session its run has settled", async () => {
@@ -243,6 +237,216 @@ describe("flow peek steps", () => {
     await peek(runCard({ step: "building" }, "building", { lead, terminals: [lead] }));
     expect(rows()).toHaveLength(1);
     expect(daemon.reads.some((r) => r.url.endsWith("/trail"))).toBe(false);
+  });
+});
+
+describe("flow peek Resume on a terminal's row (#3018)", () => {
+  const DAY = 24 * 60 * MIN;
+  const record = (body: Record<string, unknown> = {}): AnyRecord => ({
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "finished", name: null, since: Date.now() - 5 * MIN, conversation: "c1", ...body },
+  });
+  const show = (session: AnyRecord, { machine = studio, lost = false, state = "finished" as SessionState } = {}) => {
+    const lead = sessionRow(state, { machine, since: Date.now() - 5 * MIN });
+    return peek(placed({ lead, terminals: [lead, shellRow("running")] }), {
+      fleet: { state: { ...emptyState, synced: true, records: [session] }, machines: [machine], link: { tries: 0, retry: () => {}, ...(lost && { lostAt: Date.now() }) } },
+    });
+  };
+  const resume = () => within(rows()[0]).getByRole<HTMLButtonElement>("button", { name: "Resume" });
+  const opener = (row: HTMLElement) => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+
+  it("has Resume beside the age, outside the button that opens the row, whether or not the row is open", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(opener(rows()[0]).getAttribute("aria-expanded")).toBe("true");
+    expect(within(opener(rows()[0])).getByText("5m")).toBeTruthy();
+    expect(opener(rows()[0]).nextElementSibling).toBe(resume());
+    fireEvent.click(opener(rows()[1]));
+    expect(opener(rows()[0]).getAttribute("aria-expanded")).toBe("false");
+    expect(opener(rows()[0]).nextElementSibling).toBe(resume());
+    expect(within(rows()[1]).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("wears the peek's outlined button look, 40 px high on a phone", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(resume().className).toBe(within(rows()[0]).getByRole("link", { name: "Attach" }).className);
+    expect(resume().className.split(" ")).toEqual(expect.arrayContaining(["outline-1", "max-md:h-10", "shrink-0"]));
+  });
+
+  it.each([
+    ["is live", record({ state: "idle" }), "idle"],
+    ["has no conversation", record({ conversation: "" }), "finished"],
+    ["is past its 7 days", record({ since: Date.now() - 8 * DAY }), "finished"],
+    ["is a factory build session", record({ run: "o__r__42__1" }), "finished"],
+  ] as [string, AnyRecord, SessionState][])("has no Resume when the session %s", async (_name, session, state) => {
+    fakeDaemon({});
+    await show(session, { state });
+    expect(rows()).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("reads Resuming… and is disabled until the call answers, leaves the row as it is, then opens the new terminal", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const { router } = await show(record());
+    fireEvent.click(opener(rows()[1]));
+    fireEvent.click(resume());
+    const waiting = await within(rows()[0]).findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    expect(opener(rows()[0]).getAttribute("aria-expanded")).toBe("false");
+    expect(router.state.location.pathname).toBe("/");
+    await act(async () => answer(json(200, { terminal: "t9" })));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
+    expect(daemon.reads.filter((r) => r.url.endsWith("/unsettle"))).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
+  });
+
+  it.each([404, 409])("shows the reason of a %i under the row and offers Resume again", async (status) => {
+    const reason = "The branch login-fix is checked out in another worktree";
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(status, { error: reason }) });
+    const { router } = await show(record());
+    fireEvent.click(resume());
+    const said = await within(rows()[0]).findByRole("alert");
+    expect(said.textContent).toBe(reason);
+    expect(opener(rows()[0]).parentElement!.nextElementSibling).toBe(said);
+    expect(resume().disabled).toBe(false);
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("is disabled, and says why, while the owner is offline", async () => {
+    fakeDaemon({});
+    await show(record(), { machine: { ...studio, status: "offline" } });
+    expect(resume().disabled).toBe(true);
+    expect(resume().title).toBe("Its machine is unreachable");
+  });
+
+  it("is disabled while this page has lost its daemon, with no title about the machine", async () => {
+    fakeDaemon({});
+    await show(record(), { lost: true });
+    expect(resume().disabled).toBe(true);
+    expect(resume().title).toBe("");
+  });
+
+  const unsettles = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((r) => r.url.endsWith("/unsettle"));
+  const hosted: { deliver?: (session: AnyRecord) => void; setOpen?: (open: boolean) => void } = {};
+  function Board({ first }: { first: AnyRecord }) {
+    const [session, deliver] = useState(first);
+    const [open, setOpen] = useState(true);
+    useEffect(() => {
+      Object.assign(hosted, { deliver, setOpen });
+    }, []);
+    const lead = sessionRow("finished", { since: Date.now() - 5 * MIN });
+    const card = placed({ lead, terminals: [lead] });
+    return withFleet(
+      <Shell.Provider value={noShell}>{open && <FlowPeek card={card} projects={projects} here={ME} onClose={() => setOpen(false)} />}</Shell.Provider>,
+      { state: { ...emptyState, synced: true, records: [session] }, machines: [studio] },
+    );
+  }
+  const shut = () => {
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+  };
+  const reopen = () => act(() => hosted.setOpen!(true));
+
+  it("still reads Resuming… when the peek is closed and opened while the call runs, and then shows its refusal", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await within(rows()[0]).findByRole("button", { name: "Resuming…" });
+    shut();
+    reopen();
+    expect(within(rows()[0]).getByRole<HTMLButtonElement>("button", { name: "Resuming…" }).disabled).toBe(true);
+    await act(async () => answer(json(409, { error: "Another worktree has it" })));
+    expect((await within(rows()[0]).findByRole("alert")).textContent).toBe("Another worktree has it");
+    expect(resume().disabled).toBe(false);
+    expect(unsettles(daemon)).toHaveLength(1);
+  });
+
+  it("shows a refusal that came while the peek was closed, until Resume is pressed again", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => answers.push(resolve)) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await waitFor(() => expect(answers).toHaveLength(1));
+    shut();
+    await act(async () => answers[0](json(409, { error: "Another worktree has it" })));
+    reopen();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("Another worktree has it");
+    fireEvent.click(resume());
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(within(rows()[0]).queryByRole("alert")).toBeNull();
+  });
+
+  it("still shows, ten minutes later, a refusal that came while the peek was closed", async () => {
+    const sent = unanswered();
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": sent.route });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await waitFor(() => expect(unsettles(daemon)).toHaveLength(1));
+    await longBefore(async () => {
+      shut();
+      await sent.answer(json(409, { error: "Another worktree has it" }));
+    });
+    reopen();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("Another worktree has it");
+  });
+
+  it("keeps the reason of a 410 when the session then loses its conversation, and the row keeps the keyboard", async () => {
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(410, { error: "The conversation is gone" }) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await within(rows()[0]).findByRole("alert");
+    const held = opener(rows()[0]);
+    held.focus();
+    act(() => hosted.deliver!({ ...record({ conversation: undefined }), version: 4 } as AnyRecord));
+    expect(within(rows()[0]).queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("The conversation is gone");
+    expect(document.activeElement).toBe(held);
+  });
+
+  it("keeps the keyboard on the row when its session ends and Resume appears", async () => {
+    fakeDaemon({});
+    await renderApp(<Board first={record({ state: "working" })} />);
+    const held = opener(rows()[0]);
+    held.focus();
+    act(() => hosted.deliver!({ ...record(), version: 4 } as AnyRecord));
+    expect(resume()).toBeTruthy();
+    expect(document.activeElement).toBe(held);
+  });
+
+  it("waits for a resume of the same session started elsewhere on the page, and sends no second one", async () => {
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>(() => {}) });
+    const Elsewhere = () => {
+      const at = useTerminalActions();
+      return <button onClick={() => void at?.resume("s1", "login-fix")}>Elsewhere</button>;
+    };
+    const lead = sessionRow("finished", { since: Date.now() - 5 * MIN });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <Elsewhere />
+            <FlowPeek card={placed({ lead, terminals: [lead] })} projects={projects} here={ME} onClose={vi.fn()} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { state: { ...emptyState, synced: true, records: [record()] }, machines: [studio] },
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    const waiting = await within(rows()[0]).findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    fireEvent.click(waiting);
+    await waitFor(() => expect(unsettles(daemon)).toHaveLength(1));
+  });
+
+  it("tells the open terminal that its row has Resume, so it draws none", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t1", resumeOnRow: true });
   });
 });
 
@@ -640,6 +844,200 @@ describe("factory build session", () => {
     expect(daemon.reads.filter((r) => /resume|settle/.test(r.url))).toEqual([{ url: "/api/factory/runs/o__r__42__1/resume", method: "POST", body: { message: "go on" } }]);
   });
 
+  describe("a resume message that was not sent", () => {
+    const MESSAGE = "Message for the resumed session";
+    const RESUME = "POST /api/factory/runs/:id/resume";
+    const resumable = (run = "o__r__42__1") =>
+      stuck({ key: run, terminals: [ended], lead: ended, run: { item: heldUp({ run, kind: "stuck", sessions: ["s9"], approved_at: "2026-12-01T00:00:00Z" }), held: "stuck" }, resumable: true });
+    const box = (within_: HTMLElement) => within(within_).queryByRole<HTMLTextAreaElement>("textbox", { name: MESSAGE });
+    const type = (drawer: HTMLElement) => {
+      fireEvent.click(within(drawer).getByTestId("resume-run"));
+      fireEvent.change(box(drawer)!, { target: { value: "go on" } });
+    };
+
+    it("is there in its open box when the peek opens again, and takes no focus", async () => {
+      fakeDaemon({});
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      expect(document.activeElement).toBe(box(shown.drawer()));
+      shown.close();
+      shown.open();
+      expect(box(shown.drawer())?.value).toBe("go on");
+      expect(document.activeElement).not.toBe(box(shown.drawer()));
+    });
+
+    it("opens no box on the run's card", async () => {
+      fakeDaemon({});
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      expect(box(shown.board)).toBeNull();
+      shown.close();
+      expect(box(shown.board)).toBeNull();
+    });
+
+    it("stays with its run when the next run takes the card over", async () => {
+      fakeDaemon({});
+      const live = await peekLive(resumable());
+      type(live.drawer());
+      live.swap(resumable("o__r__42__2"));
+      expect(box(live.drawer())).toBeNull();
+      live.swap(resumable());
+      expect(box(live.drawer())?.value).toBe("go on");
+    });
+
+    it("leaves the box closed after Cancel", async () => {
+      fakeDaemon({});
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
+      shown.close();
+      shown.open();
+      expect(box(shown.drawer())).toBeNull();
+      fireEvent.click(within(shown.drawer()).getByTestId("resume-run"));
+      expect(box(shown.drawer())?.value).toBe("");
+    });
+
+    it("is gone once the resume was asked, even when the peek closed while it was on its way", async () => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+      shown.close();
+      await resuming.answer(json(200, { asked: true }));
+      cleanup();
+      const { drawer } = await peek(resumable());
+      expect(box(drawer)).toBeNull();
+      fireEvent.click(within(drawer).getByTestId("resume-run"));
+      expect(box(drawer)?.value).toBe("");
+    });
+
+    it("takes no change while a resume sent before the peek closed is on its way", async () => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+      shown.close();
+      shown.open();
+      expect(box(shown.drawer())?.value).toBe("go on");
+      expect(box(shown.drawer())?.readOnly).toBe(true);
+      for (const name of ["Resume now", "Cancel"]) expect(within(shown.drawer()).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+      await resuming.answer(json(200, { asked: true }));
+      await waitFor(() => expect(box(shown.drawer())).toBeNull());
+    });
+
+    it("says why a resume failed while the peek was closed, however long ago, and takes changes again", async () => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.url.endsWith("/resume"))).toHaveLength(1));
+      await failsLongBeforeReopening(shown, resuming);
+      expect(await within(shown.drawer()).findByText("the write failed")).toBeDefined();
+      expect([box(shown.drawer())?.value, box(shown.drawer())?.readOnly]).toEqual(["go on", false]);
+      for (const name of ["Resume now", "Cancel"]) expect(within(shown.drawer()).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false);
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.url.endsWith("/resume"))).toHaveLength(2));
+      expect(shown.calls(["run-resume"])).toHaveLength(1);
+    });
+
+    const ASKED = "Resume asked. The factory takes it up on its next pass.";
+    const resumes = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((r) => r.url.endsWith("/resume"));
+    const resumeNow = (drawer: HTMLElement) => fireEvent.click(within(drawer).getByRole("button", { name: "Resume now" }));
+
+    it.each(["before", "after"])("offers Resume again on a run stuck again with the same reason, when the resume was asked %s the board was left", async (when) => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await waitFor(() => expect(resumes(daemon)).toHaveLength(1));
+      const asked = () => resuming.answer(json(200, { asked: true }));
+      if (when === "before") {
+        await asked();
+        await within(shown.drawer()).findByText(ASKED);
+      }
+      await longBefore(async () => {
+        shown.leave();
+        if (when === "after") await asked();
+      });
+      shown.comeBack();
+      expect(screen.queryByText(ASKED)).toBeNull();
+      expect(within(shown.drawer()).getByTestId<HTMLButtonElement>("resume-run").disabled).toBe(false);
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await waitFor(() => expect(resumes(daemon)).toHaveLength(2));
+    });
+
+    it("still says a resume was asked when the board is opened again soon after", async () => {
+      fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await within(shown.drawer()).findByText(ASKED);
+      shown.leave();
+      shown.comeBack();
+      expect(within(shown.drawer()).getByText(ASKED)).toBeDefined();
+      expect(within(shown.drawer()).getByTestId<HTMLButtonElement>("resume-run").disabled).toBe(true);
+    });
+
+    it("says why a resume failed when the board was left and opened again long after, until Cancel", async () => {
+      fakeDaemon({ [RESUME]: () => json(500, { error: "the write failed" }) });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      resumeNow(shown.drawer());
+      await within(shown.drawer()).findByText("the write failed");
+      await longBefore(shown.leave);
+      shown.comeBack();
+      expect(within(shown.drawer()).getByText("the write failed")).toBeDefined();
+      expect(box(shown.drawer())?.value).toBe("go on");
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByText("the write failed")).toBeNull());
+      expect(shown.calls(["run-resume"])).toEqual([]);
+    });
+
+    it("forgets a failed resume asked on the card, which keeps no message, when the board is left", async () => {
+      fakeDaemon({ [RESUME]: () => json(500, { error: "the write failed" }) });
+      const shown = await besideItsCard(resumable());
+      shown.close();
+      fireEvent.click(within(shown.board).getByTestId("resume-run"));
+      fireEvent.click(within(shown.board).getByRole("button", { name: "Resume now" }));
+      await screen.findByText("the write failed");
+      shown.leave();
+      shown.comeBack();
+      fireEvent.click(screen.getAllByTestId("resume-run")[0]!);
+      expect(screen.getAllByRole("button", { name: "Resume now" }).length).toBeGreaterThan(0);
+      expect(screen.queryByText("the write failed")).toBeNull();
+    });
+
+    it("is gone once the run was resumed from its card", async () => {
+      fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      shown.close();
+      fireEvent.click(within(shown.board).getByTestId("resume-run"));
+      fireEvent.click(within(shown.board).getByRole("button", { name: "Resume now" }));
+      await within(shown.board).findByText("Resume asked. The factory takes it up on its next pass.");
+      cleanup();
+      expect(box((await peek(resumable())).drawer)).toBeNull();
+    });
+
+    it("closes the box for good while the resume starts", async () => {
+      fakeDaemon({});
+      const live = await peekLive(resumable());
+      type(live.drawer());
+      const starting = resumable();
+      live.swap({ ...starting, run: { ...starting.run!, item: { ...starting.run!.item, resume: { state: "starting", version: 5 } } } } as Placed);
+      expect(box(live.drawer())).toBeNull();
+      live.swap(resumable());
+      expect(box(live.drawer())).toBeNull();
+    });
+  });
+
   it("counts no rows it does not show", async () => {
     const { drawer } = await peek(stuck({ workspaces: [], terminals: [sessionRow("idle")], lead: undefined }));
     expect(screen.queryByRole("list", { name: "Terminals" })).toBeNull();
@@ -647,6 +1045,75 @@ describe("factory build session", () => {
     expect(within(drawer).queryByText(/^\d+ sessions?/)).toBeNull();
   });
 });
+
+async function besideItsCard(card: Placed) {
+  let client: QueryClient | undefined;
+  function Board() {
+    client = useQueryClient();
+    const [peeking, setPeeking] = useState(true);
+    const [here, setHere] = useState(true);
+    return (
+      <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
+        <Shell.Provider value={noShell}>
+          <button type="button" onClick={() => setPeeking((was) => !was)}>
+            Toggle peek
+          </button>
+          <button type="button" onClick={() => setHere((was) => !was)}>
+            Toggle board
+          </button>
+          {here && <FlowCard card={card} now={CLAIMED} projects={projects} machines={[studio]} typical={undefined} />}
+          {here && peeking && <FlowPeek card={card} projects={projects} here={ME} onClose={() => {}} />}
+        </Shell.Provider>
+      </FactoryContext.Provider>
+    );
+  }
+  await renderApp(withFleet(<Board />, { connected: true }), "/");
+  const toggle = () => fireEvent.click(screen.getByRole("button", { name: "Toggle peek" }));
+  const toggleBoard = () => fireEvent.click(screen.getByRole("button", { name: "Toggle board" }));
+  return {
+    board: screen.getByRole("article"),
+    drawer: () => screen.getByRole("complementary"),
+    close: () => {
+      toggle();
+      expect(screen.queryByRole("complementary")).toBeNull();
+    },
+    open: toggle,
+    leave: () => {
+      toggleBoard();
+      expect(screen.queryByRole("article")).toBeNull();
+      expect(screen.queryByRole("complementary")).toBeNull();
+    },
+    comeBack: toggleBoard,
+    calls: (mutationKey: string[]) => client!.getMutationCache().findAll({ mutationKey }),
+  };
+}
+
+const unanswered = () => {
+  let answer: (reply: Response) => void = () => {};
+  return { route: () => new Promise<Response>((done) => (answer = done)), answer: (reply: Response) => act(async () => answer(reply)) };
+};
+
+type Beside = Awaited<ReturnType<typeof besideItsCard>>;
+
+const tenMinutes = () => act(async () => void (await vi.advanceTimersByTimeAsync(600_000)));
+
+async function longBefore(meanwhile: () => unknown) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    await meanwhile();
+    await tenMinutes();
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
+async function failsLongBeforeReopening(shown: Beside, sent: ReturnType<typeof unanswered>) {
+  await longBefore(async () => {
+    shown.close();
+    await sent.answer(json(500, { error: "the write failed" }));
+  });
+  shown.open();
+}
 
 async function peekLive(start: Placed) {
   function Live() {
@@ -729,6 +1196,112 @@ describe("settle_from_foundry", () => {
     expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(false);
     expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(true);
+  });
+
+  it("keeps the picked findings and the reason typed when the peek closes, until they are settled", async () => {
+    fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: says(settled("c1"), finding("c2")) });
+    await peek(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    cleanup();
+    await peek(stuck());
+    await block();
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c2/ }).checked).toBe(false);
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("known");
+    press();
+    await waitFor(() => expect(screen.getAllByRole("listitem")).toHaveLength(1));
+    cleanup();
+    await peek(stuck());
+    await block();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).value).toBe("");
+  });
+
+  it("takes no change to the findings or the reason while a settle sent before the peek closed is on its way", async () => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+    shown.close();
+    shown.open();
+    await block();
+    const reason = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" });
+    expect(reason().disabled).toBe(true);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c2/ }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(true);
+    await settle.answer(json(200, { findings: [settled("c1"), finding("c2")] } satisfies RunFindings));
+    await waitFor(() => expect(reason().disabled).toBe(false));
+    expect(reason().value).toBe("");
+  });
+
+  it.each([
+    ["after the peek opened again", true],
+    ["while the peek was closed", false],
+  ])("says why a settle failed %s, and keeps what was picked and typed", async (_, early) => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+    shown.close();
+    if (early) shown.open();
+    await settle.answer(json(500, { error: "the write failed" }));
+    if (!early) shown.open();
+    expect(await within(await block()).findByText("the write failed")).toBeDefined();
+    const reason = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" });
+    expect([reason.value, reason.disabled]).toEqual(["known", false]);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(false);
+  });
+
+  it("says why a settle failed however long ago, and keeps nothing of it once a settle succeeds", async () => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const posts = (count: number) => waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(count));
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await posts(1);
+    await failsLongBeforeReopening(shown, settle);
+    expect(await within(await block()).findByText("the write failed")).toBeDefined();
+    press();
+    await posts(2);
+    expect(shown.calls(["run-settle"])).toHaveLength(1);
+    await settle.answer(json(200, { findings: [settled("c1"), finding("c2")] } satisfies RunFindings));
+    await waitFor(() => expect(shown.calls(["run-settle"])).toEqual([]));
+    expect(within(await block()).queryByRole("alert")).toBeNull();
+    expect(screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" }).disabled).toBe(false);
+  });
+
+  it("keeps the reason a settle failed on show in an open peek that did not send it", async () => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      shown.close();
+      shown.open();
+      await settle.answer(json(500, { error: "the write failed" }));
+      await tenMinutes();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(within(await block()).getByRole("alert").textContent).toBe("the write failed");
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2364,8 +2937,14 @@ describe("flow peek director", () => {
       fireEvent.change(field(live.drawer()), { target: { value: EDITED } });
       fireEvent.click(sendEdited(live.drawer()));
       await waitFor(() => expect(learningOf(live.drawer())).not.toBeNull());
-      live.swap(runCard({ run: "o__r__42__2", step: "building" }, "building"));
+      const learning = (drawer: HTMLElement) => within(learningOf(drawer)!).getByRole<HTMLTextAreaElement>("textbox", { name: "Learning" });
+      fireEvent.change(learning(live.drawer()), { target: { value: LEARNING } });
+      const next = runCard({ run: "o__r__42__2", step: "building" }, "building");
+      live.swap(next);
       expect(learningOf(live.drawer())).not.toBeNull();
+      expect(learning(live.drawer()).value).toBe(LEARNING);
+      cleanup();
+      expect(learning(await peekAs(next)).value).toBe(LEARNING);
     });
 
     it("puts Edit in the foot between Send answer and Leave", async () => {
@@ -2498,6 +3077,241 @@ describe("flow peek director", () => {
       const drawer = await peekAs(card(drafted()));
       expect(learningOf(drawer)).toBeNull();
       expect(learned(daemon)).toEqual([]);
+    });
+
+    const reopened = async () => {
+      cleanup();
+      return peekAs(card(drafted()));
+    };
+
+    it("keeps an edited answer that was not sent when the peek closes", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      expect(document.activeElement).toBe(field(drawer));
+      const again = await reopened();
+      expect(field(again).value).toBe(EDITED);
+      expect(document.activeElement).not.toBe(field(again));
+    });
+
+    it("keeps the edited answer when the address asks to edit the card again", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      cleanup();
+      fakeDaemon({});
+      await renderApp(withFleet(<Shell.Provider value={noShell}><FlowPeek card={card(drafted())} projects={projects} here={ME} onClose={vi.fn()} /></Shell.Provider>, { connected: true }), "/?edit=o__r__42__1");
+      expect(field(screen.getByRole("complementary")).value).toBe(EDITED);
+    });
+
+    it("keeps no edited answer after Cancel", async () => {
+      const { drawer } = await editing();
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(within(drawer).getByRole("button", { name: "Cancel" }));
+      expect(within(await reopened()).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
+    it("keeps no edited answer once it was sent, even when the peek closed while it was on its way", async () => {
+      let answer: (reply: Response) => void = () => {};
+      const { daemon, drawer } = await editing({ "POST /api/attention/:id/send": () => new Promise<Response>((done) => (answer = done)) });
+      fireEvent.change(field(drawer), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(drawer));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      cleanup();
+      await act(async () => answer(new Response(null, { status: 204 })));
+      await waitFor(async () => expect(within(await reopened()).queryByRole("textbox", { name: "Edited answer" })).toBeNull());
+    });
+
+    async function sendingEdited() {
+      const sending = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": sending.route, "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      return { ...shown, sending };
+    }
+
+    const locks = (drawer: HTMLElement) => [field(drawer).disabled, within(drawer).getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled, sendEdited(drawer).disabled];
+
+    it("takes no change to an edited answer while it is on its way, also in a peek opened again, and offers the learning there", async () => {
+      const shown = await sendingEdited();
+      expect(locks(shown.drawer())).toEqual([true, true, true]);
+      shown.close();
+      shown.open();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+      expect(locks(shown.drawer())).toEqual([true, true, true]);
+      await shown.sending.answer(new Response(null, { status: 204 }));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      expect(within(shown.drawer()).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
+    it("offers the learning once when the edited send was answered while the peek was closed", async () => {
+      const shown = await sendingEdited();
+      shown.close();
+      await shown.sending.answer(new Response(null, { status: 204 }));
+      shown.open();
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      shown.close();
+      shown.open();
+      expect(learningOf(shown.drawer())).toBeNull();
+    });
+
+    it("says why an edited send failed after the peek opened again, and takes changes again", async () => {
+      const shown = await sendingEdited();
+      shown.close();
+      shown.open();
+      await shown.sending.answer(json(500, { error: "the write failed" }));
+      expect(await within(shown.drawer()).findByText("the write failed")).toBeDefined();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+      expect(locks(shown.drawer())).toEqual([false, false, false]);
+      expect(learningOf(shown.drawer())).toBeNull();
+    });
+
+    it("says why an edited send failed while the peek was closed, however long ago, until Cancel", async () => {
+      const shown = await sendingEdited();
+      await failsLongBeforeReopening(shown, shown.sending);
+      expect(await within(shown.drawer()).findByText("the write failed")).toBeDefined();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+      expect(locks(shown.drawer())).toEqual([false, false, false]);
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(locks(shown.drawer())).toEqual([true, true, true]));
+      expect(shown.calls(["flow-need"])).toHaveLength(1);
+      await shown.sending.answer(json(500, { error: "the write failed again" }));
+      expect(await within(shown.drawer()).findByText("the write failed again")).toBeDefined();
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Cancel" }));
+      await waitFor(() => expect(screen.queryByText("the write failed again")).toBeNull());
+      expect(shown.calls(["flow-need"])).toEqual([]);
+    });
+
+    it("says why an edited send failed when the board was left and opened again long after", async () => {
+      const shown = await sendingEdited();
+      await shown.sending.answer(json(500, { error: "the write failed" }));
+      await within(shown.drawer()).findByText("the write failed");
+      await longBefore(shown.leave);
+      shown.comeBack();
+      expect(within(shown.drawer()).getByText("the write failed")).toBeDefined();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+    });
+
+    it("forgets a failed send with no edited answer when the board is left", async () => {
+      fakeDaemon({ "POST /api/attention/:id/send": () => json(500, { error: "the write failed" }) });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(footOf(shown.drawer()).querySelector<HTMLButtonElement>("[data-primary]")!);
+      await waitFor(() => expect(shown.calls(["flow-need"]).map((m) => m.state.status)).toEqual(["error"]));
+      shown.leave();
+      expect(shown.calls(["flow-need"])).toEqual([]);
+    });
+
+    it("offers the same draft again long after it was sent and the board was left", async () => {
+      const shown = await sendingEdited();
+      await longBefore(async () => {
+        await shown.sending.answer(new Response(null, { status: 204 }));
+        await act(async () => void (await vi.advanceTimersByTimeAsync(1)));
+        expect(learningOf(shown.drawer())).not.toBeNull();
+        shown.leave();
+      });
+      shown.comeBack();
+      expect(within(footOf(shown.drawer())).getByRole<HTMLButtonElement>("button", { name: "Edit" }).disabled).toBe(false);
+    });
+
+    it("says why a learning was not added when its add failed while the peek was closed, however long ago, until Skip", async () => {
+      const adding = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
+      const shown = await besideItsCard(card(drafted()));
+      const send = async () => {
+        fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+        fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+        fireEvent.click(sendEdited(shown.drawer()));
+        await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      };
+      await send();
+      fireEvent.change(within(learningOf(shown.drawer())!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
+      await waitFor(() => expect(learned(daemon)).toHaveLength(1));
+      await failsLongBeforeReopening(shown, adding);
+      expect(within(learningOf(shown.drawer())!).getByRole("alert").textContent).toBe("the write failed");
+      fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Skip" }));
+      expect(shown.calls(["director-learning"])).toEqual([]);
+    });
+
+    it("keeps a learning that was typed and not added when the peek closes, until it is added", async () => {
+      const { drawer } = await sentEdited({ "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      fireEvent.change(within(learningOf(drawer)!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      const again = await reopened();
+      expect(within(learningOf(again)!).getByRole<HTMLTextAreaElement>("textbox", { name: "Learning" }).value).toBe(LEARNING);
+      fireEvent.click(within(learningOf(again)!).getByRole("button", { name: "Add learning" }));
+      expect(await within(again).findByText("Learning 12 added")).toBeDefined();
+      expect(learningOf(await reopened())).toBeNull();
+    });
+
+    it("takes no change to a learning sent before the peek closed while it is on its way", async () => {
+      const adding = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      const learning = () => within(learningOf(shown.drawer())!).getByRole<HTMLTextAreaElement>("textbox", { name: "Learning" });
+      fireEvent.change(learning(), { target: { value: LEARNING } });
+      fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
+      await waitFor(() => expect(learned(daemon)).toHaveLength(1));
+      shown.close();
+      shown.open();
+      expect(learning().value).toBe(LEARNING);
+      expect(learning().disabled).toBe(true);
+      for (const name of ["Add learning", "Skip"]) expect(within(learningOf(shown.drawer())!).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+      await adding.answer(json(200, { number: 12 }));
+      expect(await within(shown.drawer()).findByText("Learning 12 added")).toBeDefined();
+    });
+
+    it.each([
+      ["was closed", false],
+      ["showed it", true],
+    ])("keeps nothing of a learning added while the peek %s, once the peek is closed", async (_, open) => {
+      const adding = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      const add = () => fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
+      fireEvent.change(within(learningOf(shown.drawer())!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      add();
+      await waitFor(() => expect(learned(daemon)).toHaveLength(1));
+      await adding.answer(json(500, { error: "the write failed" }));
+      await within(shown.drawer()).findByText("the write failed");
+      add();
+      await waitFor(() => expect(learned(daemon)).toHaveLength(2));
+      if (!open) shown.close();
+      await adding.answer(json(200, { number: 12 }));
+      if (open) {
+        expect(await within(shown.drawer()).findByText("Learning 12 added")).toBeDefined();
+        shown.close();
+      }
+      await waitFor(() => expect(shown.calls(["director-learning"])).toEqual([]));
+    });
+
+    it("keeps no learning after Skip", async () => {
+      const { drawer } = await sentEdited();
+      fireEvent.change(within(learningOf(drawer)!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      fireEvent.click(within(learningOf(drawer)!).getByRole("button", { name: "Skip" }));
+      expect(learningOf(await reopened())).toBeNull();
+    });
+
+    it("adds a kept learning under the id its first try used", async () => {
+      const { daemon, drawer } = await sentEdited({ "POST /api/director/learnings": () => json(500, { error: "the write failed" }) });
+      const add = async (block: HTMLElement) => {
+        fireEvent.click(within(block).getByRole("button", { name: "Add learning" }));
+        await within(block).findByRole("alert");
+      };
+      fireEvent.change(within(learningOf(drawer)!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      await add(learningOf(drawer)!);
+      await add(learningOf(await reopened())!);
+      const ids = learned(daemon).map((c) => (c.body as { id: string }).id);
+      expect(ids).toHaveLength(2);
+      expect(ids[1]).toBe(ids[0]);
     });
 
     it("offers the learning once the edited send is answered, even when the draft turned sent while it was on its way", async () => {

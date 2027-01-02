@@ -155,6 +155,85 @@ fn every_status_a_pass_writes_names_the_app_to_install() {
     assert_eq!(rig.status().app_to_install, rig.app_to_install);
 }
 
+mod app_lacks_actions {
+    use super::*;
+
+    fn lacking(config: &str) -> Rig {
+        let mut rig = Rig::new();
+        rig.hub.lock().config = config.to_owned();
+        rig.app_lacks_actions = true;
+        rig
+    }
+
+    fn in_ci() -> String {
+        format!("{CONFIG}  gate_in_ci: true\n  required_checks: [test]\n")
+    }
+
+    fn turn_to(rig: &Rig, config: String) {
+        let mut hub = rig.hub.lock();
+        hub.config = config;
+        hub.head = "c".repeat(40);
+    }
+
+    #[test]
+    fn a_project_that_gates_in_ci_says_it_until_the_app_may_write_actions() {
+        let mut rig = lacking(&in_ci());
+        rig.pass();
+        assert!(rig.status().app_lacks_actions);
+        rig.app_lacks_actions = false;
+        rig.pass();
+        assert!(!rig.status().app_lacks_actions);
+    }
+
+    #[test]
+    fn a_project_that_does_not_gate_in_ci_never_says_it() {
+        let mut rig = lacking(CONFIG);
+        rig.pass();
+        let status = rig.status();
+        assert_eq!(status.idle, None);
+        assert!(!status.app_lacks_actions);
+    }
+
+    #[test]
+    fn a_config_that_did_not_load_says_nothing_of_it() {
+        let mut rig = lacking(&in_ci());
+        rig.pass();
+        assert!(rig.status().app_lacks_actions);
+        turn_to(&rig, format!("{}  autonomy: nonsense\n", in_ci()));
+        rig.pass();
+        assert!(rig.status().idle.is_some());
+        assert!(!rig.status().app_lacks_actions);
+        rig.hub.fail("factory:ready", 1);
+        rig.pass();
+        assert!(!rig.status().app_lacks_actions);
+    }
+
+    #[test]
+    fn a_pass_that_fails_says_what_the_config_and_the_credential_say_now() {
+        let mut rig = lacking(&in_ci());
+        rig.hub.fail("factory:ready", 1);
+        assert!(rig.pass().failed.is_some());
+        assert!(rig.status().app_lacks_actions);
+        rig.app_lacks_actions = false;
+        rig.hub.fail("factory:ready", 1);
+        assert!(rig.pass().failed.is_some());
+        assert!(!rig.status().app_lacks_actions);
+        rig.app_lacks_actions = true;
+        turn_to(&rig, CONFIG.to_owned());
+        rig.hub.fail("factory:ready", 1);
+        assert!(rig.pass().failed.is_some());
+        assert!(!rig.status().app_lacks_actions);
+    }
+
+    #[test]
+    fn a_machine_that_lost_the_lease_says_nothing_of_it() {
+        let mut rig = lacking(&in_ci());
+        rig.guard = Box::new(Lost);
+        rig.pass();
+        assert!(!rig.status().app_lacks_actions);
+    }
+}
+
 mod a_failed_pass {
     use super::*;
 

@@ -19,6 +19,7 @@
 
 mod build;
 mod codex;
+mod director_council;
 mod director_message;
 mod director_responses;
 mod failover;
@@ -624,6 +625,10 @@ impl Host for FleetHost {
 
     fn app_to_install(&self, _: &Watched) -> Option<String> {
         None
+    }
+
+    fn app_lacks_actions(&self, _: &Watched) -> bool {
+        false
     }
 
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {

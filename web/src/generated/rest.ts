@@ -1,10 +1,10 @@
-import type { AnswerFailure, AnswerKind, AwaySettings, CouncilSettings, Day, DirectorAct, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
+import type { AnswerFailure, AnswerKind, AwaySettings, CouncilAsked, CouncilPlace, CouncilSettings, CouncilVote, Day, DirectorAct, DirectorEventKind, DirectorLearning, DirectorMessageId, DirectorSettings, EpochMs, FactorySettings, FactoryStatus, GivenAnswer, HostSettings, IdentityKey, IssueKey, LessonId, MachineId, MergeQueue, Origin, Priority, ProjectFactory, ProjectHost, ProjectId, Provider, RunEvent, RunId, RunRulingFinding, ScheduleId, SessionId, Stamp, TerminalId, TrailEvent, TrailState, WorkspaceId } from "./wire";
 
 export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "every": "weekday", hour: number, minute: number, } | { "every": "week", day: Day, hour: number, minute: number, };
 
 export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, card?: string, no_account?: boolean, };
 
-export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "scheduled_over_limit" | "webhook_failing";
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "app_lacks_actions" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "scheduled_over_limit" | "webhook_failing";
 
 export type AwaySaved = { settings: AwaySettings, };
 
@@ -36,7 +36,9 @@ export type ConfigProposed = { url: string, number: number, };
 
 export type CouncilFindingState = "open" | "settled";
 
-export type CouncilMembers = { missing?: string, };
+export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, };
+
+export type CouncilQuestion = { question: string, choices: Array<string>, project_name?: string, issue?: IssueKey, votes: Array<CouncilVote>, decided?: number, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type CouncilReviewSeats = { missing?: string, };
 
@@ -54,7 +56,7 @@ export type DigestSlot = { schedule: ScheduleId, name: string, project?: Project
 
 export type DigestWedgedSlot = { slot: DigestSlot, why: SlotWedged, };
 
-export type DirectorActionLine = { act: DirectorAct, releases?: Array<string>, result?: string, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
+export type DirectorActionLine = { act: DirectorAct, releases?: Array<string>, result?: string, council?: CouncilAsked, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type DirectorConversation = { machine: MachineId, workspace: WorkspaceId, terminal: TerminalId, session: SessionId, };
 
@@ -78,7 +80,7 @@ export type DirectorProposalSaved = { saved: boolean, };
 
 export type DirectorProposedLearning = { project: ProjectId, project_name: string, text: string, events: Array<string>, saved: boolean, };
 
-export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, actions?: Array<DirectorActionLine>, left?: number, follow_up?: boolean, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
+export type DirectorReplyEntry = { stamp: Stamp, at: string, message: DirectorMessageId, asked: string, work?: MachineId, actions?: Array<DirectorActionLine>, left?: number, follow_up?: boolean, decision?: CouncilPlace, } & ({ "state": "answered", text: string, } | { "state": "failed", reason: string, } | { "state": "unknown" });
 
 export type DirectorResponsesAsk = { needs_info?: string, stuck_retry?: string, disputed_finding?: string, };
 

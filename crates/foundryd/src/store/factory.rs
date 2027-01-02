@@ -2774,6 +2774,7 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             before: None,
             releases: Vec::new(),
             result: None,
+            council: None,
             state: DirectorActionState::Later,
             ..action
         }),
@@ -5722,6 +5723,7 @@ mod arrived_as_sent {
             app_to_install: None,
             runs_unlisted: false,
             config_missing: false,
+            app_lacks_actions: false,
             queue: None,
         })
     }
@@ -5856,6 +5858,7 @@ mod arrived_as_sent {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 }),
                 "/body/later",
                 json!("kept"),
@@ -6649,11 +6652,11 @@ mod settle_from_foundry {
 #[cfg(test)]
 mod hand_off {
     use foundry_proto::director_thread::{
-        CloseReason, DirectorAct, DirectorAction, DirectorActionState, DirectorAnswer,
-        DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId, DirectorReply,
-        DirectorSaved, DirectorSummary, DirectorWork,
+        CloseReason, CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState,
+        DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage, DirectorMessageId,
+        DirectorReply, DirectorSaved, DirectorSummary, DirectorWork,
     };
-    use foundry_proto::factory::{FactoryBody, FactoryRecord, IssueKey};
+    use foundry_proto::factory::{FactoryBody, FactoryRecord, IssueKey, Provider};
     use foundry_proto::ids::MachineId;
     use foundry_proto::settings::Stamp;
     use tempfile::TempDir;
@@ -6727,6 +6730,7 @@ mod hand_off {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         })
     }
 
@@ -6744,6 +6748,16 @@ mod hand_off {
             releases: vec!["the secret/released#3".into()],
             result: Some("the secret result of an action".into()),
             state,
+            council: Some(CouncilAsked {
+                votes: vec![CouncilVote {
+                    member: "5".into(),
+                    provider: Provider::Claude,
+                    model: "the secret model of a member".into(),
+                    choice: Some(1),
+                    why: "the secret of a member".into(),
+                }],
+                ..CouncilAsked::default()
+            }),
         })
     }
 

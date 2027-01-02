@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
-    DirectorAct, DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage,
+    CouncilPlace, DirectorAct, DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage,
     DirectorMessageId, DirectorQuote, DirectorReply, DirectorSummary, DirectorWork,
     ProposedLearning, in_thread_order,
 };
@@ -14,12 +14,16 @@ use crate::factory::ledger::{Hide, WallClock, format_ts};
 use crate::lock::lock;
 use crate::store::{Applied, Store, StoreError};
 
+use self::acts::Due;
+
 pub mod acts;
+mod asking;
 pub mod body;
 pub mod conversation;
 pub mod hand_off;
 pub mod message;
 pub mod press;
+pub mod question;
 pub mod sessions;
 pub mod sight;
 pub mod tokens;
@@ -34,23 +38,21 @@ pub(crate) fn settles_before(reply: &DirectorReply, held: &DirectorReply) -> boo
 }
 
 pub(crate) fn settled(entries: Vec<FactoryBody>) -> Vec<FactoryBody> {
-    let mut kept: HashMap<(DirectorMessageId, bool), DirectorReply> = HashMap::new();
+    let mut kept: HashMap<Due, DirectorReply> = HashMap::new();
     for body in &entries {
         if let FactoryBody::DirectorReply(reply) = body {
             let better = kept
-                .get(&(reply.message, reply.follow_up))
+                .get(&Due::of(reply))
                 .is_none_or(|held| settles_before(reply, held));
             if better {
-                kept.insert((reply.message, reply.follow_up), reply.clone());
+                kept.insert(Due::of(reply), reply.clone());
             }
         }
     }
     entries
         .into_iter()
         .filter(|body| match body {
-            FactoryBody::DirectorReply(reply) => {
-                kept.get(&(reply.message, reply.follow_up)) == Some(reply)
-            }
+            FactoryBody::DirectorReply(reply) => kept.get(&Due::of(reply)) == Some(reply),
             _ => true,
         })
         .collect()
@@ -91,6 +93,7 @@ pub struct Acted {
     pub actions: Vec<DirectorAct>,
     pub left: u32,
     pub follow_up: bool,
+    pub decision: Option<CouncilPlace>,
 }
 
 #[derive(Clone)]
@@ -194,6 +197,7 @@ impl DirectorThread {
             actions,
             left,
             follow_up,
+            decision,
         } = acted;
         let actions = actions
             .into_iter()
@@ -220,6 +224,7 @@ impl DirectorThread {
                 actions,
                 left,
                 follow_up,
+                decision,
             },
             FactoryBody::DirectorReply,
         )

@@ -325,6 +325,10 @@ impl Trackers {
         lock(&self.to_install).remove(&repo_or_owner.to_ascii_lowercase());
     }
 
+    pub(crate) fn app_lacks_actions(&self, repo: &str) -> bool {
+        self.app_tokens.writes_actions(super::repo_owner(repo)) == Some(false)
+    }
+
     pub(crate) fn app_to_install(&self, repo: &str) -> Option<String> {
         let owner = super::repo_owner(repo);
         let held = match self.app_tokens.held_mark(owner) {
