@@ -470,6 +470,7 @@ fn build_heavy_fleet(
                     origin: None,
                     director_thread: false,
                     cut_off: false,
+                    review: None,
                 },
             }));
         }
@@ -971,6 +972,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     origin: None,
                     director_thread: false,
                     cut_off: false,
+                    review: None,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");

@@ -1302,3 +1302,78 @@ mod named_accounts_and_added_lenses {
         assert_eq!((&starts[1].account, &starts[1].added), (&None, &None));
     }
 }
+
+mod its_transcript {
+    use foundry_proto::factory::IdentityKey;
+    use foundry_proto::ids::TerminalId;
+    use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
+
+    use super::*;
+
+    const CONVERSATION: &str = "conv-seat";
+    const EIGHT_DAYS_MS: u64 = 8 * 24 * 60 * 60 * 1000;
+
+    fn record(f: &Fx, id: SessionId) -> Record<Session> {
+        f.store.lock().unwrap().session(id).unwrap().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_seat_the_council_started_expires_and_its_transcript_stays() {
+        let config = tempfile::tempdir().unwrap();
+        let folder = config.path().join("projects").join("-repo");
+        std::fs::create_dir_all(&folder).unwrap();
+        let transcript = folder.join(format!("{CONVERSATION}.jsonl"));
+        let said = format!("{{\"type\":\"user\",\"sessionId\":\"{CONVERSATION}\"}}\n");
+        std::fs::write(&transcript, &said).unwrap();
+        let path = transcript.to_string_lossy().into_owned();
+        let f = Fx::new(&format!(
+            "
+- hook: {{event: SessionStart, session_id: {CONVERSATION}, transcript_path: '{path}'}}
+- wait_prompt
+- hook: {{event: UserPromptSubmit, session_id: {CONVERSATION}, transcript_path: '{path}', prompt: go}}
+- print: asked
+- wait_input
+"
+        ))
+        .await;
+        let id = start_seat(&f, WorkspaceId::random(), ProjectId::random()).await;
+        f.shown(id, |t| t.contains("asked")).await;
+        f.sessions.end_factory_session(id).await.unwrap();
+        ended(&f, id).await;
+        until("the seat to be closed", || {
+            !lock(&f.sessions.inner.live).contains_key(&id)
+        })
+        .await;
+        let held = record(&f, id);
+        assert_eq!(held.body.review, None);
+        let body = Session {
+            terminal: TerminalId::random(),
+            since: held.body.since.map(|since| since - EIGHT_DAYS_MS),
+            conversation: Some(CONVERSATION.into()),
+            transcript: Some(path),
+            account: Some(SessionAccount {
+                identity: IdentityKey::new("org", "a@example.com"),
+                directory: config.path().to_string_lossy().into_owned(),
+                past_gateway: false,
+            }),
+            ..held.body
+        };
+        f.store
+            .lock()
+            .unwrap()
+            .write_own(|version| {
+                AnyRecord::Session(Record {
+                    owner: f.me,
+                    version,
+                    deleted: false,
+                    body,
+                })
+            })
+            .unwrap();
+
+        f.sessions.expire_settled().await;
+
+        assert!(record(&f, id).deleted);
+        assert_eq!(std::fs::read_to_string(&transcript).unwrap(), said);
+    }
+}

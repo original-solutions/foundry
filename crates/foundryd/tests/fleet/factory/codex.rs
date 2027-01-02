@@ -21,6 +21,7 @@ const KEY: &str = "sk-fleet-made-up-codex-key";
 
 const SHIM: &str = r#"agent_bin=$1; scripts=$2; marks=$3; shift 3
 case " $* " in
+  *" login status "*) exit 0 ;;
   *" -p "*) ;;
   *) exec "$agent_bin" codex "$@" ;;
 esac
@@ -125,10 +126,14 @@ fn only_session(h: &Harness, workspace: &str) -> Record<Session> {
 }
 
 async fn puts_builds_on_codex() -> Harness {
+    puts_builds_on_codex_with(Options::default()).await
+}
+
+async fn puts_builds_on_codex_with(options: Options) -> Harness {
     let h = Harness::start(Options {
         builders: vec![1],
         codex: true,
-        ..Options::default()
+        ..options
     })
     .await;
     h.edit_settings(|settings| {
@@ -153,12 +158,16 @@ async fn puts_builds_on_codex() -> Harness {
 }
 
 fn on_codex_on_the_worker(h: &Harness, name: &str, session: &Record<Session>) {
+    on_codex_paid_by(h, name, session, &identity());
+}
+
+fn on_codex_paid_by(h: &Harness, name: &str, session: &Record<Session>, payer: &IdentityKey) {
     assert_eq!(session.owner, h.fleet.daemons[1].id, "{name}");
     assert_eq!(session.body.provider, Provider::Codex, "{name}");
     assert_eq!(session.body.model, MODEL, "{name}");
     assert_eq!(
         session.body.account.as_ref().map(|held| &held.identity),
-        Some(&identity()),
+        Some(payer),
         "{name}"
     );
 }
@@ -259,4 +268,81 @@ agent '- hook: {event: SessionStart}
             h.no_unknown_calls();
         },
     );
+}
+
+mod a_chatgpt_plan_pays {
+    use super::super::WAIT;
+    use super::*;
+    use crate::until;
+
+    const AT_ITS_LIMIT: &str =
+        "You've hit your usage limit. Upgrade to Pro, or try again at 5:04 PM.";
+
+    fn plan_identity() -> IdentityKey {
+        IdentityKey::new("chatgpt", LABEL)
+    }
+
+    fn account(h: &Harness) -> AccountRecord {
+        let worker = &h.fleet.daemons[1];
+        lock(&worker.store)
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|account| account.owner == worker.id && account.provider == Provider::Codex)
+            .unwrap()
+    }
+
+    fn becomes_a_plan(h: &Harness) {
+        let plan = AccountRecord {
+            kind: AccountKind::Subscription,
+            identity: plan_identity(),
+            ..account(h)
+        };
+        let worker = &h.fleet.daemons[1];
+        lock(&worker.store)
+            .write_own_factory(worker.id, FactoryBody::Account(plan))
+            .unwrap();
+    }
+
+    #[test]
+    fn a_plan_at_its_limit_ends_one_run_and_the_next_issue_is_never_claimed_on_it() {
+        isolated(
+            module_path!(),
+            "a_plan_at_its_limit_ends_one_run_and_the_next_issue_is_never_claimed_on_it",
+            || async {
+                let h = puts_builds_on_codex_with(Options {
+                    max_runs: 1,
+                    ..Options::default()
+                })
+                .await;
+                becomes_a_plan(&h);
+                h.script(
+                    12,
+                    &format!(
+                        r#"agent "- hook: {{event: SessionStart}}
+- first_prompt
+- hook: {{event: PostModelRequest, kind: sampling, attempt_number: 1, status: failed, error: \"{AT_ITS_LIMIT}\"}}
+- wait_input"
+"#
+                    ),
+                );
+                h.ready(12, "Make the widgets faster");
+                h.ready(13, "Make the widgets blue");
+                h.reaches(12, "factory:stuck").await;
+
+                let paid = only_session(&h, "fac/12-1");
+                on_codex_paid_by(&h, "the plan's session", &paid, &plan_identity());
+                assert_eq!(account(&h).status, AccountStatus::Failed);
+                until(WAIT, "the second issue waits on the failed plan", || {
+                    h.waiting_in_fleet(13)
+                        .or_else(|| h.waiting(13))
+                        .is_some_and(|why| why.contains(&format!("{LABEL} is Failed")))
+                })
+                .await;
+                assert_eq!(h.state(13), ["factory:ready".to_owned()].into());
+                assert!(h.workspaces_named("fac/13-1").is_empty());
+                h.no_unknown_calls();
+            },
+        );
+    }
 }

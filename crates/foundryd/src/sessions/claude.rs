@@ -1015,7 +1015,7 @@ fn in_resolved_parent(path: &Path) -> PathBuf {
 pub(super) const CACHE: &str = "cache";
 pub(super) const GH: &str = "gh";
 pub(super) const TMP: &str = "tmp";
-const PROJECTS: &str = "projects";
+pub(super) const PROJECTS: &str = "projects";
 const PROJECT_NAME_MAX: usize = 200;
 const SOCKET_PATH_MAX: usize = 107;
 const SANDBOX_SOCKET: &str = "/claude-socks-0123456789abcdef.sock";

@@ -178,7 +178,7 @@ function SignInForm({ provider, open, machines: all, fleet, here, title, onStart
         {provider === "codex" && (
           <>
             <p>Use the same name on each machine for the same ChatGPT account.</p>
-            <p>A ChatGPT plan runs the sessions you start. Factory work needs an OpenAI API key.</p>
+            <p>A ChatGPT plan runs your sessions, builds and council seats. OpenAI recommends an API key for automated work, and its plan exception is for private repositories and one job at a time.</p>
             <p>ChatGPT may ask you to turn on device code sign-in in its security settings first.</p>
           </>
         )}

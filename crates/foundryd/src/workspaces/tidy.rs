@@ -555,6 +555,19 @@ impl Inner {
         }
     }
 
+    pub(super) async fn refuse_off_review(
+        &self,
+        worktree: &Path,
+        head: &str,
+    ) -> Result<(), WorkspaceError> {
+        let at = self.git(worktree, "rev-parse", ["HEAD"]).await?;
+        if at.trim() == head {
+            Ok(())
+        } else {
+            Err(WorkspaceError::OffReview(head.to_owned()))
+        }
+    }
+
     pub(super) async fn refuse_ignored(&self, worktree: &Path) -> Result<(), WorkspaceError> {
         let mut kept = Vec::new();
         for ignored in self.ignored(worktree).await? {

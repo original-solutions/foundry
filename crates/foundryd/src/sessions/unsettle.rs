@@ -6,12 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, Session, SessionAccount};
+use foundry_proto::record::{AnyRecord, Record, ReviewSession, Session, SessionAccount};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
     Inner, SessionError, Sessions, blocking, factory, lock, read_resume_marker, record_marker,
-    resumed_file, terminal_exit,
+    resumed_file, reviews, terminal_exit,
 };
 use crate::store::{Store, StoreError};
 use crate::terminals::TerminalError;
@@ -29,6 +29,7 @@ pub struct Resume {
     pub transcript: Option<String>,
     pub account: Option<SessionAccount>,
     pub provider: Provider,
+    pub review: Option<ReviewSession>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -60,14 +61,14 @@ pub enum Forgot {
     Factory,
 }
 
-struct Turn<'a> {
+pub(super) struct Turn<'a> {
     turns: &'a Turns,
     id: SessionId,
-    held: Arc<tokio::sync::Mutex<()>>,
+    pub(super) held: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl<'a> Turn<'a> {
-    fn take(turns: &'a Turns, id: SessionId) -> Self {
+    pub(super) fn take(turns: &'a Turns, id: SessionId) -> Self {
         let held = lock(turns).entry(id).or_default().clone();
         Self { turns, id, held }
     }
@@ -125,6 +126,9 @@ impl Sessions {
         let Some(conversation) = found.record.body.conversation.clone() else {
             return Ok(Unsettled::Unknown);
         };
+        if reviews::unjudged(&found.record.body) {
+            return Ok(Unsettled::Unrestored(reviews::STILL_RUNNING.to_owned()));
+        }
         if let Some(path) = found.record.body.transcript.clone()
             && let Transcript::Missing = transcript(path).await?
         {
@@ -148,6 +152,7 @@ impl Sessions {
             transcript: old.transcript.clone(),
             account: old.account.clone(),
             provider: old.provider,
+            review: old.review.clone(),
         })
         .await?;
         self.hand_over(old, found.terminal_there).await?;
@@ -203,6 +208,7 @@ impl Sessions {
             transcript: old.transcript.clone(),
             account: old.account.clone(),
             provider: old.provider,
+            review: old.review.clone(),
         })
         .await?;
         if let Err(error) = self.hand_over(old, found.terminal_there).await {
@@ -305,6 +311,11 @@ impl Sessions {
         if self.finish_half_done(id).await?.is_some() {
             return Ok(Forgot::Done);
         }
+        if found.record.body.review.is_some() {
+            let mut conversations = self.conversations().await?;
+            self.remove_transcript(&found.record.body, &mut conversations)
+                .await?;
+        }
         self.close_and_forget(found.record.body, found.terminal_there)
             .await?;
         Ok(Forgot::Done)
@@ -320,7 +331,10 @@ impl Sessions {
             .await
     }
 
-    async fn finish_half_done(&self, id: SessionId) -> Result<Option<TerminalId>, SessionError> {
+    pub(super) async fn finish_half_done(
+        &self,
+        id: SessionId,
+    ) -> Result<Option<TerminalId>, SessionError> {
         let Some((old, replacement, terminal_there)) = self.half_done(id).await? else {
             return Ok(None);
         };
@@ -362,7 +376,7 @@ impl Sessions {
             .await
     }
 
-    async fn close_and_forget(
+    pub(super) async fn close_and_forget(
         &self,
         old: Session,
         terminal_there: bool,
@@ -507,7 +521,7 @@ impl Inner {
     }
 }
 
-fn terminal_there(store: &mut Store, terminal: TerminalId) -> Result<bool, StoreError> {
+pub(super) fn terminal_there(store: &mut Store, terminal: TerminalId) -> Result<bool, StoreError> {
     Ok(store
         .terminal(terminal)?
         .is_some_and(|terminal| !terminal.deleted))
