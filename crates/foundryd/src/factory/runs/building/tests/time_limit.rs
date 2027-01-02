@@ -66,7 +66,10 @@ fn a_session_a_host_reads_as_working_is_waited_on_until_the_limit_with_no_interr
     }
     assert_eq!(calls(&rig), vec![]);
     clock_to(&cell, LIMIT_MS + 1);
-    assert_eq!(limit(&rig, &run, &cell), stopped(TIME_LIMIT));
+    assert_eq!(
+        limit(&rig, &run, &cell),
+        stopped("the run passed its time limit (90 min worked; the session was still working)")
+    );
     assert!(
         rig.events(&run)
             .iter()
@@ -138,6 +141,205 @@ fn stops_a_run_with_no_session_thread_with_the_plain_reason() {
     assert_eq!(stuck.data["reason"], TIME_LIMIT);
     assert!(stuck.data.get("branch").is_none());
     assert_eq!(calls(&rig), vec![]);
+}
+
+mod a_stop_says_what_its_session_was_doing {
+    use super::*;
+
+    const STOP: u64 = 300 * MINUTE;
+    const STILL_WORKING: &str =
+        "the run passed its time limit (300 min worked; the session was still working)";
+
+    fn seen_as(rig: &mut Rig, state: SessionState, since: Option<u64>) {
+        rig.view = StoreView::builder()
+            .online(rig.machine)
+            .session(
+                session_record(machine(), session(), workspace(), state)
+                    .with(|body| body.since = since),
+            )
+            .build();
+    }
+
+    fn minutes_before_the_stop(minutes: u64) -> Option<u64> {
+        Some(T0 + STOP - minutes * MINUTE)
+    }
+
+    fn says(rig: &Rig, run: &RunId, cell: &AtomicU64, reason: &str) {
+        clock_to(cell, STOP);
+        assert_eq!(limit(rig, run, cell), stopped(reason));
+        let events = rig.events(run);
+        let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+        assert_eq!(stuck.data["reason"], reason);
+        let cause = events.last().unwrap().cause.as_ref().unwrap();
+        assert_eq!(cause["reason"], "time-limit");
+        assert_eq!(rig.sim.labels(), ["factory:stuck"]);
+        let comments = rig.sim.comments();
+        let comment = comments
+            .iter()
+            .find(|comment| comment.contains("could not finish"))
+            .unwrap();
+        let branch = stuck.data.get("branch").map(|branch| WorkLeft {
+            branch: branch.as_str().unwrap().into(),
+            commits_ahead: None,
+            base: "main".into(),
+        });
+        assert!(
+            comment.starts_with(&messages::stuck(
+                reason,
+                None,
+                branch.as_ref(),
+                stuck_machine(rig, run).as_deref()
+            )),
+            "{comment}"
+        );
+        assert!(comment.contains(reason), "{comment}");
+    }
+
+    fn says_of(state: SessionState, since: Option<u64>, reason: &str) {
+        let (mut rig, run, cell) = timed_built();
+        seen_as(&mut rig, state, since);
+        says(&rig, &run, &cell, reason);
+    }
+
+    #[test]
+    fn a_working_session_was_still_working() {
+        says_of(
+            SessionState::Working,
+            minutes_before_the_stop(120),
+            STILL_WORKING,
+        );
+    }
+
+    #[test]
+    fn a_working_session_with_no_start_of_its_work_was_still_working() {
+        says_of(SessionState::Working, None, STILL_WORKING);
+    }
+
+    #[test]
+    fn a_stuck_session_was_quiet_for_the_time_it_took_to_read_as_stuck_too() {
+        says_of(
+            SessionState::Stuck,
+            minutes_before_the_stop(120),
+            "the run passed its time limit (300 min worked; last session activity 130 min before the stop: the session looked idle)",
+        );
+    }
+
+    #[test]
+    fn an_idle_session_was_quiet_since_its_turn_ended() {
+        says_of(
+            SessionState::Idle,
+            minutes_before_the_stop(120),
+            "the run passed its time limit (300 min worked; last session activity 120 min before the stop: the session looked idle)",
+        );
+    }
+
+    #[test]
+    fn a_session_waiting_for_a_person_was_quiet_since_it_asked() {
+        says_of(
+            SessionState::WaitingForYou,
+            minutes_before_the_stop(12),
+            "the run passed its time limit (300 min worked; last session activity 12 min before the stop)",
+        );
+    }
+
+    #[test]
+    fn a_time_later_than_the_stop_is_no_quiet_time() {
+        let later = Some(T0 + STOP + 7 * MINUTE);
+        for (state, minutes) in [
+            (SessionState::Idle, 0),
+            (SessionState::WaitingForYou, 0),
+            (SessionState::Stuck, 10),
+        ] {
+            says_of(
+                state,
+                later,
+                &format!(
+                    "the run passed its time limit (300 min worked; last session activity {minutes} min before the stop)"
+                ),
+            );
+        }
+        says_of(
+            SessionState::Stuck,
+            Some(u64::MAX),
+            "the run passed its time limit (300 min worked; last session activity 10 min before the stop)",
+        );
+    }
+
+    #[test]
+    fn a_run_with_no_session_has_the_plain_reason() {
+        let (mut rig, cell) = timed();
+        let run = run_id(1);
+        rig.step(&run, &format!("approved {LABELED_AT}"));
+        rig.write(
+            &run,
+            Event::Claimed {
+                machine: machine().to_string(),
+                github_user: LOGIN.into(),
+            },
+        );
+        rig.moved(&run, State::Ready, State::Triage);
+        rig.sim.set_labels(&["factory:triage"]);
+        rig.sim.set_assignees(&[LOGIN]);
+        seen_as(
+            &mut rig,
+            SessionState::Working,
+            minutes_before_the_stop(120),
+        );
+        says(&rig, &run, &cell, TIME_LIMIT);
+    }
+
+    #[test]
+    fn a_session_the_view_does_not_hold_has_the_plain_reason() {
+        let (mut rig, run, cell) = timed_built();
+        rig.view = StoreView::builder()
+            .online(rig.machine)
+            .session(
+                session_record(
+                    machine(),
+                    SessionId(uuid::Uuid::from_u128(0x5e7)),
+                    workspace(),
+                    SessionState::Idle,
+                )
+                .with(|body| body.since = minutes_before_the_stop(120)),
+            )
+            .build();
+        says(&rig, &run, &cell, TIME_LIMIT);
+    }
+
+    #[test]
+    fn a_quiet_session_with_no_time_has_the_plain_reason() {
+        for state in [
+            SessionState::Stuck,
+            SessionState::Idle,
+            SessionState::WaitingForYou,
+        ] {
+            says_of(state, None, TIME_LIMIT);
+        }
+    }
+
+    #[test]
+    fn a_session_in_any_other_state_has_the_plain_reason() {
+        for state in [
+            SessionState::Starting,
+            SessionState::Finished,
+            SessionState::Failed,
+            SessionState::Unreachable,
+        ] {
+            says_of(state, minutes_before_the_stop(120), TIME_LIMIT);
+        }
+    }
+
+    #[test]
+    fn a_session_whose_machine_is_offline_has_the_plain_reason() {
+        let (mut rig, run, cell) = timed_built();
+        rig.view = StoreView::builder()
+            .session(
+                session_record(machine(), session(), workspace(), SessionState::Working)
+                    .with(|body| body.since = minutes_before_the_stop(120)),
+            )
+            .build();
+        says(&rig, &run, &cell, TIME_LIMIT);
+    }
 }
 
 #[test]
