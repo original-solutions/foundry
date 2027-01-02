@@ -982,6 +982,7 @@ mod factory_events {
             app_to_install: None,
             runs_unlisted: false,
             config_missing: false,
+            app_lacks_actions: false,
             queue: None,
         }
     }

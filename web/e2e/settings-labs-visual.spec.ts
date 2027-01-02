@@ -88,7 +88,7 @@ for (const theme of themes) {
     const card = pane.getByRole("region", { name: "What this unlocks" });
     const drawing = card.locator("[data-drawing]");
     const sample = (issue: string) => drawing.locator(`[data-sample="${issue}"]`);
-    const open = card.getByRole("link", { name: "Open Up next" });
+    const open = card.getByRole("link", { name: "Open the board" });
     const parts = {
       heading: pane.getByRole("heading", { name: "Labs", exact: true }),
       intro: pane.getByText(/^Try new features before they change Foundry for everyone\./),
@@ -117,7 +117,7 @@ for (const theme of themes) {
     await expectDrawn(pane, "#2411", parts.blocker, { x: 46, width: 298, height: 78 });
     await expectDrawn(pane, "#2424", parts.first, { x: 96, width: 247, height: 78 });
     await expectDrawn(pane, "#2427", parts.second, { x: 96, width: 247, height: 78 });
-    await expectDrawn(pane, "Open Up next", open, { x: 32, width: 326, height: 44 });
+    await expectDrawn(pane, "Open the board", open, { x: 32, width: 326, height: 44 });
 
     const looks: [Locator, string, string][] = [
       [parts.heading, "26px", "700"],

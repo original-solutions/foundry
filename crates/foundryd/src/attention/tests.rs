@@ -3287,6 +3287,95 @@ mod director_token_missing {
     }
 }
 
+mod app_lacks_actions {
+    use foundry_proto::factory::ActingAs;
+
+    use super::*;
+
+    fn lacking(project: ProjectId) -> FactoryStatus {
+        FactoryStatus {
+            app_lacks_actions: true,
+            credential: Some(ActingAs::App {
+                slug: "original-solutions-foundry".into(),
+            }),
+            ..holding(project, 3, 7)
+        }
+    }
+
+    #[test]
+    fn an_app_that_may_not_write_actions_raises_one_item_naming_the_app_and_the_repo() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        world.status(world.peer, lacking(project));
+        let items = world.of(Kind::AppLacksActions);
+        assert_eq!(items.len(), 1, "{items:?}");
+        let item = &items[0];
+        assert_eq!(item.id, format!("app_lacks_actions:{project}"));
+        assert_eq!(item.kind.to_string(), "app_lacks_actions");
+        assert_eq!(item.machine, world.peer);
+        assert_eq!(item.project, Some(project));
+        assert_eq!(
+            item.title.as_deref(),
+            Some("GitHub App cannot stop CI runs")
+        );
+        assert_eq!(
+            item.detail.as_deref(),
+            Some("original-solutions-foundry may not write to Actions on o/foundry")
+        );
+        assert_eq!(
+            item.todo,
+            "Set the App's repository permission Actions to Read and write on GitHub, then have \
+             the owner of the installation accept the change"
+        );
+        assert!(!item.retryable);
+    }
+
+    #[test]
+    fn the_item_goes_when_the_field_does() {
+        let mut world = World::new();
+        let project = world.factory_project(true);
+        world.status(world.peer, lacking(project));
+        assert_eq!(world.of(Kind::AppLacksActions).len(), 1);
+        world.status(
+            world.peer,
+            FactoryStatus {
+                app_lacks_actions: false,
+                pass: 8,
+                ..lacking(project)
+            },
+        );
+        assert!(world.of(Kind::AppLacksActions).is_empty());
+    }
+
+    #[test]
+    fn two_projects_raise_two_items_with_different_ids() {
+        let mut world = World::new();
+        let (first, second) = (world.factory_project(true), world.factory_project(true));
+        world.status(world.peer, lacking(first));
+        world.status(world.peer, lacking(second));
+        let mut ids: Vec<String> = world
+            .of(Kind::AppLacksActions)
+            .into_iter()
+            .map(|item| item.id)
+            .collect();
+        ids.sort();
+        let mut both = vec![
+            format!("app_lacks_actions:{first}"),
+            format!("app_lacks_actions:{second}"),
+        ];
+        both.sort();
+        assert_eq!(ids, both);
+    }
+
+    #[test]
+    fn a_project_whose_factory_is_off_raises_no_item() {
+        let mut world = World::new();
+        let project = world.factory_project(false);
+        world.status(world.peer, lacking(project));
+        assert!(world.of(Kind::AppLacksActions).is_empty());
+    }
+}
+
 mod run_notes_and_gate_detail {
     use foundry_proto::factory::GateInfraDetail;
 

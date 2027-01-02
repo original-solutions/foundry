@@ -31,6 +31,7 @@ pub enum Kind {
     ClaudeLoggedOut,
     KeyboardHeld,
     DirectorTokenMissing,
+    AppLacksActions,
     GatewayRefusesKeys,
     StaticKeyInUse,
     RemovedMachineNotRevoked,
@@ -68,6 +69,7 @@ pub fn title(kind: Kind) -> &'static str {
         Kind::ClaudeLoggedOut => "Claude Code logged out",
         Kind::KeyboardHeld => "Keyboard held",
         Kind::DirectorTokenMissing => "Director's token is missing",
+        Kind::AppLacksActions => "GitHub App cannot stop CI runs",
         Kind::GatewayRefusesKeys => "Gateway refuses session keys",
         Kind::StaticKeyInUse => "Sessions use the static gateway key",
         Kind::RemovedMachineNotRevoked => "Removed machine not revoked at the gateway",
@@ -242,6 +244,19 @@ mod limit {
         assert!(
             json.get("raised_at").is_none() && json.get("sentence").is_none(),
             "{json}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod app_lacks_actions {
+    use super::*;
+
+    #[test]
+    fn its_title_says_the_app_cannot_stop_ci_runs() {
+        assert_eq!(
+            title(Kind::AppLacksActions),
+            "GitHub App cannot stop CI runs"
         );
     }
 }
