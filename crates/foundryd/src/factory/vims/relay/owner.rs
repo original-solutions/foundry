@@ -455,7 +455,7 @@ impl Owner {
 
     #[cfg(test)]
     #[cfg(not(macos_check))]
-    pub(super) fn set_state(&mut self, state: SessionState) {
+    pub(in crate::factory::vims) fn set_state(&mut self, state: SessionState) {
         self.session.state = state;
     }
 

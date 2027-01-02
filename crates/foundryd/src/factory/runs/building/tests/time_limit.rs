@@ -347,11 +347,13 @@ mod a_stop_says_what_its_session_was_doing {
         says(&rig, &run, &cell, TIME_LIMIT);
     }
 
-    struct WorkingOnAHost {
+    struct OnAHost {
+        state: SessionState,
+        since: Option<u64>,
         unread: bool,
     }
 
-    impl HostSource for WorkingOnAHost {
+    impl HostSource for OnAHost {
         fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
             Vec::new()
         }
@@ -365,40 +367,64 @@ mod a_stop_says_what_its_session_was_doing {
             Duration::ZERO
         }
         fn session_state(&self, asked: SessionId) -> Option<SessionState> {
-            (asked == session()).then_some(SessionState::Working)
+            (asked == session()).then_some(self.state)
+        }
+        fn session_since(&self, asked: SessionId) -> Option<u64> {
+            self.since.filter(|_| asked == session())
         }
         fn session_unread(&self, asked: SessionId) -> bool {
             self.unread && asked == session()
         }
     }
 
+    fn a_hosted_stop_says(host: &OnAHost, reason: &str) {
+        let (rig, run, cell) = timed_built();
+        clock_to(&cell, STOP);
+        let view = HostedView {
+            fleet: &rig.view,
+            host: Some((HostKind::Vims, host)),
+        };
+        let ctx = RunContext {
+            view: &view,
+            ..rig.ctx()
+        };
+        assert_eq!(
+            time_limit_at(&ctx, &run, T0 + STOP, &[]).unwrap(),
+            stopped(reason)
+        );
+        let events = rig.events(&run);
+        let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+        assert_eq!(stuck.data["reason"], reason);
+        assert!(
+            rig.sim
+                .comments()
+                .iter()
+                .any(|comment| comment.contains(reason))
+        );
+    }
+
     #[test]
     fn a_hosted_session_was_still_working_only_when_its_host_could_read_it() {
         for (unread, reason) in [(false, STILL_WORKING), (true, TIME_LIMIT)] {
-            let (rig, run, cell) = timed_built();
-            clock_to(&cell, STOP);
-            let host = WorkingOnAHost { unread };
-            let view = HostedView {
-                fleet: &rig.view,
-                host: Some((HostKind::Vims, &host)),
+            let host = OnAHost {
+                state: SessionState::Working,
+                since: None,
+                unread,
             };
-            let ctx = RunContext {
-                view: &view,
-                ..rig.ctx()
+            a_hosted_stop_says(&host, reason);
+        }
+    }
+
+    #[test]
+    fn a_hosted_session_was_quiet_since_its_host_says() {
+        let quiet = "the run passed its time limit (300 min worked; last session activity 120 min before the stop: the session looked idle)";
+        for (since, reason) in [(minutes_before_the_stop(120), quiet), (None, TIME_LIMIT)] {
+            let host = OnAHost {
+                state: SessionState::Idle,
+                since,
+                unread: false,
             };
-            assert_eq!(
-                time_limit_at(&ctx, &run, T0 + STOP, &[]).unwrap(),
-                stopped(reason)
-            );
-            let events = rig.events(&run);
-            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
-            assert_eq!(stuck.data["reason"], reason);
-            assert!(
-                rig.sim
-                    .comments()
-                    .iter()
-                    .any(|comment| comment.contains(reason))
-            );
+            a_hosted_stop_says(&host, reason);
         }
     }
 }

@@ -129,16 +129,24 @@ impl VimsView {
                     if let Some(read) = read.as_mut().filter(|_| shown) {
                         read.state = SessionState::Idle;
                     }
+                    let since = owner
+                        .record()
+                        .filter(|record| {
+                            read.as_ref().is_some_and(|read| read.state == record.state)
+                        })
+                        .and_then(|record| record.since);
                     let alive = self.online
                         && owner.heard()
                         && owner.record().is_some_and(|record| {
                             record.state == SessionState::Working && record.power == Power::Running
                         });
-                    (read, sent, turn, alive)
+                    (read, sent, turn, alive, since)
                 });
-                let (reading, prompts, turn, alive) = match read {
-                    Some((Some(reading), sent, turn, alive)) => (reading, sent, turn, alive),
-                    Some((None, sent, turn, alive)) => (
+                let (reading, prompts, turn, alive, since) = match read {
+                    Some((Some(reading), sent, turn, alive, since)) => {
+                        (reading, sent, turn, alive, since)
+                    }
+                    Some((None, sent, turn, alive, _)) => (
                         Reading {
                             state: SessionState::Starting,
                             question: false,
@@ -147,6 +155,7 @@ impl VimsView {
                         sent,
                         turn,
                         alive,
+                        None,
                     ),
                     None => {
                         if relay.standing(session).is_none() {
@@ -168,6 +177,7 @@ impl VimsView {
                             0,
                             0,
                             false,
+                            None,
                         )
                     }
                 };
@@ -200,7 +210,7 @@ impl VimsView {
                                 ran_model: None,
                                 state: reading.state,
                                 name: None,
-                                since: None,
+                                since,
                                 folder: None,
                                 conversation: None,
                                 transcript: None,

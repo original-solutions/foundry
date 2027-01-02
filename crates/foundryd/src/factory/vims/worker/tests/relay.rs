@@ -5067,6 +5067,30 @@ mod a_working_session_whose_owner_did_not_hear_it {
     }
 
     #[test]
+    fn is_unread_once_its_workspace_wakes_until_the_read_it_owes_is_heard() {
+        let relayed = working();
+        let power = |power| {
+            relayed
+                .relay
+                .with(session(), |owner, ctx| owner.set_power(power, ctx))
+                .unwrap();
+        };
+        power(Power::Asleep);
+        relayed.ticks(1);
+        power(Power::Running);
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-read",
+            Reply::ok(json!({"id": "op_read", "status": "running"}).to_string()),
+        );
+        relayed.rig.fake.on("operation show", Reply::timeout());
+        relayed.ticks(1);
+        assert!(is_unread(&online(&relayed)));
+        relayed.ticks(3);
+        assert!(!is_unread(&online(&relayed)));
+    }
+
+    #[test]
     fn is_unread_when_its_launch_was_refused() {
         let relayed = Relayed::new();
         relayed.rig.fake.when(
@@ -5096,5 +5120,75 @@ mod a_working_session_whose_owner_did_not_hear_it {
         let view = online(&relayed);
         assert_eq!(view.session_state(session()), Some(SessionState::Idle));
         assert!(!HostSource::session_unread(&view, session()));
+    }
+}
+
+mod a_relayed_session_s_quiet_time {
+    use foundry_proto::factory::Keyboard;
+
+    use super::hold::{grip, idle};
+    use super::*;
+
+    fn recorded(relayed: &Relayed) -> (SessionState, Option<u64>) {
+        relayed
+            .relay
+            .with(session(), |owner, _| {
+                let record = owner.record().unwrap();
+                (record.state, record.since)
+            })
+            .unwrap()
+    }
+
+    fn shown(relayed: &Relayed) -> (Option<SessionState>, Option<u64>) {
+        let view = relayed.view(&relayed.relay);
+        let since = HostSource::session_since(&view, session());
+        let workspace = view.session_turn(session()).unwrap().workspace;
+        let record = HostSource::session_of(&view, workspace).unwrap();
+        assert_eq!(record.body.since, since);
+        (view.session_state(session()), since)
+    }
+
+    #[test]
+    fn is_its_owner_s_since_the_turn_ended() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let (state, since) = recorded(&relayed);
+        assert_eq!(state, SessionState::Idle);
+        assert!(since.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Idle), since));
+    }
+
+    #[test]
+    fn is_its_owner_s_while_it_waits_or_is_stuck() {
+        for state in [SessionState::WaitingForYou, SessionState::Stuck] {
+            let relayed = Relayed::new();
+            idle(&relayed);
+            let (_, since) = recorded(&relayed);
+            assert!(since.is_some());
+            relayed
+                .relay
+                .with(session(), |owner, _| owner.set_state(state))
+                .unwrap();
+            assert_eq!(shown(&relayed), (Some(state), since));
+        }
+    }
+
+    #[test]
+    fn is_not_known_while_it_is_shown_in_another_state_than_its_owner_s() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        grip(&relayed, Keyboard::Person);
+        assert!(recorded(&relayed).1.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Working), None));
+    }
+
+    #[test]
+    fn is_its_owner_s_once_a_handed_back_keyboard_has_its_turn_written() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let (_, since) = recorded(&relayed);
+        assert!(since.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Idle), since));
     }
 }

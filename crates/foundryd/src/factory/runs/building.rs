@@ -64,8 +64,8 @@
 //!   the session shows.
 //!   The reason says what the view's record of the session shows ([`last_activity`]): still
 //!   working, or quiet and for how long. It is the plain [`messages::TIME_LIMIT`] when that is
-//!   unknown: a hosted session that could not be read, or a quiet one, as a host keeps no quiet
-//!   time. A thread archived or unreadable, and a run of another repo (`WrongRepoError`), have
+//!   unknown: a hosted session that could not be read, or a quiet headless Vims one (no time is
+//!   kept). A thread archived or unreadable, and a run of another repo (`WrongRepoError`), have
 //!   no counterpart. The stop's branch is the launch line's, prepared as the stuck path's is.
 //! - A reminder is a keyed send (`result-line-reminder <n>`) through the shared `send_once`, so a
 //!   forward and a reminder each wait while the other may have typed (one message at a time
