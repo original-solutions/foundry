@@ -86,7 +86,7 @@ async function ask(page: Page, question: Asked) {
   await page.getByRole("textbox", { name: "Message to the Director" }).fill(`Ask the council about #${ISSUE}.`);
   await page.getByRole("button", { name: "Send", exact: true }).click();
   const votes = async () => JSON.stringify(await factory.api("/api/council/votes"));
-  await expect.poll(votes, { timeout: 150_000 }).toContain(question.question);
+  await factory.advancing(() => expect.poll(votes, { timeout: 150_000 }).toContain(question.question));
 }
 
 test.describe.configure({ mode: "serial" });
