@@ -12,8 +12,8 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::director_thread::{
-    DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent, DirectorEventKind,
-    DirectorMessageId, DirectorReply, DirectorWork,
+    CouncilAsked, CouncilPlace, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
+    DirectorEventKind, DirectorMessageId, DirectorReply, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, IssueKey, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -260,6 +260,9 @@ struct DirectorReplyEntry {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[cfg_attr(test, ts(optional, as = "Option<bool>"))]
     follow_up: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    decision: Option<CouncilPlace>,
 }
 
 #[derive(Serialize)]
@@ -274,6 +277,9 @@ struct DirectorActionLine {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     result: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    council: Option<CouncilAsked>,
 }
 
 fn none_left(left: &u32) -> bool {
@@ -287,14 +293,19 @@ fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionL
             act: act.clone(),
             releases: results.releases(reply, index).to_vec(),
             result: results.said(reply, index).map(str::to_owned),
-            state: match state {
-                DirectorActionState::Later => DirectorActionState::Unknown {
-                    reason: LATER_STATE.to_owned(),
-                },
-                known => known.clone(),
-            },
+            council: results.council(reply, index).cloned(),
+            state: known(state),
         })
         .collect()
+}
+
+pub(super) fn known(state: &DirectorActionState) -> DirectorActionState {
+    match state {
+        DirectorActionState::Later => DirectorActionState::Unknown {
+            reason: LATER_STATE.to_owned(),
+        },
+        known => known.clone(),
+    }
 }
 
 #[derive(Serialize)]
@@ -403,6 +414,7 @@ fn entries(
                     actions,
                     left: reply.left,
                     follow_up: reply.follow_up,
+                    decision: reply.decision,
                     answer: reply.answer,
                     work: reply.work.map(|work| work.machine),
                 }))
@@ -1140,6 +1152,7 @@ mod tests {
                 actions: Vec::new(),
                 left: 0,
                 follow_up: false,
+                decision: None,
             }));
             assert_eq!(served.entries().await, Vec::<Value>::new());
 
@@ -1178,8 +1191,10 @@ mod tests {
 
         mod director_acts {
             use foundry_proto::director_thread::{
-                DirectorAct, DirectorAction, DirectorActionState,
+                CouncilAsked, CouncilPlace, CouncilVote, DirectorAct, DirectorAction,
+                DirectorActionState,
             };
+            use foundry_proto::factory::Provider;
 
             use super::*;
 
@@ -1208,6 +1223,7 @@ mod tests {
                     actions: (1..=4).map(stop).collect(),
                     left: 3,
                     follow_up: false,
+                    decision: None,
                 }));
                 let refused = DirectorActionState::Refused {
                     reason: "the run is not live".into(),
@@ -1230,6 +1246,7 @@ mod tests {
                         },
                         result: (index == 0).then(|| "It has stopped.".into()),
                         state,
+                        council: None,
                     }));
                 }
                 let entries = served.entries().await;
@@ -1252,6 +1269,91 @@ mod tests {
                 );
                 assert_eq!(reply["left"], 3);
                 assert_eq!(reply.get("follow_up"), None);
+                assert_eq!(reply.get("decision"), None);
+            }
+
+            #[tokio::test]
+            async fn a_question_shows_its_votes_and_the_reply_it_gave_says_so() {
+                let served = Served::new().await;
+                let me = served.me;
+                served.own(FactoryBody::DirectorMessage(DirectorMessage {
+                    id: message_id(5),
+                    place: Stamp { seq: 1, by: me },
+                    at: AT.into(),
+                    text: "Sort it out.".into(),
+                }));
+                let council = DirectorAct::Council {
+                    question: "Keep the field?".into(),
+                    choices: vec!["Keep it".into(), "Drop it".into()],
+                    leaning: 2,
+                    why: "I think so.".into(),
+                    issues: Vec::new(),
+                    runs: vec![RunId::new("acme/app", 7, 1).unwrap()],
+                };
+                let place = Stamp { seq: 2, by: me };
+                let reply = |place, actions, decision| {
+                    FactoryBody::DirectorReply(DirectorReply {
+                        message: message_id(5),
+                        place,
+                        at: AT.into(),
+                        answer: DirectorAnswer::Answered {
+                            text: "Asking.".into(),
+                        },
+                        work: None,
+                        actions,
+                        left: 0,
+                        follow_up: false,
+                        decision,
+                    })
+                };
+                served.own(reply(place, vec![council.clone()], None));
+                served.own(FactoryBody::DirectorAction(DirectorAction {
+                    message: message_id(5),
+                    reply: place,
+                    index: 0,
+                    at: AT.into(),
+                    act: council.clone(),
+                    before: None,
+                    releases: Vec::new(),
+                    result: None,
+                    council: Some(CouncilAsked {
+                        votes: vec![CouncilVote {
+                            member: "Member 01".into(),
+                            provider: Provider::Grok,
+                            model: "grok-4.5".into(),
+                            choice: Some(1),
+                            why: "It is smaller.".into(),
+                        }],
+                        decided: Some(1),
+                        ..CouncilAsked::default()
+                    }),
+                    state: DirectorActionState::Done,
+                }));
+                served.own(reply(
+                    Stamp { seq: 3, by: me },
+                    Vec::new(),
+                    Some(CouncilPlace {
+                        reply: place,
+                        index: 0,
+                    }),
+                ));
+                let entries = served.entries().await;
+                assert_eq!(entries.len(), 3, "{entries:?}");
+                assert_eq!(
+                    entries[1]["actions"][0]["council"],
+                    json!({
+                        "votes": [{
+                            "member": "Member 01", "provider": "grok", "model": "grok-4.5",
+                            "choice": 1, "why": "It is smaller.",
+                        }],
+                        "decided": 1,
+                    })
+                );
+                assert_eq!(entries[1].get("decision"), None);
+                assert_eq!(
+                    entries[2]["decision"],
+                    json!({ "reply": { "seq": place.seq, "by": place.by }, "index": 0 })
+                );
             }
         }
 
@@ -1875,6 +1977,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 })
             }
 
@@ -1933,6 +2036,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 }));
                 assert_eq!(served.steps(place).await, json!([said("Looking first")]));
                 std::fs::remove_file(&path).unwrap();
@@ -2040,6 +2144,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 })
             }
 

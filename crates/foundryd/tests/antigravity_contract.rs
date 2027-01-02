@@ -2396,7 +2396,7 @@ mod seat {
             let start = CouncilStart {
                 provider: Provider::Antigravity,
                 project: ProjectId::random(),
-                lens: CouncilLens::Correctness,
+                lens: Some(CouncilLens::Correctness),
                 label: "correctness".into(),
                 model: rig.model.clone(),
                 effort: String::new(),

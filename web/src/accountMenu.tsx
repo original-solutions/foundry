@@ -7,6 +7,7 @@ import type { CellState } from "./accountMatrix";
 import { another, keyOf, menu, menuItem, type Accounts } from "./accountParts";
 import { CheckIcon, CircleIcon, ClockIcon, MinusIcon, PlusIcon } from "./accountTableIcons";
 import type { AddAccountOpen, AddProvider } from "./AddAccount";
+import { ANTIGRAVITY_ACCOUNTS_OPEN } from "./generated/limits";
 
 const looks: Record<CellState, { icon?: (props: { className?: string }) => ReactNode; className: string }> = {
   first: { icon: CheckIcon, className: "bg-(--set-ok)/11 text-(--set-ok-text)" },
@@ -28,7 +29,10 @@ export const inactive = ({ state, offline, dim }: AccountCell, provider: TableRo
 
 export const asksSignIn = (state: CellState) => state === "sign_in" || state === "signed_out";
 
-export function signInTo({ provider, identity }: TableRow, { machine, state }: AccountCell): AddAccountOpen {
+export const ownLogin = ({ provider, record }: TableRow) => provider === "antigravity" && record === undefined;
+
+export function signInTo({ provider, identity, record }: TableRow, { machine, state }: AccountCell): AddAccountOpen {
+  if (record) return { provider: "antigravity", selected: record.owner, email: record.email };
   const open = { provider: provider as AddProvider, selected: machine.id, email: identity?.email, ...(state === "sign_in" && { held: identity?.signins.map((s) => s.machine) }) };
   return { ...open, ...keyOf(identity) };
 }
@@ -37,8 +41,23 @@ export function Retry({ terminal, ...rest }: { terminal: string } & Omit<Compone
   return <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} {...rest} />;
 }
 
-export function RowItems({ accounts, row, from }: { accounts: Accounts; row: TableRow; from: RefObject<HTMLElement | null> }) {
-  const { identity } = row;
+export function RowItems({ accounts, row, from, asked }: { accounts: Accounts; row: TableRow; from: RefObject<HTMLElement | null>; asked?: boolean }) {
+  const { identity, record } = row;
+  if (row.provider === "antigravity") {
+    if (!ANTIGRAVITY_ACCOUNTS_OPEN) return null;
+    return (
+      <>
+        {record && !asked && (
+          <DropdownMenu.Item className={menuItem} onSelect={() => accounts.setAdding({ provider: "antigravity", selected: record.owner, email: record.email })}>
+            {record.status === "signed_out" ? "Sign in" : "Sign in again"}
+          </DropdownMenu.Item>
+        )}
+        <DropdownMenu.Item asChild className={menuItem}>
+          <Link to="/settings/accounts/access">Account access</Link>
+        </DropdownMenu.Item>
+      </>
+    );
+  }
   if (!identity) return null;
   const provider = row.provider as AddProvider;
   const ordered = accounts.provider(provider);
@@ -73,7 +92,7 @@ export function MenuContent({ title, children }: { title?: string; children: Rea
 }
 
 export function CellItems({ accounts, row, cell, from }: { accounts: Accounts; row: TableRow; cell: AccountCell; from: RefObject<HTMLElement | null> }) {
-  if (row.provider === "antigravity") {
+  if (ownLogin(row)) {
     return (
       <DropdownMenu.Item asChild className={menuItem}>
         <Link to="/settings/machines/$machine" params={{ machine: cell.machine.id }}>

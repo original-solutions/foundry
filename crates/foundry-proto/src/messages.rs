@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = CODEX_PLANS_SINCE;
+pub const PROTOCOL: u16 = COUNCIL_ASK_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -145,6 +145,7 @@ pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
 pub const SCHEDULED_CREATE_SINCE: u16 = 99;
 pub const CODEX_PLANS_SINCE: u16 = 100;
+pub const COUNCIL_ASK_SINCE: u16 = 101;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2612,8 +2613,19 @@ mod codex_plans {
     use super::*;
 
     #[test]
-    fn a_plan_that_pays_for_factory_work_is_the_newest_thing_this_build_speaks() {
+    fn a_plan_that_pays_for_factory_work_follows_a_create_for_a_scheduled_session() {
         assert_eq!(CODEX_PLANS_SINCE, SCHEDULED_CREATE_SINCE + 1);
-        assert_eq!(PROTOCOL, CODEX_PLANS_SINCE);
+        const { assert!(PROTOCOL >= CODEX_PLANS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod council_ask {
+    use super::*;
+
+    #[test]
+    fn a_question_to_the_council_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(COUNCIL_ASK_SINCE, CODEX_PLANS_SINCE + 1);
+        assert_eq!(PROTOCOL, COUNCIL_ASK_SINCE);
     }
 }
