@@ -1,6 +1,7 @@
 import type { MachineHeld } from "./api";
 import { LOGIN_PATTERN, LOGIN_RULE, SERVICE_ACCOUNT_PATTERN, SERVICE_ACCOUNT_RULE, SERVICE_HOST_PATTERN, SERVICE_HOST_RULE } from "./generated/limits";
 import { afterReport, begin, forget, settle, type Account, type Answer, type Held, type Login, type Target, type Transfers } from "./githubAccounts";
+import type { failure } from "./machineSecrets";
 import { loginKey } from "./projectApi";
 
 export interface Service {
@@ -95,7 +96,7 @@ const OTHER_SERVICES: Service = {
 
 export const SERVICES = [GITHUB, GITLAB, BITBUCKET, OTHER_SERVICES] as const;
 
-export type Removal = { kind: "removing" } | { kind: "removed" } | { kind: "failed"; text: string };
+export type Removal = { kind: "removing" } | { kind: "removed" } | { kind: "refused" | "unconfirmed"; text: string };
 type Removals = ReadonlyMap<string, Removal>;
 
 export interface Book {
@@ -157,7 +158,7 @@ export function onStart(book: Book, account: Login, fresh: boolean, run: string[
     ...book,
     selected: key,
     added: fresh ? new Map(book.added).set(key, account.login) : book.added,
-    removals: new Map([...book.removals].filter(([name, removal]) => removal.kind !== "failed" || !run.some((id) => at(id, key) === name))),
+    removals: new Map([...book.removals].filter(([name, removal]) => !("text" in removal) || !run.some((id) => at(id, key) === name))),
     transfers: begin(book.transfers, account, run, skipped),
   };
 }
@@ -171,8 +172,8 @@ export const onRemoving = (book: Book, key: string, id: string): Book => ({ ...b
 
 export const keptIn = ({ kept }: Book): Account | undefined => (kept === undefined ? undefined : { key: kept, login: kept, isDefault: false });
 
-export function onRemoved(service: Service, book: Book, key: string, id: string, failed?: string): Book {
+export function onRemoved(service: Service, book: Book, key: string, id: string, failed?: ReturnType<typeof failure>): Book {
   const reported = keysOf(service, book.held[id]).includes(key);
-  const removals = reported ? new Map(book.removals).set(at(id, key), failed === undefined ? { kind: "removed" } : { kind: "failed", text: failed }) : without(book.removals, at(id, key));
+  const removals = reported ? new Map(book.removals).set(at(id, key), failed === undefined ? { kind: "removed" } : { kind: failed.tone, text: failed.text }) : without(book.removals, at(id, key));
   return { ...book, removals, transfers: failed === undefined ? forget(book.transfers, key, id) : book.transfers };
 }

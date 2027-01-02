@@ -134,11 +134,11 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
   };
   async function remove(target: Target, account: Account) {
     setBook((now) => onRemoving(now, account.key, target.id));
-    let failed: string | undefined;
+    let failed: ReturnType<typeof failure> | undefined;
     try {
       await clearSecret(target.id, `${service.prefix}${account.login}`);
     } catch (error) {
-      failed = failure(error, target.name, "clear").text;
+      failed = failure(error, target.name, "clear");
     }
     setBook((now) => onRemoved(service, now, account.key, target.id, failed));
     if (failed !== undefined) return;
@@ -368,7 +368,8 @@ type StatusRow = Target & { holds: boolean; linked: boolean; missing: boolean; o
 function statusOf({ lock, holds, outcome, removal }: StatusRow): { word: string; mark: MarkKind; reason?: string } {
   if (lock) return { word: lock, mark: "locked" };
   if (removal?.kind === "removing") return { word: "Removing…", mark: "stored" };
-  if (removal?.kind === "failed") return { word: "Remove failed", mark: "failed", reason: removal.text };
+  if (removal?.kind === "refused") return { word: "Remove failed", mark: "failed", reason: removal.text };
+  if (removal?.kind === "unconfirmed") return { word: "Not confirmed", mark: "unsure", reason: removal.text };
   if (outcome?.kind === "failed") return { word: "Save failed", mark: "failed", reason: outcome.text };
   if (outcome?.kind === "unconfirmed") return { word: "Not confirmed", mark: "unsure", reason: outcome.text };
   if (outcome?.kind === "saved") return { word: "Token saved", mark: "stored" };
@@ -528,13 +529,13 @@ function AccessRow({ row, onRetry, onRemove }: { row: StatusRow; onRetry: () => 
           <LucideChevronRight className="size-[18px] [&_path]:fill-current shrink-0 text-(--set-muted)" />
         </span>
       )}
-      {mark === "failed" && row.removal?.kind !== "failed" && (
+      {mark === "failed" && row.removal?.kind !== "refused" && (
         <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:w-[41px] md:text-left`} onClick={onRetry}>
           Retry
         </button>
       )}
       {reason && (
-        <p role={mark === "unsure" || row.removal?.kind === "failed" ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
+        <p role={mark === "unsure" || row.removal?.kind === "refused" ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
           {reason}
         </p>
       )}

@@ -321,12 +321,17 @@ describe("removing a service's token", () => {
     expect(within(row("laptop")).getByText("No token")).toBeTruthy();
   });
 
-  it("forgets a failed removal once the machine reports the token gone", async () => {
+  it("reads Not confirmed, not Remove failed, when a removal gets no answer, and forgets it once the machine reports the token gone", async () => {
     const { report } = await show(fleet, [new Response(null, { status: 504 })]);
     await choose("GitLab");
     await ask("laptop");
     await answer("laptop", "Remove");
-    expect(row("laptop").textContent).toContain("Clear could not be confirmed.");
+    expect(within(row("laptop")).getByText("Not confirmed")).toBeTruthy();
+    expect(row("laptop").textContent).not.toContain("Remove failed");
+    expect(within(row("laptop")).getByRole("alert").textContent).toContain("Clear could not be confirmed.");
+    expect(within(row("laptop")).queryByRole("button", { name: /^Retry/ })).toBeNull();
+    expect(removal("laptop")).toBeTruthy();
+    expect(button(/^build-bot/).textContent).toContain("2 of 3");
     await report({ [OTHER]: holding([]) });
     expect(row("laptop").textContent).not.toContain("Clear could not be confirmed.");
     await report({ [OTHER]: holding(["gitlab:build-bot"]) });
@@ -463,6 +468,7 @@ describe("removing a service's token", () => {
     await sent.resolve(new Response(null, { status }));
     expect(within(row("laptop")).getByText("No token")).toBeTruthy();
     expect(row("laptop").textContent).not.toContain("Remove failed");
+    expect(row("laptop").textContent).not.toContain("Not confirmed");
     await report({ [OTHER]: holding(["gitlab:build-bot"]) });
     expect(within(row("laptop")).getByText("Token stored")).toBeTruthy();
     expect(removal("laptop")).toBeTruthy();
@@ -501,6 +507,30 @@ describe("removing a service's token", () => {
     expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
     expect(within(row("studio")).getByText("the disk is full")).toBeTruthy();
     expect(row("studio").textContent).not.toContain("the keychain is locked");
+  });
+
+  it("gives the refused save's reason, not the unanswered removal's before it", async () => {
+    await show(fleet, [new Response(null, { status: 504 }), json(400, { error: "the disk is full" })]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+    await saveAgain("studio");
+    expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+    expect(within(row("studio")).getByText("the disk is full")).toBeTruthy();
+    expect(row("studio").textContent).not.toContain("Clear could not be confirmed.");
+  });
+
+  it("counts the token as held again when one is saved right after a removal", async () => {
+    await show(fleet, [stored(), stored()]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    expect(button(/^build-bot/).textContent).toContain("1 of 3");
+    await saveAgain("studio");
+    expect(within(row("studio")).getByText("Token saved")).toBeTruthy();
+    expect(removal("studio")).toBeTruthy();
+    expect(button(/^build-bot/).textContent).toContain("2 of 3");
   });
 
   it("offers the removal again when a save right after one could not be confirmed", async () => {
