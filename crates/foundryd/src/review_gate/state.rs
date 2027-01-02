@@ -4,7 +4,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::finding::{Earlier, Finding, Severity, Site, State, Told, ids_hold};
-use super::prompts::Prompts;
 use super::rules::{Held, How};
 use super::run::Reviewed;
 use super::score::score;
@@ -12,6 +11,7 @@ use crate::base64;
 use crate::factory::review::{
     POSTED_HANDED_OFF, POSTED_MARKER, POSTED_STATE, POSTED_STATE_END, last_state_block,
 };
+use crate::review_prompts::Prompts;
 
 pub const OTHER: &str = "other";
 const TOOL_VERSION: &str = "0.1.0";

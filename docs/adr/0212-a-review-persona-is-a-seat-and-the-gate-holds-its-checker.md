@@ -34,5 +34,5 @@ Council seats already are read-only sessions that the daemon starts, confines, w
 - `crates/foundryd/src/review_gate/run.rs`: `Review`, `ReviewHost`
 - `crates/foundryd/src/review_gate/rules.rs`: `settle`
 - `crates/foundryd/src/review_gate/quote.rs`: `Texts`
-- `crates/foundryd/src/review_gate/prompts.rs`: `Prompts`, `own_persona`
+- `crates/foundryd/src/review_prompts.rs`: `Prompts`, `own_persona`
 - `crates/foundryd/src/api/review_try.rs`: `Tries`

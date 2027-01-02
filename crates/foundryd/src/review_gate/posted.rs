@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use super::comment::{Detail, Sheet, closing, plain, stale, thread, thread_marker};
 use super::finding::State;
-use super::prompts::Prompts;
 use super::run::Reviewed;
 use super::state::{Kept, Past, Unread, blocks, joined_to, read};
 use crate::factory::github::read::{FindingThread, gh_pages};
@@ -16,6 +15,7 @@ use crate::factory::github::{Gh, Hider, IssueComment, Poster, TrackerError, as_p
 use crate::factory::pull_url;
 use crate::factory::review::{POSTED_HANDED_OFF, POSTED_MARKER};
 use crate::factory::text::{for_comment, is_commit_id, reason_line};
+use crate::review_prompts::Prompts;
 use crate::secrets::{if_read, is_login, redact};
 use crate::workspaces::{ReviewSettle, SETTLED_BY};
 

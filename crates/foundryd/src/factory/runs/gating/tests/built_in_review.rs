@@ -3,7 +3,7 @@ use super::gate_sessions::gate_session_in_ci::gate_machine;
 use super::who_stays::{ends_review_gate, starts_at};
 use super::*;
 use crate::factory::worker::{FileRead, ReviewRead, ReviewStart, ReviewState};
-use crate::review_gate::prompts::{Persona, Prompts};
+use crate::review_prompts::{Persona, Prompts};
 use foundry_proto::messages::{BUILT_IN_REVIEW_SINCE, SANDBOX_SINCE};
 use foundry_proto::settings::{CouncilGate, PersonaEdit, PromptText};
 

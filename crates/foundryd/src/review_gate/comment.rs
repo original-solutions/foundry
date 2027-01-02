@@ -3,7 +3,6 @@ use std::fmt::Write;
 use serde::{Deserialize, Serialize};
 
 use super::finding::{Severity, Site, State, Told};
-use super::prompts::Prompts;
 use super::rules::{Did, How};
 use super::run::Reviewed;
 use super::state::{Kept, Past, RoundLine, status};
@@ -11,6 +10,7 @@ use crate::factory::arbiter::for_github;
 use crate::factory::github::read::FINDING_MARKER;
 use crate::factory::review::POSTED_MARKER;
 use crate::factory::text::{code_span, short_sha};
+use crate::review_prompts::Prompts;
 
 const STALE: &str = "> [!WARNING]\n> The pull request moved while this review was being posted. It is about an older commit.\n";
 

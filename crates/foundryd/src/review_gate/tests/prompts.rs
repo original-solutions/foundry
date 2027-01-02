@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use super::super::prompts::{Prompts, TEST_INTEGRITY};
+use crate::review_prompts::{Prompts, TEST_INTEGRITY};
 
 fn folder() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/specs/review-gate")

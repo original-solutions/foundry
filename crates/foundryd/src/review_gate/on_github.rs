@@ -1,0 +1,100 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::posted::{Failure, PullRequest, direct};
+use super::round::as_program_prints;
+use super::run::Reviewed;
+use super::state::Past;
+use crate::factory::github::gh::Budgets;
+use crate::factory::github::{GhCli, Hider, Poster};
+use crate::home;
+use crate::secrets;
+use crate::workspaces::built_in::{Ask, Before, BuiltInSteps, NotDone, Refused};
+
+const GH: &str = "gh";
+
+pub struct OnGitHub {
+    gh: PathBuf,
+    hider: Hider,
+}
+
+impl OnGitHub {
+    pub fn new(gh: PathBuf, hider: Hider) -> Self {
+        OnGitHub { gh, hider }
+    }
+
+    pub fn of_this_machine() -> Self {
+        let hider = secrets::hiding_once_open(|| {
+            let home = home::for_command("review-round")?;
+            secrets::for_this_machine(&home).ok()
+        });
+        OnGitHub::new(PathBuf::from(GH), hider)
+    }
+
+    fn with<T>(
+        &self,
+        ask: &Ask<'_>,
+        call: impl FnOnce(&PullRequest<'_, GhCli>) -> Result<T, Failure>,
+    ) -> Result<T, NotDone> {
+        let poster = Poster {
+            login: ask.login.to_string(),
+            token: ask.token.to_string(),
+        };
+        let budget = Budgets::default().of(&poster.login);
+        let gh = GhCli::new(&poster.login, &poster.token, Arc::clone(&ask.clock), budget)
+            .with_program(&self.gh);
+        let pull = PullRequest {
+            gh: &gh,
+            repo: ask.repo,
+            number: ask.pr,
+            poster: &poster,
+            hider: Arc::clone(&self.hider),
+        };
+        call(&pull).map_err(|failure| NotDone {
+            why: failure.to_string(),
+            refused: match failure {
+                Failure::HandedOff => Refused::HandedOff,
+                Failure::Moved | Failure::Superseded => Refused::Stale,
+                Failure::Corrupt(_) | Failure::Secrets | Failure::GitHub { .. } => Refused::Failed,
+            },
+        })
+    }
+}
+
+impl BuiltInSteps for OnGitHub {
+    fn before(&self, ask: &Ask<'_>) -> Result<Before, NotDone> {
+        let mut seen = self.with(ask, |pull| pull.seen())?;
+        let read = as_program_prints(&seen.past, seen.url.as_deref());
+        direct(&mut seen.past, ask.settles);
+        let past = serde_json::to_vec(&seen.past).map_err(|error| NotDone {
+            refused: Refused::Failed,
+            why: error.to_string(),
+        })?;
+        Ok(Before { read, past })
+    }
+
+    fn verdict(&self, ask: &Ask<'_>, past: &[u8], found: &[u8]) -> Result<Vec<u8>, NotDone> {
+        let (past, reviewed) = kept(past, found)?;
+        self.with(ask, |pull| {
+            pull.after(ask.head, &reviewed, ask.prompts, &past)
+        })
+        .map(|now| as_program_prints(&now, None))
+    }
+
+    fn post(&self, ask: &Ask<'_>, past: &[u8], found: &[u8]) -> Result<(String, bool), NotDone> {
+        let (past, reviewed) = kept(past, found)?;
+        self.with(ask, |pull| {
+            pull.post(ask.head, &reviewed, ask.prompts, &past)
+        })
+        .map(|posted| (posted.url, posted.moved))
+    }
+}
+
+fn kept(past: &[u8], found: &[u8]) -> Result<(Past, Reviewed), NotDone> {
+    serde_json::from_slice(past)
+        .and_then(|past| Ok((past, serde_json::from_slice(found)?)))
+        .map_err(|error| NotDone {
+            refused: Refused::Unreadable,
+            why: format!("what the review found does not parse: {error}"),
+        })
+}

@@ -36,7 +36,7 @@ use crate::factory::worker::{
     CouncilDone, CouncilFindingGiven, CouncilReviewRead, CouncilReviewStart, CouncilSeatDone,
     CouncilSeatStart, FactoryFile, ReviewRead, ReviewStart, ReviewState, Target, WorkerError,
 };
-use crate::review_gate::prompts::Prompts;
+use crate::review_prompts::Prompts;
 use crate::secrets::Hider;
 use crate::sessions::factory::{BODY_PATH, CouncilStart};
 use crate::workspaces::review_result::ReviewExit;

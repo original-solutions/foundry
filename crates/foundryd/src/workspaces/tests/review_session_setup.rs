@@ -139,7 +139,7 @@ mod review_settles {
 
 mod built_in_review {
     use super::*;
-    use crate::review_gate::prompts::Prompts;
+    use crate::review_prompts::Prompts;
     use crate::workspaces::BuiltInReview;
 
     fn built_in() -> ReviewSetup {

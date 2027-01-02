@@ -14,7 +14,7 @@ use crate::factory::council::{Risk, Win};
 use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
 use crate::factory::worker::CouncilSeatStart;
-use crate::review_gate::prompts::Prompts;
+use crate::review_prompts::Prompts;
 use crate::secrets::is_login;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
@@ -3178,7 +3178,7 @@ mod tests {
         };
         use crate::factory::council::Win;
         use crate::factory::receipt::NeedsPerson;
-        use crate::review_gate::prompts::Prompts;
+        use crate::review_prompts::Prompts;
         use foundry_proto::factory::Provider;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;

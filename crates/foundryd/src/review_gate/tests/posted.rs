@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 use super::super::finding::{Severity, State};
 use super::super::posted::{Failure, Posted, PullRequest};
-use super::super::prompts::Prompts;
 use super::super::rules::Held as Raised;
 use super::super::run::Reviewed;
 use super::super::state::Past;
@@ -15,6 +14,7 @@ use crate::clock::FakeClock;
 use crate::factory::github::read::review_state;
 use crate::factory::github::{Budgets, Gh, GhCli, IssueComment, OtherKind, Poster, TrackerError};
 use crate::factory::review::{POSTED_MARKER, posted_pass};
+use crate::review_prompts::Prompts;
 use crate::secrets::HIDDEN_UNREADABLE;
 use crate::test_log::Logged;
 use crate::workspaces::ReviewSettle;

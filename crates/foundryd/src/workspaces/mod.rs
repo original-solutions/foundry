@@ -122,13 +122,14 @@ use crate::capacity::terminal::{self, Terminal, Turn};
 use crate::clock::Clock;
 use crate::git_auth::NoToken;
 use crate::lock::lock;
-use crate::review_gate::prompts::Prompts;
+use crate::review_prompts::Prompts;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 
 mod access;
 mod archive;
+pub mod built_in;
 mod changes;
 mod cleanups;
 mod create;

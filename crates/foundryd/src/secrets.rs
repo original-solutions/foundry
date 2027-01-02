@@ -16,8 +16,8 @@ use std::io::{self, BufRead, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use foundry_proto::factory::HostKind;
@@ -464,6 +464,16 @@ pub fn hide_known(text: &str, secrets: &dyn Secrets) -> String {
 
 pub fn hiding(secrets: Arc<dyn Secrets>) -> Arc<dyn Fn(&str) -> String + Send + Sync> {
     Arc::new(move |text: &str| hide_known(text, &*secrets))
+}
+
+pub fn hiding_once_open(
+    open: impl Fn() -> Option<Arc<dyn Secrets>> + Send + Sync + 'static,
+) -> Arc<dyn Fn(&str) -> String + Send + Sync> {
+    let held: OnceLock<Option<Arc<dyn Secrets>>> = OnceLock::new();
+    Arc::new(move |text: &str| match held.get_or_init(&open) {
+        Some(secrets) => hide_known(text, &**secrets),
+        None => HIDDEN_UNREADABLE.to_owned(),
+    })
 }
 
 pub fn if_read(text: &str, hidden: String) -> Option<String> {
@@ -3122,6 +3132,12 @@ mod tests {
             if_read(HIDDEN_UNREADABLE, HIDDEN_UNREADABLE.to_owned()),
             Some(HIDDEN_UNREADABLE.to_owned())
         );
+    }
+
+    #[test]
+    fn a_store_that_cannot_be_opened_shows_none_of_the_text() {
+        let hide = hiding_once_open(|| None);
+        assert_eq!(hide("carrying ghp_x"), HIDDEN_UNREADABLE);
     }
 
     #[test]

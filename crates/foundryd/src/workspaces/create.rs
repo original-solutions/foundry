@@ -7,7 +7,7 @@ use foundry_proto::ids::{ProjectId, WorkspaceId};
 use foundry_proto::record::Workspace;
 
 use crate::capacity::Place;
-use crate::review_gate::prompts::Prompts;
+use crate::review_prompts::Prompts;
 
 use super::{
     Branched, Checkout, FactoryTag, Inner, LocalCommits, Marker, ONE_WORKER_PER_CORE, Plan,

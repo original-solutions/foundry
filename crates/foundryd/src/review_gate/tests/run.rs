@@ -10,11 +10,11 @@ use tokio::time::Instant;
 
 use super::super::finding::{Severity, State};
 use super::super::material::Material;
-use super::super::prompts::{Persona, Prompts};
 use super::super::quote::Texts;
 use super::super::run::{CHECKER, Review, ReviewHost, Reviewed, Times};
 use super::{earlier, site};
 use crate::lock::lock;
+use crate::review_prompts::{Persona, Prompts};
 use crate::seats::{FailedTurn, Look, Refused, SeatHost, Unsent};
 use crate::sessions::message::Message;
 

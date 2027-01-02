@@ -378,7 +378,7 @@ use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{CouncilSeatStart, CreateWorkspace, FileRead, Target, WorkerError};
-use crate::review_gate::prompts::Prompts;
+use crate::review_prompts::Prompts;
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;

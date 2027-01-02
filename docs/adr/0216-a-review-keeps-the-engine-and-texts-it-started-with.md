@@ -30,6 +30,8 @@ The personas are sessions of the daemon. Terminals outlive a daemon's restart, b
 - `crates/foundryd/src/factory/runs/gating.rs`: `retry_of`, `placed_for_built_in`, `mark_reviewer`
 - `crates/foundryd/src/factory/ledger/steps.rs`: `ReviewPrompts`, `GateSessionBuiltIn`
 - `crates/foundryd/src/factory/placing.rs`: `built_in_review`
-- `crates/foundryd/src/review_gate/prompts.rs`: `known_here`
+- `crates/foundryd/src/review_prompts.rs`: `known_here`
 - `crates/foundryd/src/api/live_review.rs`: `LiveReview`
 - `crates/foundryd/src/sessions/factory.rs`: `ReviewSeat`, `end_review_seats`
+- `crates/foundryd/src/workspaces/built_in.rs`: `BuiltInSteps`
+- `crates/foundryd/src/review_gate/on_github.rs`: `OnGitHub`

@@ -502,7 +502,7 @@ async fn the_state_of_a_commit_with_no_round_is_lost_and_a_bad_commit_is_422() {
 
 mod built_in_review {
     use super::*;
-    use crate::review_gate::prompts::{Persona, Prompts};
+    use crate::review_prompts::{Persona, Prompts};
     use crate::workspaces::BuiltInReview;
 
     fn start(prompts: Prompts) -> Bytes {
