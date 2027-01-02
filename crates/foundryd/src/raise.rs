@@ -247,6 +247,19 @@ mod limit {
 }
 
 #[cfg(test)]
+mod app_lacks_actions {
+    use super::*;
+
+    #[test]
+    fn its_title_says_the_app_cannot_stop_ci_runs() {
+        assert_eq!(
+            title(Kind::AppLacksActions),
+            "GitHub App cannot stop CI runs"
+        );
+    }
+}
+
+#[cfg(test)]
 mod notify_webhook {
     use super::*;
 

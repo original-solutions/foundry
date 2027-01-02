@@ -1903,4 +1903,113 @@ mod tests {
             assert_eq!(github.count(MINT_11), 1);
         }
     }
+
+    mod writes_actions {
+        use super::*;
+
+        const OWNER: &str = "original-solutions";
+
+        fn answering(wall: &Wall, permissions: &'static str) -> Arc<FakeGitHub> {
+            let wall = wall.clone();
+            Arc::new(FakeGitHub::new(move |call, _| match call {
+                "GET /app" => ok(200, SLUG),
+                PAGE_ONE => ok(200, INSTALLATIONS),
+                MINT_11 => ok(
+                    201,
+                    &format!(
+                        r#"{{"token":"ghs_1","expires_at":"{}"{permissions}}}"#,
+                        format_ts(wall.now() + HOUR)
+                    ),
+                ),
+                other => panic!("no answer for {other}"),
+            }))
+        }
+
+        fn minted(permissions: &'static str) -> Option<bool> {
+            let wall = Wall::at(NOW);
+            let github = answering(&wall, permissions);
+            let tokens = minter(holding(&[OWNER]), github.clone(), &wall);
+            tokens.token(OWNER).unwrap();
+            let asked = github.calls();
+            let answer = tokens.writes_actions(OWNER);
+            assert_eq!(github.calls(), asked);
+            assert_eq!(asked, ["GET /app", PAGE_ONE, MINT_11]);
+            answer
+        }
+
+        #[test]
+        fn only_actions_write_is_yes_and_no_map_is_not_known() {
+            for (permissions, answer) in [
+                (r#","permissions":{"actions":"write"}"#, Some(true)),
+                (r#","permissions":{"actions":"read"}"#, Some(false)),
+                (r#","permissions":{"actions":"admin"}"#, Some(false)),
+                (r#","permissions":{"actions":null}"#, Some(false)),
+                (r#","permissions":{"contents":"write"}"#, Some(false)),
+                (r#","permissions":{}"#, Some(false)),
+                (r#","permissions":null"#, None),
+                ("", None),
+            ] {
+                assert_eq!(minted(permissions), answer, "{permissions}");
+            }
+        }
+
+        #[test]
+        fn nothing_is_known_before_a_mint_or_of_an_app_since_replaced() {
+            let wall = Wall::at(NOW);
+            let github = answering(&wall, r#","permissions":{}"#);
+            let secrets = holding(&[OWNER]);
+            let tokens = minter(secrets.clone(), github.clone(), &wall);
+            assert_eq!(tokens.writes_actions(OWNER), None);
+            assert_eq!(github.calls(), Vec::<String>::new());
+            tokens.token(OWNER).unwrap();
+            assert_eq!(tokens.writes_actions(OWNER), Some(false));
+            assert_eq!(tokens.writes_actions("rawphp"), None);
+            secrets
+                .set(
+                    &format!("github-app:{OWNER}"),
+                    &format!("6000000\n{}", test_app_pem()),
+                )
+                .unwrap();
+            assert_eq!(tokens.writes_actions(OWNER), None);
+        }
+
+        #[test]
+        fn a_review_token_minted_before_or_after_changes_no_answer() {
+            let wall = Wall::at(NOW);
+            let answers = |scoped_mint: u64| {
+                let wall = wall.clone();
+                let mints = AtomicU64::new(0);
+                Arc::new(FakeGitHub::new(move |call, _| match call {
+                    "GET /app" => ok(200, SLUG),
+                    PAGE_ONE => ok(200, INSTALLATIONS),
+                    MINT_11 => {
+                        let permissions = if mints.fetch_add(1, Ordering::SeqCst) == scoped_mint {
+                            r#"{"issues":"write"}"#
+                        } else {
+                            r#"{"issues":"write","actions":"write"}"#
+                        };
+                        ok(
+                            201,
+                            &format!(
+                                r#"{{"token":"ghs_1","expires_at":"{}","permissions":{permissions}}}"#,
+                                format_ts(wall.now() + HOUR)
+                            ),
+                        )
+                    }
+                    other => panic!("no answer for {other}"),
+                }))
+            };
+
+            let review_first = minter(holding(&[OWNER]), answers(0), &wall);
+            review_first.review(OWNER, "foundry").unwrap();
+            assert_eq!(review_first.writes_actions(OWNER), None);
+            review_first.token(OWNER).unwrap();
+            assert_eq!(review_first.writes_actions(OWNER), Some(true));
+
+            let review_last = minter(holding(&[OWNER]), answers(1), &wall);
+            review_last.token(OWNER).unwrap();
+            review_last.review(OWNER, "foundry").unwrap();
+            assert_eq!(review_last.writes_actions(OWNER), Some(true));
+        }
+    }
 }

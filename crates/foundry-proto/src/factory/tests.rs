@@ -4281,6 +4281,33 @@ mod app_to_install {
     }
 }
 
+mod app_lacks_actions {
+    use super::*;
+
+    const BEFORE: &str = r#"{"project":"d61d4e76-6be5-4d1b-b609-1f62d2a1faad","pass":41,"holds":true,"generation":3,"not_holding":null,"idle":null,"owner_ignored":false,"ready":[],"feedback_waiting":[],"runs":[],"held_up":[],"gate_infra":[],"finished":[],"foreign":[],"credential":{"kind":"app","slug":"original-solutions-foundry","text":"app original-solutions-foundry"}}"#;
+
+    fn before() -> FactoryStatus {
+        serde_json::from_str(BEFORE).unwrap()
+    }
+
+    #[test]
+    fn a_status_written_before_the_field_lacks_nothing_and_false_writes_no_key() {
+        assert!(!before().app_lacks_actions);
+        assert_eq!(serde_json::to_string(&before()).unwrap(), BEFORE);
+    }
+
+    #[test]
+    fn an_app_that_lacks_actions_round_trips() {
+        let status = FactoryStatus {
+            app_lacks_actions: true,
+            ..before()
+        };
+        assert_round_trip(&status);
+        let json = serde_json::to_value(&status).unwrap();
+        assert_eq!(json["app_lacks_actions"], true);
+    }
+}
+
 mod runs_unlisted {
     use super::*;
 
