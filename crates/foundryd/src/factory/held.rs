@@ -1031,6 +1031,7 @@ fn check(check: Check<'_>) -> Result<MachineHeld, HeldError> {
                 .iter()
                 .any(|name| secrets::host_token(name) == Some(HostKind::Vims))
         }),
+        service_tokens: Some(secrets::service_tokens(secrets)?),
         review,
         sandbox: Some(sandbox.is_ok()),
         sandbox_reason: sandbox.err().flatten(),
@@ -1655,6 +1656,7 @@ pub(crate) mod tests {
                 unheard: Vec::new(),
                 cli_updates: Vec::new(),
                 notify_webhook: Some(false),
+                service_tokens: Some(Vec::new()),
             })
         );
     }
@@ -1700,6 +1702,57 @@ pub(crate) mod tests {
         pass(&rig, CHECK_EVERY).await;
         assert!(version_after(&rig, first).await > first);
         assert!(held(&rig).unwrap().skill);
+    }
+
+    mod host_tokens {
+        use super::*;
+
+        fn listed(rig: &Rig) -> serde_json::Value {
+            serde_json::to_value(held(rig).unwrap()).unwrap()["service_tokens"].clone()
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn the_record_lists_their_names_sorted_and_never_a_value() {
+            let rig = rig();
+            let mut last = version_after(&rig, None).await;
+            assert_eq!(listed(&rig), serde_json::json!([]));
+            let stored = [
+                ("service:git.example.test", vec!["service:git.example.test"]),
+                (
+                    "gitlab:alice",
+                    vec!["gitlab:alice", "service:git.example.test"],
+                ),
+                (
+                    "bitbucket:acme",
+                    vec!["bitbucket:acme", "gitlab:alice", "service:git.example.test"],
+                ),
+            ];
+            for (name, names) in stored {
+                set_from(&*rig.secrets, name, "glpat_held_tok\n".as_bytes()).unwrap();
+                pass(&rig, CHECK_EVERY).await;
+                let next = version_after(&rig, last).await;
+                assert!(next > last, "{name}");
+                last = next;
+                assert_eq!(listed(&rig), serde_json::json!(names));
+                assert!(!format!("{:?}", held(&rig).unwrap()).contains("glpat_held_tok"));
+            }
+            secrets::clear_value(&*rig.secrets, "gitlab:alice").unwrap();
+            pass(&rig, CHECK_EVERY).await;
+            assert!(version_after(&rig, last).await > last);
+            assert_eq!(
+                listed(&rig),
+                serde_json::json!(["bitbucket:acme", "service:git.example.test"])
+            );
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn a_held_name_no_store_would_take_is_not_listed() {
+            let rig = rig();
+            rig.secrets.set("gitlab:Not A Login", "glpat").unwrap();
+            rig.secrets.set("service:github.com", "glpat").unwrap();
+            version_after(&rig, None).await;
+            assert_eq!(listed(&rig), serde_json::json!([]));
+        }
     }
 
     mod a_login_that_names_no_account {

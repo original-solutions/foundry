@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { accountsSummary, addKey, fullOrder, groupAccounts, moved, providerLabel, saveOrder, sendAction, startSignIn, withAction, withOrder } from "./accounts";
+import { accountsAtLimit, accountsSummary, addKey, antigravityInUse, fullOrder, groupAccounts, moved, providerLabel, saveOrder, sendAction, startSignIn, withAction, withOrder, type AgentFleet } from "./accounts";
 import type { AccountKind, AccountRecord, AccountSettings, Provider } from "./generated/wire";
+import { ANTIGRAVITY_SINCE } from "./generated/limits";
 import { fakeDaemon, json } from "./test-utils";
 
 
@@ -10,6 +11,24 @@ afterEach(() => {
 
 const record = (provider: Provider, identity: string, kind?: AccountKind, owner = "w4"): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email: identity, directory: `/h/${identity}`, status: "ready", ...(kind ? { kind } : {}) });
 const names = (records: AccountRecord[], settings: AccountSettings | undefined, provider?: Provider) => groupAccounts(records, settings, undefined, provider).enabled.map((i) => i.identity);
+
+describe("Antigravity in use", () => {
+  const machines = [{ id: "m1" }, { id: "m2" }];
+  const agent = (signed_in: boolean) => ({ agents: [{ provider: "antigravity" as const, signed_in }] });
+  const fleet = (m2: object, speaks = ANTIGRAVITY_SINCE) => ({ synced: true, protocol: ANTIGRAVITY_SINCE, protocols: { m2: speaks }, held: { m1: agent(false), m2 } }) as unknown as AgentFleet;
+
+  it("is in use once one machine is signed in to it", () => {
+    expect(antigravityInUse(fleet(agent(true)), "m1", machines)).toBe(true);
+  });
+
+  it.each([
+    ["signed out everywhere", fleet(agent(false))],
+    ["not read on the other machine", fleet({ agents: [], unread_agents: ["antigravity"] })],
+    ["signed in on a machine whose build is too old for it", fleet(agent(true), ANTIGRAVITY_SINCE - 1)],
+  ])("is not in use while it is %s", (_, read) => {
+    expect(antigravityInUse(read, "m1", machines)).toBe(false);
+  });
+});
 
 describe("accounts of each provider", () => {
   const both = [record("claude", "org/a"), record("codex", "chatgpt/Work"), record("codex", "key/1", "api_key")];
@@ -50,21 +69,22 @@ describe("accounts of each provider", () => {
   const limited = (provider: Provider, identity: string): AccountRecord => ({ ...record(provider, identity), status: "at_limit" });
 
   it.each([
-    ["nothing at all", [], "None"],
-    ["Claude only", [record("claude", "org/a"), record("claude", "org/b")], "Claude · 2 accounts"],
-    ["Codex only", [record("codex", "chatgpt/Work")], "Codex · 1 account"],
-    ["Codex only, at its limit", [limited("codex", "chatgpt/Work"), record("codex", "key/1", "api_key")], "Codex · 2 accounts · 1 at limit"],
-    ["both", both, "Claude and Codex · 3 accounts"],
-    ["both, each with one at its limit", [limited("claude", "org/a"), ...both.slice(1), limited("codex", "chatgpt/Zed")], "Claude and Codex · 4 accounts · 2 at limit"],
-  ] as const)("sums up %s in the settings list", (_name, records, line) => {
+    ["nothing at all", [], "None", 0],
+    ["Claude only", [record("claude", "org/a"), record("claude", "org/b")], "Claude", 0],
+    ["Codex only", [record("codex", "chatgpt/Work")], "Codex", 0],
+    ["Codex only, at its limit", [limited("codex", "chatgpt/Work"), record("codex", "key/1", "api_key")], "Codex", 1],
+    ["both", both, "Claude · Codex", 0],
+    ["both, each with one at its limit", [limited("claude", "org/a"), ...both.slice(1), limited("codex", "chatgpt/Zed")], "Claude · Codex", 2],
+  ] as const)("names the providers in use, and counts the limits, for %s", (_name, records, line, limits) => {
     expect(accountsSummary([...records], undefined)).toBe(line);
+    expect(accountsAtLimit([...records], undefined)).toBe(limits);
   });
 
-  it("sums up only enabled accounts, by each provider's own Disabled", () => {
-    expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1"] } } })).toBe("Codex · 1 account");
+  it("names and counts only enabled accounts, by each provider's own Disabled", () => {
+    expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1"] } } })).toBe("Codex");
     expect(accountsSummary(both, { providers: { claude: { disabled: ["org/a"] }, codex: { disabled: ["key/1", "chatgpt/Work"] } } })).toBe("None");
+    expect(accountsAtLimit([limited("claude", "org/a")], { providers: { claude: { disabled: ["org/a"] } } })).toBe(0);
   });
-
   it("names both providers", () => {
     expect(providerLabel("claude")).toBe("Claude");
     expect(providerLabel("codex")).toBe("Codex");

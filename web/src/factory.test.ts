@@ -343,16 +343,14 @@ describe("keepAnswer and stillKept", () => {
 });
 
 describe("settingsLine", () => {
-  it("says the fleet's settings in one line, each number with its unit", () => {
-    expect(settingsLine({ paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300 })).toBe(
-      "opus · high effort · 1 run at once · 3 gates at once · looks every 30s · feedback every 300s",
-    );
+  const settings = { paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300 };
+
+  it("says the model, the effort, the runs and the gates", () => {
+    expect(settingsLine(settings)).toBe("opus · high · 1 run · 3 gates");
   });
 
   it("starts with the Codex model and effort while the settings hold them for builds", () => {
-    expect(settingsLine({ paused: false, model: "opus", effort: "high", max_runs: 1, max_gates: 3, poll_seconds: 30, feedback_seconds: 300, codex: { model: "gpt-5.6-sol", effort: "medium" } })).toBe(
-      "gpt-5.6-sol · medium effort · 1 run at once · 3 gates at once · looks every 30s · feedback every 300s",
-    );
+    expect(settingsLine({ ...settings, codex: { model: "gpt-5.6-sol", effort: "medium" } })).toBe("gpt-5.6-sol · medium · 1 run · 3 gates");
   });
 });
 

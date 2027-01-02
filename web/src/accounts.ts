@@ -2,7 +2,6 @@ import { post, refused, type MachineHeld } from "./api";
 import { AGENT_PROVIDERS_SINCE, ANTIGRAVITY_OLDEST_VERSION, ANTIGRAVITY_SINCE, EFFORTS, GROK_OLDEST_VERSION, GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, KNOWN_MODELS } from "./generated/limits";
 import type { SignInStarted } from "./generated/rest";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, AgentHeld, AgentHeldModel, GatewayUrlSource, IdentityKey, Plan, Provider, SessionDefaults } from "./generated/wire";
-import { plural } from "./labels";
 import { Unconfirmed } from "./machineSecrets";
 
 export interface SignIn {
@@ -56,19 +55,21 @@ export function groupAccounts(records: AccountRecord[] | undefined, settings: Ac
 
 const heldGrok = (record: AccountRecord) => record.provider === "grok" && !record.removed;
 
-const listed = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join());
+const enabledOf = (provider: Provider, records: AccountRecord[] | undefined, settings: AccountSettings | undefined) => groupAccounts(records, settings, undefined, provider).enabled;
 
-export function accountsSummary(records: AccountRecord[] | undefined, settings: AccountSettings | undefined): string {
-  const providers: Provider[] = ["claude", "codex"];
-  const used = providers.map((provider) => ({ provider, enabled: groupAccounts(records, settings, undefined, provider).enabled })).filter((p) => p.enabled.length > 0);
-  const enabled = used.flatMap((p) => p.enabled);
-  const grok = (records ?? []).filter(heldGrok).length;
-  const names = [...used.map((p) => providerLabel(p.provider)), ...(grok > 0 ? [providerLabel("grok")] : [])];
-  if (names.length === 0) return "None";
-  const atLimit = enabled.filter((i) => i.signins.some((s) => s.record.status === "at_limit")).length;
-  const line = `${listed(names)} · ${plural(enabled.length + grok, "account")}`;
-  return atLimit > 0 ? `${line} · ${atLimit} at limit` : line;
+export function accountsSummary(records: AccountRecord[] | undefined, settings: AccountSettings | undefined, antigravity = false): string {
+  const used: [Provider, boolean][] = [
+    ["claude", enabledOf("claude", records, settings).length > 0],
+    ["codex", enabledOf("codex", records, settings).length > 0],
+    ["antigravity", antigravity],
+    ["grok", (records ?? []).some(heldGrok)],
+  ];
+  const names = used.flatMap(([provider, held]) => (held ? [providerLabel(provider)] : []));
+  return names.length === 0 ? "None" : names.join(" · ");
 }
+
+export const accountsAtLimit = (records: AccountRecord[] | undefined, settings: AccountSettings | undefined): number =>
+  [...enabledOf("claude", records, settings), ...enabledOf("codex", records, settings)].filter((i) => i.signins.some((s) => s.record.status === "at_limit")).length;
 
 export function sessionDefaults(settings: AccountSettings | undefined): SessionDefaults {
   return settings?.defaults ?? { provider: "claude", model: "opus", effort: "high" };
@@ -125,6 +126,12 @@ const UNREAD_ANTIGRAVITY: AgentHeld = { provider: "antigravity" };
 
 export const antigravityOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
   agentSince("antigravity", ANTIGRAVITY_SINCE, UNREAD_ANTIGRAVITY, fleet, here, machine);
+
+export const antigravityInUse = (fleet: AgentFleet, here: string | undefined, machines: readonly { id: string }[]): boolean =>
+  machines.some((m) => {
+    const on = antigravityOn(fleet, here, m.id);
+    return typeof on === "object" && on.signed_in === true;
+  });
 
 export const grokOn = (fleet: AgentFleet | undefined, here: string | undefined, machine: string | undefined): ProviderOn =>
   agentSince("grok", GROK_SINCE, undefined, fleet, here, machine);
@@ -271,13 +278,15 @@ interface LoggedOutItem {
   no_account?: boolean;
 }
 
-export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine: string | undefined): boolean =>
-  (attention ?? []).some((item) => item.kind === "claude_logged_out" && item.no_account === true && item.machine === machine);
+export const claudeLoggedOut = <T extends LoggedOutItem>(attention: T[] | undefined, machine: string | undefined): T | undefined =>
+  attention?.find((item) => item.kind === "claude_logged_out" && item.machine === machine);
+
+export const noClaudeAccount = (attention: LoggedOutItem[] | undefined, machine: string | undefined): boolean => claudeLoggedOut(attention, machine)?.no_account === true;
 
 export const accountsRead = (fleet: { synced: boolean; accounts?: AccountRecord[] } | undefined): AccountRecord[] | undefined =>
   fleet?.synced ? (fleet.accounts ?? []) : undefined;
 
-function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
+export function recordsHoldNoClaude(accounts: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string): boolean {
   if (accounts === undefined) return false;
   const { disabled = [], removed = [] } = settings?.providers?.claude ?? {};
   const held = accounts.filter((record) => record.owner === machine && record.provider === "claude" && !record.removed);

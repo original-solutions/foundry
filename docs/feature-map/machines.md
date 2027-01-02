@@ -2,7 +2,7 @@
 
 A user checks every machine of the fleet at `/machines`: whether it is online, its load, memory, disk and limits, what fills its disk, its terminals by state and its utilisation. From a card they can start a task on that machine, open the Flow board, or open the machine's Storage page at `/machines/<id>/storage`, which lists its workspaces by size and logs the worktrees and build files of workspaces that Foundry deleted.
 
-Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, web/src/VimsPool.tsx, web/src/fleet.ts, web/src/machineApi.ts, web/src/samples.ts, web/src/DiskBar.tsx, web/src/MachineStorage.tsx, web/src/diskStorage.ts
+Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, web/src/VimsPool.tsx, web/src/vimsUse.ts, web/src/fleet.ts, web/src/machineApi.ts, web/src/samples.ts, web/src/DiskBar.tsx, web/src/MachineStorage.tsx, web/src/diskStorage.ts
 
 ## Sub-features
 
@@ -25,7 +25,7 @@ Source: web/src/Machines.tsx, web/src/MachineRoom.tsx, web/src/Utilisation.tsx, 
 - Link `Machines` in navigation `Foundry` (the top bar). On a phone, tab `Machines` in the bottom bar.
 - Button `Jump to`, then `Machines` in its `Views` row.
 - URL `/machines`.
-- The Storage page: link `Storage` on a card, or URL `/machines/<id>/storage`. On `Cleanup failed` in Need you, link `Open Storage`.
+- The Storage page: link `Storage` on a card, on a phone also link `Storage` in list `This machine` on the machine's page under Settings → Machines ([settings-machines.md](settings-machines.md)), or URL `/machines/<id>/storage`. On `Cleanup failed` in Need you, link `Open Storage`.
 
 ## Driving it
 

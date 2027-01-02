@@ -62,6 +62,7 @@ pub enum Event {
     HeadMoved,
     SetupFailedOnMovedCommit,
     CheckAfterReceiptFailed,
+    LoneConflict,
     DoneAgain,
 }
 
@@ -139,7 +140,8 @@ impl Tally {
             Event::Pushed
             | Event::MovedWhileChecksPending
             | Event::SetupFailedOnMovedCommit
-            | Event::CheckAfterReceiptFailed => Spend {
+            | Event::CheckAfterReceiptFailed
+            | Event::LoneConflict => Spend {
                 counter: None,
                 stuck: None,
             },
@@ -322,6 +324,17 @@ mod tests {
             t.spend(Event::CheckAfterReceiptFailed, &limits()),
             nothing()
         );
+        assert_eq!(t, before);
+    }
+
+    #[test]
+    fn a_lone_conflict_spends_nothing_and_ends_nothing_with_every_gate_retry_spent() {
+        let mut t = Tally::default();
+        for _ in 0..2 {
+            t.spend(Event::SuiteRed(Suite::Setup), &limits());
+        }
+        let before = t.clone();
+        assert_eq!(t.spend(Event::LoneConflict, &limits()), nothing());
         assert_eq!(t, before);
     }
 

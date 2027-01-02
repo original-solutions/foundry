@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { AlertDialog, DropdownMenu } from "radix-ui";
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type DragEvent, type ReactNode, type SyntheticEvent } from "react";
-import { CheckIcon, ChevronIcon, InfoIcon, PlusIcon } from "./accountIcons";
+import { CheckIcon, ChevronIcon, GripIcon, InfoIcon, PlusIcon } from "./accountIcons";
 import { AddAccount, outlined, useAntigravitySignIn, Words, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import { EffortPicker } from "./EffortPicker";
 import {
@@ -321,8 +321,9 @@ function AccountRow({ identity, provider, position, machines, records, reorder, 
           reorder={reorder}
           pending={pending}
           className="flex cursor-grab active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50"
-          iconClassName="text-(--set-dim)"
-        />
+        >
+          <GripIcon className="text-(--set-dim)" />
+        </ReorderGrip>
         <span data-testid="account-position" className="font-flow-mono text-[11px] whitespace-nowrap text-(--set-dim)">
           {position}
         </span>

@@ -9,6 +9,11 @@ export function vimsSettings(host: SharedSettings["host"]): VimsHost {
   return set ? { ...VIMS_DEFAULTS, ...set } : { ...VIMS_DEFAULTS };
 }
 
+export function vimsLimits(host: SharedSettings["host"]): string {
+  const v = vimsSettings(host);
+  return [`${v.vcpu_limit} vCPU`, ...(v.relay ? ["relay"] : [])].join(" · ");
+}
+
 export function vimsTexts(v: VimsHost) {
   return { login: v.login, vcpu_limit: String(v.vcpu_limit), relay: v.relay === true };
 }
@@ -34,6 +39,7 @@ export interface Integration {
   token: string;
   capability: keyof Capabilities;
   summary: (host: SharedSettings["host"]) => string;
+  limits: (host: SharedSettings["host"]) => string;
   open: (workspace: string) => string;
   held: (held: MachineHeld) => boolean | null | undefined;
 }
@@ -48,8 +54,9 @@ const entries = [
     summary: (host) => {
       const v = vimsSettings(host);
       const login = v.login.trim() === "" ? [] : [v.login];
-      return [...login, `${v.vcpu_limit} vCPU`, ...(v.relay ? ["relay"] : [])].join(" · ");
+      return [...login, vimsLimits(host)].join(" · ");
     },
+    limits: vimsLimits,
     open: (workspace) => `vims shell ${workspace}`,
     held: (held) => held.vims,
   },

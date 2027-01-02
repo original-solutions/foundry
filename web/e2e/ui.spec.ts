@@ -74,14 +74,14 @@ test("open Settings with the keyboard, change Runs at once, review it, save it, 
   await page.keyboard.press(process.platform === "darwin" ? "Meta+," : "Control+,");
   await expect(page).toHaveURL(/\/settings$/);
   const nav = page.getByRole("navigation", { name: "Settings" });
-  await expect(nav).toContainText("3 runs at once");
+  await expect(nav).toContainText("3 runs");
 
   await page.getByRole("spinbutton", { name: "Runs at once" }).fill("4");
   const bar = page.getByRole("region", { name: "Unsaved changes" });
   await expect(bar).toContainText("Runs at once 3 → 4");
   await bar.getByRole("button", { name: "Save 1 change" }).click();
 
-  await expect(nav).toContainText("4 runs at once");
+  await expect(nav).toContainText("4 runs");
   await expect(bar).toHaveCount(0);
 });
 

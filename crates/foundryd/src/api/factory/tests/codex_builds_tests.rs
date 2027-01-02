@@ -41,7 +41,7 @@ struct Machine {
 
 impl Machine {
     async fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(crate::test_temp::test_temp_root()).unwrap();
         let (api, _held, id) = held(dir.path());
         a_repo_in(&api, id).await;
         let secrets = Arc::new(crate::secrets::MemorySecrets::default());

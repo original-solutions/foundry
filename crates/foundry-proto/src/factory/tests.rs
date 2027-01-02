@@ -683,6 +683,7 @@ pub(crate) fn held() -> MachineHeld {
         }),
         review: true,
         notify_webhook: None,
+        service_tokens: Some(vec!["gitlab:alice".to_owned()]),
         session_keys: None,
         claude: None,
         hub: None,
@@ -1501,6 +1502,7 @@ fn a_held_record_from_before_the_default_and_the_gateway_parses_with_neither() {
             gateway: None,
             review: false,
             notify_webhook: None,
+            service_tokens: None,
             session_keys: None,
             claude: None,
             hub: None,
@@ -1527,6 +1529,27 @@ fn a_held_record_without_vims_parses_as_none_and_some_true_round_trips() {
     assert_round_trip(&held);
     let json = serde_json::to_value(&held).unwrap();
     assert_eq!(json["vims"], true);
+}
+
+mod held_service_tokens {
+    use super::*;
+
+    #[test]
+    fn an_older_record_parses_with_none_and_an_empty_list_is_sent() {
+        let older: MachineHeld = serde_json::from_str(r#"{"logins":[],"skill":false}"#).unwrap();
+        assert_eq!(older.service_tokens, None);
+        let json = serde_json::to_value(&older).unwrap();
+        assert_eq!(json.get("service_tokens"), None);
+        for names in [vec![], vec!["gitlab:alice".to_owned()]] {
+            let held = MachineHeld {
+                service_tokens: Some(names.clone()),
+                ..MachineHeld::default()
+            };
+            assert_round_trip(&held);
+            let json = serde_json::to_value(&held).unwrap();
+            assert_eq!(json["service_tokens"], serde_json::json!(names));
+        }
+    }
 }
 
 #[test]

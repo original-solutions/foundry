@@ -221,12 +221,5 @@ export function tally(statuses: (FactoryStatus | undefined)[]): Tally {
 
 export function settingsLine(s: FactorySettings): string {
   const { model, effort } = s.codex ?? s;
-  return [
-    model,
-    `${effort} effort`,
-    `${plural(s.max_runs, "run")} at once`,
-    `${plural(s.max_gates, "gate")} at once`,
-    `looks every ${s.poll_seconds}s`,
-    `feedback every ${s.feedback_seconds}s`,
-  ].join(" · ");
+  return [model, effort, plural(s.max_runs, "run"), plural(s.max_gates, "gate")].join(" · ");
 }

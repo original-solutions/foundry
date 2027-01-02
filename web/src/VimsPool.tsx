@@ -1,23 +1,8 @@
-import type { FactoryStatus, HostSession, ManualWorkspace, RunHost, SharedSettings } from "./api";
-import { newestHostSessions } from "./fleet";
+import type { FactoryStatus, HostSession, ManualWorkspace, SharedSettings } from "./api";
 import { vimsSettings } from "./integrations";
 import { plural } from "./labels";
 import { heardAgo } from "./samples";
-
-type OnHost = NonNullable<RunHost["workspaces"]>[number];
-type Power = OnHost["power"];
-
-interface Pooled {
-  key: string;
-  project: string;
-  on: OnHost;
-}
-
-interface Wait {
-  key: string;
-  what: string;
-  why: string;
-}
+import { pooled, uncounted, vimsProjects, type Power } from "./vimsUse";
 
 const chip = "shrink-0 rounded-full px-2 py-px text-[11px] font-medium";
 
@@ -28,60 +13,6 @@ const powerTone: Record<Power, string> = {
   stopped: "bg-red-400/10 text-red-300",
   unknown: "bg-neutral-800 text-neutral-400",
 };
-
-const counts = (power: Power) => power === "running" || power === "unknown";
-
-const vimsProjects = (settings: SharedSettings) =>
-  Object.entries(settings.project_host ?? {})
-    .filter(([, host]) => host?.on)
-    .map(([id]) => id);
-
-function uncounted(statuses: Record<string, FactoryStatus>, settings: SharedSettings) {
-  const switchedOn = vimsProjects(settings);
-  return {
-    unheard: switchedOn.filter((id) => !statuses[id]),
-    unheld: switchedOn.filter((id) => statuses[id] && !statuses[id].holds),
-    unlisted: switchedOn.filter((id) => statuses[id]?.holds && statuses[id].runs_unlisted),
-  };
-}
-
-function pooled(statuses: Record<string, FactoryStatus>, manual: ManualWorkspace[], hostSessions: HostSession[]) {
-  const workspaces: Pooled[] = [];
-  const waits: Wait[] = [];
-  const seen = new Set<string>();
-  let sessions = 0;
-  let unreachable = false;
-  const add = (project: string, on: OnHost) => {
-    const key = `${project}:${on.name}`;
-    if (seen.has(key)) return;
-    seen.add(key);
-    workspaces.push({ key, project, on });
-  };
-  for (const status of Object.values(statuses)) {
-    const project = status.project;
-    for (const run of status.runs) {
-      if (run.host?.kind !== "vims") continue;
-      sessions += run.sessions.length;
-      unreachable ||= run.host.unreachable;
-      for (const on of run.host.workspaces ?? []) add(project, on);
-      if (run.host.waits_on) waits.push({ key: `${project}:run:${run.run}`, what: run.title, why: run.host.waits_on });
-    }
-    for (const item of status.to_remove ?? []) {
-      if (item.kind !== "vims") continue;
-      if (item.on_host) add(project, item.on_host);
-      if (item.waits_on) waits.push({ key: `${project}:remove:${item.run}:${item.name}`, what: item.name, why: item.waits_on });
-    }
-  }
-  for (const s of newestHostSessions(hostSessions)) if (s.task.kind === "manual" && manual.some((made) => !made.removed && made.workspace === s.workspace)) sessions += 1;
-  for (const made of manual) {
-    if (made.removed) continue;
-    add(made.project, { name: made.name, role: "manual", vcpu: made.vcpu, power: made.power, created: made.created });
-  }
-  const running = workspaces.filter((w) => counts(w.on.power));
-  const inUse = running.reduce((sum, w) => sum + (w.on.vcpu ?? 0), 0);
-  const unsized = running.filter((w) => w.on.vcpu === undefined).map((w) => w.on.name);
-  return { workspaces, waits, sessions, inUse, unsized, unreachable };
-}
 
 export function VimsPool({
   statuses,
@@ -104,11 +35,8 @@ export function VimsPool({
   const { workspaces, waits, sessions, inUse, unsized, unreachable } = pooled(heard, kept, hostSessions);
   const full = inUse >= limit;
   const projectName = (id: string) => settings.projects.find((p) => p.id === id)?.name ?? id;
-  const missing = statuses ? uncounted(statuses, settings) : { unheard: [], unheld: [], unlisted: [] };
-  const unheard = missing.unheard.map(projectName);
-  const unheld = missing.unheld.map(projectName);
-  const unlisted = missing.unlisted.map(projectName);
-  const partial = unheard.length > 0 || unheld.length > 0 || unlisted.length > 0 || unsized.length > 0 || unreachable;
+  const notCounted = uncounted(heard, statuses ? settings : { ...settings, project_host: {} }, unsized);
+  const partial = notCounted.length > 0 || unreachable;
   return (
     <article aria-label="Vims" className="relative flex flex-col overflow-hidden rounded-xl border border-neutral-800 bg-neutral-900/60">
       <header className="flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3.5">
@@ -121,18 +49,11 @@ export function VimsPool({
         ) : (
           !partial && <span className={`${chip} bg-neutral-800 text-neutral-300`}>Vims has room</span>
         )}
-        {unheard.length > 0 && (
-          <span className="text-neutral-400">{`No status yet from ${unheard.join(", ")}, so ${unheard.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
-        )}
-        {unheld.length > 0 && (
-          <span className="text-neutral-400">{`No lease holder heard from for ${unheld.join(", ")}, so ${unheld.length === 1 ? "its" : "their"} workspaces are not counted`}</span>
-        )}
-        {unlisted.length > 0 && (
-          <span className="text-neutral-400">{`Runs not listed yet for ${unlisted.join(", ")}, so some of ${unlisted.length === 1 ? "its" : "their"} workspaces may not be counted`}</span>
-        )}
-        {unsized.length > 0 && (
-          <span className="text-neutral-400">{`No vCPU known for ${unsized.join(", ")}, so ${unsized.length === 1 ? "it is" : "they are"} not counted`}</span>
-        )}
+        {notCounted.map((why) => (
+          <span key={why} className="text-neutral-400">
+            {why}
+          </span>
+        ))}
         {unreachable && <span className="text-neutral-400">Vims cannot be reached, so these counts may be out of date</span>}
       </div>
       <div className="flex flex-col gap-1.5 px-4 pt-4">

@@ -387,3 +387,45 @@ fn nothing_is_listed_before_the_first_check() {
     let login = Login::new(vec!["false".into()], None);
     assert_eq!(login.items(&fleet(&World::new())), Vec::new());
 }
+
+#[tokio::test]
+async fn the_default_login_is_pending_until_its_first_check_answers() {
+    let login = Login::new(vec!["false".into()], None);
+    assert!(login.pending());
+
+    assert!(!login_after("printf '{\"loggedIn\": true}'").await.pending());
+    assert!(!login_after("printf 'not json'").await.pending());
+}
+
+#[tokio::test]
+async fn a_gateway_machine_has_no_login_check_pending() {
+    let login = Login::new(vec!["false".into()], Some("http://gateway".into()));
+    login.round().await;
+    assert!(!login.pending());
+}
+
+#[tokio::test]
+async fn the_list_says_a_first_login_check_is_pending_and_leaves_it_out_after() {
+    let served = Served::new(|_, _| {}).await;
+    let listed = async |login: Login| {
+        let coordinator = Arc::new(Coordinator::new(
+            served.me,
+            served.store.clone(),
+            served.peers.clone(),
+        ));
+        let attention = Attention::new(
+            served.me,
+            served.store.clone(),
+            served.peers.clone(),
+            coordinator,
+        )
+        .with_source(Arc::new(login));
+        serde_json::to_value(attention.listed().await.unwrap()).unwrap()
+    };
+
+    let before = listed(Login::new(vec!["false".into()], None)).await;
+    assert_eq!(before["login_pending"], true);
+
+    let after = listed(login_after("printf '{\"loggedIn\": true}'").await).await;
+    assert_eq!(after.get("login_pending"), None);
+}

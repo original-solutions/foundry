@@ -9,6 +9,7 @@ export const FACES: [string, string, string][] = [
   ["Inter", "400", "Inter-Regular.woff2"],
   ["Inter", "500", "Inter-Medium.woff2"],
   ["Inter", "600", "Inter-SemiBold.woff2"],
+  ["Inter", "700", "Inter-Bold.woff2"],
   ["JetBrains Mono", "400", "JetBrainsMono-Regular.woff2"],
   ["JetBrains Mono", "600", "JetBrainsMono-SemiBold.woff2"],
 ];

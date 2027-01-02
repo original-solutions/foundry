@@ -10,7 +10,7 @@ use crate::ids::{MachineId, TerminalId};
 use crate::record::AnyRecord;
 use crate::settings::{Edit, EditId, Outcome, SharedSettings};
 
-pub const PROTOCOL: u16 = ANTIGRAVITY_ACCOUNTS_SINCE;
+pub const PROTOCOL: u16 = SCHEDULED_CREATE_SINCE;
 
 pub const MIN_PROTOCOL: u16 = LESSONS_SINCE;
 
@@ -143,6 +143,7 @@ pub const COUNCIL_GATE_SINCE: u16 = 95;
 pub const PROJECT_LOGIN_SINCE: u16 = 96;
 pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
+pub const SCHEDULED_CREATE_SINCE: u16 = 99;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1580,6 +1581,7 @@ mod tests {
                 }),
                 review: false,
                 notify_webhook: None,
+                service_tokens: None,
                 session_keys: None,
                 claude: None,
                 hub: None,
@@ -2587,8 +2589,19 @@ mod antigravity_accounts {
     use super::*;
 
     #[test]
-    fn an_added_antigravity_account_is_the_newest_thing_this_build_speaks() {
+    fn an_added_antigravity_account_follows_the_directors_message() {
         assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
-        assert_eq!(PROTOCOL, ANTIGRAVITY_ACCOUNTS_SINCE);
+        const { assert!(PROTOCOL >= ANTIGRAVITY_ACCOUNTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod scheduled_create {
+    use super::*;
+
+    #[test]
+    fn a_create_for_a_scheduled_session_is_the_newest_thing_this_build_speaks() {
+        assert_eq!(SCHEDULED_CREATE_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
+        assert_eq!(PROTOCOL, SCHEDULED_CREATE_SINCE);
     }
 }

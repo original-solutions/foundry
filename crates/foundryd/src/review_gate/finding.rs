@@ -204,6 +204,16 @@ pub fn number(id: &str) -> Option<u32> {
 }
 
 pub fn known(earlier: &[Earlier]) -> Result<(), String> {
+    ids_hold(earlier)?;
+    for one in earlier {
+        one.finding
+            .whole()
+            .map_err(|why| format!("{}: {why}", one.id))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn ids_hold(earlier: &[Earlier]) -> Result<(), String> {
     let mut seen = BTreeSet::new();
     for one in earlier {
         if one.number().is_none() {
@@ -212,9 +222,6 @@ pub fn known(earlier: &[Earlier]) -> Result<(), String> {
         if !seen.insert(&one.id) {
             return Err(format!("the finding {} is given twice", one.id));
         }
-        one.finding
-            .whole()
-            .map_err(|why| format!("{}: {why}", one.id))?;
     }
     Ok(())
 }

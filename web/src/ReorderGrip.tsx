@@ -1,5 +1,4 @@
-import type { DragEvent, KeyboardEvent } from "react";
-import { GripIcon } from "./accountIcons";
+import type { DragEvent, KeyboardEvent, ReactNode } from "react";
 
 export interface GripReorder<Id> {
   start: (id: Id) => void;
@@ -7,7 +6,7 @@ export interface GripReorder<Id> {
   step: (id: Id, by: -1 | 1) => void;
 }
 
-export function ReorderGrip<Id>({ id, name, label, reorder, pending, className, iconClassName }: { id: Id; name: string; label: string; reorder: GripReorder<Id>; pending: boolean; className: string; iconClassName?: string }) {
+export function ReorderGrip<Id>({ id, name, label, reorder, pending, className, children }: { id: Id; name: string; label: string; reorder: GripReorder<Id>; pending: boolean; className: string; children: ReactNode }) {
   return (
     <button
       type="button"
@@ -30,7 +29,7 @@ export function ReorderGrip<Id>({ id, name, label, reorder, pending, className, 
       }}
       className={className}
     >
-      <GripIcon className={iconClassName} />
+      {children}
     </button>
   );
 }

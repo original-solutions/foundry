@@ -2225,6 +2225,7 @@ fn held_for(coordinator: &Coordinator, logins: &[&str]) {
                     unheard: Vec::new(),
                     cli_updates: Vec::new(),
                     notify_webhook: None,
+                    service_tokens: None,
                 }),
             },
             me,

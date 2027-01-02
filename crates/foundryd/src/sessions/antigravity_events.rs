@@ -402,7 +402,7 @@ fn lessons_in(path: &Path) -> Option<String> {
 }
 
 fn last_message(transcript: &Path) -> Option<String> {
-    if transcript.file_name() != Some(OsStr::new(TRANSCRIPT)) {
+    if !transcript.is_absolute() || transcript.file_name() != Some(OsStr::new(TRANSCRIPT)) {
         return None;
     }
     let mut file = open_plain(transcript, Access::Read).ok()?;
@@ -1649,6 +1649,19 @@ mod tests {
             let other = folder.at("transcript.jsonl");
             std::fs::write(&other, said("no")).unwrap();
             assert_eq!(super::super::last_message(&other), None);
+        }
+
+        #[test]
+        fn is_none_for_a_path_that_is_not_whole() {
+            let folder = Folder::new();
+            let path = folder.at(TRANSCRIPT);
+            std::fs::write(&path, said("no")).unwrap();
+            let up = "../".repeat(std::env::current_dir().unwrap().components().count());
+            let relative = Path::new(&up).join(path.strip_prefix("/").unwrap());
+            assert!(relative.is_file());
+            assert_eq!(super::super::last_message(&relative), None);
+            let home = Path::new("~").join(TRANSCRIPT);
+            assert_eq!(super::super::last_message(&home), None);
         }
 
         #[test]
