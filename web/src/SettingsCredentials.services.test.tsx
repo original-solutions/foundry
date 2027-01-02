@@ -350,6 +350,27 @@ describe("removing a service's token", () => {
     expect(screen.getByLabelText("GitLab login")).toBeTruthy();
   });
 
+  it("leaves an emptied account when another is added and the form is cancelled", async () => {
+    await show({ [ME]: holding(["gitlab:packages"]), [OTHER]: holding([]) }, [stored()]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await press("Add account");
+    await press("Cancel");
+    expect(screen.getByLabelText("GitLab login")).toBeTruthy();
+  });
+
+  it("does not show an emptied account again when the one chosen after it goes too", async () => {
+    const { report } = await show({ ...fleet, [OTHER]: holding([]) }, [stored()]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await press(/^packages/);
+    await report({ [ME]: holding([]) });
+    expect(screen.queryByRole("heading", { name: "build-bot" })).toBeNull();
+    expect(screen.getByLabelText("GitLab login")).toBeTruthy();
+  });
+
   it("stores a token again for an account whose last one was just removed", async () => {
     const { calls } = await show({ [ME]: holding(["gitlab:packages"]), [OTHER]: holding([]) }, [stored(), stored()]);
     await choose("GitLab");

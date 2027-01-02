@@ -156,7 +156,6 @@ export function onStart(book: Book, account: Login, fresh: boolean, run: string[
   return {
     ...book,
     selected: key,
-    kept: undefined,
     added: fresh ? new Map(book.added).set(key, account.login) : book.added,
     removals: new Map([...book.removals].filter(([name, removal]) => removal.kind !== "failed" || !run.some((id) => at(id, key) === name))),
     transfers: begin(book.transfers, account, run, skipped),
@@ -167,7 +166,7 @@ export function onAnswer(book: Book, key: string, id: string, answer: Answer): B
   return { ...book, transfers: settle(book.transfers, key, id, answer), removals: answer.unsaved.length === 0 ? without(book.removals, at(id, key)) : book.removals };
 }
 
-export const onRemoving = (book: Book, key: string, id: string): Book => ({ ...book, selected: key, kept: key, removals: new Map(book.removals).set(at(id, key), { kind: "removing" }) });
+export const onRemoving = (book: Book, key: string, id: string): Book => ({ ...book, kept: key, removals: new Map(book.removals).set(at(id, key), { kind: "removing" }) });
 
 export const keptIn = ({ kept }: Book): Account | undefined => (kept === undefined ? undefined : { key: kept, login: kept, isDefault: false });
 
