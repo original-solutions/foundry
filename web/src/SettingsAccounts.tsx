@@ -45,25 +45,27 @@ function Desktop({ accounts }: { accounts: Accounts }) {
           Provider access →
         </Link>
         <span aria-hidden="true" className="min-w-0 flex-[0_1_183px]" />
-        <button ref={holdAdd} type="button" onClick={() => setAdding({})} className={`${pageAction} mt-5 shrink-0`}>
-          <PlusIcon />
-          <span>Add account</span>
-        </button>
+        <div className="mt-5 flex min-w-[118px] shrink-0 justify-end">
+          <button ref={holdAdd} type="button" onClick={() => setAdding({})} className={pageAction}>
+            <PlusIcon />
+            <span>Add account</span>
+          </button>
+        </div>
       </div>
       <DefaultsBand accounts={accounts} />
       {reason && <LockedReason reason={reason} className="pt-2" />}
       {refusal?.where === "defaults" && <Refusal message={refusal.message} className="pt-2.5" />}
       <div className="mt-[13px] flex min-h-[18px] w-full flex-wrap items-start gap-x-1 gap-y-1 text-[12px]">
-        <p className="flex items-start gap-2 font-medium text-(--set-muted)">
+        <p className="flex min-w-[292px] items-start gap-2 font-medium text-(--set-muted)">
           <NoteIcon className="mt-px ml-px shrink-0" />
           <span>Factory runs use their own model and effort.</span>
         </p>
         <Link to="/settings/$category" params={{ category: "factory" }} className={`flex items-start rounded font-semibold text-(--set-accent-text) ${focusRing}`}>
-          <span>Factory settings</span>
-          <ArrowUpRightIcon className="mt-px -ml-[3px]" />
+          <span className="min-w-[99px]">Factory settings</span>
+          <ArrowUpRightIcon className="mt-px" />
         </Link>
         <Link to="/settings/$category" params={{ category: "machines" }} className={`mt-px mr-[3px] ml-auto flex items-center gap-[5px] rounded text-[13px] font-semibold text-(--set-accent-text) ${focusRing}`}>
-          <span>Machine settings</span>
+          <span className="min-w-[116px]">Machine settings</span>
           <BigArrowUpRightIcon className="text-(--set-muted)" />
         </Link>
       </div>

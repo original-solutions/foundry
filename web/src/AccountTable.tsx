@@ -149,7 +149,7 @@ function Section({ accounts, label, count, rows, ordered, onAdd, sessionDefault,
         )}
         {sessionDefault && (
           <p title={sessionDefault} className="absolute top-[113px] left-[18px] flex items-end gap-[7px] text-[12px] font-semibold whitespace-nowrap text-(--set-accent-text)">
-            <span>Session default</span>
+            <span className="min-w-24">Session default</span>
             <SmallNoteIcon className="text-(--set-muted)" />
           </p>
         )}
