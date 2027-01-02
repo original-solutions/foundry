@@ -4,7 +4,7 @@ Product: Foundry. The council's first job is to help make decisions. Reviewing p
 
 Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, issue 2 is #2785, issue 3 is #2786, issue 4 is #2787 and issue 6 is #2789, and all five are built. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0213](../adr/0213-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
 
-Amended on 2027-01-02 (#3031): a member and a seat name an agent and no account, and the machine that runs them uses its own sign-in (CD1, CD6, CD8, CD10, Wire, The screens, Acceptance). Tom decided it on 2027-01-02: "It should not connect to a specific account here. It should add it as an abstract member, which then gets invoked on that machine if it's connected." [ADR 0220](../adr/0220-a-council-entry-names-an-agent-and-the-machine-picks-the-account.md) says why.
+Amended on 2027-01-02 (#3031): a member and a seat name an agent and no account, and the machine that runs them uses its own sign-in (CD1, CD6, CD8, CD10, Wire, The screens, Acceptance). Tom decided it on 2027-01-02: "It should not connect to a specific account here. It should add it as an abstract member, which then gets invoked on that machine if it's connected." [ADR 0221](../adr/0221-a-council-entry-names-an-agent-and-the-machine-picks-the-account.md) says why.
 
 ## Why
 

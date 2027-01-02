@@ -18,7 +18,7 @@ Amended on 2027-01-01 (#2785): a project's review can come from the council's ga
 
 Amended on 2027-01-02 (#2787): the seats, the added lenses and the gate have their own page, Settings → Council Review Gate (CN1, Wire).
 
-Amended on 2027-01-02 (#3031): a seat and a member name an agent and no account, and the machine that runs them uses its own sign-in (CN1, CN2, CN4, CN6, Slots, Wire). Tom decided it on 2027-01-02. [ADR 0220](../adr/0220-a-council-entry-names-an-agent-and-the-machine-picks-the-account.md) says why.
+Amended on 2027-01-02 (#3031): a seat and a member name an agent and no account, and the machine that runs them uses its own sign-in (CN1, CN2, CN4, CN6, Slots, Wire). Tom decided it on 2027-01-02. [ADR 0221](../adr/0221-a-council-entry-names-an-agent-and-the-machine-picks-the-account.md) says why.
 
 Amended on 2026-12-30 (#2605): each seat is told to raise a defect once, under one id, in words that are true of the commit under review (CN3). The parser is unchanged.
 
