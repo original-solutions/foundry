@@ -730,6 +730,7 @@ mod tests {
                 event: kind,
                 text: text.into(),
                 work: None,
+                actions: Vec::new(),
             }
         }
 
@@ -1054,6 +1055,7 @@ mod tests {
                         issue: 7.into(),
                     }],
                     runs: vec![run(7)],
+                    commit: None,
                 };
                 held.actions = vec![act.clone()];
                 let vote = |model: &str, choice, why: &str| CouncilVote {

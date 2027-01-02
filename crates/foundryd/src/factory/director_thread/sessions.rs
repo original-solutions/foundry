@@ -128,7 +128,7 @@ pub trait ThreadSessions: Send + Sync {
 
     fn message(&self, machine: MachineId, ask: &MessageAsk) -> Told;
 
-    fn place_question(&self, project: ProjectId) -> QuestionPlace;
+    fn place_question(&self, project: ProjectId, since: u16) -> QuestionPlace;
 
     fn hold_question(&self, machine: Option<MachineId>);
 
@@ -188,6 +188,7 @@ struct FakeState {
     questions: Vec<(MachineId, QuestionStart)>,
     stopped: Vec<QuestionAsk>,
     question_hold: Option<MachineId>,
+    question_since: Option<u16>,
 }
 
 impl Default for FakeThreads {
@@ -232,6 +233,10 @@ impl FakeThreads {
 
     pub fn stopped(&self) -> Vec<QuestionAsk> {
         self.lock().stopped.clone()
+    }
+
+    pub fn question_since(&self) -> Option<u16> {
+        self.lock().question_since
     }
 
     pub fn question_hold(&self) -> Option<MachineId> {
@@ -401,8 +406,9 @@ impl ThreadSessions for FakeThreads {
         })
     }
 
-    fn place_question(&self, _: ProjectId) -> QuestionPlace {
+    fn place_question(&self, _: ProjectId, since: u16) -> QuestionPlace {
         let mut state = self.lock();
+        state.question_since = Some(since);
         let place = state
             .question_place
             .pop_front()

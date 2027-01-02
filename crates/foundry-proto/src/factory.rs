@@ -519,6 +519,9 @@ impl FactoryBody {
             Self::Director(_) => crate::messages::DIRECTOR_SINCE,
             Self::ResumeAsk(_) => crate::messages::FACTORY_RESUME_SINCE,
             Self::ScheduleEvent(_) | Self::AwayPost(_) => crate::messages::AWAY_SINCE,
+            Self::DirectorEvent(event) if !event.actions.is_empty() => {
+                crate::messages::RULING_COUNCIL_SINCE
+            }
             Self::DirectorEvent(_)
             | Self::DirectorMessage(_)
             | Self::DirectorReply(_)

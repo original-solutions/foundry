@@ -40,7 +40,8 @@ use foundry_proto::messages::{
     ACCOUNTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_ASK_SINCE,
     COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE,
     DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE,
-    NEWER_KINDS_SINCE, NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    NEWER_KINDS_SINCE, NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RULING_COUNCIL_SINCE,
+    RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -161,12 +162,14 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
-const NEWER_OF_A_KIND: [(&str, u16); 5] = [
+const NEWER_OF_A_KIND: [(&str, u16); 7] = [
     ("director_action", DIRECTOR_COMMENTS_SINCE),
     ("director_action", DIRECTOR_MESSAGE_SINCE),
     ("account", ANTIGRAVITY_ACCOUNTS_SINCE),
     ("director_action", COUNCIL_ASK_SINCE),
     ("director_reply", COUNCIL_ASK_SINCE),
+    ("director_event", RULING_COUNCIL_SINCE),
+    ("director_action", RULING_COUNCIL_SINCE),
 ];
 
 fn kinds_since() -> impl Iterator<Item = (&'static str, u16)> {
@@ -2457,16 +2460,23 @@ mod tests {
                 ["account"]
             );
             assert_eq!(
-                kinds(ANTIGRAVITY_ACCOUNTS_SINCE, PROTOCOL),
+                kinds(ANTIGRAVITY_ACCOUNTS_SINCE, COUNCIL_ASK_SINCE),
                 ["director_action", "director_reply"]
             );
-            assert!(kinds(COUNCIL_ASK_SINCE, PROTOCOL).is_empty());
+            assert_eq!(
+                kinds(COUNCIL_ASK_SINCE, PROTOCOL),
+                ["director_event", "director_action"]
+            );
+            assert!(kinds(RULING_COUNCIL_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
-            for (done, newer) in [(COUNCIL_ASK_SINCE - 1, true), (COUNCIL_ASK_SINCE, false)] {
+            for (done, newer) in [
+                (RULING_COUNCIL_SINCE - 1, true),
+                (RULING_COUNCIL_SINCE, false),
+            ] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)
                     .factory_caught_up(peer, done)
@@ -2617,6 +2627,7 @@ mod tests {
                 event: DirectorEventKind::DraftMade,
                 text: "Use the lease generation.".into(),
                 work: None,
+                actions: Vec::new(),
             })
         }
 
@@ -2737,6 +2748,7 @@ mod tests {
                     event: DirectorEventKind::DraftMade,
                     text: "Use the lease generation.".into(),
                     work: None,
+                    actions: Vec::new(),
                 }),
                 FactoryBody::DirectorMessage(DirectorMessage {
                     id: message,

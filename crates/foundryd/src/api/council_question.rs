@@ -186,11 +186,14 @@ impl Questions {
                 redact(&error)
             )
         };
-        let sha = self
-            .workspaces
-            .head_commit(start.project)
-            .await
-            .map_err(|error| said(error.to_string()))?;
+        let sha = match &start.commit {
+            Some(commit) => commit.clone(),
+            None => self
+                .workspaces
+                .head_commit(start.project)
+                .await
+                .map_err(|error| said(error.to_string()))?,
+        };
         let workspace = self
             .workspaces
             .create_with(

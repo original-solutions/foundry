@@ -86,6 +86,7 @@ pub struct Happened {
     pub event: DirectorEventKind,
     pub text: String,
     pub work: Option<DirectorWork>,
+    pub actions: Vec<DirectorAct>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -131,7 +132,12 @@ impl DirectorThread {
             event,
             text,
             work,
+            actions,
         } = happened;
+        let actions = actions
+            .into_iter()
+            .map(|act| acts::hidden(act, &*self.hide))
+            .collect();
         let event = match event {
             DirectorEventKind::ConversationRebuilt { reason } => {
                 DirectorEventKind::ConversationRebuilt {
@@ -152,6 +158,7 @@ impl DirectorThread {
             event,
             text,
             work,
+            actions,
         }
     }
 
@@ -338,6 +345,7 @@ mod tests {
             event: DirectorEventKind::DraftMade,
             text: text.into(),
             work: None,
+            actions: Vec::new(),
         }
     }
 

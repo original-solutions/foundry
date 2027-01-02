@@ -866,5 +866,6 @@ pub(super) fn happened(
             DirectorDraft::Retry { reason, .. } => reason.clone(),
         },
         work: None,
+        actions: Vec::new(),
     }
 }

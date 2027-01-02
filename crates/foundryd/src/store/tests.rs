@@ -5852,6 +5852,7 @@ mod thread_revision {
                 event: DirectorEventKind::DraftMade,
                 text: "One.".into(),
                 work: None,
+                actions: Vec::new(),
             }),
             FactoryBody::DirectorSummary(DirectorSummary {
                 place,

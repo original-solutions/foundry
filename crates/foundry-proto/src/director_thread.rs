@@ -31,6 +31,12 @@ pub struct DirectorEvent {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub work: Option<DirectorWork>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(
+        any(test, feature = "ts"),
+        ts(as = "Option<Vec<DirectorAct>>", optional)
+    )]
+    pub actions: Vec<DirectorAct>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,6 +205,9 @@ pub enum DirectorAct {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         #[cfg_attr(any(test, feature = "ts"), ts(as = "Option<Vec<RunId>>", optional))]
         runs: Vec<RunId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+        commit: Option<String>,
     },
     NotTaken {
         name: String,
@@ -214,6 +223,9 @@ impl DirectorAct {
             Self::Comment { .. } | Self::Close { .. } => crate::messages::DIRECTOR_COMMENTS_SINCE,
             Self::QueueNote { .. } => crate::messages::QUEUE_NOTE_SINCE,
             Self::Message { .. } => crate::messages::DIRECTOR_MESSAGE_SINCE,
+            Self::Council {
+                commit: Some(_), ..
+            } => crate::messages::RULING_COUNCIL_SINCE,
             Self::Council { .. } => crate::messages::COUNCIL_ASK_SINCE,
             Self::Retry { .. }
             | Self::Resume { .. }
@@ -429,6 +441,7 @@ mod tests {
                 transcript: "/home/foundry/.claude/projects/x/1.jsonl".into(),
                 turn: None,
             }),
+            actions: Vec::new(),
         }
     }
 
@@ -1146,6 +1159,7 @@ mod council_question {
                 issue: 12.into(),
             }],
             runs: vec![RunId::new("acme/app", 12, 1).unwrap()],
+            commit: None,
         }
     }
 
@@ -1234,5 +1248,75 @@ mod council_question {
             }),
             ..plain
         });
+    }
+}
+
+#[cfg(test)]
+mod ruling_council {
+    use serde_json::json;
+    use uuid::Uuid;
+
+    use super::*;
+    use crate::assert_round_trip;
+    use crate::factory::FactoryBody;
+    use crate::messages::{COUNCIL_ASK_SINCE, DIRECTOR_THREAD_SINCE, RULING_COUNCIL_SINCE};
+
+    fn question(commit: Option<&str>) -> DirectorAct {
+        DirectorAct::Council {
+            question: "Does finding ab-12 stand?".into(),
+            choices: vec!["The finding stands".into(), "The finding is wrong".into()],
+            leaning: 0,
+            why: String::new(),
+            issues: Vec::new(),
+            runs: Vec::new(),
+            commit: commit.map(str::to_owned),
+        }
+    }
+
+    fn saved(actions: Vec<DirectorAct>) -> DirectorEvent {
+        DirectorEvent {
+            place: Stamp {
+                seq: 10,
+                by: MachineId(Uuid::from_u128(1)),
+            },
+            at: "2027-01-02T10:00:00.000Z".into(),
+            project: None,
+            issue: None,
+            run: None,
+            event: DirectorEventKind::RulingSaved,
+            text: "ab-12: unsure".into(),
+            work: None,
+            actions,
+        }
+    }
+
+    #[test]
+    fn a_ruling_carries_the_questions_it_asks_and_one_without_any_is_written_as_before() {
+        let bare = serde_json::to_value(saved(Vec::new())).unwrap();
+        assert!(bare.get("actions").is_none(), "{bare}");
+        assert_eq!(
+            serde_json::from_value::<DirectorEvent>(bare)
+                .unwrap()
+                .actions,
+            Vec::new()
+        );
+        let asks = saved(vec![question(Some("c0ffee"))]);
+        assert_round_trip(&asks);
+        let json = serde_json::to_value(&asks).unwrap();
+        assert_eq!(json["actions"][0]["do"], json!("council"));
+        assert_eq!(json["actions"][0]["commit"], json!("c0ffee"));
+    }
+
+    #[test]
+    fn only_an_event_that_asks_needs_the_ruling_council_protocol() {
+        let since = |actions| FactoryBody::DirectorEvent(saved(actions)).since();
+        assert_eq!(since(Vec::new()), DIRECTOR_THREAD_SINCE);
+        assert_eq!(since(vec![question(None)]), RULING_COUNCIL_SINCE);
+    }
+
+    #[test]
+    fn only_a_question_at_a_commit_needs_the_ruling_council_protocol() {
+        assert_eq!(question(None).since(), COUNCIL_ASK_SINCE);
+        assert_eq!(question(Some("c0ffee")).since(), RULING_COUNCIL_SINCE);
     }
 }

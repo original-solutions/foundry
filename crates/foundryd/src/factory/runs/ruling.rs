@@ -519,6 +519,19 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
+pub fn waits_on_the_council(events: &[RunEvent]) -> bool {
+    let log = Log::read(events);
+    !read_progress(events).finished
+        && log
+            .owned()
+            .and_then(|ask| log.saved.get(&ask.k))
+            .is_some_and(|(_, rulings)| {
+                rulings
+                    .iter()
+                    .any(|ruling| to_ruling(ruling).verdict == Verdict::Unsure)
+            })
+}
+
 pub fn queued(
     events: &[RunEvent],
     gated: Option<(u32, QueuedKind, u64)>,
@@ -1755,6 +1768,7 @@ impl Arbiter<'_, '_> {
             event,
             text,
             work,
+            actions: Vec::new(),
         }
     }
 

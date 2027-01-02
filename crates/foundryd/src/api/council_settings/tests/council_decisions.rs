@@ -917,6 +917,7 @@ mod newest_question {
                     Some(_) => Vec::new(),
                 },
                 runs: run.into_iter().collect(),
+                commit: None,
             },
             before: None,
             releases: Vec::new(),

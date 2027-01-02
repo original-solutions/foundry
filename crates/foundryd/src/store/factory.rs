@@ -2754,6 +2754,7 @@ fn emptied(body: FactoryBody) -> FactoryBody {
             event: DirectorEventKind::Unknown,
             text: String::new(),
             work: None,
+            actions: Vec::new(),
         }),
         FactoryBody::DirectorMessage(message) => FactoryBody::DirectorMessage(DirectorMessage {
             at: String::new(),
@@ -5831,6 +5832,7 @@ mod arrived_as_sent {
                     event: DirectorEventKind::DraftMade,
                     text: "Use the lease generation.".into(),
                     work: None,
+                    actions: Vec::new(),
                 }),
                 "/body/later",
                 json!("kept"),
@@ -6289,6 +6291,7 @@ mod director_thread {
             event: DirectorEventKind::DraftMade,
             text: text.into(),
             work: None,
+            actions: Vec::new(),
         })
     }
 
@@ -6701,6 +6704,7 @@ mod hand_off {
                 transcript: "/transcripts/draft.jsonl".into(),
                 turn: None,
             }),
+            actions: Vec::new(),
         })
     }
 

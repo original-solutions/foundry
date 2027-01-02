@@ -44,8 +44,8 @@ use foundry_proto::messages::{
     DIRECTOR_MESSAGE_SINCE, DIRECTOR_SAVE_SINCE, DIRECTOR_SIGHT_SINCE, DIRECTOR_SINCE,
     DIRECTOR_THREAD_SINCE, FACTORY_CONFIG_SINCE, FACTORY_RESUME_SINCE, FORGET_SINCE, GROK_SINCE,
     ISSUE_SEARCH_SINCE, MIN_PROTOCOL, PROTOCOL, PULL_READ_SINCE, PeerMessage, QUEUE_NOTE_SINCE,
-    QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RUN_ANSWER_SINCE,
-    SETTLE_SINCE, STORAGE_SINCE,
+    QUEUE_RECORD_SINCE, RELEASE_MANAGER_SINCE, RESUME_COMMENTS_SINCE, RULING_COUNCIL_SINCE,
+    RUN_ANSWER_SINCE, SETTLE_SINCE, STORAGE_SINCE,
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc::{Receiver, Sender};
@@ -189,6 +189,9 @@ fn needs(path: &str, body: &[u8]) -> u16 {
         ["", "api", "factory", "runs", _, "decision" | "answer"] => RUN_ANSWER_SINCE,
         ["", "api", "machines", _, "director-thread", "last-messages"] => DIRECTOR_SIGHT_SINCE,
         ["", "api", "machines", _, "director-thread", "message"] => DIRECTOR_MESSAGE_SINCE,
+        ["", "api", "machines", _, "director-thread", "question", _] if names_a_commit(body) => {
+            RULING_COUNCIL_SINCE
+        }
         ["", "api", "machines", _, "director-thread", "question", _] => COUNCIL_ASK_SINCE,
         ["", "api", "machines", _, "director-thread", _] => DIRECTOR_CALLS_SINCE,
         [
@@ -209,6 +212,11 @@ fn needs(path: &str, body: &[u8]) -> u16 {
 fn is_the_directors(body: &[u8]) -> bool {
     serde_json::from_slice::<serde_json::Value>(body)
         .is_ok_and(|body| body.get("director") == Some(&serde_json::Value::Bool(true)))
+}
+
+fn names_a_commit(body: &[u8]) -> bool {
+    serde_json::from_slice::<serde_json::Value>(body)
+        .is_ok_and(|body| body.get("commit").is_some_and(|commit| !commit.is_null()))
 }
 
 fn names_a_comment(body: &[u8]) -> bool {
@@ -1035,6 +1043,20 @@ mod tests {
                     foundry_proto::messages::COUNCIL_ASK_SINCE
                 );
             }
+        }
+
+        #[test]
+        fn a_question_at_a_commit_needs_the_constant_of_a_rulings_question() {
+            let machine = uuid::Uuid::new_v4();
+            let path = format!("/api/machines/{machine}/director-thread/question/start");
+            assert_eq!(
+                needs(&path, br#"{"commit":"abc"}"#),
+                foundry_proto::messages::RULING_COUNCIL_SINCE
+            );
+            assert_eq!(
+                needs(&path, br#"{"commit":null}"#),
+                foundry_proto::messages::COUNCIL_ASK_SINCE
+            );
         }
 
         #[tokio::test]

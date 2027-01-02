@@ -1009,6 +1009,7 @@ mod tests {
                 event: DirectorEventKind::DraftMade,
                 text: text.into(),
                 work: None,
+                actions: Vec::new(),
             }
         }
 
@@ -1289,6 +1290,7 @@ mod tests {
                     why: "I think so.".into(),
                     issues: Vec::new(),
                     runs: vec![RunId::new("acme/app", 7, 1).unwrap()],
+                    commit: None,
                 };
                 let place = Stamp { seq: 2, by: me };
                 let reply = |place, actions, decision| {

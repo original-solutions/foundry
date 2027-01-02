@@ -433,6 +433,7 @@ fn refuse_readied(
         event: DirectorEventKind::DraftRefused,
         text: why.to_owned(),
         work: None,
+        actions: Vec::new(),
     };
     ctx.director
         .move_telling(

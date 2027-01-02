@@ -161,6 +161,7 @@ fn asked(members: Vec<QuestionMember>) -> QuestionStart {
         members,
         choices: 2,
         brief: "Keep the amounts?\n1. Yes\n2. No".to_owned(),
+        commit: None,
     }
 }
 

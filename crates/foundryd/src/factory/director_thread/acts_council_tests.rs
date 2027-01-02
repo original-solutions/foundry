@@ -135,6 +135,7 @@ fn a_question_is_read_with_its_choices_leaning_and_what_it_is_about() {
         why,
         issues,
         runs,
+        commit: None,
     } = act
     else {
         panic!("{act:?}");
