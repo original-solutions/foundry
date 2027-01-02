@@ -302,6 +302,7 @@ pub struct RulingStopRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "SentSeatStart")]
 pub struct CouncilSeatStart {
     pub lens: foundry_proto::settings::CouncilLens,
     #[serde(default, skip_serializing_if = "Provider::is_claude")]
@@ -310,6 +311,32 @@ pub struct CouncilSeatStart {
     pub effort: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub added: Option<AddedLens>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentSeatStart {
+    lens: CouncilLens,
+    #[serde(default)]
+    provider: Provider,
+    model: String,
+    effort: String,
+    #[serde(default)]
+    added: Option<AddedLens>,
+    #[serde(default, rename = "account")]
+    _account: serde::de::IgnoredAny,
+}
+
+impl From<SentSeatStart> for CouncilSeatStart {
+    fn from(sent: SentSeatStart) -> Self {
+        Self {
+            lens: sent.lens,
+            provider: sent.provider,
+            model: sent.model,
+            effort: sent.effort,
+            added: sent.added,
+        }
+    }
 }
 
 impl CouncilSeatStart {
@@ -6945,5 +6972,18 @@ mod agent_providers {
             let seat: CouncilSeatStart = serde_json::from_value(sent.clone()).unwrap();
             assert_eq!(serde_json::to_value(&seat).unwrap(), plain, "{sent}");
         }
+    }
+
+    #[test]
+    fn a_seat_start_with_any_other_unknown_key_is_refused() {
+        let sent = serde_json::json!({
+            "lens": "intent", "provider": "grok", "model": "grok-4.5", "effort": "high",
+            "efort": "low"
+        });
+        let refused = serde_json::from_value::<CouncilSeatStart>(sent).unwrap_err();
+        assert!(
+            refused.to_string().contains("unknown field `efort`"),
+            "{refused}"
+        );
     }
 }
