@@ -382,7 +382,14 @@ function Chosen({
   onRemove,
 }: {
   service: Service;
-  titleRef: Ref<HTMLHeadingElement>; phone: boolean; account: Account; rows: StatusRow[]; transfer: Transfer | undefined; onOpen: (pick: Pick) => void; onRemove?: (row: StatusRow) => void }) {
+  titleRef: Ref<HTMLHeadingElement>;
+  phone: boolean;
+  account: Account;
+  rows: StatusRow[];
+  transfer: Transfer | undefined;
+  onOpen: (pick: Pick) => void;
+  onRemove?: (row: StatusRow) => void;
+}) {
   const id = useId();
   const missing = rows.filter((row) => row.missing);
   const retry = rows.filter((row) => !row.lock && row.outcome?.kind === "failed").map((row) => row.id);
