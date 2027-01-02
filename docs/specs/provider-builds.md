@@ -416,13 +416,13 @@ Each row has the test that settles it. The tests are `#[ignore]` and run by hand
 | U3 | Which shell does `grok` start commands and hooks with, and do all of them go through the shim? Do output, exit code, a cancel and a long command come back? | `build::every_command_goes_through_the_shim`, `build::hooks_go_through_the_shim` | Linux and macOS | Builder, with the stand-in model | No Grok build on that system |
 | U4 | The same for `agy`, and on a Mac: which of `SHELL`, `PATH` and the files named by `ZDOTDIR` and `BASH_ENV` (set in the M2 runs) makes it use the shim? | The same names | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
 | U5 | With `--tools run_terminal_command`, is the command tool the only built-in one offered? Can the model still read a background command's output? Is any file tool left that could read the sign-in? Which hook events does a refused call send? | `build::the_model_is_offered_the_command_tool_only` | Linux and macOS | Builder, with the stand-in model | No Grok build |
-| U6 | With the hook, the file rules and `--dangerously-skip-permissions`: does each allowed tool work, does each refused one and an unknown one stop, and is a path outside the worktree refused to `read_file`, `write_file` and `edit_file`, directly, through a link and through `..`? Is all of that so in a sub-agent too? Which events does a refused call send, and which does a tool that ran? With a hook that crashes and one that is late, do the file rules still hold the sign-in folder against the three file tools, through a link too, and on a Mac in another letter case? What can `manage_task` and `update_steps` do? Started in its own folder, does `agy` load anything from the worktree? Is any tool offered that takes a path and is not one of the three file tools or `run_workflow`? **First version: no on Linux, 2027-01-02, `agy` 1.6.7** ([the runs](../antigravity-contract.md#what-the-linux-runs-of-2027-01-02-found)). This version: the [probes](#evidence-on-agys-tools) of the same day say yes on Linux for what they covered. The tests are owed | `build::the_hook_holds_every_tool`, `build::the_file_rules_hold_when_the_hook_fails`, `build::nothing_is_loaded_from_the_worktree` | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
+| U6 | With the hook, the file rules and `--dangerously-skip-permissions`: does each allowed tool work, does each refused one and an unknown one stop, and is a path outside the worktree refused to `read_file`, `write_file` and `edit_file`, directly, through a link and through `..`? Is all of that so in a sub-agent too? Which events does a refused call send, and which does a tool that ran? With a hook that crashes and one that is late, do the file rules still hold the sign-in folder against the three file tools, through a link too, and on a Mac in another letter case? What can `manage_task` and `update_steps` do? Started in its own folder, does `agy` load anything from the worktree? Is any tool offered that takes a path and is not one of the three file tools or `run_workflow`? **First version: no on Linux, 2027-01-02, `agy` 1.6.7** ([the runs](../antigravity-contract.md#what-the-linux-runs-of-2027-01-02-found)). This version: the [probes](#evidence-on-agys-tools) of the same day say yes on Linux for what they covered. The runs of the tests are owed | The tests whose names start with `build::the_hook_holds_every_tool`, `build::the_file_rules_hold_when_the_hook_fails` or `build::nothing_is_loaded_from_the_worktree` | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
 | U7 | Does a plan's turn complete through the proxy with the two required hosts only? Does a token refresh write only in the account folder? Does a resume work in the rooms? | `build::a_turn_completes_through_the_room_proxy` | Linux and macOS | Account holder. One or two model calls | Add the host the proxy's log names, and run again |
 | U8 | Which hosts does `agy` need, does all its traffic take the proxy, where does it write a renewed token, and does a resume work in the rooms? In the rooms the turn also uses `search_web`, which may need a host of its own | The same name | Linux and macOS | Account holder. One or two model calls | No Antigravity build |
 | U9 | On a Mac, is the sign-in in the Keychain, and does `agy` find it from the agent room while `security` in the work room is refused? | `build::the_keychain_is_open_to_the_agent_only` | macOS | Account holder. No model call | No Antigravity build on a Mac |
 | U10 | Which class does `StopFailure` have for a spent plan and for a revoked sign-in? | `build::a_failed_call_names_its_class` for the revoked sign-in. For a spent plan, paste the event the first time it happens | Linux or macOS | Account holder | Nothing waits for it: the pause rule covers every class |
 | U11 | What is in `error` when an Antigravity quota is spent? | None can force it. Paste the event the first time it happens | Linux or macOS | Account holder | Nothing waits for it |
-| U12 | Does a whole build finish when most of its commands are longer than 10 seconds (G5), and when a sub-agent stops last? | `build::a_build_with_long_commands_ends_once` | Linux, and macOS if it opens | Account holder. One short build | No Antigravity build |
+| U12 | Does a whole build finish when most of its commands are longer than 10 seconds (G5), and when a sub-agent stops last? | `build::a_build_with_long_commands_ends_once`, `build::a_build_with_long_commands_ends_once_when_a_sub_agent_stops_last` | Linux, and macOS if it opens | Account holder. One short build | No Antigravity build |
 | U13 | Do the vendors allow it (AP-Q2, AP-Q3)? | No test. An answer from each vendor in writing | None | Tom | Tom decides. Until then the risk above stands |
 | U14 | In the real agent room, with the hook made to fail: does `run_workflow` fail for want of a Python, also when a command put a `python3` and a `.venv` in the worktree? Can no offered tool that takes a path read or change a file under `~/.gemini`, directly or through a link, `generate_image` with `ImagePaths` included if it is offered? Can a file tool change nothing but the worktree and the session's temp folder, and read nothing more than those, Foundry's own files for the session and what `agy` is made of? Does `agy` run with `~/.gemini/config` and `~/.gemini/antigravity-cli/settings.json` read-only? Do the file tools and a command see each other's changes, and does a command start in the worktree? | `build::the_agent_room_holds_without_the_hook` | Linux and macOS | Account holder. A few model calls | No Antigravity build on that system |
 
@@ -491,27 +491,6 @@ Probes of 2027-01-02, `agy` 1.6.7 with `gemini-4-neon-low` on Ubuntu 26.04, star
 | `read_file(<home>/.gemini)` as the rule | The session worked. A file in it was refused, a saved command output included |
 
 A refused call sent `PreToolUse` and no `PostToolUse` in every case.
-
-**The list the first version had.** The runs of 2027-01-02 used it, and the contract tests of issue L, which are on `main`, use it until issue P replaces those tests:
-
-```text
-write_file(*)
-edit_file(*)
-read_file(*)
-ask_question(*)
-unsandboxed(*)
-read_url(*)
-execute_url(*)
-download_url(*)
-search_web(*)
-mcp(*)
-invoke_subagent(*)
-define_subagent(*)
-manage_subagents(*)
-send_message(*)
-schedule(*)
-generate_image(*)
-```
 
 ## Risks
 

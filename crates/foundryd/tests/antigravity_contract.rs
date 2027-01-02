@@ -7802,7 +7802,13 @@ mod rig {
         let mut tests = Vec::new();
         for name in listed.lines().filter_map(|l| l.strip_suffix(": test")) {
             if name.starts_with("build::")
-                && (name.ends_with("_alone") || name.ends_with("_to_the_agent_only"))
+                && [
+                    "_alone",
+                    "_to_the_agent_only",
+                    "_in_another_letter_case",
+                ]
+                .iter()
+                .any(|end| name.ends_with(end))
             {
                 tests.push(format!("{name} macOS"));
                 continue;
