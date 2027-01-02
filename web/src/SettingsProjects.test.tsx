@@ -2488,8 +2488,8 @@ describe("SettingsProjects setting access", () => {
     protocols: { [PEER]: coordinator },
   });
 
-  async function behind(coordinator: number, open?: string, fleet?: typeof seeded, factory = fleet ? following : both) {
-    const calls = mockFetch();
+  async function behind(coordinator: number, open?: string, fleet?: typeof seeded, factory = fleet ? following : both, routes: Routes = {}) {
+    const { calls } = fakeDaemon(routes);
     await renderApp(
       <FactoryContext.Provider value={factory}>
         <SettingsProjects {...pageProps({ state: lockedState(coordinator, fleet), machines: [view("machine-1"), view(PEER, true)], here: "machine-1" })} />
@@ -2785,6 +2785,23 @@ describe("SettingsProjects setting access", () => {
       fireEvent.click(reset());
       expect(bar()).toBeNull();
       expect(control("foundry", "Council review")!.value).toBe("off");
+    });
+
+    it("says why a saved value the file replaces cannot be cleared while the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry", undefined, ownGate("off"), inFile({ review: "council", review_set: true }));
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(within(row()).getByText("The Off saved here is not used. Reset all to defaults clears it.")).toBeDefined();
+      expect(within(row()).getByText(/council's gate/)).toBeDefined();
+      expect(reset().disabled).toBe(true);
+      fireEvent.click(reset());
+      expect(bar()).toBeNull();
+    });
+
+    it("gives no reason for a lock when only the file sets the value and the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_GATE_SINCE - 1, "foundry", undefined, both, inFile({ review: "council", review_set: true }));
+      await within(row()).findByText("Set in .dw/config.yml");
+      expect(within(row()).queryByText(/saved here is not used/)).toBeNull();
+      expect(within(row()).queryByText(/council's gate/)).toBeNull();
     });
 
     it("cannot be changed while the acting coordinator is too old for it", async () => {

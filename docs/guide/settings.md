@@ -214,7 +214,7 @@ Click a project to open it. The address names the project, so you can link to it
 
 - **Override** gives the project its own value, starting from the default. It keeps that value when the default changes, even while the two are equal.
 - **Use default** goes back to the default, and follows it from then on.
-- **Reset all to defaults** does the same for all six. A **Council review** value the repo's file sets is not counted and is not reset.
+- **Reset all to defaults** does the same for all six. It never changes the repo's file. A **Council review** value saved here is counted and cleared even while that file sets another one.
 
 A project whose `.dw/config.yml` has a `review` key takes its reviewer from that file. Its **Council review** row shows the file's value with `Set in .dw/config.yml`, and has no button. A value you saved here before still counts as an override: the row reads, for example, `The Off saved here is not used. Reset all to defaults clears it.`
 
