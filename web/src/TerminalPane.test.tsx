@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
 import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
@@ -1808,6 +1808,57 @@ describe("Resume beside Clear", () => {
     expect((await screen.findByRole("alert")).textContent).toContain(reason);
     expect(router.state.location.pathname).toBe("/terminals/t1");
     expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+  });
+});
+
+describe("Resume as a button in plain sight (#3018)", () => {
+  const ended: AnyRecord = {
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "finished", name: null, since: Date.now(), conversation: "c1" },
+  };
+  const show = async (look?: "flow", closed = false) => {
+    const records = [workspace(ME, "w1", "auth-fix"), closed ? terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 }) : terminal(ME, "t1", "w1", "exited"), ended];
+    const state = { ...emptyState, synced: true, records };
+    await renderApp(
+      withFleet(
+        <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+          <TerminalPane id="t1" running={false} name="opus" here look={look} />
+        </TerminalActions>,
+        { state, sent: state, machines: fleet(records, settings(), {}, [ME]) },
+      ),
+      "/terminals/t1",
+    );
+    if (closed) return;
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.end(1000, "exited"));
+  };
+
+  it("has a button's look in the page's status line, and comes before Clear", async () => {
+    await show();
+    const resume = screen.getByRole("button", { name: "Resume" });
+    const look = resume.className.split(" ");
+    expect(look).toEqual(expect.arrayContaining(["rounded", "border", "border-neutral-600"]));
+    expect(look).not.toContain("underline");
+    expect(resume.nextElementSibling).toBe(screen.getByRole("button", { name: "Clear" }));
+  });
+
+  it("is left out of the peek's status line, whose row has it", async () => {
+    await show("flow");
+    expect(screen.getByRole("button", { name: "Clear" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("is left out of the peek's settled pane, and stays on the page's", async () => {
+    await show("flow", true);
+    expect(screen.getByText(/^Ended\. You can resume it until /)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+    cleanup();
+    await show(undefined, true);
+    expect(screen.getByRole("button", { name: "Resume" })).toBeTruthy();
   });
 });
 
