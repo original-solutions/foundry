@@ -13,7 +13,7 @@ Tom decided on 2027-01-02: "It should not connect to a specific account here. It
 ## Decision
 
 - A member and a seat are an agent, a model and an effort. They name no account.
-- The machine that runs one uses its own sign-in. For Claude that is its gateway when it has one, else the first usable account in the AI accounts order. For Codex it is the first usable account in that order. For Grok it is a Ready account of that machine. Settings → AI accounts is the one place that says which account comes first and which is disabled.
+- The machine that runs one uses its own sign-in. For Claude that is its gateway when it has one, else the first account in the AI accounts order that is not disabled. For Codex it is the first account in that order that is not disabled. There is no fallback past it: when that account is signed out, the start is refused and the next account is not tried. For Grok it is a Ready account of that machine. Settings → AI accounts is the one place that says which account comes first and which is disabled.
 - A list is ready while one listed machine can run every agent in it and has an account, or for Claude a gateway, for each.
 - An `account` a settings copy still holds is read and ignored, and the next save drops it. A request that still sends one, from an older page or an older coordinator, is taken and the key is ignored. So nothing refuses an older page for leaving it out.
 - No protocol constant marks the change, because every build reads settings without an account. An older machine can hold or obey an account it stored until it updates.

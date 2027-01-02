@@ -126,7 +126,7 @@ The list starts empty. Click **Add member** and choose:
 
 - **Agent**: what the member runs on, such as `Claude`, `Codex` or `Grok`. You do not pick an account: the machine the council runs on uses its own sign-in. The line under the field says where the agent can run, such as `Runs on build-1, build-2.`, or `No machine can run Grok now.` You can still choose and save an agent that no machine can run yet. **AI accounts** in the dialog takes you to the page where you [connect an account](#ai-accounts) and set which one is used first.
 - **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**. For Codex or Grok, every model your machines report. An agent with no reported models takes a name you type.
-- **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on the first Codex account in your **AI accounts** order that its machine can use: a ChatGPT plan, an OpenAI API key or an endpoint. On a ChatGPT plan it can answer only on a machine whose Foundry supports that, so update an older one first.
+- **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on the first Codex account in your **AI accounts** order that is on its machine and not disabled, and is refused when that account is signed out. That account can be a ChatGPT plan, an OpenAI API key or an endpoint. On a ChatGPT plan it can answer only on a machine whose Foundry supports that, so update an older one first.
 
 Each member is a row you can change in place, and the trash can at the end of the row removes it. A change made in the row saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
 
@@ -172,7 +172,7 @@ The gate starts off. Its switch moves it between off and advising, and saves at 
 
 It can be turned on only while the council can answer and one of your machines can run every seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always turn the gate off.
 
-A gate that is on stays on when something it needs goes missing. The page then says so, with the account or agent that is missing:
+A gate that is on stays on when something it needs goes missing. The page then says so, with the agent that is missing:
 
 - `Council cannot answer questions. This gate stays on until you turn it off.`
 - `No machine can run these seats, so no review can start.`
