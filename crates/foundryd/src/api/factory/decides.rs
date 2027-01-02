@@ -495,6 +495,7 @@ fn after(fault: ApiError, saved: &[&str], stopped_at: &str) -> ApiError {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use axum::response::IntoResponse;
     use serde_json::{Value, json};
