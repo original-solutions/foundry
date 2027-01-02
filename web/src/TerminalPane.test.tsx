@@ -1300,12 +1300,13 @@ describe("the last screen of a session that ends while it is watched", () => {
     online?: string[];
     readOnly?: boolean;
     factory?: Record<string, FactoryStatus>;
+    finding?: number;
   }
-  const page = ({ records, kept, look, online = [ME], readOnly, factory }: Shown, client: QueryClient) => {
+  const page = ({ records, kept, look, online = [ME], readOnly, factory, finding }: Shown, client: QueryClient) => {
     const state = { ...emptyState, synced: true, records, ...(factory && { factory }) };
     return withFleet(
       <QueryClientProvider client={client}>
-        <TerminalPane id="t1" running={!records.includes(closed)} name="opus" here look={look} kept={kept} readOnly={readOnly} />
+        <TerminalPane id="t1" running={!records.includes(closed)} name="opus" here look={look} kept={kept} readOnly={readOnly} finding={finding} />
       </QueryClientProvider>,
       { state, sent: state, machines: fleet(records, settings(), {}, online) },
     );
@@ -1366,6 +1367,13 @@ describe("the last screen of a session that ends while it is watched", () => {
     show(ended);
     act(() => vi.advanceTimersByTime(120_000));
     expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it("opens the find bar over the last screen", () => {
+    const { show } = watch();
+    show({ ...ended, finding: 1 });
+    expect(screen.getByRole("button", { name: "Close find" })).toBeTruthy();
+    expect(screenOps.disposed).toBe(0);
   });
 
   it("is freed when its page is left", () => {
