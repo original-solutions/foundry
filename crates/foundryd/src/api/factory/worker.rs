@@ -483,6 +483,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
                     sessions.start_factory(id, &worktree, factory, first).await
                 }
                 Begin::Gate(gate) => {
+                    drop_old_receipt(&worktree).await?;
                     sessions
                         .start_gate_session(id, &worktree, gate, first)
                         .await
@@ -498,6 +499,26 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             Json(serde_json::json!({ "id": session.to_string() })).into_response()
         }
     })
+}
+
+async fn drop_old_receipt(worktree: &std::path::Path) -> Result<(), ApiError> {
+    let receipt = FactoryFile::AcReceipt.path();
+    let refused = |error: std::io::Error| {
+        ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{receipt} cannot be removed: {error}"),
+        )
+    };
+    let path = worktree.join(receipt);
+    let folder = match tokio::fs::symlink_metadata(path.parent().unwrap_or(worktree)).await {
+        Ok(folder) => folder,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(refused(error)),
+    };
+    if !folder.is_dir() {
+        return Ok(());
+    }
+    crate::removal::gone(tokio::fs::remove_file(path).await).map_err(refused)
 }
 
 enum Begin {

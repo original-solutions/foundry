@@ -11,9 +11,9 @@ use super::{
 };
 use crate::factory::gate;
 use crate::factory::github::{CheckState, CheckStatus, CodeHost, PullRequest, TrackerError};
-use crate::factory::ledger::cut_output;
 use crate::factory::ledger::events::{Event, causes};
 use crate::factory::ledger::steps::{SessionStuck, Step};
+use crate::factory::ledger::{OUTPUT_LIMIT, cut_output};
 use crate::factory::messages::{self, GateRuns};
 use crate::factory::placing::Slots;
 use crate::factory::receipt::{self, Verdict};
@@ -955,6 +955,9 @@ impl Gate<'_, '_> {
                 ),
             };
             match ctx.worker()?.start_gate_session(workspace, start, first) {
+                Ok(session) if req.retired.contains(&session.0.to_string()) => {
+                    return Ok(self.end_surfaced(req)?.unwrap_or(GateStep::Running));
+                }
                 Ok(session) => self.write(
                     &Step::GateSessionStarted {
                         k: req.k,
@@ -1023,7 +1026,7 @@ impl Gate<'_, '_> {
             if waited < GATE_SESSION_START_LIMIT {
                 return Ok(Some(GateStep::Running));
             }
-            if let Some(step) = self.end_never_began(req)? {
+            if let Some(step) = self.end_surfaced(req)? {
                 return Ok(Some(step));
             }
             let req = &Req {
@@ -1205,7 +1208,7 @@ impl Gate<'_, '_> {
         }
     }
 
-    fn end_never_began(&self, req: &Req) -> Result<Option<GateStep>, RunError> {
+    fn end_surfaced(&self, req: &Req) -> Result<Option<GateStep>, RunError> {
         let Some(created) = req.created.as_deref() else {
             return Ok(None);
         };
@@ -1237,7 +1240,7 @@ impl Gate<'_, '_> {
     fn ask_again(&self, req: &Req, gated: &Gated, rejected: &str) -> Result<GateStep, RunError> {
         let rejected = Event::GateCleanupFailed {
             dir: gate::receipt_name(self.run, req.k),
-            error: cut_output(rejected).to_owned(),
+            error: messages::cut_at_end(rejected, OUTPUT_LIMIT),
         };
         self.retry_turn_recording(req, gated, super::REJECTED_FOR_ITS_FORM, Some(rejected))
     }
