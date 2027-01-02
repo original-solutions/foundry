@@ -262,7 +262,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
         <h2 className="text-[16px] leading-[19px] font-semibold text-(--set-text)">{shadowTitle}</h2>
         <p className={`mt-[9px] leading-4 ${small}`}>{shadowText}</p>
       </div>
-      <div className="mt-[31px]">{power}</div>
+      <div className="mt-[31px] flex">{power}</div>
     </section>
   ) : (
     <section aria-labelledby={`${id}-state`} className={`mt-[31px] flex min-h-[109px] items-start rounded-[10px] bg-(--set-raised) pr-[26px] pl-[22px] ${outlined}`}>
@@ -278,7 +278,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           Set up Council
         </Link>
       ) : (
-        <div className="mt-[41px] shrink-0">{power}</div>
+        <div className="mt-[41px] flex shrink-0">{power}</div>
       )}
     </section>
   );
@@ -290,7 +290,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
           <p className="text-[15px] leading-[18px] text-(--set-text)">{shadowTitle}</p>
           <p className="mt-[7px] text-[12.5px] leading-[15px] text-(--set-muted)">{gate === "decides" ? shadowText : on ? "Findings never block a PR." : unable ? "Set up Council to enable review." : voting.state === "ready" ? "Council is ready for review." : voting.title}</p>
         </div>
-        <div className="mt-2">{power}</div>
+        <div className="mt-2 flex">{power}</div>
       </section>
       <p className="mt-3 ml-0.5 text-[13px] leading-[18px] text-(--set-muted)">Each seat reviews the PR independently. Review Gate makes the final decision.</p>
       {!on && unable && (
@@ -421,7 +421,7 @@ export function CouncilGatePage({ fleet, saved, access, onSaved }: GatePageProps
       )}
       <div className="mt-[26px] flex items-baseline justify-between">
         <h2 className={narrowHeading}>Review seats</h2>
-        <button type="button" disabled={locked} onClick={addASeat} className={`mr-7 rounded-sm disabled:opacity-50 ${accentLink} ${focusRing}`}>
+        <button type="button" disabled={locked} onClick={addASeat} className={`min-w-[99px] rounded-sm text-left disabled:opacity-50 ${accentLink} ${focusRing}`}>
           Add seat +
         </button>
       </div>

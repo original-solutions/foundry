@@ -176,7 +176,7 @@ export function SeatTableRow({ view, fleet, lenses, disabled, onChange, onRemove
         {view.missing && <p className="mt-1.5 text-[13px] leading-[18px] text-(--set-warn)">{view.missing}</p>}
         {view.problem && <Alert className="mt-1.5">{view.problem}</Alert>}
       </div>
-      {added && <span className="absolute top-[64px] right-[69px] text-[12px] leading-[15px] font-semibold text-(--set-accent-text)">Added</span>}
+      {added && <span className="absolute top-[64px] right-[69px] min-w-[41px] text-left text-[12px] leading-[15px] font-semibold text-(--set-accent-text)">Added</span>}
     </li>
   );
 }
@@ -252,7 +252,7 @@ export function LensLibrary({ lenses, count, disabled, narrow, className, onOpen
           </h2>
           <p className="mt-2 text-[12px] leading-[15px] font-medium break-words text-(--set-muted)">{line}</p>
         </div>
-        <button type="button" disabled={disabled} onClick={onAdd} className={`mt-[3px] mr-3.5 shrink-0 rounded-sm text-[13px] leading-4 font-semibold text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
+        <button type="button" disabled={disabled} onClick={onAdd} className={`mt-[3px] min-w-[83px] shrink-0 rounded-sm text-left text-[13px] leading-4 font-semibold text-(--set-accent-text) disabled:opacity-50 ${focusRing}`}>
           + Add lens
         </button>
       </div>

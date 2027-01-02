@@ -239,7 +239,7 @@ export function SeatDialog({ fleet, seats, lenses, at, seat, stored, disabled, p
                   <span id={`${id}-lens`} className="text-[14px] leading-[17px] font-semibold text-(--set-text) max-md:ml-0.5 max-md:text-[17px] max-md:font-normal">
                     Review lens
                   </span>
-                  <button type="button" disabled={disabled} onClick={() => onAddLens(draft)} className={`rounded-sm text-[13px] leading-4 font-semibold text-(--set-accent-text) md:relative md:right-[13px] md:-top-px disabled:opacity-50 ${focusRing}`}>
+                  <button type="button" disabled={disabled} onClick={() => onAddLens(draft)} className={`rounded-sm text-[13px] leading-4 font-semibold text-(--set-accent-text) md:relative md:-top-px md:min-w-[82px] md:text-left disabled:opacity-50 ${focusRing}`}>
                     + Add lens
                   </button>
                 </div>
