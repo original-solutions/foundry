@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ILink, ILinkProvider } from "@xterm/xterm";
-import { useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from "react";
 import type { Changes } from "./api";
 import { MAX_FILE_BYTES, SCROLLBACK_LINES } from "./generated/limits";
 import { emptyState, fleet, locate, terminalRunning, type FleetState, type MachineView, type WorkspaceView } from "./fleet";
@@ -13,7 +13,7 @@ import { refocusTerminal } from "./panes";
 import { TerminalPane } from "./TerminalPane";
 import type { Glyph } from "./labels";
 import { TerminalActions } from "./TerminalMenu";
-import { factoryStatus, heldUp, ME, OTHER, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, heldUp, ME, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
 import { expectFieldLook, fakeDaemon, FakeSocket, json, renderApp, withFleet, type Reply } from "./test-utils";
 
 const screenOps = vi.hoisted(() => ({
@@ -31,6 +31,9 @@ const screenOps = vi.hoisted(() => ({
   contextLost: null as (() => void) | null,
   charHeight: 13,
   sized: [] as string[],
+  key: null as ((event: KeyboardEvent) => boolean) | null,
+  wheel: null as ((event: WheelEvent) => boolean) | null,
+  disposed: 0,
 }));
 
 vi.mock("@xterm/xterm", () => ({
@@ -59,6 +62,7 @@ vi.mock("@xterm/xterm", () => ({
     }
     buffer = {
       active: {
+        type: "normal",
         get length() {
           return screenOps.rows.length;
         },
@@ -79,8 +83,8 @@ vi.mock("@xterm/xterm", () => ({
     reset() {
       screenOps.ops.push("reset");
     }
-    write(data: Uint8Array, done?: () => void) {
-      screenOps.ops.push(`write:${new TextDecoder().decode(data)}`);
+    write(data: Uint8Array | string, done?: () => void) {
+      screenOps.ops.push(`write:${typeof data === "string" ? data : new TextDecoder().decode(data)}`);
       done?.();
     }
     onData(callback: (data: string) => void) {
@@ -98,7 +102,15 @@ vi.mock("@xterm/xterm", () => ({
     input(data: string) {
       screenOps.typed?.(data);
     }
-    dispose() {}
+    attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean) {
+      screenOps.key = handler;
+    }
+    attachCustomWheelEventHandler(handler: (event: WheelEvent) => boolean) {
+      screenOps.wheel = handler;
+    }
+    dispose() {
+      screenOps.disposed += 1;
+    }
   },
 }));
 vi.mock("@xterm/addon-fit", () => ({
@@ -163,6 +175,9 @@ beforeEach(() => {
   screenOps.contextLost = null;
   screenOps.charHeight = 13;
   screenOps.sized = [];
+  screenOps.key = null;
+  screenOps.wheel = null;
+  screenOps.disposed = 0;
   FakeSocket.install();
   vi.stubGlobal(
     "ResizeObserver",
@@ -1262,6 +1277,200 @@ describe("TerminalPane in the Flow peek's look", () => {
     pane.dispatchEvent(drop);
     expect(drop.defaultPrevented).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("the last screen of a session that ends while it is watched", () => {
+  const SINCE = Date.now();
+  const WEEK = 7 * 24 * 60 * 60 * 1000;
+  const until = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(SINCE + WEEK);
+  const RUN = "o__r__7__1";
+  const space = () => workspace(ME, "w1", "auth-fix");
+  const talked = (state: "idle" | "failed", conversation = "c1", run?: string) => {
+    const record = session(ME, "s1", "w1", "t1", state, { model: "opus", version: state === "idle" ? 1 : 3 });
+    return { ...record, body: { ...record.body, since: SINCE, conversation, ...(run && { run }) } } as AnyRecord;
+  };
+  const live = terminal(ME, "t1", "w1", "running");
+  const closed = terminal(ME, "t1", "w1", "running", { deleted: true, version: 2 });
+  const KEPT = { name: "auth-fix", workspace: "auth-fix" };
+  interface Shown {
+    records: AnyRecord[];
+    kept?: typeof KEPT;
+    look?: "flow";
+    online?: string[];
+    readOnly?: boolean;
+    factory?: Record<string, FactoryStatus>;
+  }
+  const page = ({ records, kept, look, online = [ME], readOnly, factory }: Shown, client: QueryClient) => {
+    const state = { ...emptyState, synced: true, records, ...(factory && { factory }) };
+    return withFleet(
+      <QueryClientProvider client={client}>
+        <TerminalPane id="t1" running={!records.includes(closed)} name="opus" here look={look} kept={kept} readOnly={readOnly} />
+      </QueryClientProvider>,
+      { state, sent: state, machines: fleet(records, settings(), {}, online) },
+    );
+  };
+  const watch = (extra: Partial<Shown> = {}) => {
+    const client = new QueryClient();
+    const view = render(page({ records: [space(), live, talked("idle")], ...extra }, client));
+    const socket = FakeSocket.last();
+    act(() => socket.open());
+    act(() => socket.deliver(bytes("the gate passed")));
+    const show = (next: Shown) => view.rerender(page({ ...extra, ...next }, client));
+    return { view, socket, show };
+  };
+  const ended = { records: [space(), closed, talked("failed")], kept: KEPT };
+  const bar = () => within(screen.getByTestId("kept-bar"));
+
+  it("keeps what the terminal had painted, with the settled page's words and Resume in a bar under it", () => {
+    const { socket, show } = watch();
+    const term = screenOps.term;
+    show(ended);
+    act(() => socket.end(1000));
+    expect(screenOps.term).toBe(term);
+    expect(screenOps.disposed).toBe(0);
+    expect(screenOps.ops.filter((op) => !op.startsWith("write:\x1b"))).toEqual(["reset", "write:the gate passed"]);
+    expect(bar().getByText(`Ended. You can resume it until ${until}.`)).toBeTruthy();
+    expect((bar().getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.queryByRole("button", { name: "Clear" })).toBeNull();
+  });
+
+  it("takes no input, and leaves its keys to scrolling, copying and the browser", () => {
+    const { socket, show } = watch();
+    show(ended);
+    const sent = socket.sent.length;
+    act(() => screenOps.typed?.("rm -rf"));
+    expect(socket.sent).toHaveLength(sent);
+    expect((screenOps.term as unknown as { options: Record<string, unknown> }).options.disableStdin).toBe(true);
+    const key = (init: KeyboardEventInit) => screenOps.key!(new KeyboardEvent("keydown", init));
+    expect(key({ key: "PageUp", shiftKey: true })).toBe(true);
+    expect(key({ key: "PageUp" })).toBe(false);
+    expect(key({ key: "c", ctrlKey: true })).toBe(false);
+    expect(screenOps.wheel!(new WheelEvent("wheel"))).toBe(true);
+    expect(screenOps.ops.at(-1)).toContain("\x1b[?1000l");
+    expect(screen.queryByRole("button", { name: "Esc" })).toBeNull();
+  });
+
+  it("opens no socket again, whatever way the old one closes, and never retries", () => {
+    const { socket, show } = watch();
+    show(ended);
+    act(() => socket.end(1006));
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(FakeSocket.all).toHaveLength(1);
+    expect(screen.queryByText(/reconnect/i)).toBeNull();
+  });
+
+  it("drops a retry it was waiting on when it ended", () => {
+    const { socket, show } = watch();
+    act(() => socket.end(1006));
+    show(ended);
+    act(() => vi.advanceTimersByTime(120_000));
+    expect(FakeSocket.all).toHaveLength(1);
+  });
+
+  it("is freed when its page is left", () => {
+    const { view, show } = watch();
+    show(ended);
+    view.unmount();
+    expect(screenOps.disposed).toBe(1);
+  });
+
+  it("keeps its size, so its lines do not wrap again, when the page is resized", () => {
+    let resize = () => {};
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(callback: () => void) {
+          resize = callback;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    const { show } = watch();
+    show(ended);
+    const sized = screenOps.sized.length;
+    act(() => resize());
+    expect(screenOps.sized).toHaveLength(sized);
+  });
+
+  it("keeps Resume off until its state is ended, and while its machine is unreachable", () => {
+    const { show } = watch();
+    show({ records: [space(), closed, talked("idle")], kept: KEPT });
+    expect(bar().queryByText(/^Ended/)).toBeNull();
+    expect((bar().getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+    show({ ...ended, online: [] });
+    expect((bar().getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(bar().getByRole("button", { name: "Resume" }).title).toBe("Its machine is unreachable");
+  });
+
+  it("keeps the last screen above the bar through Resuming… and a refusal, which offers Forget", async () => {
+    vi.useRealTimers();
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({}, new Promise<Response>((resolve) => (answer = resolve)));
+    const at = (next: Shown) => page(next, new QueryClient());
+    let show: (next: Shown) => void = () => {};
+    function Page() {
+      const [next, setNext] = useState<Shown>({ records: [space(), live, talked("idle")] });
+      useEffect(() => {
+        show = setNext;
+      }, []);
+      return at(next);
+    }
+    await renderApp(<Page />);
+    act(() => FakeSocket.last().open());
+    act(() => FakeSocket.last().deliver(bytes("the gate passed")));
+    act(() => show(ended));
+    const ops = [...screenOps.ops];
+    fireEvent.click(bar().getByRole("button", { name: "Resume" }));
+    expect(((await bar().findByRole("button", { name: "Resuming…" })) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => answer(json(409, { error: "The branch auth-fix is checked out in another worktree" })));
+    expect((await bar().findByRole("alert")).textContent).toContain("The branch auth-fix is checked out in another worktree");
+    expect(bar().getByRole("button", { name: "Forget" })).toBeTruthy();
+    expect(screenOps.ops).toEqual(ops);
+    expect(screenOps.disposed).toBe(0);
+  });
+
+  it("reads Ended. with no Resume for a session with no conversation", () => {
+    const { show } = watch();
+    show({ records: [space(), closed, talked("failed", "")], kept: KEPT });
+    expect(bar().getByText("Ended.")).toBeTruthy();
+    expect(bar().queryByRole("button")).toBeNull();
+  });
+
+  it("names the session and its workspace on the page, and leaves that to the row in the peek", () => {
+    const { show, view } = watch();
+    show(ended);
+    expect(bar().getAllByText("auth-fix")).toHaveLength(2);
+    view.unmount();
+    const peeked = watch({ look: "flow" });
+    peeked.show(ended);
+    expect(bar().queryByText("auth-fix")).toBeNull();
+    expect(bar().getByRole("button", { name: "Resume" })).toBeTruthy();
+  });
+
+  it("keeps a stuck run's build session on its own page", () => {
+    const held = heldUp({ run: RUN, kind: "stuck", reason: "gate red three times", sessions: ["s1"], approved_at: "2026-12-01T00:00:00Z" });
+    const { show } = watch({ records: [space(), live, talked("idle", "c1", RUN)] });
+    show({ records: [space(), closed, talked("failed", "c1", RUN)], kept: KEPT, factory: { p1: { ...factoryStatus("p1", {}).p1, held_up: [held] } } });
+    expect(screen.getByText("gate red three times")).toBeTruthy();
+    expect(screen.queryByTestId("kept-bar")).toBeNull();
+    expect(screenOps.disposed).toBe(1);
+  });
+
+  it("keeps the last screen of a build session whose run is not stuck, which resumes through its run", () => {
+    const { show } = watch({ records: [space(), live, talked("idle", "c1", RUN)] });
+    show({ records: [space(), closed, talked("failed", "c1", RUN)], kept: KEPT });
+    expect(bar().getByText("Ended.")).toBeTruthy();
+    expect(bar().queryByRole("button")).toBeNull();
+    expect(screenOps.disposed).toBe(0);
+  });
+
+  it("shows the settled page, with no terminal, when it was not being watched", () => {
+    render(page({ records: ended.records }, new QueryClient()));
+    expect(FakeSocket.all).toHaveLength(0);
+    expect(screen.queryByTestId("kept-bar")).toBeNull();
+    expect(screen.getByRole("heading", { name: "auth-fix" })).toBeTruthy();
   });
 });
 
