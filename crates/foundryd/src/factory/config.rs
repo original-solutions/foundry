@@ -3412,6 +3412,17 @@ factory:
 
         const GH: &str = r#"gh() {
             printf '%s\n' "$@" >"$GH_ASKED"
+            if [ -n "${GH_ANSWERS_DIR:-}" ]; then
+                local rest="${2#*commits/}"
+                local sha="${rest%%/*}"
+                local file="$GH_ANSWERS_DIR/$sha"
+                [ -f "$file" ] || return 1
+                local ans
+                ans=$(cat "$file")
+                [ "$ans" = "none" ] && return 1
+                [ -n "$ans" ] && printf '%s\n' "$ans"
+                return 0
+            fi
             [ "$GH_ANSWER" != none ] && printf '%s\n' "$GH_ANSWER"
         }
         "#;
@@ -3440,6 +3451,29 @@ factory:
         }
 
         fn flags_set_on(dir: &Path, event: &Event, checks: &str) -> Vec<&'static str> {
+            run_flags_step(dir, event, Some(checks), None)
+        }
+
+        fn flags_set_by_commit(
+            dir: &Path,
+            event: &Event,
+            answers: &[(&str, &str)],
+        ) -> Vec<&'static str> {
+            let answers_dir = dir.join(".git/gh-answers");
+            let _ = std::fs::remove_dir_all(&answers_dir);
+            std::fs::create_dir_all(&answers_dir).unwrap();
+            for (sha, answer) in answers {
+                std::fs::write(answers_dir.join(sha), answer).unwrap();
+            }
+            run_flags_step(dir, event, None, Some(&answers_dir))
+        }
+
+        fn run_flags_step(
+            dir: &Path,
+            event: &Event,
+            checks: Option<&str>,
+            answers_dir: Option<&Path>,
+        ) -> Vec<&'static str> {
             let step = flags_step();
             assert_eq!(step["shell"].as_str(), Some("bash"));
             let output = dir.join(".git/flags");
@@ -3450,9 +3484,14 @@ factory:
                 .arg(format!("{GH}{}", step["run"].as_str().unwrap()))
                 .current_dir(dir)
                 .env("GH_ASKED", dir.join(".git/asked"))
-                .env("GH_ANSWER", checks)
                 .env("GITHUB_REPOSITORY", "o/r")
                 .env("GITHUB_OUTPUT", &output);
+            if let Some(checks) = checks {
+                script.env("GH_ANSWER", checks);
+            }
+            if let Some(answers_dir) = answers_dir {
+                script.env("GH_ANSWERS_DIR", answers_dir);
+            }
             for (name, value) in step["env"].as_mapping().unwrap() {
                 let value = match value.as_str().unwrap() {
                     "${{ github.event_name }}" => event.name,
@@ -3690,15 +3729,14 @@ factory:
             let head = commit(dir.path(), "docs/specs/a.png");
             git(dir.path(), &["checkout", "-q", "--detach", &fork]);
             let base = commit(dir.path(), "docs/specs/b.png");
-            main_is_at(dir.path(), &base);
             for event in [
                 pull_request(&base, &head),
                 push("refs/heads/foundry-queue/2515-1", &head),
             ] {
                 for (checks, flags) in [
                     (every_check_passed().as_str(), &[][..]),
-                    ("success changes\npending test (1)", &[][..]),
-                    ("success changes", &[][..]),
+                    ("success changes\npending test (1)", &FLAGS[..]),
+                    ("success changes", &FLAGS[..]),
                     ("success lint\nfailure web\npending e2e", &FLAGS[..]),
                     ("timed_out lint\nsuccess web", &FLAGS[..]),
                     ("success lint\ncancelled web", &FLAGS[..]),
@@ -3722,12 +3760,8 @@ factory:
             }
         }
 
-        fn main_is_at(dir: &Path, commit: &str) {
-            git(dir, &["update-ref", "refs/remotes/origin/main", commit]);
-        }
-
         #[test]
-        fn every_flag_is_set_on_the_tip_of_main_until_its_checks_have_finished() {
+        fn every_flag_is_set_when_no_first_parent_has_finished_checks() {
             let (dir, tip) = repo();
             let ahead = commit(dir.path(), "docs/specs/a.png");
             let head = commit(dir.path(), "docs/specs/b.png");
@@ -3744,35 +3778,16 @@ factory:
             for event in [pull_request(&tip, &head), push(candidate, &ahead)] {
                 let flags = |answer: &str| flags_set_on(dir.path(), &event, answer);
                 for answer in &unfinished {
-                    let what = format!("{} on {answer:?}", event.name);
-                    assert_eq!(flags(answer), FLAGS, "{what}: no main to read");
-                    main_is_at(dir.path(), &tip);
-                    assert_eq!(flags(answer), FLAGS, "{what}");
-                    git(
-                        dir.path(),
-                        &["update-ref", "-d", "refs/remotes/origin/main"],
-                    );
+                    assert_eq!(flags(answer), FLAGS, "{} on {answer:?}", event.name);
                 }
-                main_is_at(dir.path(), &tip);
                 assert_eq!(flags(&every_check_passed()), [""; 0], "{}", event.name);
-                git(
-                    dir.path(),
-                    &["update-ref", "-d", "refs/remotes/origin/main"],
-                );
             }
 
             for answer in &unfinished {
-                main_is_at(dir.path(), &tip);
                 assert_eq!(
                     flags_set_on(dir.path(), &push(candidate, &head), answer),
-                    [""; 0],
+                    FLAGS,
                     "a candidate built on the candidate ahead of it, on {answer:?}"
-                );
-                main_is_at(dir.path(), &head);
-                assert_eq!(
-                    flags_set_on(dir.path(), &pull_request(&tip, &ahead), answer),
-                    [""; 0],
-                    "a pull request that main has moved past, on {answer:?}"
                 );
             }
         }
@@ -4049,6 +4064,184 @@ factory:
                 assert_eq!(jobs[id]["runs-on"].as_str(), Some(runner), "{id}");
             }
         }
+
+        mod newest_passing_base_commit {
+            use super::*;
+
+            #[test]
+            fn pull_request_on_untested_commit_includes_its_paths() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "crates/foundryd/src/secrets.rs");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                    FLAGS
+                );
+            }
+
+            #[test]
+            fn pull_request_on_untested_docs_commit_skips_macos_and_release_cfg() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "docs/specs/b.png");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                    ["rust", "web", "e2e"]
+                );
+            }
+
+            #[test]
+            fn deleted_file_on_untested_commit_sets_web_and_e2e() {
+                let (dir, _) = repo();
+                let a = commit(dir.path(), "AGENTS.md");
+                let b = delete(dir.path(), "AGENTS.md");
+                let pr = commit(dir.path(), "crates/foundryd/src/factory/gate.rs");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                    ["rust", "web", "e2e"]
+                );
+            }
+
+            #[test]
+            fn queue_candidate_walks_past_unfinished_parent() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "crates/foundryd/src/secrets.rs");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(
+                        dir.path(),
+                        &push("refs/heads/foundry-queue/2515-1", &pr),
+                        &answers,
+                    ),
+                    FLAGS
+                );
+
+                let (dir2, a2) = repo();
+                let b2 = commit(dir2.path(), "docs/specs/b.png");
+                let pr2 = commit(dir2.path(), "web/a.ts");
+                let pending = every_check_but("test (3)", Some("pending"));
+                for b2_checks in ["", pending.as_str()] {
+                    let answers2 = [(a2.as_str(), passed.as_str()), (b2.as_str(), b2_checks)];
+                    assert_eq!(
+                        flags_set_by_commit(
+                            dir2.path(),
+                            &push("refs/heads/foundry-queue/2515-1", &pr2),
+                            &answers2,
+                        ),
+                        ["rust", "web", "e2e"]
+                    );
+                }
+            }
+
+            #[test]
+            fn walks_first_parent_only_on_merge_commit() {
+                let (dir, root) = repo();
+                let first_parent = commit(dir.path(), "docs/specs/a.png");
+                let untested = commit(dir.path(), "docs/specs/untested.png");
+                git(dir.path(), &["checkout", "-q", "--detach", &root]);
+                let second_parent = commit(dir.path(), "docs/specs/b.png");
+                git(dir.path(), &["checkout", "-q", "--detach", &untested]);
+                git(
+                    dir.path(),
+                    &["merge", "--no-ff", "-q", "-m", "merge", &second_parent],
+                );
+                let merge = git(dir.path(), &["rev-parse", "HEAD"]);
+                let pr = commit(dir.path(), "web/a.ts");
+                let failed = every_check_but("web", Some("failure"));
+                let passed = every_check_passed();
+                let answers = [
+                    (first_parent.as_str(), failed.as_str()),
+                    (untested.as_str(), ""),
+                    (second_parent.as_str(), passed.as_str()),
+                    (merge.as_str(), ""),
+                ];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&merge, &pr), &answers),
+                    FLAGS
+                );
+            }
+
+            #[test]
+            fn walks_first_parents_for_each_check_outcome_and_twenty_commit_limit() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "docs/specs/b.png");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+
+                for outcome in [
+                    every_check_but("test (3)", Some("pending")),
+                    every_check_but("web", Some("cancelled")),
+                    every_check_but("test (3)", None),
+                ] {
+                    let answers = [
+                        (a.as_str(), passed.as_str()),
+                        (b.as_str(), outcome.as_str()),
+                    ];
+                    assert_eq!(
+                        flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                        ["rust", "web", "e2e"],
+                        "walk past {outcome:?}"
+                    );
+                }
+
+                for outcome in [
+                    every_check_but("web", Some("failure")),
+                    every_check_but("lint", Some("timed_out")),
+                    "none".to_string(),
+                ] {
+                    let answers = [
+                        (a.as_str(), passed.as_str()),
+                        (b.as_str(), outcome.as_str()),
+                    ];
+                    assert_eq!(
+                        flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                        FLAGS,
+                        "stop with all suites on {outcome:?}"
+                    );
+                }
+
+                let (dir20, a20) = repo();
+                let mut prev = a20.clone();
+                let mut chain = vec![(a20, passed.clone())];
+                for i in 1..20 {
+                    let c = commit(dir20.path(), &format!("docs/specs/{i}.png"));
+                    chain.push((c.clone(), String::new()));
+                    prev = c;
+                }
+                let pr20 = commit(dir20.path(), "web/a.ts");
+                let refs20: Vec<(&str, &str)> = chain
+                    .iter()
+                    .map(|(s, a)| (s.as_str(), a.as_str()))
+                    .collect();
+                assert_eq!(
+                    flags_set_by_commit(dir20.path(), &pull_request(&prev, &pr20), &refs20),
+                    ["rust", "web", "e2e"],
+                    "passed commit at 20th place"
+                );
+
+                git(dir20.path(), &["checkout", "-q", &prev]);
+                let c20 = commit(dir20.path(), "docs/specs/20.png");
+                let pr21 = commit(dir20.path(), "web/a.ts");
+                chain.push((c20.clone(), String::new()));
+                let refs21: Vec<(&str, &str)> = chain
+                    .iter()
+                    .map(|(s, a)| (s.as_str(), a.as_str()))
+                    .collect();
+                assert_eq!(
+                    flags_set_by_commit(dir20.path(), &pull_request(&c20, &pr21), &refs21),
+                    FLAGS,
+                    "passed commit at 21st place"
+                );
+            }
+        }
     }
 
     mod a_merge_queue_candidate {
@@ -4096,17 +4289,17 @@ factory:
         }
 
         #[test]
-        fn a_push_has_a_group_of_its_ref_and_commit_and_a_pull_request_keeps_its_number() {
+        fn main_shares_one_non_cancelling_group_and_a_pull_request_keeps_its_number() {
             let tree = check();
             assert_eq!(
                 tree["concurrency"]["group"].as_str(),
                 Some(
-                    "check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
+                    "check-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'chore(release): ') && github.ref) || format('{0}-{1}', github.ref, github.sha) }}"
                 )
             );
             assert_eq!(
-                tree["concurrency"]["cancel-in-progress"].as_bool(),
-                Some(true)
+                tree["concurrency"]["cancel-in-progress"].as_str(),
+                Some("${{ github.event_name == 'pull_request' }}")
             );
         }
 

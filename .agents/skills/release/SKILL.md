@@ -58,7 +58,7 @@ git log --oneline --first-parent <base>..origin/main                            
 Done when you hold the highest tag, the last published release, the base, what ships, what is left out, and the open PRs.
 
 - Nothing listed as shipping: nothing new since the last release. Say so and stop.
-- A commit left out that the user needs (a fix the release exists for): wait for its run (`gh run watch`), then pick the base again. That wait is part of the release.
+- A commit left out that the user needs (a fix the release exists for): wait for its run (`gh run watch`), then pick the base again. If a commit's pending `check.yml` run on `main` was replaced by a newer push, wait for the newest run on `main` to finish — the commit ships through the next green commit after it. That wait is part of the release.
 - `top` differs from `shipped`: a tag was pushed and never published (step 5's code-change case). The new version still goes above `top`.
 
 ## 2. Plan and confirm
