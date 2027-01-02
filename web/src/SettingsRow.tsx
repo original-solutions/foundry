@@ -67,9 +67,14 @@ export function Section({ id, title, sub, action, land, className, children }: {
   );
 }
 
-export function changeMark({ changed = false, stale = false }: { changed?: boolean; stale?: boolean }) {
+const markEdges = {
+  border: { stale: "border-l-2 border-l-amber-400", changed: "border-l-2 border-l-sky-400", none: "border-l-2 border-l-transparent" },
+  inset: { stale: "shadow-[inset_2px_0_0_var(--color-amber-400)]", changed: "shadow-[inset_2px_0_0_var(--color-sky-400)]", none: "" },
+};
+
+export function changeMark({ changed = false, stale = false, edge = "border" }: { changed?: boolean; stale?: boolean; edge?: keyof typeof markEdges }) {
   return {
-    className: `border-l-2 ${stale ? "border-l-amber-400" : changed ? "border-l-sky-400" : "border-l-transparent"}`,
+    className: markEdges[edge][stale ? "stale" : changed ? "changed" : "none"],
     attributes: { "data-row": "", "data-changed": changed || undefined, "data-moved": stale || undefined },
   };
 }

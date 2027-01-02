@@ -170,7 +170,7 @@ const play = (list) => new Promise((resolve) => {
     const { code, prompt } = await play(steps);
     if (prompt === null) process.exit(code ?? 1);
     const message = await ask("/agent", { session: folder, cwd: process.cwd(), branch, tools, settings, turn, prompt });
-    steps = message === null ? ["wait_input"] : [{ stop: { last_assistant_message: message } }, "wait_prompt"];
+    steps = message === null ? ["wait_input"] : [{ print: message }, { stop: { last_assistant_message: message } }, "wait_prompt"];
   }
 })();
 `;

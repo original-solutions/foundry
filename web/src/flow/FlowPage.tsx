@@ -78,6 +78,20 @@ const view = (card: Placed) => recordViewed(card, titleOf(card));
 
 const hasPeek = (card: Placed) => card.kind === "run" || card.kind === "manual";
 
+const leftOf = (card: Placed): Placed => ({
+  ...card,
+  title: titleOf(card),
+  workspaces: [],
+  terminals: [],
+  shadows: undefined,
+  lead: undefined,
+  run: undefined,
+  ended: undefined,
+  ready: undefined,
+  reasons: undefined,
+  items: [],
+});
+
 export function boardKey(event: KeyboardEvent): boolean {
   if (event.metaKey || event.ctrlKey || event.altKey || typing(event.target)) return false;
   const target = event.target instanceof Element ? event.target : null;
@@ -308,7 +322,12 @@ export function FlowPage({
     if (router.history.location.state.blockedPushed === true) router.history.back();
     else void navigate({ to: ".", search: (s) => ({ ...s, blocked: undefined }), replace: true });
   };
-  if (chosen !== undefined && selected === undefined) {
+  const peeking = peekOpen && selected !== undefined && hasPeek(selected) ? selected : undefined;
+  const [last, setLast] = useState<Placed>();
+  if (peeking !== undefined && peeking !== last) setLast(peeking);
+  const [rowHeld, setRowHeld] = useState(false);
+  const left = useMemo(() => (last && peekOpen && rowHeld && chosen && selected === undefined && followed(all, chosen.key, chosen.id) === undefined ? leftOf(last) : undefined), [last, peekOpen, rowHeld, chosen, selected, all]);
+  if (chosen !== undefined && selected === undefined && left === undefined) {
     setChosen(undefined);
     setPeekOpen(false);
   }
@@ -317,7 +336,7 @@ export function FlowPage({
     view(card);
     setFacing({ key: card.key, id: idOf(card) });
   };
-  const peeking = peekOpen && selected !== undefined && hasPeek(selected) ? selected : undefined;
+  const peekCard = peeking ?? left;
   const shown = faced ?? peeking;
   const peeked = shown && idOf(shown);
   const { changes } = useChanges();
@@ -389,6 +408,11 @@ export function FlowPage({
       return;
     }
     if (event.key === " ") {
+      if (left !== undefined) {
+        event.preventDefault();
+        setPeekOpen(false);
+        return;
+      }
       if (selected === undefined) return;
       event.preventDefault();
       if (!hasPeek(selected)) return;
@@ -664,7 +688,7 @@ export function FlowPage({
           }}
         />
       )}
-      {peeking && <FlowPeek key={chosen?.key} card={peeking} projects={settings.projects} here={here} ahead={ahead.runs.get(peeking.key)} onClose={closePeek} />}
+      {peekCard && <FlowPeek key={chosen?.key} card={peekCard} left={left !== undefined} projects={settings.projects} here={here} ahead={peeking && ahead.runs.get(peeking.key)} onHold={setRowHeld} onClose={closePeek} />}
     </div>
   );
 }

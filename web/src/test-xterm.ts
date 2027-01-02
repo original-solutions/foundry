@@ -2,10 +2,14 @@ export const xtermMock = (activeLength: 0 | 1) => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options = {};
     loadAddon() {}
     open() {}
     focus() {}
     reset() {}
+    resize() {}
+    attachCustomKeyEventHandler() {}
+    attachCustomWheelEventHandler() {}
     write() {}
     onData() {
       return { dispose() {} };

@@ -58,6 +58,7 @@ describe("SettingsPage integrations", () => {
   it.each([
     ["/settings/director", "Director"],
     ["/settings/council", "Council"],
+    ["/settings/review-gate", "Review Gate"],
     ["/settings/council-gate", "Council Review Gate"],
     ["/settings/vims", "Vims"],
     ["/settings/integrations/vims", "Vims"],
@@ -75,7 +76,7 @@ describe("SettingsPage integrations", () => {
   it("keeps each entry's own address in the menu", async () => {
     await at("/settings/factory");
     expect(within(nav()).getAllByRole("link").map((l) => l.getAttribute("href"))).toEqual(
-      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "council-gate", "credentials", "integrations/vims", "browser", "labs"].map((at) => `/settings/${at}`),
+      ["factory", "projects", "schedules", "machines", "accounts", "skills", "director", "council", "review-gate", "council-gate", "credentials", "integrations/vims", "browser", "labs"].map((at) => `/settings/${at}`),
     );
   });
 });
@@ -94,7 +95,7 @@ describe("SettingsPage's way back on a phone", () => {
     expect(within(row).queryByRole("link")).toBeNull();
     expect(nav().className.split(" ")).toContain("max-[719px]:hidden");
     fireEvent.click(within(row).getByRole("button", { name: "All settings" }));
-    expect(within(await screen.findByRole("dialog", { name: "All settings" })).getAllByRole("link")).toHaveLength(13);
+    expect(within(await screen.findByRole("dialog", { name: "All settings" })).getAllByRole("link")).toHaveLength(14);
   });
 
   it.each([
@@ -239,7 +240,7 @@ describe("SettingsPage's menu look", () => {
     expect(Object.fromEntries(headings(nav()).map((h) => [h.textContent, groupColour(h)]))).toEqual(Object.fromEntries(Object.entries(colours).map(([title, token]) => [title, `var(${token})`])));
     const icons = headings(nav()).map((h) => h.querySelector("svg[aria-hidden]")!.innerHTML);
     expect(new Set(icons).size).toBe(5);
-    for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Council Review Gate", colours["Review Gates"]], ["Vims", colours.Integrations], ["This browser", colours.Personal]]) {
+    for (const [name, token] of [["Factory", colours.Operations], ["Council", colours.Intelligence], ["Review Gate", colours["Review Gates"]], ["Council Review Gate", colours["Review Gates"]], ["Vims", colours.Integrations], ["This browser", colours.Personal]]) {
       expect(groupColour(within(nav()).getByRole("link", { name: new RegExp(`^${name}(?! Review)`) }))).toBe(`var(${token})`);
     }
   });

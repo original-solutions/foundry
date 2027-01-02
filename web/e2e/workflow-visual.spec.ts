@@ -4,6 +4,7 @@ import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import type { FactoryConfig } from "../src/generated/rest";
 import type { DirectorSettings, ProjectFactory } from "../src/generated/wire";
+import { gateView } from "../src/review-gate-fixtures";
 import { appUrl, fromApi, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served, type Snapshot } from "./visual";
 
 type Theme = "dark" | "light";
@@ -36,6 +37,7 @@ const DIRECTOR: Partial<DirectorSettings> = { needs_info: "draft", stuck_retry: 
 
 const api: Api = {
   ...fleet.api,
+  "GET /api/review-gate/settings": gateView(),
   "GET /api/factory": { ...(fleet.api["GET /api/factory"] as object), projects: [{ id: PROJECT, name: NAME, factory: FACTORY, writer: null, status: null }] },
   [`GET /api/projects/${PROJECT}/factory-config`]: CONFIG,
 };

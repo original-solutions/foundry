@@ -25,6 +25,9 @@ vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     cols = 80;
     rows = 24;
+    options: Record<string, unknown> = {};
+    attachCustomKeyEventHandler() {}
+    attachCustomWheelEventHandler() {}
     loadAddon() {}
     open() {}
     focus() {}
@@ -1816,7 +1819,7 @@ describe("App", () => {
     });
 
     describe("council", () => {
-      it("opens the Council page at /settings/council from its nav entry, directly after Director, which counts its members, with the gate's entry next", async () => {
+      it("opens the Council page at /settings/council from its nav entry, directly after Director, which counts its members, with the Review Gate's and its own gate's entries next", async () => {
         daemonActions(factoryIs(fleetFactory));
         const r = await open("/settings", { ...live, settings: settings({ council: { members: [{}, { model: "sonnet" }] } }) });
         const nav = await screen.findByRole("navigation", { name: "Settings" });
@@ -1824,7 +1827,9 @@ describe("App", () => {
         expect(links.findIndex((t) => t.startsWith("Council"))).toBe(links.findIndex((t) => t.startsWith("Director")) + 1);
         const council = within(nav).getByRole("link", { name: /^Council(?! Review)/ });
         expect(council.textContent).toContain("2 voting members");
-        expect(links[links.findIndex((t) => t.startsWith("Council")) + 1]).toMatch(/^Council Review GateOff · optional/);
+        const after = links.slice(links.findIndex((t) => t.startsWith("Council")) + 1);
+        expect(after[0]).toMatch(/^Review Gate/);
+        expect(after[1]).toMatch(/^Council Review GateOff · optional/);
         fireEvent.click(council);
         await waitFor(() => expect(pathname(r)).toBe("/settings/council"));
         expect(await screen.findByRole("heading", { name: "Council" })).toBeDefined();
@@ -2239,7 +2244,7 @@ describe("App", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   };
 
-  it("ends a running session from the header's menu only after asking, then moves to the next tab once it is gone", async () => {
+  it("ends a running session from the header's menu only after asking, then keeps its last screen with Ended. and no Resume once it is gone, having got no prompt", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     const router = await open("/terminals/t1", live);
     fireEvent.click(screen.getByRole("tab", { name: /^shell/ }));
@@ -2263,8 +2268,34 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t1", "w1", "exited", { deleted: true, version: 2 }) };
     act(() => events.deliver(JSON.stringify(gone)));
-    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t2"));
-    expect(screen.queryByRole("tab", { name: /^sonnet/ })).toBeNull();
+    const bar = await screen.findByTestId("kept-bar");
+    expect(within(bar).getByText("Ended.")).toBeDefined();
+    expect(within(bar).queryByRole("button")).toBeNull();
+    expect(router.state.location.pathname).toBe("/terminals/t1");
+  });
+
+  it("leaves for the next tab when a person's own shell ends while it is open", async () => {
+    const router = await open("/terminals/t2", live);
+    const events = sockets("/api/events").at(-1)!;
+    act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: terminal(ME, "t2", "w1", "exited", { deleted: true, version: 2 }) })));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t1"));
+    expect(screen.queryByTestId("kept-bar")).toBeNull();
+  });
+
+  it("leaves for the board when the workspace of an open session that got no prompt is archived from its page", async () => {
+    let answer: (response: Response) => void = () => {};
+    mockActions(new Promise<Response>((resolve) => (answer = resolve)));
+    const router = await open("/terminals/t1", live);
+    fireEvent.click(within(await actionsFor(/^Actions for fix login \/ sonnet/)).getByRole("option", { name: "Archive fix login…" }));
+    fireEvent.click(within(await screen.findByRole("dialog", { name: "Archive fix login?" })).getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const events = sockets("/api/events").at(-1)!;
+    const shut = (id: string) => act(() => events.deliver(JSON.stringify({ type: "record", protocol: 1, record: terminal(ME, id, "w1", "exited", { deleted: true, version: 2 }) })));
+    shut("t2");
+    await act(async () => answer(new Response(null, { status: 204 })));
+    shut("t1");
+    await waitFor(() => expect(router.state.location.pathname).toBe("/"));
+    expect(screen.queryByTestId("kept-bar")).toBeNull();
   });
 
   it("puts the keyboard on the board's first card when the last terminal of the open workspace goes and the board takes its place", async () => {
@@ -2280,7 +2311,7 @@ describe("App", () => {
     await waitFor(() => expect(document.activeElement).toBe(first));
   });
 
-  it("ends a session that got a prompt and keeps its page open with its name and workspace, then Ended. once its state arrives", async () => {
+  it("ends a session that got a prompt and keeps its page open with its name and workspace under its last screen, then Ended. once its state arrives", async () => {
     const calls = mockActions(new Response(null, { status: 204 }));
     const talked = (state: "working" | "failed", version: number) => {
       const record = session(ME, "s1", "w1", "t1", state, { model: "sonnet", version });
@@ -2297,15 +2328,21 @@ describe("App", () => {
     const events = sockets("/api/events").at(-1)!;
     const gone: UiMessage = { type: "record", protocol: 1, record: terminal(ME, "t1", "w1", "exited", { deleted: true, version: 2 }) };
     act(() => events.deliver(JSON.stringify(gone)));
-    expect(await screen.findByRole("heading", { name: "fix login" })).toBeDefined();
+    const bar = await screen.findByTestId("kept-bar");
+    expect(within(bar).getAllByText("fix login")).toHaveLength(2);
+    expect(screen.getByTestId("terminal-pane").contains(bar)).toBe(true);
     expect(router.state.location.pathname).toBe("/terminals/t1");
-    expect(sockets("/api/terminals/t1").some((s) => s.live)).toBe(false);
     expect(screen.queryByText(/^Ended\./)).toBeNull();
+    expect((within(bar).getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(true);
+    const attached = sockets("/api/terminals/t1").length;
+    act(() => sockets("/api/terminals/t1").at(-1)!.close());
 
     const ended: UiMessage = { type: "record", protocol: 1, record: talked("failed", 3) };
     act(() => events.deliver(JSON.stringify(ended)));
     expect(await screen.findByText(/^Ended\./)).toBeDefined();
+    expect((within(bar).getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
     expect(router.state.location.pathname).toBe("/terminals/t1");
+    expect(sockets("/api/terminals/t1")).toHaveLength(attached);
   });
 
   it("says why a terminal could not be ended", async () => {

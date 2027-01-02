@@ -7,7 +7,7 @@ import { fleet, locate, type MachineView } from "./fleet";
 import { useSettledNow } from "./FleetView";
 import { ABSENT_AFTER, focusHolders, holdTerminalFocus, refocusTerminal, releaseTerminalFocus, usePanes } from "./panes";
 import { ATTACHED_MAX } from "./tabs";
-import { factoryStatus, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { factoryStatus, heldUp, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
 const IDS = ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8"];
@@ -467,6 +467,170 @@ describe("usePanes and a settled session", () => {
     click("close t1");
     await waitFor(() => expect(read().pathname).not.toBe("/terminals/t1"));
     expect(read().split).toBeNull();
+  });
+});
+
+describe("usePanes and the last screen of a session that ends while it is open", () => {
+  interface Sent {
+    records: AnyRecord[];
+    archiving?: string[];
+    factory?: Record<string, FactoryStatus>;
+    current?: boolean;
+  }
+  let send: (next: Sent) => void;
+  let watched: ReturnType<typeof usePanes>["watched"];
+
+  function WatchedProbe({ initial }: { initial: Sent }) {
+    const { terminalId } = useParams({ strict: false });
+    const pathname = useRouterState({ select: (s) => s.location.pathname });
+    const navigate = useNavigate();
+    const [{ records, archiving, factory, current }, setSent] = useState(initial);
+    useEffect(() => {
+      send = (next) => act(() => setSent(next));
+    }, []);
+    const now = useSettledNow(records);
+    const machines = useMemo(() => fleet(records, settings(), {}, [ME], ME, { now }), [records, now]);
+    const located = terminalId ? locate(machines, terminalId, undefined, undefined, records) : undefined;
+    const panes = usePanes({ terminalId, machines, records, located, now, factory, archiving, current });
+    useEffect(() => {
+      watched = panes.watched;
+    });
+    return (
+      <div>
+        {IDS.map((id) => (
+          <span key={id}>
+            <button onClick={() => void navigate({ to: "/terminals/$terminalId", params: { terminalId: id } })}>go {id}</button>
+            <button onClick={() => panes.openBeside(id)}>beside {id}</button>
+          </span>
+        ))}
+        <output aria-label="panes">{JSON.stringify({ attached: panes.attached, split: panes.split ?? null, pair: panes.pair ?? null, changed: [...panes.changed], pathname })}</output>
+      </div>
+    );
+  }
+
+  const GATE = "fac/9-1-g1";
+  const space = (name = "fix login", extra: Parameters<typeof workspace>[3] = {}) => workspace(ME, "w1", name, extra);
+  const talk = (id: string, at: string, state: "idle" | "finished", conversation?: string, run?: string): AnyRecord => {
+    const record = session(ME, id, "w1", at, state, { since: Date.now() - 1000, version: state === "idle" ? 1 : 2 });
+    return { ...record, body: { ...record.body, ...(conversation && { conversation }), ...(run && { run }) } } as AnyRecord;
+  };
+  const shut = (id: string) => terminal(ME, id, "w1", "exited", { deleted: true, version: 2 });
+  const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 50)));
+  const here = (...rest: AnyRecord[]) => [sample(ME, 1), ...rest];
+
+  it("keeps the page of a session with a conversation, as settled", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), talk("s1", "t1", "idle", "c1")) }} />, "/terminals/t1");
+    expect(watched.t1).toMatchObject({ name: "opus", workspace: "fix login" });
+    expect(watched.t1.ended).toBeUndefined();
+    send({ records: here(space(), shut("t1"), talk("s1", "t1", "finished", "c1")) });
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(watched.t1).toMatchObject({ name: "opus", workspace: "fix login", ended: "settled" });
+  });
+
+  it("keeps the page of a session with no conversation when its terminal and its workspace both go, past other tabs", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), talk("s1", "t1", "idle")) }} />, "/terminals/t1");
+    send({ records: here(space("fix login", { deleted: true, version: 2 }), shut("t1"), shut("t2"), talk("s1", "t1", "finished")) });
+    await settle();
+    expect(read()).toMatchObject({ pathname: "/terminals/t1", attached: ["t1"] });
+    expect(watched.t1).toMatchObject({ name: "opus", workspace: "fix login", ended: "gone" });
+  });
+
+  it("keeps the page of a session with no conversation whose records all went while the page was out of contact", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), talk("s1", "t1", "idle")), current: true }} />, "/terminals/t1");
+    vi.useFakeTimers();
+    try {
+      send({ records: here(), current: true });
+      expect(watched.t1.ended).toBeUndefined();
+      await act(() => vi.advanceTimersByTimeAsync(ABSENT_AFTER * 2));
+      expect(read().pathname).toBe("/terminals/t1");
+      expect(watched.t1).toMatchObject({ name: "opus", workspace: "fix login", ended: "gone" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps either side of a split", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), talk("s1", "t1", "idle"), talk("s2", "t2", "idle", "c2")) }} />, "/terminals/t1");
+    click("beside t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    send({ records: here(space(), shut("t1"), terminal(ME, "t2", "w1"), talk("s1", "t1", "finished"), talk("s2", "t2", "idle", "c2")) });
+    await settle();
+    expect(read()).toMatchObject({ pathname: "/terminals/t2", pair: { left: "t1", right: "t2" } });
+    expect(watched.t1.ended).toBe("gone");
+    send({ records: here(space(), shut("t1"), shut("t2"), talk("s1", "t1", "finished"), talk("s2", "t2", "finished", "c2")) });
+    await settle();
+    expect(read()).toMatchObject({ pathname: "/terminals/t2", pair: { left: "t1", right: "t2" } });
+    expect(watched).toMatchObject({ t1: { ended: "gone" }, t2: { ended: "settled" } });
+  });
+
+  it("leaves a person's own shell as before, in a plain workspace and as a plain workspace's setup", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space("fix login", { setup: "t1" }), terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1")) }} />, "/terminals/t1");
+    send({ records: here(space("fix login", { setup: "t1" }), shut("t1"), terminal(ME, "t2", "w1")) });
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    send({ records: here(space("fix login", { deleted: true, version: 2 }), shut("t1"), shut("t2")) });
+    await waitFor(() => expect(read().pathname).toBe("/"));
+  });
+
+  it("keeps a factory workspace's setup terminal, and no other shell in it", async () => {
+    const open = [terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1")];
+    await renderApp(<WatchedProbe initial={{ records: here(space(GATE, { setup: "t1" }), ...open) }} />, "/terminals/t1");
+    send({ records: here(space(GATE, { setup: "t1" }), shut("t1"), terminal(ME, "t2", "w1")) });
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(watched.t1.ended).toBe("gone");
+    click("go t2");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t2"));
+    send({ records: here(space(GATE, { deleted: true, version: 2 }), shut("t1"), shut("t2")) });
+    await waitFor(() => expect(read().pathname).toBe("/"));
+  });
+
+  it("leaves a session with no conversation whose workspace is archived from this page, and keeps one with a conversation", async () => {
+    const gone = space("fix login", { deleted: true, version: 2 });
+    const live = (conversation?: string) => here(space(), terminal(ME, "t1", "w1"), talk("s1", "t1", "idle", conversation));
+    const { unmount } = await renderApp(<WatchedProbe initial={{ records: live(), archiving: ["w1"] }} />, "/terminals/t1");
+    send({ records: here(gone, shut("t1"), talk("s1", "t1", "finished")), archiving: ["w1"] });
+    await waitFor(() => expect(read().pathname).toBe("/"));
+    unmount();
+    await renderApp(<WatchedProbe initial={{ records: live("c1"), archiving: ["w1"] }} />, "/terminals/t1");
+    send({ records: here(gone, shut("t1"), talk("s1", "t1", "finished", "c1")), archiving: ["w1"] });
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(watched.t1.ended).toBe("settled");
+  });
+
+  it("does not keep the screen of a stuck run's build session, which keeps its own page", async () => {
+    const run = "o__r__9__1";
+    const held = heldUp({ run, kind: "stuck", reason: "gate red", sessions: ["s1"] });
+    const factory = { p1: { ...factoryStatus("p1", {}).p1, held_up: [held] } };
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), talk("s1", "t1", "idle", "c1", run)) }} />, "/terminals/t1");
+    send({ records: here(space(), shut("t1"), talk("s1", "t1", "finished", "c1", run)), factory });
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(watched.t1).toBeUndefined();
+  });
+
+  it("frees the last screen when its page is left, and opening it again keeps nothing", async () => {
+    const records = (over: boolean) => here(space(), over ? shut("t1") : terminal(ME, "t1", "w1"), terminal(ME, "t2", "w1"), talk("s1", "t1", over ? "finished" : "idle", "c1"));
+    await renderApp(<WatchedProbe initial={{ records: records(false) }} />, "/terminals/t1");
+    send({ records: records(true) });
+    await settle();
+    expect(read().attached).toEqual(["t1"]);
+    click("go t2");
+    await waitFor(() => expect(read().attached).toEqual(["t2"]));
+    click("go t1");
+    await waitFor(() => expect(read().pathname).toBe("/terminals/t1"));
+    await settle();
+    expect(read().pathname).toBe("/terminals/t1");
+    expect(watched.t1).toBeUndefined();
+  });
+
+  it("leaves a settled session's last screen once the session is forgotten", async () => {
+    await renderApp(<WatchedProbe initial={{ records: here(space(), terminal(ME, "t1", "w1"), talk("s1", "t1", "idle", "c1")) }} />, "/terminals/t1");
+    send({ records: here(space(), shut("t1"), talk("s1", "t1", "finished", "c1")) });
+    await settle();
+    send({ records: here(space(), shut("t1"), { ...talk("s1", "t1", "finished", "c1"), version: 3, deleted: true }) });
+    await waitFor(() => expect(read().pathname).toBe("/"));
   });
 });
 

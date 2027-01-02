@@ -13,7 +13,7 @@ const pages = [
   { group: "Personal", path: "/settings/browser", name: "This browser" },
 ] as const;
 
-const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Review Gates", "Council Review Gate", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
+const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Review Gates", "Review Gate", "Council Review Gate", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
 const titles = ["Operations", "Intelligence", "Review Gates", "Integrations", "Personal"];
 
 const listed = (scope: Locator) =>

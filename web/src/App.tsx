@@ -19,6 +19,7 @@ import { useNewTask } from "./NewTask";
 import { rootSearch, useOnFlow } from "./routing";
 import { StepsPanel, type StepsOf } from "./StepsPanel";
 import { usePanes } from "./panes";
+import { useArchiving } from "./Archive";
 import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
@@ -69,7 +70,8 @@ function Layout() {
     : located.session
       ? { kind: "session", id: located.session, name: located.name, title: located.title, glyph: located.glyph, label: located.label, workspace: located.workspace.id }
       : { kind: "shell", name: located.name };
-  const { attached, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located, now, factory: state.factory, current: sent.synced && !stale && !sent.hostsWithheld, hostSessions: state.hostSessions });
+  const archiving = useArchiving();
+  const { attached, watched, split, pair, changed, closePane, openBeside, closeSplit, land } = usePanes({ terminalId, machines, records: state.records, located, now, factory: state.factory, current: sent.synced && !stale && !sent.hostsWithheld, hostSessions: state.hostSessions, archiving });
   const landRef = useRef(land);
   useEffect(() => {
     landRef.current = land;
@@ -212,6 +214,7 @@ function Layout() {
                               id={id}
                               running={terminalRunning(state, id)}
                               active={id === terminalId}
+                              kept={watched[id]?.ended && watched[id]}
                               name={where?.name}
                               command={!!where && !where.session}
                               glyph={where?.glyph}
