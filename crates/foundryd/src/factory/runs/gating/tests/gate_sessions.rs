@@ -5236,6 +5236,65 @@ mod a_receipt_rejected_only_for_its_form {
         }
     }
 
+    mod a_rejection_while_the_secret_store_is_unread {
+        use super::*;
+        use crate::secrets::HIDDEN_UNREADABLE;
+
+        fn waits_then_is_read(text: &str) -> (Rig, RunId) {
+            let (mut rig, run, hub) = on();
+            rig.sim.set_body(TWO);
+            placed(&mut rig, &run, 1);
+            session_ended_its_turn(&mut rig, &run);
+            let steps = rig.steps(&run);
+            let events = rig.events(&run).len();
+            rig.tracker = Hiding::new(
+                hub.clone(),
+                Arc::new(|text: &str| {
+                    if text.contains("rejected:") {
+                        HIDDEN_UNREADABLE.to_owned()
+                    } else {
+                        text.to_owned()
+                    }
+                }),
+            );
+            rig.worker.on_start_session(Ok(gsession(2)));
+            rig.worker.on_factory_file(Ok(receipt(text)));
+            let waits = try_go(&rig, &run).map_err(|error| error.to_string());
+            assert!(
+                waits.as_ref().is_err_and(|waits| waits
+                    .contains("the gate's verdict waits: the secret store could not be read")),
+                "{waits:?}"
+            );
+            assert_eq!(rig.steps(&run), steps);
+            assert_eq!(rig.events(&run).len(), events);
+            assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+            assert_eq!(starts(&rig).len(), 1);
+            assert!(!ended(&rig, 1));
+
+            rig.tracker = Hiding::new(hub, Arc::new(|text: &str| text.to_owned()));
+            rig.worker.on_factory_file(Ok(receipt(text)));
+            go(&rig, &run);
+            (rig, run)
+        }
+
+        #[test]
+        fn leaves_the_one_ask_for_the_next_pass_which_quotes_it() {
+            let (rig, run) = waits_then_is_read(&missing_runs());
+            assert_eq!(step_count(&rig, &run, ASKED), 1);
+            let bodies = bodies(&rig);
+            assert_eq!(bodies.len(), 2);
+            assert!(bodies[1].contains(NO_TEST_LINE_TEXT), "{}", bodies[1]);
+        }
+
+        #[test]
+        fn leaves_the_send_back_for_the_next_pass_which_records_it() {
+            let (rig, run) = waits_then_is_read(&format!("{FAILING}\n{NO_TEST_LINE}"));
+            assert!(has_step(&rig, &run, "gate-receipt-failed 1"));
+            let recorded = Log::read(&rig.events(&run)).tails[&gate::name(&run, 1)].clone();
+            assert!(recorded.contains(NO_TEST_LINE_TEXT), "{recorded}");
+        }
+    }
+
     mod the_session_asked_again_is_still_running {
         use super::*;
 
