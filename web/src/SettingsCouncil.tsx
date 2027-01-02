@@ -169,13 +169,13 @@ export const SettingsCouncil: FC<PageProps> = ({ state, machines, here }) => {
   return (
     <div ref={root}>
       <CouncilMembers fleet={{ state, machines, factoryModel, factoryEffort }} saved={saved} access={members} onSaved={onSaved}>
-        <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} factoryModel={factoryModel} factoryEffort={factoryEffort} onSaved={onSaved} />
+        <Form saved={saved} access={access} models={reportedModels("codex", state.held, machines)} antigravityModels={reportedModels("antigravity", state.held, machines).map((m) => m.model)} grokModels={reportedModels("grok", state.held, machines).map((m) => m.model)} factoryModel={factoryModel} factoryEffort={factoryEffort} onSaved={onSaved} />
       </CouncilMembers>
     </div>
   );
 };
 
-function Form({ saved, access, models, antigravityModels, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; antigravityModels: string[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
+function Form({ saved, access, models, antigravityModels, grokModels, factoryModel, factoryEffort, onSaved }: { saved: CouncilSettings; access: Access; models: Required<AgentHeldModel>[]; antigravityModels: string[]; grokModels: string[]; factoryModel?: string; factoryEffort?: string; onSaved: (settings: CouncilSettings) => void }) {
   const id = useId();
   const [from, setFrom] = useState(saved);
   const [seen, setSeen] = useState(saved);
@@ -333,7 +333,7 @@ function Form({ saved, access, models, antigravityModels, factoryModel, factoryE
               )}
               {agent === "grok" && (
                 <>
-                  {modelRow(seat, "grok_model", "Grok model", "The model this seat reviews with on Grok.")}
+                  {modelRow(seat, "grok_model", "Grok model", "The model this seat reviews with on Grok.", grokModels)}
                   {agentRow(seat, "grok_effort", "Grok effort", "The effort this seat reviews at on Grok.", (control) => (
                     <SettingEffort
                       id={control}

@@ -1,4 +1,5 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NewSession } from "./NewSession";
 import { emptyState } from "./fleet";
@@ -117,6 +118,63 @@ describe("New Session on Grok", () => {
   it("shows no skills note without a hub", async () => {
     const { dialog } = await onGrok();
     expect(within(dialog).queryByText(/skills folders/)).toBeNull();
+  });
+});
+
+describe("New Session with the models this machine's Grok accounts can use", () => {
+  const listing: AgentHeld = { ...grok, models: [{ model: "grok-4.7" }, { model: "grok-4.5" }] };
+  const rows = (popover: ReturnType<typeof within>) => within(popover.getByRole("group", { name: "Models" })).getAllByRole("button");
+  const pressed = (popover: ReturnType<typeof within>) => rows(popover).filter((row) => row.getAttribute("aria-pressed") === "true").map((row) => row.textContent);
+
+  it("offers them under Grok's own default, with every effort, and sends the one picked", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const { dialog, popover } = await onGrok({ agents: [listing] });
+    expect(popover.queryByRole("textbox", { name: "Model" })).toBeNull();
+    expect(rows(popover).map((row) => row.textContent)).toEqual(["Grok's own default", "grok-4.7", "grok-4.5"]);
+    expect(pressed(popover)).toEqual(["Grok's own default"]);
+    const effort = popover.getByRole("combobox", { name: "Effort" });
+    expect(within(effort).getAllByRole("option").map((option) => option.textContent?.toLowerCase())).toEqual(["auto", ...EFFORTS]);
+    fireEvent.change(effort, { target: { value: "max" } });
+    fireEvent.click(popover.getByRole("button", { name: "grok-4.5" }));
+    expect(pressed(await picker(dialog))).toEqual(["grok-4.5"]);
+    expect(await sent(dialog, calls)).toEqual({ model: "grok-4.5", provider: "grok", effort: "max", account: "grok/home" });
+  });
+
+  it("goes back to Grok's own default after another model was picked", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    const { dialog, popover } = await onGrok({ agents: [listing] });
+    fireEvent.click(popover.getByRole("button", { name: "grok-4.5" }));
+    const again = await picker(dialog);
+    fireEvent.change(again.getByRole("textbox", { name: "Search models" }), { target: { value: "own default" } });
+    fireEvent.click(again.getByRole("button", { name: "Grok's own default" }));
+    expect(pressed(await picker(dialog))).toEqual(["Grok's own default"]);
+    expect(await sent(dialog, calls)).toEqual({ model: "", provider: "grok", account: "grok/home" });
+  });
+
+  it("still shows and sends a typed model that the machine's list does not have when it arrives", async () => {
+    const calls = mockFetch(json(201, { id: "s2" }));
+    function ListArrives() {
+      const [agents, setAgents] = useState([grok]);
+      return (
+        <>
+          <button type="button" onClick={() => setAgents([listing])}>
+            the list arrives
+          </button>
+          {page({ agents })}
+        </>
+      );
+    }
+    await renderApp(<ListArrives />);
+    fireEvent.click(await screen.findByRole("button", { name: "New session" }));
+    const dialog = await screen.findByRole("dialog");
+    const popover = await picker(dialog);
+    fireEvent.click(popover.getByRole("button", { name: "Grok" }));
+    fireEvent.change(popover.getByRole("textbox", { name: "Model" }), { target: { value: "grok-next" } });
+    fireEvent.click(screen.getByText("the list arrives"));
+    const listed = await picker(dialog);
+    expect(rows(listed).map((row) => row.textContent)).toEqual(["Grok's own default", "grok-4.7", "grok-4.5", "grok-next"]);
+    expect(pressed(listed)).toEqual(["grok-next"]);
+    expect(await sent(dialog, calls)).toEqual({ model: "grok-next", provider: "grok", account: "grok/home" });
   });
 });
 

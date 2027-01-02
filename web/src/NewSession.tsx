@@ -2,7 +2,7 @@ import { useMutation } from "@tanstack/react-query";
 import { useContext, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { CheckIcon, ChevronDownSmallIcon, ChevronIcon, ChevronUpIcon, FolderGitIcon, LogOutIcon, TriangleAlertIcon } from "./accountIcons";
-import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
+import { accountsRead, agentsOn, ANTIGRAVITY_SKILLS, antigravityPays, antigravityPick, antigravityRefusal, CODEX_SKILLS, codexPick, defaultAccount, defaultProvider, dots, GROK_BUTTONS, GROK_SKILLS, grokAccounts, grokPick, grokRefusal, groupAccounts, isKey, payLabel, providerLabel, providerOn, sessionDefaults, startEffort, tones, words, type AntigravityRefusal, type GrokRefusal, usesGateway, type SessionProvider } from "./accounts";
 import { accentButton, AddAccount, AddClaudeAccount, DialogHead, outlined, plainButton, scrim, shadow, useAntigravitySignIn, Words, type AddAccountOpen } from "./AddAccount";
 import { ApiError, type SessionPick } from "./api";
 import { EffortPicker } from "./EffortPicker";
@@ -297,7 +297,7 @@ export function NewSession({
   const codex = provider === "codex" ? codexPick(on.agents.codex?.models, codexModel, codexEffort) : undefined;
   const antigravity = provider === "antigravity" ? on.agents.antigravity : undefined;
   const grok = provider === "grok" ? on.agents.grok : undefined;
-  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : grok ? codexPick(undefined, grokModel, grokEffort) : codex;
+  const agent = antigravity ? antigravityPick(antigravity.models, antigravityModel) : grok ? grokPick(grok.models, grokModel, grokEffort) : codex;
   const chosenModel = agent?.model ?? model ?? defaults.model;
   const choosing = agent !== undefined || (machine !== undefined && takesStartChoices(machine, fleet?.capabilities ?? {}, view?.here));
   const chosenEffort = agent ? agent.effort : choosing ? (effort ?? startEffort(defaults.effort)) : undefined;

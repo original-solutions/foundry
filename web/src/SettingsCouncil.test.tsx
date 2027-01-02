@@ -727,12 +727,41 @@ describe("a council seat on any open agent", () => {
         expect(options()).toEqual(["Choose a model", "gemini-4-neon-low", "gemini-4-neon-high", antigravity.model]);
       });
 
-      it("takes a typed model when no machine reports one, and always for Grok", async () => {
+      it("takes a typed model when no machine reports one, for Antigravity and for Grok", async () => {
         await showHeld({ [ME]: holding() });
         pick("Intent", "Agent", "antigravity");
         expect(field("Intent", "Antigravity model").tagName).toBe("INPUT");
         pick("Intent", "Agent", "grok");
         expect(field("Intent", "Grok model").tagName).toBe("INPUT");
+      });
+
+      describe("and for Grok", () => {
+        const reporting = (...models: string[]): MachineHeld => ({ ...holding(), agents: [{ provider: "grok", models: models.map((model) => ({ model })) }] });
+        const both = { [ME]: reporting("grok-4.7"), [OTHER]: reporting("grok-4.7", "grok-4.6") };
+        const listed = () => [...(field("Intent", "Grok model") as HTMLSelectElement).options].map((o) => o.textContent);
+        const efforts = () => [...(field("Intent", "Grok effort") as HTMLSelectElement).options].map((o) => o.value).filter(Boolean);
+
+        it("offers every model a machine of the fleet reports for Grok, with every effort, and posts the one picked", async () => {
+          const answer: CouncilSettings = { correctness: {}, shipping_risk: {}, intent: { agent: { provider: "grok", model: "grok-4.6", effort: "max" } } };
+          const calls = await showHeld(both, undefined, json(200, { settings: answer }));
+          pick("Intent", "Agent", "grok");
+          expect(listed()).toEqual(["Choose a model", "grok-4.7", "grok-4.6"]);
+          expect(efforts()).toEqual([...EFFORTS]);
+          pick("Intent", "Grok model", "grok-4.6");
+          pick("Intent", "Grok effort", "max");
+          await save();
+          expect(body(calls)).toEqual(answer);
+        });
+
+        it("keeps a stored model no machine reports, also on save", async () => {
+          const answer: CouncilSettings = { correctness: {}, shipping_risk: {}, intent: { agent: { ...grok, effort: "low" } } };
+          const calls = await showHeld(both, { intent: { agent: grok } }, json(200, { settings: answer }));
+          expect(field("Intent", "Grok model").value).toBe(grok.model);
+          expect(listed()).toEqual(["Choose a model", "grok-4.7", "grok-4.6", grok.model]);
+          pick("Intent", "Grok effort", "low");
+          await save();
+          expect(body(calls)).toEqual(answer);
+        });
       });
     });
 

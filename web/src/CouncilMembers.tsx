@@ -179,7 +179,7 @@ function MemberDialog({ fleet, member, pending, problem, onClose, onEdit, onSubm
                   {listed && (
                     <>
                       <InfoIcon size={16} className="relative top-px shrink-0 max-md:hidden" />
-                      Only models available on this account are listed.
+                      {texts.provider === "grok" ? "Models offered by the Grok accounts on this account's machines are listed." : "Only models available on this account are listed."}
                     </>
                   )}
                 </p>

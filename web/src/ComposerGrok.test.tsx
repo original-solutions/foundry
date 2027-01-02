@@ -106,6 +106,55 @@ describe("the composer on Grok", () => {
     await waitFor(() => expect(sessions(calls)).toEqual([{ model: "grok-next", provider: "grok", effort: "xhigh", account: "grok/m1-Work", prompt: "look" }]));
   });
 
+  describe("with the models the machine's accounts can use", () => {
+    const listing: AgentHeld = { ...grok, models: [{ model: "grok-4.7" }, { model: "grok-4.5" }] };
+    const rows = (popover: ReturnType<typeof within>) => within(popover.getByRole("group", { name: "Models" })).getAllByRole("button");
+    const pressed = (popover: ReturnType<typeof within>) => rows(popover).filter((row) => row.getAttribute("aria-pressed") === "true").map((row) => row.textContent);
+
+    it("offers them under Grok's own default and every effort, and sends the one picked", async () => {
+      const calls = daemon();
+      await show([listing]);
+      type("look");
+      const popover = await pick("Grok");
+      expect(popover.queryByRole("textbox", { name: "Model" })).toBeNull();
+      expect(rows(popover).map((row) => row.textContent)).toEqual(["Grok's own default", "grok-4.7", "grok-4.5"]);
+      expect(pressed(popover)).toEqual(["Grok's own default"]);
+      fireEvent.click(popover.getByRole("button", { name: "grok-4.5" }));
+      expect(screen.getByRole("button", { name: "Model grok-4.5" })).toBeDefined();
+      expect([...effort().options].map((o) => o.value).filter((value) => value !== "")).toEqual([...EFFORTS]);
+      fireEvent.click(start());
+      await waitFor(() => expect(sessions(calls)).toEqual([{ model: "grok-4.5", provider: "grok", account: "grok/m1-home", prompt: "look" }]));
+    });
+
+    it("goes back to Grok's own default after another model was picked", async () => {
+      const calls = daemon();
+      await show([listing]);
+      type("look");
+      fireEvent.click((await pick("Grok")).getByRole("button", { name: "grok-4.5" }));
+      fireEvent.click((await openPicker()).getByRole("button", { name: "Grok's own default" }));
+      expect(screen.getByRole("button", { name: "Model Grok's own default" })).toBeDefined();
+      fireEvent.click(start());
+      await waitFor(() => expect(sessions(calls)).toEqual([{ model: "", provider: "grok", account: "grok/m1-home", prompt: "look" }]));
+    });
+
+    it("still shows and sends a draft's model that the machine does not list", async () => {
+      const calls = daemon();
+      await show([listing]);
+      type("look");
+      await pick("Grok");
+      await on("m2");
+      const typed = (await openPicker()).getByRole("textbox", { name: "Model" });
+      fireEvent.change(typed, { target: { value: "grok-next" } });
+      await on("m1");
+      expect(screen.getByRole("button", { name: "Model grok-next" })).toBeDefined();
+      const popover = await openPicker();
+      expect(rows(popover).map((row) => row.textContent)).toEqual(["Grok's own default", "grok-4.7", "grok-4.5", "grok-next"]);
+      expect(pressed(popover)).toEqual(["grok-next"]);
+      fireEvent.click(start());
+      await waitFor(() => expect(sessions(calls)).toEqual([{ model: "grok-next", provider: "grok", account: "grok/m1-home", prompt: "look" }]));
+    });
+  });
+
   it("goes to the new machine's first account when the machine changes", async () => {
     const calls = daemon();
     await show();
