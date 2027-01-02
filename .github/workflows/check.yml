@@ -208,7 +208,7 @@ jobs:
           fi
           flag rust "$rust"
           flag web "$web"
-          flag e2e "$rust|$web|docs/specs/(flow-board|workflow|ai-accounts|council-decisions|settings-design)/"
+          flag e2e "$rust|$web|docs/specs/(flow-board|workflow|ai-accounts|council-decisions|settings-design|review-gate)/"
           flag release_cfg "$shared|crates/foundryd/src/($RELEASE_CFG_MODULES)"
           flag macos "$shared|crates/foundryd/src/(lib\.rs$|main\.rs$|$MACOS_MODULES|$MACOS_CODE)|crates/foundryd/tests/($MACOS_TESTS)"
 
