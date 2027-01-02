@@ -1139,7 +1139,6 @@ mod fits_one_comment {
     use super::super::super::state::{blocks_without, read as read_body};
     use super::super::{finding, new, site};
     use super::*;
-    use crate::factory::github::gh::testing::fake_gh;
     use crate::factory::review::last_state_block;
 
     const LIMIT: usize = 65_536;
@@ -1621,6 +1620,8 @@ mod fits_one_comment {
 
     #[test]
     fn a_comment_of_wide_characters_reaches_gh_whole() {
+        use std::os::unix::fs::PermissionsExt;
+
         let wide = |count: usize| Reviewed {
             binary: vec!["界".repeat(count)],
             ..review(&Past::default())
@@ -1629,17 +1630,20 @@ mod fits_one_comment {
         let reviewed = wide(1 + LIMIT - size(&whole_body(&now, &wide(1))));
         let dir = tempfile::tempdir().unwrap();
         let got = dir.path().join("got");
-        let program = fake_gh(
-            dir.path(),
-            &format!(
-                "case \"$*\" in\n\
+        let program = dir.path().join("gh");
+        std::fs::write(
+            &program,
+            format!(
+                "#!/bin/sh\ncase \"$*\" in\n\
                  */7/comments?per*) echo '[]' ;;\n\
                  *--method*) cat > '{}'; echo 5 ;;\n\
                  *) echo {FIRST} ;;\n\
-                 esac",
+                 esac\n",
                 got.display()
             ),
-        );
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let clock = Arc::new(FakeClock::new());
         let gh =
             GhCli::new(POSTER, TOKEN, clock, Budgets::default().of(POSTER)).with_program(&program);
