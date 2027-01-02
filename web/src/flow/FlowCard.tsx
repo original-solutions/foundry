@@ -378,7 +378,7 @@ export function FlowCard({
   machines: MachineView[];
   typical: number | undefined;
   selected?: boolean;
-  onPick?: (event: MouseEvent) => void;
+  onPick?: (event: MouseEvent, keep?: boolean) => void;
   reach?: Reach;
   stranded?: { cards: Placed[]; since: number | undefined; onGo: (card: Placed) => void };
 }) {
@@ -429,7 +429,7 @@ export function FlowCard({
             </p>
           )}
           {need && clamps && need.reason.length > WHOLE_REASON_AFTER && (
-            <button type="button" onClick={(event) => onPick?.(event)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
+            <button type="button" onClick={(event) => onPick?.(event, true)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
               Whole reason
             </button>
           )}
