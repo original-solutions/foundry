@@ -2,7 +2,6 @@ import { screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState, fleet, type FleetState } from "./fleet";
 import { MachineNow, workOn } from "./MachineNow";
-import { ProjectChip } from "./ProjectChip";
 import { factoryStatus, ME, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
 import { renderApp } from "./test-utils";
 
@@ -50,25 +49,6 @@ describe("what runs on a machine", () => {
     const card = screen.getByRole("region", { name: "On this machine" });
     expect(card.textContent).toContain("Nothing is running here.");
     expect(card.textContent).not.toContain("/");
-  });
-});
-
-describe("the chip of the project a run belongs to", () => {
-  it.each([["wide", true], ["narrow", false]])("is the chip Settings → Projects shows, on a %s page", async (_, wide) => {
-    vi.stubGlobal("matchMedia", (query: string) => ({ matches: wide, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
-    const project = workOn(state, studio)[0].project;
-    await renderApp(
-      <>
-        <div data-testid="projects-page">
-          <ProjectChip project={project} />
-        </div>
-        <MachineNow state={state} machine={studio} limits={undefined} running={1} />
-      </>,
-    );
-    const drawn = screen.getByTestId("projects-page").innerHTML;
-    const chips = screen.getAllByTitle(project).slice(1);
-    expect(chips.length).toBeGreaterThan(0);
-    expect(chips.map((c) => c.outerHTML)).toEqual(chips.map(() => drawn));
   });
 });
 

@@ -159,7 +159,7 @@ function Blocks({ small, measured, selected, spot, add, menu, removal, renaming,
     const shown = shownBy(p);
     return shown && lacksConfig(shown) ? <ConfigButton shown={shown} fleet={fleet} checks={checks} place={small ? "block" : "row"} /> : undefined;
   };
-  const rowOf = (p: Project, chosen?: boolean) => <ProjectRow key={p.id} project={p} chosen={chosen === true} compact={chosen !== undefined} onPick={() => openProject(p.id)} words={wordsOf(p)} config={configOf(p)} draft={draft} />;
+  const rowOf = (p: Project, chosen?: boolean) => <ProjectRow key={p.id} project={p} projects={projects} chosen={chosen === true} compact={chosen !== undefined} onPick={() => openProject(p.id)} words={wordsOf(p)} config={configOf(p)} draft={draft} />;
   const loginHint = seeded && logins.length === 0 && <LoginHint logins={logins} current={defaults.login} machines={machines} />;
   const notices = (
     <>
@@ -316,7 +316,7 @@ function PageLink({ category, children }: { category: "director" | "credentials"
   );
 }
 
-function ProjectRow({ project: p, chosen, compact, onPick, words, config, draft }: { project: Project; chosen: boolean; compact: boolean; onPick: () => void; words: StatusWords | undefined; config: ReactNode; draft: ProjectsDraft }) {
+function ProjectRow({ project: p, projects, chosen, compact, onPick, words, config, draft }: { project: Project; projects: Project[]; chosen: boolean; compact: boolean; onPick: () => void; words: StatusWords | undefined; config: ReactNode; draft: ProjectsDraft }) {
   const { savedOf, hasDefault, shownOf } = draft;
   const saved = savedOf(p.id);
   const described = `${p.id}-about`;
@@ -334,7 +334,7 @@ function ProjectRow({ project: p, chosen, compact, onPick, words, config, draft 
       >
         <span className={`min-w-0 pt-[11px] pl-5 ${config ? (compact ? "pr-[82px]" : "pr-[110px]") : "pr-3"}`}>
           <span className="flex h-[19px] min-w-0 items-center gap-2">
-            <ProjectChip project={p.name} />
+            <ProjectChip id={p.id} projects={projects} />
             <span className="truncate text-[13px] leading-4 font-semibold text-(--set-text)" title={p.repo}>
               {p.name}
             </span>
@@ -426,7 +426,7 @@ function ProjectCard(parts: ProjectParts) {
       <header className="flex h-[103px] items-start gap-3 bg-(--set-raised) pl-6">
         <div className="min-w-0 flex-1 pt-[23px]">
           <h3 ref={heading as Ref<HTMLHeadingElement>} tabIndex={-1} className="flex min-w-0 items-center gap-3.5 text-xl leading-6 font-semibold text-(--set-text) outline-none">
-            <ProjectChip project={p.name} />
+            <ProjectChip id={p.id} projects={parts.state.settings.projects} />
             <span className="ml-[5px] truncate" title={p.name}>
               {p.name}
             </span>

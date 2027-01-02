@@ -2,7 +2,7 @@
 
 A user sets five settings once for all projects at `/settings/projects` (GitHub login, Factory, Priority, Model, Effort), overrides any of them per project, adds, renames and removes projects, and sets each project's Director login, allowed machines, merge queue and Vims. Spec: [project-defaults.md](../specs/project-defaults.md).
 
-Source: web/src/SettingsProjects.tsx, web/src/ProjectsPhone.tsx, web/src/ProjectControls.tsx, web/src/ProjectChip.tsx, web/src/ProjectStatusLine.tsx, web/src/projectStatus.ts, web/src/projectIcons.tsx, web/src/ProjectForms.tsx, web/src/ProjectFactoryConfig.tsx, web/src/ProjectMergeQueue.tsx, web/src/ProjectRuns.tsx, web/src/ProjectVims.tsx, web/src/ProjectWorkflow.tsx, web/src/ProjectNote.tsx, web/src/useProjectsDraft.ts, web/src/projectFields.ts, web/src/projectSavePlan.ts, web/src/Projects.tsx, web/src/projectApi.ts
+Source: web/src/SettingsProjects.tsx, web/src/ProjectsPhone.tsx, web/src/ProjectControls.tsx, web/src/ProjectChip.tsx, web/src/projectTone.ts, web/src/ProjectStatusLine.tsx, web/src/projectStatus.ts, web/src/projectIcons.tsx, web/src/ProjectForms.tsx, web/src/ProjectFactoryConfig.tsx, web/src/ProjectMergeQueue.tsx, web/src/ProjectRuns.tsx, web/src/ProjectVims.tsx, web/src/ProjectWorkflow.tsx, web/src/ProjectNote.tsx, web/src/useProjectsDraft.ts, web/src/projectFields.ts, web/src/projectSavePlan.ts, web/src/Projects.tsx, web/src/projectApi.ts
 
 ## Sub-features
 

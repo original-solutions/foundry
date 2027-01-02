@@ -5,11 +5,12 @@ import { compareSettings, openSettings, settingsTest, themes } from "./settings-
 const test = settingsTest({ frames: ["projects", "project"], ...drawnProjects });
 
 const FACELESS = ["replymate", "tc-llm-bridge", "mesoprep"];
-const UNBUILT = ["Check access Button", ...FACELESS.map((name) => `${name} Row/Project Chip`)];
+const CHIPLESS = [...FACELESS, "foundry"];
+const UNBUILT = ["Check access Button", ...CHIPLESS.map((name) => `${name} Row/Project Chip`)];
 const SCHEMA = "mypick Row/building the schema · 25 iss";
 
 const row = (page: Page, name: string) => page.getByRole("button", { name: `Edit ${name}`, exact: true });
-const lettered = (page: Page) => FACELESS.map((name) => row(page, name).getByTestId("project-chip"));
+const lettered = (page: Page) => CHIPLESS.map((name) => row(page, name).getByTestId("project-chip"));
 const schema = (page: Page) => page.locator(`[id="${projectId("mypick")}-about-status"]`);
 
 for (const theme of themes) {

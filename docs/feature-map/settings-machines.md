@@ -2,7 +2,7 @@
 
 A user adds a machine to the fleet, sets limits for every machine or one, orders the coordinator, renames a machine, pauses it, signs its agents in, stores its tokens and keys, installs a waiting release, updates its agent CLIs and removes it, all under Settings → Machines.
 
-Source: web/src/SettingsMachines.tsx, web/src/SettingsMachine.tsx, web/src/MachinesHead.tsx, web/src/MachinePhone.tsx, web/src/machineIcons.tsx, web/src/MachineRow.tsx, web/src/useMachineOrder.ts, web/src/LimitStepper.tsx, web/src/machineLimits.ts, web/src/useSamples.ts, web/src/AddMachine.tsx, web/src/MachineProviders.tsx, web/src/MachineNow.tsx, web/src/machineFacts.ts, web/src/CliUpdates.tsx, web/src/MachineKept.tsx, web/src/SignInWithGithub.tsx, web/src/machineAccess.ts, web/src/machineSecrets.ts
+Source: web/src/SettingsMachines.tsx, web/src/SettingsMachine.tsx, web/src/MachinesHead.tsx, web/src/MachinePhone.tsx, web/src/machineIcons.tsx, web/src/MachineRow.tsx, web/src/useMachineOrder.ts, web/src/LimitStepper.tsx, web/src/machineLimits.ts, web/src/useSamples.ts, web/src/AddMachine.tsx, web/src/MachineProviders.tsx, web/src/MachineNow.tsx, web/src/ProjectChip.tsx, web/src/machineFacts.ts, web/src/CliUpdates.tsx, web/src/MachineKept.tsx, web/src/SignInWithGithub.tsx, web/src/machineAccess.ts, web/src/machineSecrets.ts
 
 ## Sub-features
 
