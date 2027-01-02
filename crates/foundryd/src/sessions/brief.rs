@@ -972,10 +972,28 @@ mod tests {
         }
 
         #[test]
+        fn every_text_of_a_kept_step_is_hidden_again_from_a_key_issued_later() {
+            let tool = json!({"hook_event_name": "PreToolUse", "tool_name": "key-two",
+                "tool_use_id": "one", "tool_input": {"path": "key-two"}});
+            let command = fails("two", "Bash", "Exit code 1\nkey-two");
+            let brief = noted(&[tool, starts("two", "echo key-two"), command, stop("key-two")]);
+            assert_eq!(served(&brief).to_string().matches("key-two").count(), 5);
+            let again: Vec<Mark> = brief
+                .trail
+                .into_iter()
+                .map(|mark| mark.hidden_again(&["key-two".to_owned()]))
+                .collect();
+            let answer = serde_json::to_string(&again).unwrap();
+            assert!(!answer.contains("key-two"), "{answer}");
+            assert_eq!(answer.matches(HIDDEN).count(), 5, "{answer}");
+        }
+
+        #[test]
         fn the_code_is_read_only_at_the_very_start_of_the_error() {
             for (error, code) in [
                 ("Exit code 3", Some(3)),
                 ("Exit code 127\nnot found", Some(127)),
+                ("Exit code -1\nkilled", Some(-1)),
                 (" Exit code 3", None),
                 ("it said Exit code 3", None),
                 ("Exit code three", None),
