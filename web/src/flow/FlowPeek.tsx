@@ -8,6 +8,7 @@ import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
+import { useExperiment } from "../experiments";
 import { branchOf, locate } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
@@ -56,6 +57,7 @@ import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
 import { needOf, TONE } from "./needText";
+import { usePeekClickAway } from "./usePeekClickAway";
 
 const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-[12px] font-semibold";
 
@@ -599,6 +601,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
     if (asked === card.key) openEdit();
   }
   const editing = edited !== null && editable !== undefined && card.column === "need";
+  usePeekClickAway(useExperiment("clickAway"), panel, editing && edited !== editable, () => onClose(false));
   const edit: Editing | null = editing
     ? {
         text: edited,

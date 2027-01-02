@@ -737,6 +737,8 @@ Nothing is sent until these have been saved once. Until then the page says so, a
 
 ## Labs
 
-New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 1 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
+New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
 **What this unlocks** names the waiting issues under each blocker in **Up next**, where the board otherwise shows only how many there are. The page has a preview of it, and **Open Up next** takes you to that column. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
+
+**Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send or a council finding you ticked. [Peek at a card](board.md#peek-at-a-card) has more.
