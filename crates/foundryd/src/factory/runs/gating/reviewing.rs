@@ -1672,14 +1672,10 @@ impl Gate<'_, '_> {
         if log.review_prompts.contains_key(&req.k) {
             return Ok(());
         }
-        self.write(
-            &Step::ReviewPrompts {
-                k: req.k,
-                prompts: Box::new(prompts.clone()),
-            },
-            "review-prompts",
-            Some(req.attempt),
-        )?;
+        for part in prompts.parts() {
+            let step = Step::ReviewPrompts { k: req.k, part };
+            self.write(&step, "review-prompts", Some(req.attempt))?;
+        }
         Ok(())
     }
 

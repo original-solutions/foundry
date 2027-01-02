@@ -583,7 +583,7 @@ mod tests {
             ("review-session-started 4", Some(RunActivity::Reviewing)),
             ("review-settles-sent 4 F1", Some(RunActivity::Reviewing)),
             (
-                r#"review-prompts 4 {"personas":[],"shared":"s","checker":"c"}"#,
+                "review-prompts 4 shared\nRead.",
                 Some(RunActivity::Reviewing),
             ),
             (

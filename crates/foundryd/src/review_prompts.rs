@@ -3,6 +3,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::review_personas::{self, PERSONAS};
 
+mod parts;
+
+pub use parts::{Part, Unwhole};
+
 pub const BLIND_READER: &str = "blind-reader";
 pub const TEST_INTEGRITY: &str = "test-integrity";
 

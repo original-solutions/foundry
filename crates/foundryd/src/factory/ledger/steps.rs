@@ -14,7 +14,7 @@ use crate::factory::council::{Risk, Win};
 use crate::factory::receipt::NeedsPerson;
 use crate::factory::text::is_commit_id;
 use crate::factory::worker::CouncilSeatStart;
-use crate::review_prompts::Prompts;
+use crate::review_prompts::Part;
 use crate::secrets::is_login;
 
 pub(crate) fn canonical<T: FromStr>(text: &str) -> Option<T> {
@@ -688,7 +688,7 @@ pub enum Step {
     },
     ReviewPrompts {
         k: u32,
-        prompts: Box<Prompts>,
+        part: Part,
     },
     ReviewCouldNotRun {
         attempt: u32,
@@ -1867,10 +1867,10 @@ fn parse_gate(text: &str) -> Option<Step> {
             })
         }
         ("review-prompts", Some(rest)) => {
-            let (k, json) = rest.split_once(' ')?;
+            let (k, part) = rest.split_once(' ')?;
             Some(Step::ReviewPrompts {
                 k: canonical(k)?,
-                prompts: serde_json::from_str(json).ok()?,
+                part: Part::parse(part)?,
             })
         }
         ("review-could-not-run", Some(rest)) => {
@@ -2680,10 +2680,7 @@ impl fmt::Display for Step {
             Step::ReviewSettlesSent { k, ids } => {
                 write!(f, "review-settles-sent {k} {}", ids.join(","))
             }
-            Step::ReviewPrompts { k, prompts } => {
-                let json = serde_json::to_string(prompts).map_err(|_| fmt::Error)?;
-                write!(f, "review-prompts {k} {json}")
-            }
+            Step::ReviewPrompts { k, part } => write!(f, "review-prompts {k} {part}"),
             Step::ReviewCouldNotRun {
                 attempt,
                 k,
@@ -3178,7 +3175,7 @@ mod tests {
         };
         use crate::factory::council::Win;
         use crate::factory::receipt::NeedsPerson;
-        use crate::review_prompts::Prompts;
+        use crate::review_prompts::Part;
         use foundry_proto::factory::Provider;
         use foundry_proto::ids::SessionId;
         use foundry_proto::settings::CouncilLens;
@@ -3969,7 +3966,11 @@ mod tests {
                 Step::ReviewSettlesSent { k: 4, ids: vec![] },
                 Step::ReviewPrompts {
                     k: 4,
-                    prompts: Box::new(Prompts::built_in()),
+                    part: Part::Shared("Read.\n\nThen answer.\n".into()),
+                },
+                Step::ReviewPrompts {
+                    k: 4,
+                    part: Part::Whole { personas: 11 },
                 },
                 Step::GateSessionBuiltIn { k: 4 },
                 Step::ReviewCouldNotRun {
@@ -5433,8 +5434,11 @@ pub(crate) mod gate_forms {
         ("ReviewSettlesSent", "review-settles-sent 4 F2,F1"),
         (
             "ReviewPrompts",
-            r#"review-prompts 4 {"personas":[{"id":"security","name":"Security","prompt":"Look.\n","on":true}],"shared":"s","checker":"c","chosen":false}"#,
+            "review-prompts 4 persona {\"id\":\"security\",\"name\":\"Security\",\"on\":true}\nLook.\n\nTwice.\n",
         ),
+        ("ReviewPrompts", "review-prompts 4 shared\nRead.\n"),
+        ("ReviewPrompts", "review-prompts 4 checker\n"),
+        ("ReviewPrompts", "review-prompts 4 whole 11"),
         ("GateSessionBuiltIn", "gate-session-built-in 4"),
         (
             "ReviewCouldNotRun",
@@ -5552,9 +5556,13 @@ pub(crate) mod gate_forms {
         ("ReviewPrompts", "review-prompts 4"),
         (
             "ReviewPrompts",
-            r#"review-prompts 04 {"personas":[],"shared":"s","checker":"c"}"#,
+            "review-prompts 04 shared\nRead.",
         ),
-        ("ReviewPrompts", r#"review-prompts 4 {"personas":[]}"#),
+        ("ReviewPrompts", "review-prompts 4 shared"),
+        ("ReviewPrompts", "review-prompts 4 whole"),
+        ("ReviewPrompts", "review-prompts 4 whole 011"),
+        ("ReviewPrompts", "review-prompts 4 persona {}\nLook."),
+        ("ReviewPrompts", "review-prompts 4 rules\nRead."),
         ("GateSessionBuiltIn", "gate-session-built-in"),
         ("GateSessionBuiltIn", "gate-session-built-in 04"),
         ("GateSessionBuiltIn", "gate-session-built-in 4 more"),

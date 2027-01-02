@@ -3,7 +3,8 @@ use super::gate_sessions::gate_session_in_ci::gate_machine;
 use super::who_stays::{ends_review_gate, starts_at};
 use super::*;
 use crate::factory::worker::{FileRead, ReviewRead, ReviewStart, ReviewState};
-use crate::review_prompts::{Persona, Prompts};
+use crate::review_personas::MAX_PROMPT_BYTES;
+use crate::review_prompts::{Persona, Prompts, Unwhole};
 use foundry_proto::messages::{BUILT_IN_REVIEW_SINCE, SANDBOX_SINCE};
 use foundry_proto::settings::{CouncilGate, PersonaEdit, PromptText};
 
@@ -183,11 +184,12 @@ fn the_record_says_what_a_gate_is_placed_for_and_what_a_review_runs_before_eithe
     review_starts(&mut flow);
     assert!(flow.at("gate-session-built-in 1") < flow.at("gate-session-requested "));
     assert!(flow.at("review-prompts 2 ") < flow.at("review-session-started 2"));
+    let mut unwhole = Unwhole::default();
     let on_record = flow
         .steps()
         .iter()
         .find_map(|step| match Step::parse(step) {
-            Step::ReviewPrompts { k: 2, prompts } => Some(*prompts),
+            Step::ReviewPrompts { k: 2, part } => unwhole.take(part),
             _ => None,
         });
     assert_eq!(on_record, sent(&flow).remove(0));
@@ -202,6 +204,61 @@ fn a_persona_edited_during_a_review_reaches_neither_it_nor_its_retry() {
     is_lost(&mut flow);
     asked_again(&mut flow);
     assert_eq!(security_sent(&flow), [SECURITY, SECURITY]);
+}
+
+fn every_prompt_is_as_long_as_it_can_be(flow: &mut Flow, mark: &str) {
+    let longest = |id: &str| {
+        let text = format!("{mark} {id}\n\n\"\u{1}").repeat(MAX_PROMPT_BYTES);
+        PromptText(text[..MAX_PROMPT_BYTES].to_owned())
+    };
+    let gate = &mut flow.settings.review_gate;
+    gate.shared = Some(longest("shared"));
+    gate.checker = Some(longest("checker"));
+    for known in crate::review_personas::PERSONAS {
+        gate.personas.insert(
+            known.id.into(),
+            PersonaEdit {
+                prompt: Some(longest(known.id)),
+                ..PersonaEdit::default()
+            },
+        );
+    }
+}
+
+#[test]
+fn a_retry_has_every_prompt_it_had_when_each_is_as_long_as_it_can_be() {
+    let mut flow = switched(true);
+    every_prompt_is_as_long_as_it_can_be(&mut flow, "first");
+    review_starts(&mut flow);
+    every_prompt_is_as_long_as_it_can_be(&mut flow, "later");
+    is_lost(&mut flow);
+    asked_again(&mut flow);
+    let sent = sent(&flow);
+    assert_eq!(sent.len(), 2);
+    assert!(
+        persona(sent[0].as_ref().unwrap(), "security")
+            .prompt
+            .starts_with("first security\n")
+    );
+    assert!(sent[0] == sent[1], "the retry has other prompts");
+}
+
+#[test]
+fn a_set_of_prompts_written_in_part_is_no_review_s_and_is_written_again_whole() {
+    let mut flow = switched(true);
+    security_says(&mut flow, SECURITY);
+    let mut parts = Prompts::of(&flow.settings.review_gate).parts();
+    parts.pop();
+    for part in parts {
+        let step = Step::ReviewPrompts { k: 2, part };
+        flow.rig.step(&flow.run, &step.to_string());
+    }
+    security_says(&mut flow, LATER);
+    review_starts(&mut flow);
+    security_says(&mut flow, SECURITY);
+    is_lost(&mut flow);
+    asked_again(&mut flow);
+    assert_eq!(security_sent(&flow), [LATER, LATER]);
 }
 
 #[test]
@@ -230,7 +287,7 @@ fn a_start_nobody_answered_is_sent_again_with_the_prompts_on_record() {
     flow.settings.review_gate.built_in = false;
     asked_again(&mut flow);
     assert_eq!(security_sent(&flow), [SECURITY, SECURITY]);
-    assert_eq!(flow.count("review-prompts "), 1);
+    assert_eq!(flow.count("review-prompts 2 shared\n"), 1);
 }
 
 #[test]

@@ -378,7 +378,7 @@ use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{CouncilSeatStart, CreateWorkspace, FileRead, Target, WorkerError};
-use crate::review_prompts::Prompts;
+use crate::review_prompts::{Prompts, Unwhole};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -1219,6 +1219,7 @@ struct Log {
     placed_for: BTreeMap<u32, bool>,
     placed_built_in: BTreeSet<u32>,
     review_prompts: BTreeMap<u32, Prompts>,
+    unwhole_prompts: BTreeMap<u32, Unwhole>,
 }
 
 #[derive(Clone, Debug)]
@@ -2095,8 +2096,10 @@ impl Log {
             Step::ReviewSettlesSent { k, ids } => {
                 self.settles_sent.insert(k, ids);
             }
-            Step::ReviewPrompts { k, prompts } => {
-                self.review_prompts.insert(k, *prompts);
+            Step::ReviewPrompts { k, part } => {
+                if let Some(whole) = self.unwhole_prompts.entry(k).or_default().take(part) {
+                    self.review_prompts.insert(k, whole);
+                }
             }
             Step::CouncilSeats {
                 kind: CouncilKind::Review,
