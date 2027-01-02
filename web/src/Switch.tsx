@@ -98,10 +98,10 @@ function CheckboxOver({
   );
 }
 
-export function Switch({ id, label, describedBy, checked, disabled = false, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
+export function Switch({ id, label, describedBy, checked, disabled = false, pending, tone, onChange }: { id?: string; label: string; describedBy?: string; checked: boolean; disabled?: boolean; pending?: boolean; tone?: SwitchTone; onChange: (checked: boolean) => void }) {
   return (
     <span className="relative isolate inline-flex shrink-0">
-      <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} outline="focus-visible:outline-offset-2" onChange={onChange} />
+      <CheckboxOver id={id} label={label} describedBy={describedBy} checked={checked} disabled={disabled} pending={pending} outline="focus-visible:outline-offset-2" onChange={onChange} />
       <SwitchTrack checked={checked} disabled={disabled} tone={tone} />
     </span>
   );

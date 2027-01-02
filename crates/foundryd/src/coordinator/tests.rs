@@ -628,14 +628,14 @@ mod settings_family {
     fn an_acting_machine_too_old_for_some_families_names_each_and_the_protocol_it_needs() {
         use foundry_proto::messages::{
             ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, AWAY_SINCE, COUNCIL_SETTINGS_SINCE,
-            DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE,
-            MACHINE_PAUSE_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE,
+            DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE,
+            LEARNINGS_SINCE, MACHINE_PAUSE_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE,
         };
         assert_eq!(
             older(MIN_PROTOCOL),
             format!(
                 "which does not carry account, director, learning, machine pause, council, \
-                    away, Codex account, merge queue, dismissed card, fleet limit or review gate settings, so the edit was \
+                    away, Codex account, merge queue, dismissed card, fleet limit, review gate or detailed sessions settings, so the edit was \
                     not sent; an account setting can be edited once the acting coordinator speaks \
                     protocol {ACCOUNTS_SINCE}, a Director setting once it speaks protocol \
                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
@@ -645,15 +645,16 @@ mod settings_family {
                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
                     {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
                     {QUEUE_RECORD_SINCE}, a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(ACCOUNTS_SINCE),
             format!(
                 "which does not carry director, learning, machine pause, council, away, Codex \
-                    account, merge queue, dismissed card, fleet limit or review gate settings, so the edit was not sent; a \
+                    account, merge queue, dismissed card, fleet limit, review gate or detailed sessions settings, so the edit was not sent; a \
                     Director setting can be edited once the acting coordinator speaks protocol \
                     {DIRECTOR_SETTINGS_SINCE}, a learning once it speaks protocol \
                     {LEARNINGS_SINCE}, a machine pause once it speaks protocol \
@@ -662,79 +663,86 @@ mod settings_family {
                     {AWAY_SINCE}, a Codex account setting once it speaks protocol \
                     {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
                     {QUEUE_RECORD_SINCE}, a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(DIRECTOR_SETTINGS_SINCE),
             format!(
                 "which does not carry learning, machine pause, council, away, Codex account, \
-                    merge queue, dismissed card, fleet limit or review gate settings, so the edit was not sent; a learning \
+                    merge queue, dismissed card, fleet limit, review gate or detailed sessions settings, so the edit was not sent; a learning \
                     can be edited once the acting coordinator speaks protocol {LEARNINGS_SINCE}, a \
                     machine pause once it speaks protocol {MACHINE_PAUSE_SINCE}, a council setting \
                     once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a notification setting once \
                     it speaks protocol {AWAY_SINCE}, a Codex account setting once it speaks \
                     protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks \
                     protocol {QUEUE_RECORD_SINCE}, a dismissed card once it speaks protocol \
-                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(LEARNINGS_SINCE),
             format!(
                 "which does not carry machine pause, council, away, Codex account, merge queue, \
-                    dismissed card, fleet limit or review gate settings, so the edit was not sent; a machine pause can be \
+                    dismissed card, fleet limit, review gate or detailed sessions settings, so the edit was not sent; a machine pause can be \
                     edited once the acting coordinator speaks protocol {MACHINE_PAUSE_SINCE}, a \
                     council setting once it speaks protocol {COUNCIL_SETTINGS_SINCE}, a \
                     notification setting once it speaks protocol {AWAY_SINCE}, a Codex account \
                     setting once it speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting \
                     once it speaks protocol {QUEUE_RECORD_SINCE}, a dismissed card once it \
-                    speaks protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    speaks protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(MACHINE_PAUSE_SINCE),
             format!(
                 "which does not carry council, away, Codex account, merge queue, dismissed \
-                    card, fleet limit or review gate settings, so the edit was not sent; a council setting can be edited once \
+                    card, fleet limit, review gate or detailed sessions settings, so the edit was not sent; a council setting can be edited once \
                     the acting coordinator speaks protocol {COUNCIL_SETTINGS_SINCE}, a \
                     notification setting once it speaks protocol {AWAY_SINCE}, a Codex account \
                     setting once it speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting \
                     once it speaks protocol {QUEUE_RECORD_SINCE}, a dismissed card once it \
-                    speaks protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    speaks protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(COUNCIL_SETTINGS_SINCE),
             format!(
-                "which does not carry away, Codex account, merge queue, dismissed card, fleet limit or review gate \
+                "which does not carry away, Codex account, merge queue, dismissed card, fleet limit, review gate or detailed sessions \
                     settings, so the edit was not sent; a notification setting can be edited once \
                     the acting coordinator speaks protocol {AWAY_SINCE}, a Codex account setting \
                     once it speaks protocol {AGENT_PROVIDERS_SINCE}, a merge queue setting once it \
                     speaks protocol {QUEUE_RECORD_SINCE}, a dismissed card once it speaks \
-                    protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE} \
-                    and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    protocol {DISMISSED_SINCE}, a fleet limit once it speaks protocol {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(AGENT_PROVIDERS_SINCE - 1),
             format!(
-                "which does not carry Codex account, merge queue, dismissed card, fleet limit or \
-                    review gate settings, so the edit was not sent; a Codex account setting can \
+                "which does not carry Codex account, merge queue, dismissed card, fleet limit, \
+                    review gate or detailed sessions settings, so the edit was not sent; a Codex account setting can \
                     be edited once the acting coordinator speaks protocol \
                     {AGENT_PROVIDERS_SINCE}, a merge queue setting once it speaks protocol \
                     {QUEUE_RECORD_SINCE}, a dismissed card once it speaks protocol \
                     {DISMISSED_SINCE}, a fleet limit once it speaks protocol \
-                    {FLEET_LIMITS_SINCE} and a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE}"
+                    {FLEET_LIMITS_SINCE}, \
+                    a review gate setting once it speaks protocol {REVIEW_PERSONAS_SINCE} and a \
+                    detailed sessions setting once it speaks protocol {DETAILED_SESSIONS_SINCE}"
             )
         );
         assert_eq!(
             older(foundry_proto::messages::PROTOCOL),
-            older(REVIEW_PERSONAS_SINCE - 1)
+            older(DETAILED_SESSIONS_SINCE - 1)
         );
     }
 
@@ -3892,6 +3900,7 @@ mod edits_that_keep_the_rest;
 
 mod merge_queue_older;
 
+mod detailed_sessions_older;
 mod fleet_limits_older;
 mod review_personas;
 

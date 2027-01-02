@@ -35,6 +35,7 @@ export const AGENT_PROVIDERS_SINCE = 53;
 export const QUEUE_RECORD_SINCE = 60;
 export const DISMISSED_SINCE = 66;
 export const FLEET_LIMITS_SINCE = 83;
+export const DETAILED_SESSIONS_SINCE = 102;
 export const REVIEW_PERSONAS_SINCE = 93;
 export const INSTALL_CLI_SINCE = 69;
 export const INSTALL_GROK_SINCE = 71;

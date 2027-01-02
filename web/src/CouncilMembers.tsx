@@ -8,6 +8,7 @@ import { narrowButton, outlineButton } from "./gateParts";
 import { ShieldIcon, TrashIcon, VoteIcon } from "./councilIcons";
 import { useCouncilCheck } from "./councilReadiness";
 import { saveCouncil } from "./councilSave";
+import { CouncilPastVotes } from "./CouncilPastVotes";
 import { choiceOf, voterOf } from "./councilVote";
 import { issueShown } from "./factory";
 import type { CouncilQuestion } from "./generated/rest";
@@ -308,6 +309,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
   const [drafts, setDrafts] = useState<Record<number, Draft | undefined>>({});
   const checked = useCouncilCheck("members", state, members, BOARD_BUSY_EVERY);
   const newest = checked.data?.newest;
+  const past = (narrow: boolean) => <CouncilPastVotes signal={JSON.stringify([newest, checked.data?.voted])} narrow={narrow} />;
   const list = JSON.stringify(members);
   const ready = checked.isSuccess && !checked.data.missing;
   const readiness = checked.isError ? "Foundry could not check the members." : checked.isSuccess ? (checked.data.missing ?? QUESTIONS) : "Checking the members…";
@@ -430,6 +432,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
       </div>
       {locking}
       {notice ? <Notice name={notice} className="mt-7" /> : newest ? <Newest asked={newest} /> : <Example />}
+      {past(false)}
       <section aria-label="Council Review Gate" className={`${notice ? "mt-[30px]" : "mt-[39px]"} flex min-h-[90px] items-start gap-[18px] rounded-[10px] bg-(--set-raised) pt-[19px] pr-6 pb-5 pl-5 ${outlined}`}>
         <ShieldIcon className="mt-[13px] shrink-0 text-(--set-muted)" />
         <div className="min-w-0 flex-1">
@@ -484,6 +487,7 @@ export function CouncilMembers({ fleet, saved, access, onSaved }: { fleet: Fleet
       </button>
       {locking}
       {notice ? <Notice name={notice} className="mt-7" /> : newest ? <Newest asked={newest} narrow /> : <NarrowExample />}
+      {past(true)}
       <section aria-label="Council Review Gate" className="mt-[26px]">
         <h2 className={narrowHeading}>Shadow review</h2>
         <div className={`mt-[13px] flex gap-3 rounded-xl px-4 pt-3 pb-[17px] ${card}`}>

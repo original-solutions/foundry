@@ -10,7 +10,7 @@ import { emptyState } from "./fleet";
 import { gateView } from "./review-gate-fixtures";
 import { FleetViewContext, type FleetViewValue } from "./FleetView";
 import { FlowBoardContext, useFlowBoard } from "./flow/useFlowBoard";
-import type { CleanupsAnswer, CouncilMembers, CouncilReviewSeats, FactoryConfig, MachineList, MergeQueueGate, Placement, PlacementPreview, ReadyPull, ReviewGateView, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
+import type { CleanupsAnswer, CouncilMembers, CouncilReviewSeats, CouncilVotes, FactoryConfig, MachineList, MergeQueueGate, Placement, PlacementPreview, ReadyPull, ReviewGateView, RunFindings, Shipping, StorageAnswer, UsageAnswer } from "./generated/rest";
 import { buttonShape, fieldLook } from "./Modal";
 import { createListeners } from "./listeners";
 import { makeQueryClient } from "./queryClient";
@@ -95,6 +95,7 @@ const daemonDefaults: Routes = {
   "/api/machines/:id/storage": () => json(200, { measured: null, workspaces: [], unclaimed: [], outside: [] } satisfies StorageAnswer),
   "/api/machines/:id/cleanups": () => json(200, { rows: [], freed: 0 } satisfies CleanupsAnswer),
   "GET /api/council/members": () => json(200, {} satisfies CouncilMembers),
+  "GET /api/council/votes": () => json(200, { votes: [] } satisfies CouncilVotes),
   "GET /api/review-gate/settings": () => json(200, gateView() satisfies ReviewGateView),
   "GET /api/council/seats": () => json(200, {} satisfies CouncilReviewSeats),
   "GET /api/projects/:id/factory-config": () => json(200, { text: "", head: "", branch: "main", errors: [] } satisfies FactoryConfig),

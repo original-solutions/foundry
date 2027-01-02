@@ -57,8 +57,11 @@ async function expectDrawn(pane: Locator, name: string, part: Locator, drawn: { 
 }
 
 const oneExperiment = (count: string) => ({
-  reference: { blank: [count] },
-  app: (pane: Locator) => ({ remove: [pane.getByRole("region", { name: second })], blank: [pane.getByText(/^\d of 2 enabled$/)] }),
+  reference: { blank: [count, "Try new features in this browser. Every "] },
+  app: (pane: Locator) => ({
+    remove: [pane.getByRole("region", { name: second }), pane.getByRole("region", { name: "On every machine" })],
+    blank: [pane.getByText(/^\d of 2 enabled$/), pane.getByText(/^Try new features before they change Foundry for everyone\./)],
+  }),
 });
 
 for (const theme of themes) {
@@ -88,7 +91,7 @@ for (const theme of themes) {
     const open = card.getByRole("link", { name: "Open the board" });
     const parts = {
       heading: pane.getByRole("heading", { name: "Labs", exact: true }),
-      intro: pane.getByText(/^Try new features in this browser\./),
+      intro: pane.getByText(/^Try new features before they change Foundry for everyone\./),
       place: card.getByText("UP NEXT", { exact: true }),
       toggle: toggle(pane),
       title: card.getByRole("heading", { name: "What this unlocks" }),

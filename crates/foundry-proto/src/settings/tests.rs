@@ -492,6 +492,8 @@ pub(crate) fn settings() -> SharedSettings {
         fleet_limits_seen: Box::default(),
         review_gate: ReviewGateSettings::default(),
         review_gate_seen: Box::default(),
+        detailed_sessions: false,
+        detailed_sessions_seen: Box::default(),
     }
 }
 
@@ -3084,7 +3086,7 @@ pub(crate) mod machine_pause {
     #[test]
     fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
         assert_eq!(Family::ALL[8], Family::Pause);
-        assert_eq!(Family::ALL.len(), 16);
+        assert_eq!(Family::ALL.len(), 17);
         assert_eq!(Family::Pause.name(), "machine pause");
         assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
         assert!(Family::Learning.since() < Family::Pause.since());
@@ -3272,6 +3274,63 @@ pub(crate) mod fleet_limits {
         assert!(json.get("fleet_limits_seen").is_none());
         let back: SharedSettings = serde_json::from_value(json).unwrap();
         assert_eq!(back.fleet_limits, None);
+    }
+}
+
+pub(crate) mod detailed_sessions {
+    use super::*;
+    use crate::messages::DETAILED_SESSIONS_SINCE;
+
+    pub(super) fn hold(settings: &mut SharedSettings) {
+        let by = settings.machines[0].id;
+        let key = SettingKey::DetailedSessions;
+        settings.detailed_sessions = true;
+        for stamped in [
+            StampKey::Setting(key.clone()),
+            StampKey::Overwritten(key.clone()),
+        ] {
+            settings.stamps.insert(stamped, Stamp { seq: 95, by });
+        }
+        settings.overwritten.insert(
+            key,
+            Overwritten {
+                kept: Some(SettingValue::DetailedSessions),
+                lost: None,
+                lost_stamp: Stamp { seq: 1, by },
+            },
+        );
+        *settings.detailed_sessions_seen = [(by, 95)].into();
+    }
+
+    #[test]
+    fn the_key_and_the_edit_read_back_and_name_the_constant() {
+        let key = SettingKey::DetailedSessions;
+        assert_eq!(key.to_string(), "detailed_sessions");
+        assert_eq!(key.to_string().parse(), Ok(key.clone()));
+        assert_eq!(key.since(), DETAILED_SESSIONS_SINCE);
+        for on in [true, false] {
+            let edit = Edit::SetDetailedSessions { on };
+            assert_eq!(edit.key(), StampKey::Setting(key.clone()));
+            assert_round_trip(&edit);
+        }
+    }
+
+    #[test]
+    fn on_is_sent_as_true_and_reads_back() {
+        let mut on = settings();
+        on.detailed_sessions = true;
+        let json = serde_json::to_value(&on).unwrap();
+        assert_eq!(json["detailed_sessions"], serde_json::json!(true));
+        assert_eq!(serde_json::from_value::<SharedSettings>(json).unwrap(), on);
+    }
+
+    #[test]
+    fn off_is_not_on_the_wire_and_a_copy_without_it_reads_as_off() {
+        let json = serde_json::to_value(settings()).unwrap();
+        assert!(json.get("detailed_sessions").is_none());
+        assert!(json.get("detailed_sessions_seen").is_none());
+        let back: SharedSettings = serde_json::from_value(json).unwrap();
+        assert!(!back.detailed_sessions);
     }
 }
 

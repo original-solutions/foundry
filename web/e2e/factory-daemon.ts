@@ -31,6 +31,7 @@ export interface Turn {
   cwd: string;
   branch: string;
   tools: string | null;
+  settings: Record<string, unknown>;
   turn: number;
   prompt: string;
 }
@@ -136,7 +137,7 @@ ask("/gh", { args: process.argv.slice(2), token: process.env.GH_TOKEN ?? "" }).t
 const claudeProgram = (url: string, agent: string, steps: string) => `#!${process.execPath}
 ${ask(url)}
 const { spawn, spawnSync } = require("node:child_process");
-const { mkdtempSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, readFileSync, writeFileSync } = require("node:fs");
 const { join } = require("node:path");
 const args = process.argv.slice(2);
 const agent = ${JSON.stringify(agent)};
@@ -163,11 +164,12 @@ const play = (list) => new Promise((resolve) => {
 (async () => {
   const branch = (spawnSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8" }).stdout ?? "").trim();
   const tools = args.includes("--tools") ? args[args.indexOf("--tools") + 1] : null;
+  const settings = args.includes("--settings") ? JSON.parse(readFileSync(args[args.indexOf("--settings") + 1], "utf8")) : {};
   let steps = [{ hook: { event: "SessionStart" } }, "wait_prompt"];
   for (let turn = 1; ; turn += 1) {
     const { code, prompt } = await play(steps);
     if (prompt === null) process.exit(code ?? 1);
-    const message = await ask("/agent", { session: folder, cwd: process.cwd(), branch, tools, turn, prompt });
+    const message = await ask("/agent", { session: folder, cwd: process.cwd(), branch, tools, settings, turn, prompt });
     steps = message === null ? ["wait_input"] : [{ print: message }, { stop: { last_assistant_message: message } }, "wait_prompt"];
   }
 })();
