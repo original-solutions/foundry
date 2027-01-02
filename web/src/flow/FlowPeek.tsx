@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, type MouseEvent, useRef, useState } from "react";
+import { type ComponentType, type MouseEvent, useEffect, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
@@ -43,6 +43,7 @@ import {
   LucideX,
 } from "./icons";
 import { look } from "./look";
+import { forgetNow } from "./forgetRefused";
 import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend, useShownDraft } from "./NeedYou";
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
@@ -285,7 +286,8 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const [listed, setListed] = useState(false);
   const queryKey = ["run-findings", run];
   const mutationKey = ["run-settle", run];
-  const sending = useIsMutating({ mutationKey, exact: true }) > 0;
+  const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, error: m.state.error }) }).at(-1);
+  const sending = last?.status === "pending";
   const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
   const settling = useMutation({
     mutationKey,
@@ -362,9 +364,9 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                 onChange={(event) => keepPeekDraft(run, { reason: event.target.value })}
                 className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
               />
-              {settling.error && (
+              {last?.error && (
                 <p role="alert" className={`text-xs ${TONE.err}`}>
-                  {settling.error.message}
+                  {last.error.message}
                 </p>
               )}
               <div className="flex flex-wrap gap-1.5 max-md:gap-2">
@@ -414,6 +416,7 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
         autoFocus={edit.opened}
         rows={6}
         value={edit.text}
+        disabled={sender.doing}
         onChange={(event) => edit.change(event.target.value)}
         className="w-full resize-y rounded-md border border-(--flow-accent) bg-(--flow-raised) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none"
       />
@@ -430,7 +433,7 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
         >
           Send edited answer
         </button>
-        <button type="button" onClick={edit.cancel} className={look(false)}>
+        <button type="button" disabled={sender.doing} onClick={edit.cancel} className={`${look(false)} disabled:opacity-60`}>
           Cancel
         </button>
       </div>
@@ -461,7 +464,12 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
       await client.invalidateQueries({ queryKey: directorCountsKey });
     },
   });
-  const { status, data, error } = joined && last && adding.isIdle ? last : adding;
+  const { status, data } = joined && last && adding.isIdle ? last : adding;
+  const error = last?.error;
+  const skip = () => {
+    forgetNow(client, mutationKey);
+    onSkip();
+  };
   return (
     <section aria-labelledby="flow-learning-head" data-learning className="flex flex-col gap-1.5 rounded-md border border-(--flow-border) bg-(--flow-raised) px-3 py-2.5">
       <h3 id="flow-learning-head" className="text-xs font-semibold text-(--flow-text)">
@@ -502,7 +510,7 @@ function LearningBlock({ project, draft, onSkip }: { project: string; draft: str
             >
               Add learning
             </button>
-            <button type="button" disabled={sending} onClick={onSkip} className={`${look(false)} disabled:opacity-60`}>
+            <button type="button" disabled={sending} onClick={skip} className={`${look(false)} disabled:opacity-60`}>
               Skip
             </button>
           </div>
@@ -595,6 +603,11 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const typed = usePeekDraft(card.key).answer;
   const learned = learningKey(card);
   const [learning, setLearning] = useState(() => (peekDraft(learned).learning ?? "").trim() !== "");
+  const offered = usePeekDraft(learned).offered === true;
+  if (offered && !learning) setLearning(true);
+  useEffect(() => {
+    if (offered) keepPeekDraft(learned, { offered: undefined });
+  }, [offered, learned]);
   const [run, setRun] = useState(card.key);
   if (run !== card.key) {
     setRun(card.key);
@@ -626,7 +639,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         cancel: endEdit,
         sent: () => {
           endEdit();
-          setLearning(true);
+          keepPeekDraft(learned, { offered: true });
         },
       }
     : null;

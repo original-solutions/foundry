@@ -6,6 +6,7 @@ export interface PeekDraft {
   picked?: string[];
   reason?: string;
   learning?: string;
+  offered?: boolean;
   attempt?: { text: string; id: string };
   resuming?: boolean;
   resumeMessage?: string;
