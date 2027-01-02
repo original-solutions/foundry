@@ -297,6 +297,12 @@ describe("keepAnswer and stillKept", () => {
     expect(stillKept(kept, { ...a1, council_gate: "off" })).toBe(false);
   });
 
+  it("tells apart two settings that differ only in whether the council is asked first", () => {
+    const kept = keepAnswer(undefined, { ...a1, council_first: true }, a1);
+    expect(stillKept(kept, { ...a1, council_first: false })).toBe(true);
+    expect(stillKept(kept, { ...a1, council_first: true })).toBe(false);
+  });
+
   it("tells apart two settings that differ only in their model, their effort or what they follow", () => {
     for (const own of [{ model: "sonnet" }, { effort: "low" }, { follows: { login: true, on: false, priority: false } }]) {
       const kept = keepAnswer(undefined, { ...a1, ...own }, a1);

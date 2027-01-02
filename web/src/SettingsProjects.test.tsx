@@ -10,7 +10,7 @@ import { cardKey } from "./cards";
 import { useComposerDraft } from "./composerDraft";
 import { FactoryContext } from "./factory";
 import { emptyState, fleet, type MachineView } from "./fleet";
-import { BUILDER_SINCE, COUNCIL_GATE_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
+import { BUILDER_SINCE, COUNCIL_FIRST_SINCE, COUNCIL_GATE_SINCE, FACTORY_DEFAULTS, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE } from "./generated/limits";
 import { SETTING_HELP } from "./projectFields";
 import { SettingsProjects } from "./SettingsProjects";
 import { browserZone, slotText } from "./scheduleApi";
@@ -2646,6 +2646,78 @@ describe("SettingsProjects setting access", () => {
       const before = line();
       choose("foundry", "Build workflow", "quick-build");
       expect(line()).toBe(before);
+    });
+  });
+
+  describe("asking the council before the Director answers", () => {
+    const first = (council_first: boolean) => ({ ...both, p2: { ...both.p2, council_first } });
+    const panel = () => within(block("foundry")).getByTestId("council-first");
+    const power = () => within(panel()).getByRole<HTMLInputElement>("switch", { name: "Ask Council before answering for foundry" });
+    const save = () => fireEvent.click(within(bar()!).getByRole("button", { name: "Save 1 change" }));
+
+    it("is off until a project turns it on, and says what it does", async () => {
+      await show({ factory: both }, "foundry");
+      expect(power().checked).toBe(false);
+      expect(within(panel()).getByText("Ask Council before answering")).toBeDefined();
+      expect(within(panel()).getByText("Council checks the issue and this project’s files. If it can’t answer, the run waits for you.")).toBeDefined();
+    });
+
+    it("is not on the page that lists every project", async () => {
+      await show({ factory: first(true) });
+      expect(screen.queryByTestId("council-first")).toBeNull();
+    });
+
+    it("is sent alone when turned on", async () => {
+      const { calls } = fakeDaemon({}, json(200, { factory: first(true).p2 }));
+      await show({ factory: both }, "foundry");
+      fireEvent.click(power());
+      expect(within(bar()!).getByText(/foundry ask Council before answering/)).toBeDefined();
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_first: true });
+      await waitFor(() => expect(bar()).toBeNull());
+      expect(power().checked).toBe(true);
+    });
+
+    it("is sent as false when turned off", async () => {
+      const { calls } = fakeDaemon({}, json(200, { factory: both.p2 }));
+      await show({ factory: first(true) }, "foundry");
+      expect(power().checked).toBe(true);
+      fireEvent.click(power());
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_first: false });
+    });
+
+    it("is not sent when another setting is saved", async () => {
+      const { calls } = fakeDaemon({}, json(200, { factory: first(true).p2 }));
+      await show({ factory: first(true) }, "foundry");
+      choose("foundry", "Priority", "high");
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).not.toHaveProperty("council_first");
+    });
+
+    it("has no default for all projects, so it is no override", async () => {
+      await show({ factory: both }, "foundry");
+      const line = () => within(block("foundry")).getByText(/inherited settings?$/).textContent;
+      const before = line();
+      fireEvent.click(power());
+      expect(line()).toBe(before);
+    });
+
+    it("shows the daemon's refusal in its own panel", async () => {
+      fakeDaemon({}, json(422, { error: "old-mac runs a Foundry too old for this; update it", field: "council_first" }));
+      await show({ factory: both }, "foundry");
+      fireEvent.click(power());
+      save();
+      expect(await within(panel()).findByText(/old-mac runs a Foundry too old/)).toBeDefined();
+    });
+
+    it("cannot be changed while the acting coordinator is too old for it", async () => {
+      await behind(COUNCIL_FIRST_SINCE - 1, "foundry", undefined, first(true));
+      await waitFor(() => expect(within(panel()).getByText(`Ask Council before answering can be edited once the acting coordinator speaks protocol ${COUNCIL_FIRST_SINCE}`)).toBeDefined());
+      expect([power().checked, power().disabled]).toEqual([true, true]);
     });
   });
 
