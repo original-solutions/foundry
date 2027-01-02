@@ -1,7 +1,7 @@
-import { enabledOn, isKey, olderThan, providerLabel, signedIn, type SessionProvider } from "./accounts";
+import { enabledOn, isKey, olderThan, providerLabel, type SessionProvider } from "./accounts";
 import type { FleetState, MachineView } from "./fleet";
-import { CLAUDE_OLDEST_VERSION } from "./generated/limits";
-import type { MachineHeld } from "./generated/wire";
+import { CLAUDE_OLDEST_VERSION, CODEX_PLANS_SINCE } from "./generated/limits";
+import type { AccountRecord, MachineHeld } from "./generated/wire";
 
 function hasGateway({ gateway, session_keys }: Partial<MachineHeld>): boolean {
   if (!gateway || gateway.url === "none") return false;
@@ -15,6 +15,11 @@ function runsClaude({ claude }: Partial<MachineHeld>): boolean {
 
 const startableOn = (state: FleetState, machine: string, provider: SessionProvider) => enabledOn(state.accounts, state.settings.accounts, machine, provider).filter((account) => account.kind !== "unknown");
 
+const signedIn = ({ status }: AccountRecord) => status === "ready" || status === "at_limit";
+
+const takesKind = ({ kind }: AccountRecord, state: FleetState, machine: string) =>
+  (kind ?? "subscription") !== "subscription" || (state.protocols?.[machine] ?? 0) >= CODEX_PLANS_SINCE;
+
 function canRun(provider: SessionProvider, state: FleetState, machine: string): boolean {
   const held = state.held[machine];
   if (!held?.sandbox) return false;
@@ -27,7 +32,7 @@ function canRun(provider: SessionProvider, state: FleetState, machine: string): 
   const seat = held.agents?.find((agent) => agent.provider === provider)?.seat;
   if (!seat?.can && !seat?.account_only) return false;
   if (provider === "antigravity") return true;
-  return provider === "grok" ? accounts.some(signedIn) : !!first && signedIn(first);
+  return provider === "grok" ? accounts.some(signedIn) : !!first && signedIn(first) && takesKind(first, state, machine);
 }
 
 export function runsOn(provider: SessionProvider, state: FleetState, machines: MachineView[]): string {

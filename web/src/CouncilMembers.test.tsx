@@ -18,7 +18,7 @@ afterEach(() => {
 const READY = "Ready for questions";
 const VOTES = "Council can already vote on questions.";
 const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
-const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
+const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ready", kind: "api_key" }) as unknown as AccountRecord;
 const accounts = [account("claude", "c-work", "work@example.com"), account("codex", "x-work", "codex@example.com"), account("codex", "x-home", "home@example.com", "other")];
 const held = {
   [ME]: { agents: [{ provider: "codex", models: [{ model: "gpt-5.4", efforts: ["medium", "high"] }] }] },

@@ -30,7 +30,7 @@ afterEach(() => {
 });
 
 const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
-const account = (provider: string, identity: string, email: string, owner = ME) => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
+const account = (provider: string, identity: string, email: string, owner = ME) => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ready", kind: "api_key" }) as unknown as AccountRecord;
 const accounts = [account("claude", "c-work", "Work"), account("codex", "x-work", "Work"), account("codex", "x-home", "Home", "other")];
 const held = {
   [ME]: { agents: [{ provider: "codex", models: [{ model: "gpt-5.4", efforts: ["medium", "high"] }] }] },
