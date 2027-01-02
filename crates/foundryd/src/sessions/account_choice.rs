@@ -355,6 +355,16 @@ pub(crate) fn grok_seat_account<'a>(
     Ok(record)
 }
 
+pub(crate) fn signed_in_grok(
+    records: &[AccountRecord],
+    me: MachineId,
+) -> impl Iterator<Item = &AccountRecord> {
+    let live = live_of(me, Provider::Grok);
+    records
+        .iter()
+        .filter(move |record| live(record) && record.status != AccountStatus::SignedOut)
+}
+
 async fn check_antigravity(held: &Held, agy: &[String], record: &AccountRecord) -> Option<bool> {
     let signed_in = account_signed_in(agy, &record.directory).await;
     let login = match signed_in {

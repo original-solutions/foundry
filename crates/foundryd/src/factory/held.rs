@@ -22,9 +22,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::factory::{
-    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AccountStatus, AgentCan, AgentHeld, AgentHeldModel,
-    ClaudeCode, CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode,
-    MachineHeld, Provider, SessionKeys,
+    ANTIGRAVITY_ACCOUNTS_OPEN, AccountRecord, AgentCan, AgentHeld, AgentHeldModel, ClaudeCode,
+    CliUpdate, FactoryBody, GatewayKeys, GatewayUrlSource, HostKind, KeysMode, MachineHeld,
+    Provider, SessionKeys,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::SharedSettings;
@@ -1316,10 +1316,7 @@ fn with_grok_accounts(
 }
 
 fn signed_in_grok(accounts: &[AccountRecord], me: MachineId) -> GrokSignIns {
-    let live = crate::accounts::live_of(me, Provider::Grok);
-    accounts
-        .iter()
-        .filter(|record| live(record) && record.status != AccountStatus::SignedOut)
+    account_choice::signed_in_grok(accounts, me)
         .filter_map(|record| {
             let folder = PathBuf::from(&record.directory);
             let file = sign_in_file(&folder).ok().flatten()?;
