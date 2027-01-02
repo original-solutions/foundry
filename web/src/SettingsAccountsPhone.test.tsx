@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { closeMenu, menuWords, openRowMenu, problemLines } from "./test-accounts";
 import type { SharedSettings } from "./api";
@@ -39,6 +39,11 @@ const list = (name: string) => screen.getByRole("list", { name });
 const rows = (name: string) => within(list(name)).getAllByRole("listitem");
 const names = (name: string) => within(list(name)).getAllByTestId("account-email").map((e) => e.textContent);
 const sent = (calls: ReturnType<typeof mockFetch>) => calls.filter((call) => call.method !== "GET");
+const signedOutAgy: FleetState["held"] = { w5: { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [{ provider: "antigravity", signed_in: false }] } };
+const settle = () => act(() => new Promise<void>((done) => setTimeout(done, 0)));
+const signIns = (calls: ReturnType<typeof mockFetch>) => sent(calls).filter((call) => call.url.endsWith("/sign-in")).map((call) => [call.url, call.body]);
+const withDefaults = (effort: string): Partial<SharedSettings> => ({ accounts: { defaults: { provider: "claude", model: "sonnet", effort } } });
+const effort = (name: string) => within(screen.getByRole("radiogroup", { name: "Effort" })).getByRole("radio", { name });
 const openLine = (row: HTMLElement) => fireEvent.keyDown(within(row).getByTestId("account-email").closest("button")!, { key: "Enter" });
 
 describe("AI accounts on a phone", () => {
@@ -84,11 +89,43 @@ describe("AI accounts on a phone", () => {
   });
 
   it("offers no Antigravity sign-in on a machine with an older Foundry", async () => {
-    const held = { w5: { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [{ provider: "antigravity" as const, signed_in: false }] } };
-    await page(SettingsAccounts, [], undefined, ANTIGRAVITY_SINCE - 1, held);
+    await page(SettingsAccounts, [], undefined, ANTIGRAVITY_SINCE - 1, signedOutAgy);
     openLine(rows("Antigravity accounts")[0]);
     expect(screen.getByRole("menu").textContent).toContain("name-w5: Sign in");
     expect(menuWords()).not.toContain("Sign in on name-w5");
+  });
+
+  it("starts the Antigravity sign-in on the machine chosen in its menu", async () => {
+    const reads = mockFetch(json(409, { error: "no" }));
+    await page(SettingsAccounts, [], undefined, INSTALL_CLI_SINCE, signedOutAgy);
+    openLine(rows("Antigravity accounts")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign in on name-w5" }));
+    await waitFor(() => expect(signIns(reads)).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "antigravity" }]]));
+    expect(screen.queryByTestId("add-account-modal")).toBeNull();
+  });
+
+  it("saves the effort picked, and nothing for the one already set", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page(SettingsAccounts, [], withDefaults("medium"));
+    expect(effort("medium").getAttribute("aria-checked")).toBe("true");
+    fireEvent.click(effort("medium"));
+    fireEvent.click(effort("max"));
+    await waitFor(() => expect(sent(reads)).toMatchObject([{ url: "/api/accounts/defaults", method: "POST", body: { provider: "claude", model: "sonnet", effort: "max" } }]));
+  });
+
+  it("saves no effort while a coordinator is older", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page(SettingsAccounts, [], withDefaults("medium"), ACCOUNTS_SINCE - 1);
+    expect(screen.getByRole("radiogroup", { name: "Effort" }).getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(effort("max"));
+    await settle();
+    expect(sent(reads)).toEqual([]);
+  });
+
+  it("keeps the efforts reachable with Tab, and warns, when the stored one is not known", async () => {
+    await page(SettingsAccounts, [], withDefaults("hihg"));
+    expect(within(screen.getByRole("radiogroup", { name: "Effort" })).getAllByRole("radio").map((radio) => [radio.tabIndex, radio.getAttribute("aria-checked")])).toEqual([[0, "false"], ...Array(4).fill([-1, "false"])]);
+    expect(screen.getByText("hihg: Not a known effort, so a new session starts at high.")).toBeTruthy();
   });
 
   it("moves an account with the arrow keys and sends the order once", async () => {
@@ -106,6 +143,7 @@ describe("AI accounts on a phone", () => {
     expect(names("Claude accounts")).toEqual(["work", "home"]);
     openLine(rows("Claude accounts")[0]);
     fireEvent.click(screen.getByRole("menuitem", { name: "Disable" }));
+    await settle();
     expect(sent(reads)).toEqual([]);
     expect(screen.getAllByText(`An account setting can be edited once the acting coordinator speaks protocol ${ACCOUNTS_SINCE}`).length).toBeGreaterThan(0);
   });
@@ -136,6 +174,23 @@ describe("Account access on a phone", () => {
     expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(signIns);
     expect(row.queryAllByRole("link").map((l) => l.getAttribute("aria-label"))).toEqual(links);
     for (const link of row.queryAllByRole("link")) expect(link.getAttribute("href")).toBe("/settings/machines/w5");
+  });
+
+  it("starts the Antigravity sign-in on its machine", async () => {
+    const reads = mockFetch(json(409, { error: "no" }));
+    await page(SettingsAccountAccess, [], undefined, INSTALL_CLI_SINCE, signedOutAgy);
+    fireEvent.click(within(rows("Antigravity machines").find((li) => li.textContent?.startsWith("name-w5"))!).getByRole("button", { name: "Sign in" }));
+    await waitFor(() => expect(signIns(reads)).toEqual([["/api/machines/w5/accounts/sign-in", { provider: "antigravity" }]]));
+  });
+
+  it("opens the dialog for the account from Sign in elsewhere, and says which machine has it", async () => {
+    await page(SettingsAccountAccess, [record("claude", "w4", "work")]);
+    openRowMenu(rows("Claude and Codex accounts")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign in elsewhere" }));
+    const modal = within(await screen.findByTestId("add-account-modal"));
+    expect(modal.getByText(/work/)).toBeTruthy();
+    fireEvent.keyDown(modal.getByRole("button", { name: "Machine Pick a machine" }), { key: "Enter" });
+    expect(screen.getAllByRole("menuitemradio").map((item) => item.textContent)).toEqual(["name-w4signed in", "name-w5online"]);
   });
 
   it("signs a Grok account in on its machine, and removes it after the confirmation", async () => {
