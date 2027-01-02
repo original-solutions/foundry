@@ -326,7 +326,7 @@ mod answering {
     }
 
     #[test]
-    fn a_codex_member_on_a_chatgpt_plan_cannot_answer_and_is_named() {
+    fn a_codex_member_on_a_chatgpt_plan_can_answer() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Codex)]));
         let plan = fleet.account(mac, Provider::Codex, "plan@b.dev", AccountStatus::Ready);
@@ -344,13 +344,7 @@ mod answering {
                 &fleet.view(),
             )
         };
-        assert_eq!(
-            missing(&plan).as_deref(),
-            Some(
-                "The council cannot answer questions: plan@b.dev is a ChatGPT plan, and a Codex \
-                 seat needs an OpenAI API key or an endpoint."
-            )
-        );
+        assert_eq!(missing(&plan), None);
         assert_eq!(missing(&key), None);
     }
 
