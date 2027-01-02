@@ -75,7 +75,9 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
         const up = names.at(-1) === "..";
         const matches = [
           ...document.querySelectorAll<HTMLElement>(
-            (up ? names.slice(0, -1) : names).map((name) => `[data-pencil-name="${name}"]`).join(" "),
+            (up ? names.slice(0, -1) : names)
+              .map((name) => `:is([data-pencil-name="${name}"],[data-icon-name="${name}"])`)
+              .join(" "),
           ),
         ];
         const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));

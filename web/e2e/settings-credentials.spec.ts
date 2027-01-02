@@ -6,11 +6,10 @@ const url = (path: string) => `${process.env.FOUNDRY_E2E_URL}${path}`;
 const accounts = (page: Page) => page.getByRole("list", { name: "GitHub accounts" });
 const access = (page: Page) => page.getByRole("list", { name: "Machine access" });
 
-async function addAccount(page: Page, login: string) {
-  await page.getByRole("button", { name: "Add account" }).click();
+async function fillAccount(page: Page, login: string) {
   await page.getByRole("textbox", { name: "GitHub login" }).fill(login);
   await page.getByLabel("Personal access token").fill(TOKEN);
-  await page.getByRole("button", { name: "Add token on 1 machine" }).click();
+  await page.getByRole("button", { name: /^Add (token )?on 1 machine$/ }).click();
 }
 
 async function openPage(page: Page) {
@@ -30,7 +29,8 @@ test("add an account on this machine, find it stored after a reload, and offered
   test.setTimeout(240_000);
   const login = `e2e-${Date.now()}`;
   await openPage(page);
-  await addAccount(page, login);
+  await page.getByRole("button", { name: "Add account" }).click();
+  await fillAccount(page, login);
 
   const machine = access(page).getByRole("listitem");
   await expect(machine).toHaveCount(1);
@@ -39,6 +39,7 @@ test("add an account on this machine, find it stored after a reload, and offered
   const account = accounts(page).getByRole("button", { name: new RegExp(`^${login}`) });
   await expect(account).toContainText("Added to the fleet");
   await expect(account).toContainText("1 of 1");
+  await expect(account.locator('[data-segment="confirmed"]')).toHaveCount(1);
   await expect(page.getByLabel("Personal access token")).toHaveCount(0);
   expect(await page.content()).not.toContain(TOKEN);
   expect(page.url()).not.toContain(TOKEN);
@@ -66,12 +67,30 @@ test.describe("on a phone", () => {
     await page.getByRole("button", { name: "Add account" }).click();
     await expect(page.getByRole("heading", { name: "Share a token" })).toBeVisible();
     await expectNothingSideways(page);
-    await addAccount(page, long);
+    await fillAccount(page, long);
 
     await expect(access(page)).toContainText("Token saved");
     await expectNothingSideways(page);
     const list = (await accounts(page).boundingBox())!;
     const chosen = (await access(page).boundingBox())!;
     expect(list.y + list.height).toBeLessThanOrEqual(chosen.y);
+
+    await page.getByRole("button", { name: "Add account" }).click();
+    const back = page.getByTestId("settings-back");
+    await expect(back.getByRole("button", { name: "All settings" })).toBeHidden();
+    await back.getByRole("button", { name: "Credentials" }).click();
+    await expect(access(page)).toBeVisible();
+    await expect(back.getByRole("button", { name: "All settings" })).toBeVisible();
+
+    for (const width of [718, 720, 740, 767]) {
+      await page.setViewportSize({ width, height: 844 });
+      await page.getByRole("button", { name: "Add account" }).click();
+      await expect(page.getByRole("heading", { name: "Share a token" })).toBeVisible();
+      const menuShown = width >= 720;
+      await expect(accounts(page)).toBeVisible({ visible: menuShown });
+      await expect(back.getByRole("button", { name: "Credentials" })).toBeVisible({ visible: !menuShown });
+      await page.getByRole("button", { name: "Cancel" }).click();
+      await expect(access(page)).toBeVisible();
+    }
   });
 });
