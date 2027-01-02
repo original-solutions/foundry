@@ -4,6 +4,7 @@ import { directorDefaults } from "./directorApi";
 import type { FactorySettings, MachineHeld, Project, Schedule, SharedSettings } from "./api";
 import { settingsLine } from "./factory";
 import { rankedMachines, waitingCliUpdates, type MachineView } from "./fleet";
+import type { ReviewGateView } from "./generated/rest";
 import type { AccountRecord, AccountSettings, AwaySettings } from "./generated/wire";
 import { BrainCircuitIcon, LayersIcon, PlugIcon, ShieldCheckIcon, UserRoundIcon } from "./icons";
 import { integrationOf, vimsLimits, vimsSettings } from "./integrations";
@@ -11,15 +12,17 @@ import { plural } from "./labels";
 import { councilLenses, councilSeats } from "./settingSpots";
 import { isPaused } from "./machineApi";
 import type { Notify } from "./notify";
+import { reviewGateSummary } from "./reviewGateApi";
 import { nextRunText, type NextRun } from "./scheduleApi";
 import type { ThemeChoice } from "./theme";
 
-export type Category = "factory" | "director" | "council" | "council-gate" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "vims" | "browser" | "labs";
+export type Category = "factory" | "director" | "council" | "review-gate" | "council-gate" | "projects" | "schedules" | "skills" | "machines" | "accounts" | "credentials" | "vims" | "browser" | "labs";
 
 export interface NavInput {
   factory?: FactorySettings;
   director?: SharedSettings["director"];
   council?: SharedSettings["council"];
+  reviewGate?: ReviewGateView;
   projects: Project[];
   machines: MachineView[];
   host?: SharedSettings["host"];
@@ -73,6 +76,7 @@ export const categories: { category: Category; label: string }[] = [
   { category: "skills", label: "Skills" },
   { category: "director", label: "Director" },
   { category: "council", label: "Council" },
+  { category: "review-gate", label: "Review Gate" },
   { category: "council-gate", label: "Council Review Gate" },
   { category: "credentials", label: "Credentials" },
   { category: "vims", label: "Vims" },
@@ -197,7 +201,7 @@ export function navEntries(input: NavInput): NavGroup[] {
     },
     {
       title: "Review Gates",
-      entries: [entry("council-gate", councilGateSummary(input.council))],
+      entries: [entry("review-gate", reviewGateSummary(input.reviewGate)), entry("council-gate", councilGateSummary(input.council))],
     },
     {
       title: "Integrations",
