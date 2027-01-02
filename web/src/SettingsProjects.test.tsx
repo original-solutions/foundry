@@ -1850,6 +1850,11 @@ describe("SettingsProjects: what each project's factory is doing", () => {
     });
     await waitFor(() => expect(line("demo").textContent).toBe("1 building · 1 in the gate · 1 ready · 1 blocked"));
     expect(line("foundry").textContent).toBe("factory off");
+    act(() => setGiven({ statuses: { p1: status("p1", { runs: [liveRun({ run: "o__demo__1__1", holds_slot: true }), liveRun({ run: "o__demo__2__1", holds_slot: true, stop_requested: true })] }) } }));
+    expect(line("demo").textContent).toBe("1 building · 1 freeing up");
+    act(() => setGiven({ statuses: { p1: status("p1", { runs: [liveRun({ run: "o__demo__2__1", holds_slot: true, stop_requested: true })] }) } }));
+    expect(line("demo").textContent).toBe("1 freeing up");
+    expect(line("demo").querySelector(".bg-\\(--set-accent-text\\)")).not.toBeNull();
     act(() => setGiven({ statuses: { p1: status("p1", { idle: "the gate is red" }) } }));
     expect(line("demo").textContent).toBe("idle");
     act(() => setGiven({ statuses: { p1: status("p1") } }));

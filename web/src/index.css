@@ -270,6 +270,7 @@ body {
   --set-grok: #E5A64B;
   --set-personal: #FFA9CB;
   --set-menu-wash: 13.33%;
+  --set-claim-wash: 13.33%;
   --set-menu-new: 13.33%;
   --set-menu-line: 38.43%;
 }
@@ -309,6 +310,7 @@ body {
   --set-grok: #B5771A;
   --set-personal: #914066;
   --set-menu-wash: 9.8%;
+  --set-claim-wash: 10.98%;
   --set-menu-new: 14.9%;
   --set-menu-line: 38.43%;
 }

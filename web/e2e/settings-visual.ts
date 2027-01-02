@@ -70,8 +70,8 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const [, base = path, nth] = /^(.*)\[(\d+)\]$/.exec(path) ?? [];
-        const names = base.split(/(?<! )\/(?! )/);
+        const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
+        const names = layers.split(/(?<! )\/(?! )/);
         const up = names.at(-1) === "..";
         const matches = [
           ...document.querySelectorAll<HTMLElement>(
@@ -79,10 +79,9 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
           ),
         ];
         const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
-        const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : nth === undefined ? outermost : matches;
-        const picked = nth === undefined ? found : found.slice(Number(nth) - 1, Number(nth));
-        if (picked.length !== 1) wrong.push(`${path}: ${found.length}`);
-        return picked.length === 1 ? picked[0]! : undefined;
+        const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : outermost;
+        if (found.length !== Number(count)) wrong.push(`${path}: ${found.length}`);
+        return found.length === Number(count) ? found[Number(nth) - 1] : undefined;
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);

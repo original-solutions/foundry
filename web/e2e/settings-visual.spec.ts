@@ -72,7 +72,7 @@ for (const theme of themes) {
       await expect(without({ remove: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
       await expect(without({ remove: ["Nav Sub"] })).rejects.toThrow(/Nav Sub: 8/);
       await expect(without({ blank: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
-      await expect(without({ blank: ["Nav Sub[9]"] })).rejects.toThrow(/Nav Sub\[9\]: 8/);
+      await expect(without({ blank: ["Nav Sub#1 of 9"] })).rejects.toThrow(/Nav Sub#1 of 9: 8/);
     });
 
     test("a number picks one of several layers that share a name", async ({ page, guard }) => {
@@ -80,7 +80,7 @@ for (const theme of themes) {
       const layers = page.locator('[data-pencil-name="Nav Sub"]');
       await expect(layers).toHaveCount(8);
       const words = await layers.allTextContents();
-      expect(await leaveOut(page, { remove: ["Nav Sub[2]"] })).toEqual([]);
+      expect(await leaveOut(page, { remove: ["Nav Sub#2 of 8"] })).toEqual([]);
       expect(await layers.allTextContents()).toEqual(words.filter((_, at) => at !== 1));
       await expect(drawn).toBeVisible();
     });

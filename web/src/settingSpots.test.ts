@@ -46,12 +46,12 @@ describe("settingsToFind", () => {
       ["Claim new issues", "on"],
       ["Model", "sonnet"],
       ["Effort", "medium"],
-      ["Build agent", "Claude"],
       ["Runs at once", "4"],
       ["Gates at once", "3"],
       ["Hold back", "Issues without priority:high"],
       ["Look for issues every", "45 s"],
       ["Check PRs for feedback every", "15 min"],
+      ["Build agent", "Claude"],
     ]);
     expect(named(all, "Look for issues every")?.href).toBe("/settings/factory#poll_seconds");
     expect(named(all, "Look for issues every")?.help).toBe(`From ${POLL_SECONDS_MIN} to ${POLL_SECONDS_MAX} seconds.`);
@@ -361,13 +361,11 @@ describe("Codex in the settings search", () => {
 
   describe("while open", () => {
     it("lists the build agent, and the Codex model and effort only while builds are on Codex", () => {
-      expect(listed("Factory", { factory }).slice(1, 5)).toEqual([
-        ["Model", "sonnet", "model"],
-        ["Effort", "medium", "effort"],
+      expect(listed("Factory", { factory }).slice(7)).toEqual([
+        ["Check PRs for feedback every", "15 min", "feedback_seconds"],
         ["Build agent", "Claude", "agent"],
-        ["Runs at once", "4", "max_runs"],
       ]);
-      expect(listed("Factory", { factory: { ...factory, codex } }).slice(3, 6)).toEqual([
+      expect(listed("Factory", { factory: { ...factory, codex } }).slice(8)).toEqual([
         ["Build agent", "Codex", "agent"],
         ["Codex model", "gpt-5.6-sol", "codex_model"],
         ["Codex effort", "high", "codex_effort"],
