@@ -1,17 +1,37 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::posted::{Failure, PullRequest, direct};
 use super::round::as_program_prints;
 use super::run::Reviewed;
 use super::state::Past;
+use crate::clock::Clock;
 use crate::factory::github::gh::Budgets;
-use crate::factory::github::{GhCli, Hider, Poster};
+use crate::factory::github::{Gh, GhCli, Hider, Poster, TrackerError};
 use crate::home;
 use crate::secrets;
 use crate::workspaces::built_in::{Ask, Before, BuiltInSteps, NotDone, Refused};
 
 const GH: &str = "gh";
+
+struct Within<'a> {
+    gh: &'a GhCli,
+    clock: Arc<dyn Clock>,
+    until: Duration,
+}
+
+impl Gh for Within<'_> {
+    fn gh(&self, args: &[String]) -> Result<String, TrackerError> {
+        if self.clock.now() >= self.until {
+            return Err(TrackerError::Timeout {
+                command: GH.to_owned(),
+                seconds: self.until.as_secs(),
+            });
+        }
+        self.gh.gh(args)
+    }
+}
 
 pub struct OnGitHub {
     gh: PathBuf,
@@ -34,7 +54,7 @@ impl OnGitHub {
     fn with<T>(
         &self,
         ask: &Ask<'_>,
-        call: impl FnOnce(&PullRequest<'_, GhCli>) -> Result<T, Failure>,
+        call: impl FnOnce(&PullRequest<'_, Within<'_>>) -> Result<T, Failure>,
     ) -> Result<T, NotDone> {
         let poster = Poster {
             login: ask.login.to_string(),
@@ -43,6 +63,11 @@ impl OnGitHub {
         let budget = Budgets::default().of(&poster.login);
         let gh = GhCli::new(&poster.login, &poster.token, Arc::clone(&ask.clock), budget)
             .with_program(&self.gh);
+        let gh = Within {
+            gh: &gh,
+            clock: Arc::clone(&ask.clock),
+            until: ask.until,
+        };
         let pull = PullRequest {
             gh: &gh,
             repo: ask.repo,
@@ -55,6 +80,7 @@ impl OnGitHub {
             refused: match failure {
                 Failure::HandedOff => Refused::HandedOff,
                 Failure::Moved | Failure::Superseded => Refused::Stale,
+                Failure::GitHub { .. } if ask.clock.now() >= ask.until => Refused::TimedOut,
                 Failure::Corrupt(_) | Failure::Secrets | Failure::GitHub { .. } => Refused::Failed,
             },
         })
