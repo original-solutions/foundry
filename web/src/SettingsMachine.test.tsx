@@ -1487,6 +1487,43 @@ describe("machine pause", () => {
       expect(screen.queryByRole("alert")).toBeNull();
     });
 
+    it("keeps the end of a pause pressed before the copy that holds the pause arrived", async () => {
+      const { arrives, answered } = await driven();
+      fireEvent.click(taking());
+      await answered(OTHER);
+      fireEvent.click(taking());
+      arrives(SEQ + 1, [OTHER]);
+      await answered(OTHER);
+      expectSwitch("Taking work");
+      arrives(SEQ + 2, []);
+      expectSwitch("Taking work");
+    });
+
+    it("goes back to the pause it saved when ending it is refused before a copy arrives, and clears the refusal on the next press", async () => {
+      const { answered } = await driven();
+      fireEvent.click(taking());
+      await answered(OTHER);
+      fireEvent.click(taking());
+      await answered(OTHER, json(503, { error: "the acting coordinator cannot be reached" }));
+      expectSwitch("Paused");
+      expect(within(section()).getByRole("alert").textContent).toBe("the acting coordinator cannot be reached");
+      fireEvent.click(taking());
+      expectSwitch("Taking work", true);
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("follows a change made elsewhere to the first of two machines whose saves are out at once", async () => {
+      const { arrives, answered, open } = await driven();
+      fireEvent.click(taking());
+      open(ME);
+      fireEvent.click(taking());
+      arrives(SEQ + 1, [OTHER]);
+      arrives(SEQ + 2, []);
+      await answered(OTHER);
+      open(OTHER);
+      expectSwitch("Taking work");
+    });
+
     it("says the pause was not saved when the refusal has no message", async () => {
       const { answered } = await driven();
       fireEvent.click(taking());
