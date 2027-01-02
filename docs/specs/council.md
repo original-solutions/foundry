@@ -4,7 +4,7 @@ Product: Foundry, a dark software factory that also runs manual sessions.
 
 Status: approved by Tom 2026-12-20, version 6. See [docs/specs/README.md](README.md) for build status. Written from a read-only audit of the review stage, the arbiter and Director, the merge path and the `council` skill, on `main` at `b32b46da9`. Reviewed by council over five rounds (claude, gemini, grok, astra, glmu): all five seats are ready on version 5 with no blocking item. Q1 (only `WIN: high` merges), Q2 (turn 2 only unless turn 1 is a clean pass), Q4 (one vendor may merge) and moving the Director's council ruling to a later spec were unanimous. Q3, the `merge.max_lines` default, was decided 400 by majority in round 5 (claude, gemini, glmu; grok and astra held 200, not blocking). Version 6 is an alignment pass against every unbuilt spec and open issue on `main` at `c111d8841`, made after the council's approval of version 5. It has not been back to the council.
 
-Amended on 2027-01-02 (#2789): the council answers the Director's questions, through its members and not its seats (Out, Terms, CN2, Wire). [ADR 0218](../adr/0218-the-council-answers-a-question-in-one-gate-slot.md) says why.
+Amended on 2027-01-02 (#2789): the council answers the Director's questions, through its members and not its seats (Out, Terms, CN2, Wire). [ADR 0219](../adr/0219-the-council-answers-a-question-in-one-gate-slot.md) says why.
 
 Tom set the direction on 2026-12-31: the council first helps make decisions, and reviewing pull requests is its second job. [council-decisions.md](council-decisions.md), approved and being built, says what changes here.
 
