@@ -546,6 +546,9 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     if !is_commit_id(&ask.review.head) {
         return Err(unprocessable("review.head is not a commit sha".to_owned()));
     }
+    if let Some(built_in) = &ask.review.built_in {
+        built_in.prompts.known_here().map_err(unprocessable)?;
+    }
     owned_here(api, id).await?;
     if api.rounds.has(id, &ask.review.head, ask.review.k) {
         return Ok(StatusCode::ACCEPTED.into_response());
@@ -558,6 +561,8 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
             for stale in [
                 crate::workspaces::REVIEW_RESULT,
                 crate::workspaces::REVIEW_REVIEWED,
+                crate::workspaces::REVIEW_PAST,
+                crate::workspaces::REVIEW_FOUND,
             ] {
                 if let Err(error) =
                     crate::removal::gone(tokio::fs::remove_file(worktree.join(stale)).await)

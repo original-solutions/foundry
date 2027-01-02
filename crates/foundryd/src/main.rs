@@ -3,10 +3,12 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use clap::builder::NonEmptyStringValueParser;
 use clap::{Parser, Subcommand};
 use foundryd::factory::config;
+use foundryd::review_gate::on_github::OnGitHub;
 use foundryd::sessions::antigravity_events;
 use foundryd::{
     capacity, daemon, dashboard, factory, join, review_gate, secrets, service, session_keys, status,
@@ -339,7 +341,7 @@ fn main() -> ExitCode {
         Command::ReviewRound {
             command: None,
             args,
-        } => review::command(&args),
+        } => review::command(&args, Arc::new(OnGitHub::of_this_machine())),
         Command::AgyEvent {
             session_dir,
             curl,

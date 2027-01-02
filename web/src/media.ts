@@ -21,12 +21,12 @@ export function useMediaQuery(query: string, fallback: boolean): boolean {
   return now;
 }
 
-export function useWidth(ref: RefObject<HTMLElement | null>): number | undefined {
+export function useMeasuredWidth(ref: RefObject<HTMLElement | null>): number | undefined {
   const [width, setWidth] = useState<number>();
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    const measure = () => setWidth(element.getBoundingClientRect().width || undefined);
+    const measure = () => setWidth(element.getBoundingClientRect().width);
     measure();
     if (typeof ResizeObserver !== "function") return;
     const observer = new ResizeObserver(measure);
@@ -35,3 +35,5 @@ export function useWidth(ref: RefObject<HTMLElement | null>): number | undefined
   }, [ref]);
   return width;
 }
+
+export const useWidth = (ref: RefObject<HTMLElement | null>): number | undefined => useMeasuredWidth(ref) || undefined;

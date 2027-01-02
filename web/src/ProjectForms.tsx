@@ -43,8 +43,7 @@ export function RemoveRefusal({ project, removal }: { project: Project; removal:
 }
 
 export function RenameForm({ project, renaming }: { project: Project; renaming: Renaming }) {
-  const [name, setName] = useState(project.name);
-  const { rename, setRenaming } = renaming;
+  const { name, setName, rename, setRenaming } = renaming;
   const save = (event: FormEvent) => {
     event.preventDefault();
     rename.mutate({ id: project.id, name });

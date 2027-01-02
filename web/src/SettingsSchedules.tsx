@@ -17,7 +17,8 @@ import { browserZone, changeSchedule, clockOf, endWords, firstLine, limitOf, lis
 import { ScheduleEdit } from "./ScheduleEdit";
 import { groupsOf, lastText, namesOf, nextText, type GroupedBy, type ScheduleGroup } from "./scheduleGroups";
 import { PlayIcon, RepeatIcon } from "./scheduleIcons";
-import { ProjectChip, RowMenu, ScheduleLinks } from "./ScheduleParts";
+import { ProjectChip } from "./ProjectChip";
+import { RowMenu, ScheduleLinks } from "./ScheduleParts";
 import { ScheduleToday } from "./ScheduleToday";
 import { ScheduleWeek } from "./ScheduleWeek";
 import { actingCoordinator, settingAccess } from "./settingAccess";

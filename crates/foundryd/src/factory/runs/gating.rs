@@ -378,6 +378,7 @@ use crate::factory::receipt;
 use crate::factory::review;
 use crate::factory::text::{self, is_commit_id};
 use crate::factory::worker::{CouncilSeatStart, CreateWorkspace, FileRead, Target, WorkerError};
+use crate::review_prompts::{Prompts, Unwhole};
 
 /// How many such failures make a gate workspace one that can never be archived.
 pub const ARCHIVE_TRIES: u32 = 3;
@@ -1216,6 +1217,9 @@ struct Log {
     ruled_wrong: Option<u32>,
     ruled_gate: Option<RuledGate>,
     placed_for: BTreeMap<u32, bool>,
+    placed_built_in: BTreeSet<u32>,
+    review_prompts: BTreeMap<u32, Prompts>,
+    unwhole_prompts: BTreeMap<u32, Unwhole>,
 }
 
 #[derive(Clone, Debug)]
@@ -1745,6 +1749,9 @@ impl Log {
             Step::GateSessionReviewer { k, council } => {
                 self.placed_for.insert(k, council);
             }
+            Step::GateSessionBuiltIn { k } => {
+                self.placed_built_in.insert(k);
+            }
             Step::GateSessionStarted { k, session } => {
                 if let Some(req) = self.req(Some(k)) {
                     req.session_id = Some(session);
@@ -2089,6 +2096,11 @@ impl Log {
             Step::ReviewSettlesSent { k, ids } => {
                 self.settles_sent.insert(k, ids);
             }
+            Step::ReviewPrompts { k, part } => {
+                if let Some(whole) = self.unwhole_prompts.entry(k).or_default().take(part) {
+                    self.review_prompts.insert(k, whole);
+                }
+            }
             Step::CouncilSeats {
                 kind: CouncilKind::Review,
                 k,
@@ -2314,6 +2326,40 @@ impl Log {
 
     fn is_for_the_council(&self, k: u32) -> bool {
         self.placed_for.get(&k).copied().unwrap_or(false)
+    }
+
+    fn placed_for_built_in(&self, review: &Req) -> bool {
+        let gate = self
+            .gates
+            .reqs
+            .iter()
+            .rev()
+            .find(|gate| {
+                gate.session
+                    && gate.attempt == review.attempt
+                    && gate.created.is_some()
+                    && gate.created == review.created
+            })
+            .or_else(|| self.session_req(review.attempt));
+        gate.is_some_and(|gate| self.placed_built_in.contains(&gate.k))
+    }
+
+    fn retry_of(&self, review: &Req) -> Option<&Req> {
+        self.reviews
+            .reqs
+            .iter()
+            .rev()
+            .find(|first| {
+                first.session
+                    && first.council.is_none()
+                    && first.review_started
+                    && first.k < review.k
+            })
+            .filter(|first| {
+                first.attempt == review.attempt
+                    && first.sha.eq_ignore_ascii_case(&review.sha)
+                    && (first.cnr || first.dropped)
+            })
     }
 
     fn session_req(&self, attempt: u32) -> Option<&Req> {
@@ -4483,6 +4529,17 @@ impl Gate<'_, '_> {
 
     fn mark_reviewer(&self, log: &Log, attempt: u32, k: u32) -> Result<(), RunError> {
         let council = self.council();
+        if !council
+            && self.ctx.config.review_gate
+            && self.shared.review_gate.built_in
+            && !log.placed_built_in.contains(&k)
+        {
+            self.write(
+                &Step::GateSessionBuiltIn { k },
+                "gate-session-built-in",
+                Some(attempt),
+            )?;
+        }
         if log.is_for_the_council(k) == council {
             return Ok(());
         }

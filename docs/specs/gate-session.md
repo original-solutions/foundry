@@ -137,7 +137,7 @@ The build session runs the tests that cover the criteria it implemented or chang
 
 ## The gate session
 
-The machine needs a review-gate checkout that meets P2b R6, and a free session slot as well as a free gate slot. It does not need the `factory-build` skill. No such machine: the review waits with the reason listing each machine, and that wait uses the gate's could-not-run backoff, 1, 2, 4 and 8 passes, then stuck `gate-could-not-run`.
+The machine needs a review-gate checkout that meets P2b R6, or `BUILT_IN_REVIEW_SINCE` in its place with **Built-in review** on, and a free gate slot. It is not paused, and is inside its load and disk limits. It does not need the `factory-build` skill. No such machine: the review waits with the reason listing each machine, and that wait uses the gate's could-not-run backoff, 1, 2, 4 and 8 passes, then stuck `gate-could-not-run`.
 
 The session environment is `helpers_off_env`. It has model access and no GitHub token. The model and effort are the project's own, or the fleet's when it has none ([P2-factory.md](P2-factory.md)). The prompt is the body file P2 already uses for a first prompt. Turn 1 tells it to write the receipt and stop. It does not name a `--maker-model` for review-gate.
 
@@ -183,6 +183,8 @@ The worker read returns the file. The factory accepts it only when every criteri
 The read is a new worker route. Its `*_SINCE` constant is set to `PROTOCOL + 1` on the day it is built. An older worker answers that it has no such route, and placement does not pick that machine.
 
 ### The review session
+
+With **Built-in review** on ([review-gate.md](review-gate.md)), no session watches the round and step 2 runs no Python: the worker starts the personas and then the checker as read-only sessions in the gate workspace. Their sessions are ended when the round ends, when the run is stopped and when the daemon starts again. The worker then reads the state and posts itself, with the same exit codes and the same result file. The rest of this section is the round of the Python program.
 
 The factory does not act on a check result while the receipt turn is still running. A red check that finishes during the turn is held. If the receipt then fails, that held check is dropped and spends nothing. If the receipt passes, the held check is the suite result.
 

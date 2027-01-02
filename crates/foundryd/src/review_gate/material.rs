@@ -6,7 +6,7 @@ use super::answer::New;
 use super::finding::{Earlier, State};
 use super::mark::Mark;
 use super::patch::Change;
-use super::prompts::{Persona, Prompts};
+use crate::review_prompts::{Persona, Prompts};
 use crate::sessions::message::Message;
 
 const LONGEST_LINE: usize = 1500;
