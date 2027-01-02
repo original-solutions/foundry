@@ -5723,6 +5723,7 @@ mod arrived_as_sent {
             app_to_install: None,
             runs_unlisted: false,
             config_missing: false,
+            app_lacks_actions: false,
             queue: None,
         })
     }
