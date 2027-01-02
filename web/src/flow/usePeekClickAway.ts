@@ -42,7 +42,7 @@ export function usePeekClickAway(on: boolean, panel: RefObject<HTMLElement | nul
     const onClick = (event: MouseEvent) => {
       const from = press.current;
       forget();
-      if (!from || event.defaultPrevented || !onEmptyBoard(event.target)) return;
+      if (!from || !onEmptyBoard(event.target)) return;
       if (Math.hypot(event.clientX - from.x, event.clientY - from.y) > SHAKE) return;
       if (edited || typedIn(panel.current)) return;
       onClose();

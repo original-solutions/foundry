@@ -1952,6 +1952,13 @@ describe("a click on empty board space while Click away to close is on", () => {
     }
   });
 
+  it("leaves the peek open on a left click made while the right button is still down", async () => {
+    await showPeek();
+    press(column(), { button: 2 });
+    release(column());
+    expect(peek()).not.toBeNull();
+  });
+
   it("leaves the peek open after a touch scroll, and on a click no pointer made", async () => {
     await showPeek();
     press(column());
