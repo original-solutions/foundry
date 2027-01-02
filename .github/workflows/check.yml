@@ -427,6 +427,11 @@ jobs:
       - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
         if: needs.changes.outputs.macos == 'true'
         run: cargo build -p foundry-holder -p foundry-fake-agent --locked
+      # The library and its test build need about 4.5 GB and 8.5 GB, and the runner has 7 GB, so this
+      # builds the library first and the next step does not compile the two at once.
+      - name: cargo test --no-run on the binaries
+        if: needs.changes.outputs.macos == 'true'
+        run: cargo test --no-run -p foundryd -p foundry-holder --locked --bins
       - name: cargo nextest run on the macOS-sensitive tests
         if: needs.changes.outputs.macos == 'true'
         env:
