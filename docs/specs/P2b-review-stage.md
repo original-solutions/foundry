@@ -69,6 +69,8 @@ Out:
 
 With `review_gate` on, `gate-session.md` changes this spec. Its G1 replaces the review workspace, and #1276 removed that workspace: a review that cannot run in the gate workspace is a review that could not run. R2, R5, R7, R8 and R9 above are amended for its review session. Its counting rule under "Send-back" replaces R10's counting. Its launch line replaces the one under "Config". The posted 5/5, no factory settle, the stops, `--poster`, no `--maker-model`, and the machine's `review` field stand.
 
+With **Built-in review** on, [review-gate.md](review-gate.md) replaces the Python program in the three steps of a round. R6 and "Which machines can review" then do not apply: a round needs no checkout and no Python, and `MachineHeld.review` is not read. R8's review session is not started, because the personas and the checker are sessions themselves. In R7 and R9 Foundry reads the state and posts in place of `pr-state` and `post`, and the token still reaches only those two steps. The exit codes, the result file, "What a round decides", "Sending findings back" and "Stops" stand.
+
 ## How it works
 
 ### Config

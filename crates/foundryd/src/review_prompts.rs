@@ -1,6 +1,11 @@
+use foundry_proto::settings::ReviewGateSettings;
 use serde::{Deserialize, Serialize};
 
 use crate::review_personas::{self, PERSONAS};
+
+mod parts;
+
+pub use parts::{Part, Unwhole};
 
 pub const BLIND_READER: &str = "blind-reader";
 pub const TEST_INTEGRITY: &str = "test-integrity";
@@ -72,6 +77,42 @@ impl Prompts {
         }
     }
 
+    #[must_use]
+    pub fn of(held: &ReviewGateSettings) -> Prompts {
+        let mut prompts = Prompts::built_in();
+        for (persona, sent) in PERSONAS.iter().zip(&mut prompts.personas) {
+            sent.on = persona.is_on(held);
+            let edited = held.personas.get(persona.id);
+            if let Some(text) = edited.and_then(|edit| edit.prompt.as_ref()) {
+                sent.prompt.clone_from(&text.0);
+            }
+        }
+        let unknown = held
+            .personas
+            .iter()
+            .filter(|(id, edit)| {
+                edit.on != Some(false) && !PERSONAS.iter().any(|one| one.id == id.as_str())
+            })
+            .map(|(id, edit)| Persona {
+                id: id.clone(),
+                name: id.clone(),
+                prompt: edit
+                    .prompt
+                    .as_ref()
+                    .map(|text| text.0.clone())
+                    .unwrap_or_default(),
+                on: true,
+            });
+        prompts.personas.extend(unknown);
+        if let Some(text) = &held.shared {
+            prompts.shared.clone_from(&text.0);
+        }
+        if let Some(text) = &held.checker {
+            prompts.checker.clone_from(&text.0);
+        }
+        prompts
+    }
+
     pub fn only(mut self, chosen: &[String]) -> Result<Prompts, String> {
         if let Some(unknown) = chosen
             .iter()
@@ -88,6 +129,20 @@ impl Prompts {
         }
         self.chosen = true;
         Ok(self)
+    }
+
+    pub fn known_here(&self) -> Result<(), String> {
+        if let Some(unknown) = self
+            .personas
+            .iter()
+            .find(|one| one.on && !PERSONAS.iter().any(|persona| persona.id == one.id))
+        {
+            return Err(format!(
+                "this machine does not know the persona {:?}, which is on",
+                unknown.id
+            ));
+        }
+        self.ask_for_answers()
     }
 
     pub fn for_repo(&self, review_md: Option<&str>) -> Result<Vec<Persona>, String> {

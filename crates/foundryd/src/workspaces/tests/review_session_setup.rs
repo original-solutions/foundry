@@ -19,6 +19,7 @@ fn review_of(sha: &str) -> ReviewSetup {
         poster: POSTER.into(),
         token: REVIEW_TOKEN.into(),
         settles: Vec::new(),
+        built_in: None,
     }
 }
 
@@ -133,6 +134,58 @@ mod review_settles {
         let value = serde_json::to_value(&full).unwrap();
         assert_eq!(serde_json::from_value::<ReviewSetup>(value).unwrap(), full);
         assert!(format!("{full:?}").contains("the caller checks it"));
+    }
+}
+
+mod built_in_review {
+    use super::*;
+    use crate::review_prompts::Prompts;
+    use crate::workspaces::BuiltInReview;
+
+    fn built_in() -> ReviewSetup {
+        ReviewSetup {
+            built_in: Some(BuiltInReview {
+                prompts: Prompts::built_in(),
+                pull_request: "the pull request's own words".into(),
+                issue: "the issue's own words".into(),
+                comments: vec!["an instructor's own words".into()],
+            }),
+            title: "the title's own words".into(),
+            body: "the body's own words".into(),
+            ..review_of(&"a".repeat(40))
+        }
+    }
+
+    #[tokio::test]
+    async fn its_request_needs_no_checkout_and_holds_the_prompts_but_no_text_or_token() {
+        let setup = Setup::new();
+        let folder = worktree(&setup);
+
+        setup
+            .workspaces
+            .write_review_request(&folder, built_in())
+            .await
+            .unwrap();
+
+        let text = std::fs::read_to_string(folder.join(".factory/review-request.json")).unwrap();
+        assert!(!text.contains(REVIEW_TOKEN), "{text}");
+        assert!(!text.contains("own words"), "{text}");
+        let request: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert!(request.get("checkout").is_none(), "{request}");
+        assert_eq!(
+            request["built_in"],
+            serde_json::to_value(Prompts::built_in()).unwrap()
+        );
+    }
+
+    #[test]
+    fn a_setup_reads_back_whole_and_one_without_it_is_as_it_was() {
+        let full = built_in();
+        let value = serde_json::to_value(&full).unwrap();
+        assert_eq!(serde_json::from_value::<ReviewSetup>(value).unwrap(), full);
+
+        let value = serde_json::to_value(review_of("abc")).unwrap();
+        assert!(value.get("built_in").is_none(), "{value}");
     }
 }
 

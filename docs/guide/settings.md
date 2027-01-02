@@ -144,7 +144,7 @@ At the end of the page, a line says whether **Council Review Gate** is off, advi
 
 The page holds the personas of Foundry's built-in review, for every project. Each persona reads a pull request with its own question, and all of them run at the same time.
 
-**Built-in review** chooses who reviews: Foundry itself, or the review-gate checkout on each machine. It cannot be turned on yet, and the line under it says why. Until it is on, what you set here changes no review.
+**Built-in review** chooses who reviews: Foundry itself, or the review-gate checkout on each machine. It starts off, and while it is off, what you set here changes no review. While a machine in the fleet runs a Foundry too old for it, or one Foundry has not heard from, it cannot be turned on, and the line under it names that machine.
 
 When the council decides for a project, this gate does not review it. **Replaced by Council** names those projects and links to each. With none, the panel is not there.
 
