@@ -1183,7 +1183,7 @@ impl Gate<'_, '_> {
             self.record(
                 Event::GateCleanupFailed {
                     dir: gate::name(self.run, req.k),
-                    error: cut_output(text).to_owned(),
+                    error: cut_output(&self.ctx.hide(text)).to_owned(),
                 },
                 "gate-output",
                 req.attempt,
@@ -1240,7 +1240,7 @@ impl Gate<'_, '_> {
     fn ask_again(&self, req: &Req, gated: &Gated, rejected: &str) -> Result<GateStep, RunError> {
         let rejected = Event::GateCleanupFailed {
             dir: gate::receipt_name(self.run, req.k),
-            error: messages::cut_at_end(rejected, OUTPUT_LIMIT),
+            error: messages::cut_at_end(&self.ctx.hide(rejected), OUTPUT_LIMIT),
         };
         self.retry_turn_recording(req, gated, super::REJECTED_FOR_ITS_FORM, Some(rejected))
     }

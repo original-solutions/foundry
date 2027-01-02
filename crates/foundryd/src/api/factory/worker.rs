@@ -22,7 +22,7 @@ use crate::api::council_settings::SeatsOpen;
 use crate::api::hidden::{self, Unreadable, hide_strings};
 use crate::api::{
     Api, ApiError, blocking, council_question, created, director_job, made_without_setup, no_route,
-    on_store, unprocessable,
+    on_store, session_job, unprocessable,
 };
 use crate::factory::Answering;
 use crate::factory::file_read::{Git, ReadError, file_read};
@@ -502,23 +502,13 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
 }
 
 async fn drop_old_receipt(worktree: &std::path::Path) -> Result<(), ApiError> {
-    let receipt = FactoryFile::AcReceipt.path();
-    let refused = |error: std::io::Error| {
-        ApiError::Rejected(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("{receipt} cannot be removed: {error}"),
-        )
-    };
-    let path = worktree.join(receipt);
-    let folder = match tokio::fs::symlink_metadata(path.parent().unwrap_or(worktree)).await {
-        Ok(folder) => folder,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(refused(error)),
-    };
-    if !folder.is_dir() {
-        return Ok(());
-    }
-    crate::removal::gone(tokio::fs::remove_file(path).await).map_err(refused)
+    session_job::clear_left_over(worktree, FactoryFile::AcReceipt.path())
+        .await
+        .map_err(not_cleared)
+}
+
+fn not_cleared(error: String) -> ApiError {
+    ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, error)
 }
 
 enum Begin {
@@ -579,20 +569,13 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     api.sessions.end_factory(id).await?;
     api.workspaces
         .start_in(id, move |worktree| async move {
-            for stale in [
+            session_job::clear_result(
+                &worktree,
                 crate::workspaces::REVIEW_RESULT,
                 crate::workspaces::REVIEW_REVIEWED,
-            ] {
-                if let Err(error) =
-                    crate::removal::gone(tokio::fs::remove_file(worktree.join(stale)).await)
-                {
-                    return Err(ApiError::Rejected(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("{stale} cannot be removed: {error}"),
-                    ));
-                }
-            }
-            Ok(())
+            )
+            .await
+            .map_err(not_cleared)
         })
         .await?;
     api.rounds.begin(
