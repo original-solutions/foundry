@@ -15,7 +15,6 @@ export const SERVICE_ACCOUNT_RULE = "letters, digits, -, _ and ., at most 255 ch
 export const SERVICE_HOST_PATTERN = "^(?=.{1,253}$)(?!(?:github\\.com|gitlab\\.com|bitbucket\\.org)$)[0-9a-z](?:[\\-0-9a-z]{0,61}[0-9a-z])?(?:\\.[0-9a-z](?:[\\-0-9a-z]{0,61}[0-9a-z])?)*$";
 export const SERVICE_HOST_RULE = "letters, digits and -, in parts joined by dots that neither start nor end with -, at most 63 characters a part and 253 in all, and not github.com, gitlab.com or bitbucket.org";
 export const NO_RUN_SLOT = "no run slot is free";
-export const BUILT_IN_NOT_YET = "The built-in review cannot be turned on in this version yet.";
 export const NO_MAX_LOAD_PER_CORE = 1.7976931348623157e+308;
 export const MIN_PROTOCOL = 13;
 export const SCHEDULE_LIMIT_DEFAULT = 120;
@@ -29,7 +28,7 @@ export const MACHINE_PAUSE_SINCE = 37;
 export const COUNCIL_SETTINGS_SINCE = 39;
 export const COUNCIL_MEMBERS_SINCE = 86;
 export const COUNCIL_GATE_SINCE = 95;
-export const COUNCIL_FIRST_SINCE = 103;
+export const COUNCIL_FIRST_SINCE = 104;
 export const AWAY_SINCE = 42;
 export const STORAGE_SINCE = 47;
 export const AGENT_PROVIDERS_SINCE = 53;

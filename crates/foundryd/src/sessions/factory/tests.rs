@@ -6272,6 +6272,7 @@ mod factory_resume {
 
 mod council_seat;
 
+mod review_seat;
 mod review_session;
 
 mod seat_saved_output {

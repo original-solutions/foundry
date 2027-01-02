@@ -147,7 +147,8 @@ pub const SCHEDULED_CREATE_SINCE: u16 = 99;
 pub const CODEX_PLANS_SINCE: u16 = 100;
 pub const COUNCIL_ASK_SINCE: u16 = 101;
 pub const DETAILED_SESSIONS_SINCE: u16 = 102;
-pub const COUNCIL_FIRST_SINCE: u16 = 103;
+pub const BUILT_IN_REVIEW_SINCE: u16 = 103;
+pub const COUNCIL_FIRST_SINCE: u16 = 104;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2637,9 +2638,20 @@ mod detailed_sessions {
     use super::*;
 
     #[test]
-    fn the_detailed_sessions_setting_is_spoken_by_this_build() {
+    fn the_detailed_sessions_setting_follows_a_question_to_the_council() {
         assert_eq!(DETAILED_SESSIONS_SINCE, COUNCIL_ASK_SINCE + 1);
         const { assert!(PROTOCOL >= DETAILED_SESSIONS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod built_in_review {
+    use super::*;
+
+    #[test]
+    fn the_built_in_review_follows_the_detailed_sessions_setting() {
+        assert_eq!(BUILT_IN_REVIEW_SINCE, DETAILED_SESSIONS_SINCE + 1);
+        const { assert!(PROTOCOL >= BUILT_IN_REVIEW_SINCE) };
     }
 }
 
@@ -2649,7 +2661,7 @@ mod council_first {
 
     #[test]
     fn a_council_asked_before_answering_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(COUNCIL_FIRST_SINCE, DETAILED_SESSIONS_SINCE + 1);
+        assert_eq!(COUNCIL_FIRST_SINCE, BUILT_IN_REVIEW_SINCE + 1);
         assert_eq!(PROTOCOL, COUNCIL_FIRST_SINCE);
     }
 }

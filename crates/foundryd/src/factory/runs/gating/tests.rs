@@ -1176,6 +1176,7 @@ fn second_round(rig: &mut Rig, run: &RunId, hub: &Hub) {
 }
 
 mod base_merge;
+mod built_in_review;
 mod carried_reviews;
 mod ci_checks;
 mod codex_builds;

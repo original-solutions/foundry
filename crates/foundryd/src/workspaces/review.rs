@@ -14,12 +14,14 @@ use std::time::Duration;
 use foundryd::clock::{self, Clock};
 use foundryd::plain_file::{WHOLE, plain_file};
 use foundryd::process::{drain, kill_group};
+use foundryd::review_prompts::Prompts;
+use foundryd::workspaces::built_in::{Ask, Before, BuiltInSteps, NotDone, Refused};
 use foundryd::workspaces::review_result::{
     COMMIT_LINE, EXIT_LINE, FINDING_LINE, LAST_LINE, ReviewExit, STATE_LINE,
 };
 use foundryd::workspaces::{
-    REVIEW_LIMIT, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH, REVIEW_STATE, REVIEW_STATE_READ,
-    REVIEW_TOKEN_VAR, ReviewSettle, SETTLED_BY, stderr_tail,
+    REVIEW_FOUND, REVIEW_LIMIT, REVIEW_PAST, REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_SCRATCH,
+    REVIEW_STATE, REVIEW_STATE_READ, REVIEW_TOKEN_VAR, ReviewSettle, SETTLED_BY, stderr_tail,
 };
 use nix::errno::Errno;
 use nix::fcntl::{FcntlArg, FdFlag, fcntl};
@@ -41,6 +43,8 @@ const RESULT: &str = REVIEW_RESULT;
 const REVIEWED: &str = REVIEW_REVIEWED;
 const STATE: &str = REVIEW_STATE;
 const STATE_READ: &str = REVIEW_STATE_READ;
+const PAST: &str = REVIEW_PAST;
+const FOUND: &str = REVIEW_FOUND;
 const OUTPUT_LIMIT: usize = 64 * 1024 * 1024;
 const REVIEW_FILE: &str = ".review.md";
 const HIDDEN: &str = "[hidden]";
@@ -54,6 +58,7 @@ fn clean_repo(folder: &Path) -> PathBuf {
 
 struct Tools {
     python: PathBuf,
+    built_in: Option<Arc<dyn BuiltInSteps>>,
     git: PathBuf,
     limit: Duration,
     clock: Arc<dyn Clock>,
@@ -64,6 +69,7 @@ impl Tools {
     fn system() -> Self {
         Tools {
             python: PathBuf::from(PYTHON),
+            built_in: None,
             git: PathBuf::from(GIT),
             limit: LIMIT,
             clock: clock::system(),
@@ -99,13 +105,18 @@ struct Request {
     #[serde(default)]
     base_sha: String,
     head: String,
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     body: String,
     login: String,
+    #[serde(default)]
     checkout: PathBuf,
     out: PathBuf,
     #[serde(default)]
     settles: Vec<ReviewSettle>,
+    #[serde(default)]
+    built_in: Option<Prompts>,
 }
 
 #[derive(Deserialize)]
@@ -306,10 +317,14 @@ fn parse_args(args: &[String]) -> Result<(Mode, PathBuf, Option<PathBuf>), Strin
     Ok((mode, PathBuf::from(request), tree))
 }
 
-pub fn command(args: &[String]) -> ExitCode {
+pub fn command(args: &[String], built_in: Arc<dyn BuiltInSteps>) -> ExitCode {
     match parse_args(args) {
         Ok((mode, request, tree)) => {
-            ExitCode::from(round_here(mode, &request, tree.as_deref(), &mode.tools()))
+            let tools = Tools {
+                built_in: Some(built_in),
+                ..mode.tools()
+            };
+            ExitCode::from(round_here(mode, &request, tree.as_deref(), &tools))
         }
         Err(why) => {
             eprintln!("foundryd review-round: {why}");
@@ -417,9 +432,10 @@ fn run_mode(
     }
     let result = dir.join(RESULT);
     let reviewed = dir.join(REVIEWED);
+    let (past, found) = (dir.join(PAST), dir.join(FOUND));
     let stale: &[&Path] = match mode {
         Mode::Whole => &[&result],
-        Mode::Prepare => &[&result, &reviewed],
+        Mode::Prepare => &[&result, &reviewed, &past, &found],
         Mode::Review => &[&reviewed],
         Mode::Post => &[],
     };
@@ -448,6 +464,10 @@ fn run_mode(
         eprintln!(
             "foundryd review-round: a clean worktree needs the prepare, review and post steps"
         );
+        return u8::from(ReviewExit::NotStarted);
+    }
+    if request.built_in.is_some() && matches!(mode, Mode::Whole | Mode::Review) {
+        eprintln!("foundryd review-round: a built-in review runs in the daemon's sessions");
         return u8::from(ReviewExit::NotStarted);
     }
     let round = Round {
@@ -526,7 +546,9 @@ fn read_request(dir: &Path, path: &Path) -> Result<Request, String> {
             return Err(format!("the request's {name} is not a name"));
         }
     }
-    if !request.checkout.is_absolute() || request.checkout.to_string_lossy().contains(':') {
+    if request.built_in.is_none()
+        && (!request.checkout.is_absolute() || request.checkout.to_string_lossy().contains(':'))
+    {
         return Err("the request's checkout is not one absolute path".to_string());
     }
     let mut parts = request.out.components();
@@ -979,7 +1001,14 @@ impl Round<'_> {
     }
 
     fn pr_state(&self) -> Result<Option<State>, u8> {
-        let read = self.read_pr_state(Step::Before)?;
+        let read = match &self.request.built_in {
+            Some(prompts) => {
+                let Before { read, past } = self.built_in_before(prompts, Step::Before)?;
+                self.keep_past(&past)?;
+                read
+            }
+            None => self.read_pr_state(Step::Before)?,
+        };
         let applied = settled_state(&read, &self.request.settles);
         let state = applied.as_ref().unwrap_or(&read);
         for (path, bytes) in [(STATE, state), (STATE_READ, &read)] {
@@ -991,7 +1020,104 @@ impl Round<'_> {
         parse_applied(state, &read)
     }
 
+    fn keep_past(&self, past: &[u8]) -> Result<(), u8> {
+        write_new(&self.dir.join(PAST), past).map_err(|error| {
+            eprintln!("foundryd review-round: the past file cannot be written: {error}");
+            u8::from(ReviewExit::StateFailed)
+        })
+    }
+
+    fn on_github<T>(
+        &self,
+        prompts: &Prompts,
+        name: &str,
+        failed: ReviewExit,
+        step: Step,
+        call: impl FnOnce(&dyn BuiltInSteps, &Ask<'_>) -> Result<T, NotDone>,
+    ) -> Result<T, u8> {
+        let left = self.left(name, step)?;
+        let (Some(token), Some(steps)) = (&self.tools.token, &self.tools.built_in) else {
+            eprintln!("foundryd review-round: no token for {name}");
+            return Err(u8::from(failed));
+        };
+        let ask = Ask {
+            repo: &self.request.repo,
+            pr: self.request.pr,
+            head: &self.request.head,
+            login: &self.request.login,
+            token,
+            settles: &self.request.settles,
+            prompts,
+            clock: Arc::clone(&self.tools.clock),
+            within: left,
+            until: self.tools.clock.now().saturating_add(left),
+        };
+        call(steps.as_ref(), &ask).map_err(|NotDone { refused, why }| {
+            eprintln!(
+                "{}",
+                self.tools
+                    .hide(format!("foundryd review-round: {name}: {why}"))
+            );
+            u8::from(match refused {
+                Refused::HandedOff => ReviewExit::HandedOff,
+                Refused::Stale => ReviewExit::Stale,
+                Refused::Unreadable => ReviewExit::ReviewFailed,
+                Refused::TimedOut => ReviewExit::TimedOut,
+                Refused::Failed => failed,
+            })
+        })
+    }
+
+    fn found(&self) -> Result<(Vec<u8>, Vec<u8>), u8> {
+        let read = |path: &str| read_whole(self.dir, Path::new(path));
+        read(PAST)
+            .and_then(|past| Ok((past, read(FOUND)?)))
+            .map_err(|error| {
+                eprintln!("foundryd review-round: what the review found cannot be read: {error}");
+                u8::from(ReviewExit::ReviewFailed)
+            })
+    }
+
+    fn built_in_before(&self, prompts: &Prompts, step: Step) -> Result<Before, u8> {
+        self.on_github(
+            prompts,
+            "the review's state",
+            ReviewExit::StateFailed,
+            step,
+            |steps, ask| steps.before(ask),
+        )
+    }
+
+    fn built_in_verdict(&self, prompts: &Prompts) -> Result<Verdict, u8> {
+        let (past, found) = self.found()?;
+        let verdict = self.on_github(
+            prompts,
+            "the review's verdict",
+            ReviewExit::ReviewFailed,
+            Step::Post,
+            |steps, ask| steps.verdict(ask, &past, &found),
+        )?;
+        serde_json::from_slice(&verdict).map_err(|error| {
+            eprintln!("foundryd review-round: the verdict does not parse: {error}");
+            u8::from(ReviewExit::ReviewFailed)
+        })
+    }
+
+    fn built_in_post(&self, prompts: &Prompts) -> Result<(String, bool), u8> {
+        let (past, found) = self.found()?;
+        self.on_github(
+            prompts,
+            "the post",
+            ReviewExit::PostFailed,
+            Step::Post,
+            |steps, ask| steps.post(ask, &past, &found),
+        )
+    }
+
     fn read_pr_state(&self, step: Step) -> Result<Vec<u8>, u8> {
+        if let Some(prompts) = &self.request.built_in {
+            return self.built_in_before(prompts, step).map(|seen| seen.read);
+        }
         let pr = self.request.pr.to_string();
         let command = self.python([
             "pr-state",
@@ -1114,6 +1240,9 @@ impl Round<'_> {
     }
 
     fn read_verdict(&self) -> Result<Verdict, u8> {
+        if let Some(prompts) = &self.request.built_in {
+            return self.built_in_verdict(prompts);
+        }
         let path = plain_dir(self.dir, &self.request.out)
             .map(|out| out.join("verdict.json"))
             .map_err(|error| {
@@ -1124,6 +1253,9 @@ impl Round<'_> {
     }
 
     fn post(&self) -> Result<(String, bool), u8> {
+        if let Some(prompts) = &self.request.built_in {
+            return self.built_in_post(prompts);
+        }
         let pr = self.request.pr.to_string();
         let command = self.python([
             OsStr::new("post"),
@@ -1181,14 +1313,7 @@ impl Round<'_> {
         command
     }
 
-    fn execute(
-        &self,
-        mut command: Command,
-        at: &Path,
-        name: &str,
-        failed: u8,
-        step: Step,
-    ) -> Result<Exited, u8> {
+    fn left(&self, name: &str, step: Step) -> Result<Duration, u8> {
         let budget = match step {
             Step::Before => self.tools.limit.saturating_sub(self.mode.reserve()),
             Step::Reread => self.tools.limit.saturating_sub(POST_TIME),
@@ -1200,6 +1325,18 @@ impl Round<'_> {
             eprintln!("foundryd review-round: the round ran out of time before {name}");
             return Err(u8::from(ReviewExit::TimedOut));
         }
+        Ok(left)
+    }
+
+    fn execute(
+        &self,
+        mut command: Command,
+        at: &Path,
+        name: &str,
+        failed: u8,
+        step: Step,
+    ) -> Result<Exited, u8> {
+        let left = self.left(name, step)?;
         command
             .current_dir(at)
             .stdin(Stdio::null())
@@ -1859,6 +1996,7 @@ exit 0
         fn tools(&self) -> Tools {
             Tools {
                 python: self.python.clone(),
+                built_in: None,
                 git: PathBuf::from(GIT),
                 limit: LIMIT,
                 clock: clock::system(),
@@ -2040,6 +2178,528 @@ exit 0
                 "waited 30s for {what}"
             );
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    mod built_in_review {
+        use super::*;
+        use foundryd::review_gate::finding::{Finding as Found, Severity, Site};
+        use foundryd::review_gate::on_github::OnGitHub;
+        use foundryd::review_gate::rules::Held;
+        use foundryd::review_gate::run::Reviewed;
+        use foundryd::review_gate::state::Past;
+        use foundryd::workspaces::{REVIEW_FOUND, REVIEW_PAST};
+
+        const TOKEN: &str = "ghs_reviewtoken0123456789";
+        const COMMENT: &str = "https://github.com/o/r/pull/7#issuecomment-900";
+        const GH: &str = r#"#!/bin/sh
+cd '@GH@' || exit 9
+echo "$*" | head -n 1 >> calls
+[ "$GH_TOKEN" = '@TOKEN@' ] || { echo 'no token' >&2; exit 4; }
+case "$*" in
+*--method*)
+  for arg in "$@"; do case "$arg" in body=*) printf %s "${arg#body=}" > "body" ;; esac; done
+  echo 900 ;;
+*issues/7/comments*) cat comments.json ;;
+*pulls/7/comments*) echo '[]' ;;
+*collaborators/tomkaczocha/permission*) echo admin ;;
+*) cat head ;;
+esac
+echo done >> done
+"#;
+
+        struct Rig {
+            f: Fixture,
+            gh: PathBuf,
+        }
+
+        impl Rig {
+            fn new() -> Rig {
+                let f = fixture();
+                let gh = f.stub.join("gh");
+                fs::create_dir_all(&gh).unwrap();
+                fs::write(
+                    gh.join("gh"),
+                    GH.replace("@GH@", gh.to_str().unwrap())
+                        .replace("@TOKEN@", TOKEN),
+                )
+                .unwrap();
+                fs::set_permissions(gh.join("gh"), fs::Permissions::from_mode(0o755)).unwrap();
+                fs::write(gh.join("comments.json"), "[]").unwrap();
+                fs::write(gh.join("head"), &f.head).unwrap();
+                Rig { f, gh }
+            }
+
+            fn request(&self) -> Value {
+                let mut request = self.f.request();
+                let fields = request.as_object_mut().unwrap();
+                fields.remove("checkout");
+                fields.insert(
+                    "built_in".to_string(),
+                    serde_json::to_value(Prompts::built_in()).unwrap(),
+                );
+                request
+            }
+
+            fn tools(&self) -> Tools {
+                Tools {
+                    built_in: Some(Arc::new(OnGitHub::new(
+                        self.gh.join("gh"),
+                        Arc::new(|text: &str| text.to_string()),
+                    ))),
+                    token: Some(TOKEN.to_string()),
+                    ..self.f.tools()
+                }
+            }
+
+            fn go_with(&self, mode: Mode, request: &Value, tools: &Tools) -> (u8, String) {
+                let path = self.f.ws.join(".factory/review-request.json");
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(&path, request.to_string()).unwrap();
+                let mut out = Vec::new();
+                let code = run_mode(
+                    mode,
+                    Path::new(".factory/review-request.json"),
+                    &self.f.ws,
+                    None,
+                    tools,
+                    &mut out,
+                );
+                (code, String::from_utf8(out).unwrap())
+            }
+
+            fn go(&self, mode: Mode) -> (u8, String) {
+                self.go_with(mode, &self.request(), &self.tools())
+            }
+
+            fn file(&self, path: &str) -> String {
+                fs::read_to_string(self.f.ws.join(path)).unwrap()
+            }
+
+            fn past(&self) -> Past {
+                serde_json::from_str(&self.file(REVIEW_PAST)).unwrap()
+            }
+
+            fn finds(&self, reviewed: &Reviewed) {
+                fs::write(
+                    self.f.ws.join(REVIEW_FOUND),
+                    serde_json::to_vec(reviewed).unwrap(),
+                )
+                .unwrap();
+                self.ends(u8::from(if reviewed.score == 5 {
+                    ReviewExit::Done
+                } else {
+                    ReviewExit::Open
+                }));
+            }
+
+            fn ends(&self, code: u8) {
+                fs::write(
+                    self.f.ws.join(REVIEWED),
+                    format!("commit: {}\nexit: {code}\n", self.f.head),
+                )
+                .unwrap();
+            }
+
+            fn says(&self, id: u64, login: &str, body: &str) {
+                let path = self.gh.join("comments.json");
+                let mut all: Vec<Value> =
+                    serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+                all.retain(|one| one["id"] != id);
+                all.push(json!({"id": id, "user": {"login": login}, "body": body}));
+                fs::write(path, Value::from(all).to_string()).unwrap();
+            }
+
+            fn keep_posted(&self) {
+                let body = fs::read_to_string(self.gh.join("body")).unwrap();
+                self.says(900, "factory-bot", &body);
+            }
+
+            fn wrote(&self) -> bool {
+                self.gh.join("body").exists()
+            }
+
+            fn posts(&self, reviewed: &Reviewed) -> (u8, String) {
+                assert_eq!(self.go(Mode::Prepare), (0, "ready\n".to_string()));
+                self.finds(reviewed);
+                let ended = self.go(Mode::Post);
+                assert!(self.wrote(), "{ended:?}");
+                self.keep_posted();
+                ended
+            }
+        }
+
+        fn clean() -> Reviewed {
+            Reviewed {
+                personas: Vec::new(),
+                checked: true,
+                did: Vec::new(),
+                open: Vec::new(),
+                fixed: Vec::new(),
+                binary: Vec::new(),
+                earlier: Vec::new(),
+                whole: None,
+                ran: String::new(),
+                score: 5,
+            }
+        }
+
+        fn one_action() -> Reviewed {
+            Reviewed {
+                open: vec![Held {
+                    id: "f1".to_string(),
+                    finding: Found {
+                        title: "b.txt is never read".to_string(),
+                        scenario: "a caller waits for it".to_string(),
+                        severity: Severity::Action,
+                        fix: "read it".to_string(),
+                        sites: vec![Site::parse("b.txt:1").unwrap()],
+                        evidence: String::new(),
+                        ruled_out: String::new(),
+                        personas: vec!["security".to_string()],
+                        joined: Vec::new(),
+                    },
+                }],
+                score: 4,
+                ..clean()
+            }
+        }
+
+        #[test]
+        fn a_review_with_no_open_finding_ends_as_one_of_the_program_does() {
+            let rig = Rig::new();
+            let (code, printed) = rig.posts(&clean());
+            let expected = format!(
+                "commit: {head}\nexit: 0\nreview-gate-state: none\nlast: review-gate: done round 1 score 5/5 head {head} open 0/0 settled 0 comment {COMMENT}\n",
+                head = rig.f.head
+            );
+            assert_eq!((code, printed.as_str()), (0, expected.as_str()));
+            assert_eq!(rig.f.result_file(), expected);
+            assert!(rig.f.calls().is_empty(), "no Python program runs");
+        }
+
+        #[test]
+        fn an_open_finding_is_a_finding_line_and_the_next_prepare_reads_it_back() {
+            let rig = Rig::new();
+            let (code, printed) = rig.posts(&one_action());
+            assert_eq!(code, u8::from(ReviewExit::Open));
+            assert!(
+                printed.contains("f1 | action | b.txt:1 | b.txt is never read | fix: read it"),
+                "{printed}"
+            );
+            assert!(printed.contains("open round 1 score 4/5"), "{printed}");
+            assert!(printed.contains("open 0/1 settled 0"), "{printed}");
+
+            let (code, again) = rig.go(Mode::Prepare);
+            assert_eq!(code, u8::from(ReviewExit::NoChange), "{again}");
+            assert!(again.contains("f1 | action | b.txt:1"), "{again}");
+            assert!(again.contains(COMMENT), "{again}");
+        }
+
+        #[test]
+        fn a_director_settle_reaches_the_personas_and_the_state_but_not_the_state_as_read() {
+            let rig = Rig::new();
+            rig.posts(&one_action());
+            let mut request = rig.request();
+            request["settles"] = json!([{"id": "f1", "reason": "it is read"}]);
+            let (code, printed) = rig.go_with(Mode::Prepare, &request, &rig.tools());
+            assert_eq!((code, printed.as_str()), (0, "ready\n"));
+            let past = rig.past();
+            assert_eq!(past.findings[0].earlier.id, "f1");
+            assert_eq!(past.findings[0].reason, format!("{SETTLED_BY}: it is read"));
+            let state: Value = serde_json::from_str(&rig.file(REVIEW_STATE)).unwrap();
+            let read: Value = serde_json::from_str(&rig.file(REVIEW_STATE_READ)).unwrap();
+            assert_eq!(state["findings"][0]["status"], "settled");
+            assert_eq!(read["findings"][0]["status"], "open");
+
+            rig.finds(&clean());
+            let (code, printed) = rig.go_with(Mode::Post, &request, &rig.tools());
+            assert_eq!(code, 0, "{printed}");
+            assert!(printed.contains("done round 2 score 5/5"), "{printed}");
+            assert!(printed.contains("settled 1"), "{printed}");
+        }
+
+        #[test]
+        fn a_writers_settle_line_is_in_the_state_as_read() {
+            let rig = Rig::new();
+            rig.posts(&one_action());
+            rig.says(901, "tomkaczocha", "settle f1: it is read by hand");
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            let read: Value = serde_json::from_str(&rig.file(REVIEW_STATE_READ)).unwrap();
+            assert_eq!(read["findings"][0]["status"], "settled");
+            assert_eq!(
+                rig.past().findings[0].reason,
+                "@tomkaczocha: it is read by hand"
+            );
+        }
+
+        #[test]
+        fn findings_of_the_python_program_keep_their_ids_and_states() {
+            let rig = Rig::new();
+            let comments: Vec<Value> = serde_json::from_str(include_str!(
+                "../review_gate/tests/fixtures/pr-2735-comments.json"
+            ))
+            .unwrap();
+            rig.says(900, "factory-bot", comments[0]["body"].as_str().unwrap());
+            assert_eq!(rig.go(Mode::Prepare), (0, "ready\n".to_string()));
+            let past = rig.past();
+            assert!(!past.findings.is_empty());
+            let state: Value = serde_json::from_str(&rig.file(REVIEW_STATE_READ)).unwrap();
+            let ids: Vec<&str> = state["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|one| one["id"].as_str().unwrap())
+                .collect();
+            let kept: Vec<&str> = past
+                .findings
+                .iter()
+                .map(|one| one.earlier.id.as_str())
+                .collect();
+            assert_eq!(ids, kept);
+            assert_eq!(state["round"], past.round);
+
+            rig.finds(&clean());
+            let (_, printed) = rig.go(Mode::Post);
+            assert!(
+                printed.contains(&format!("round {} ", past.round + 1)),
+                "{printed}"
+            );
+            rig.keep_posted();
+            rig.go(Mode::Prepare);
+            let after: Vec<String> = rig
+                .past()
+                .findings
+                .iter()
+                .map(|one| one.earlier.id.clone())
+                .collect();
+            assert_eq!(after, kept);
+        }
+
+        #[test]
+        fn an_incomplete_review_posts_nothing_and_is_exit_eleven() {
+            let rig = Rig::new();
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.ends(u8::from(ReviewExit::Incomplete));
+            let (code, printed) = rig.go(Mode::Post);
+            assert_eq!(code, 11, "{printed}");
+            assert_eq!(rig.f.result_file(), printed);
+            assert!(!rig.wrote());
+        }
+
+        #[test]
+        fn a_head_that_moved_before_the_post_is_stale_and_posts_nothing() {
+            let rig = Rig::new();
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&clean());
+            fs::write(rig.gh.join("head"), "a".repeat(40)).unwrap();
+            assert_eq!(rig.go(Mode::Post).0, u8::from(ReviewExit::Stale));
+            assert!(!rig.wrote());
+        }
+
+        #[test]
+        fn a_comment_handed_to_a_person_stops_the_prepare() {
+            let rig = Rig::new();
+            rig.says(
+                900,
+                "factory-bot",
+                &format!(
+                    "{}\n{}\n",
+                    foundryd::factory::review::POSTED_MARKER,
+                    "<!-- review-gate-v2:handed-off -->"
+                ),
+            );
+            assert_eq!(rig.go(Mode::Prepare).0, u8::from(ReviewExit::HandedOff));
+        }
+
+        fn too_many_to_fit() -> Reviewed {
+            let mut reviewed = one_action();
+            for one in 2..=21 {
+                let mut held = reviewed.open[0].clone();
+                held.id = format!("f{one}");
+                held.finding.title = format!("b.txt is never read, {one}");
+                held.finding.scenario = "w".repeat(4_000);
+                reviewed.open.push(held);
+            }
+            reviewed
+        }
+
+        #[test]
+        fn a_first_review_that_does_not_fit_is_handed_to_a_person() {
+            let rig = Rig::new();
+            let (code, printed) = rig.posts(&too_many_to_fit());
+            assert_eq!(code, u8::from(ReviewExit::HandedOff), "{printed}");
+            assert_eq!(rig.f.result_file(), printed);
+            assert_eq!(rig.go(Mode::Prepare).0, u8::from(ReviewExit::HandedOff));
+        }
+
+        #[test]
+        fn a_later_review_that_does_not_fit_is_handed_over_and_leaves_the_earlier_comment() {
+            let rig = Rig::new();
+            rig.posts(&one_action());
+            rig.says(901, "tomkaczocha", "settle f1: it is read by hand");
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            fs::remove_file(rig.gh.join("body")).unwrap();
+            let mut reviewed = too_many_to_fit();
+            reviewed.open.remove(0);
+            rig.finds(&reviewed);
+            let (code, printed) = rig.go(Mode::Post);
+            assert_eq!(code, u8::from(ReviewExit::HandedOff), "{printed}");
+            assert_eq!(rig.f.result_file(), printed);
+            assert!(!rig.wrote());
+        }
+
+        #[test]
+        fn github_failing_is_a_state_that_could_not_be_read_or_a_post_that_failed() {
+            let rig = Rig::new();
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&clean());
+            let head = rig.gh.join("head");
+            fs::remove_file(&head).unwrap();
+            assert_eq!(rig.go(Mode::Post).0, u8::from(ReviewExit::PostFailed));
+            fs::remove_file(rig.gh.join("comments.json")).unwrap();
+            assert_eq!(rig.go(Mode::Prepare).0, u8::from(ReviewExit::StateFailed));
+        }
+
+        #[test]
+        fn prepare_removes_what_an_earlier_review_found() {
+            let rig = Rig::new();
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&clean());
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            assert!(!rig.f.ws.join(REVIEW_FOUND).exists());
+            rig.ends(0);
+            assert_eq!(rig.go(Mode::Post).0, u8::from(ReviewExit::ReviewFailed));
+            assert!(!rig.wrote());
+        }
+
+        #[test]
+        fn the_program_never_runs_the_personas_itself() {
+            let rig = Rig::new();
+            for mode in [Mode::Whole, Mode::Review] {
+                let (code, _) = rig.go(mode);
+                assert_eq!(code, u8::from(ReviewExit::NotStarted));
+            }
+            assert!(rig.f.calls().is_empty());
+        }
+
+        #[test]
+        fn a_spent_limit_calls_github_no_more() {
+            let rig = Rig::new();
+            let tools = Tools {
+                limit: Duration::ZERO,
+                ..rig.tools()
+            };
+            let (code, _) = rig.go_with(Mode::Prepare, &rig.request(), &tools);
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
+            assert!(!rig.gh.join("calls").exists());
+        }
+
+        struct Spent {
+            done: PathBuf,
+            after: usize,
+        }
+
+        impl Clock for Spent {
+            fn now(&self) -> Duration {
+                let now = clock::SystemClock.now();
+                if lines(&self.done) < self.after {
+                    return now;
+                }
+                now + Duration::from_hours(24)
+            }
+        }
+
+        fn lines(path: &Path) -> usize {
+            fs::read_to_string(path).map_or(0, |text| text.lines().count())
+        }
+
+        #[test]
+        fn a_limit_that_passes_between_two_calls_ends_the_step_there() {
+            let rig = Rig::new();
+            let calls = || lines(&rig.gh.join("calls"));
+            let spent_after = |more: usize| {
+                let done = rig.gh.join("done");
+                Tools {
+                    clock: Arc::new(Spent {
+                        after: lines(&done) + more,
+                        done,
+                    }),
+                    ..rig.tools()
+                }
+            };
+            let (code, _) = rig.go_with(Mode::Prepare, &rig.request(), &spent_after(1));
+            assert_eq!(code, u8::from(ReviewExit::TimedOut));
+            assert_eq!(calls(), 1);
+
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&one_action());
+            let before = calls();
+            let (code, _) = rig.go(Mode::Post);
+            assert_eq!(code, u8::from(ReviewExit::Open));
+            let whole = calls() - before;
+            assert!(whole > 3, "{whole}");
+            for made in 1..whole {
+                rig.finds(&one_action());
+                let before = calls();
+                let (code, _) = rig.go_with(Mode::Post, &rig.request(), &spent_after(made));
+                assert_eq!(code, u8::from(ReviewExit::TimedOut), "after {made}");
+                assert_eq!(calls() - before, made);
+            }
+        }
+
+        #[test]
+        fn a_stored_value_a_finding_quotes_is_hidden_from_the_comment_and_the_result() {
+            let rig = Rig::new();
+            let mut reviewed = one_action();
+            reviewed.open[0].finding.title = "b.txt holds plain-stored-value".to_string();
+            assert_eq!(rig.go(Mode::Prepare).0, 0);
+            rig.finds(&reviewed);
+            let tools = Tools {
+                built_in: Some(Arc::new(OnGitHub::new(
+                    rig.gh.join("gh"),
+                    Arc::new(|text: &str| text.replace("plain-stored-value", "[gone]")),
+                ))),
+                ..rig.tools()
+            };
+            let (code, printed) = rig.go_with(Mode::Post, &rig.request(), &tools);
+            assert_eq!(code, u8::from(ReviewExit::Open));
+            let body = fs::read_to_string(rig.gh.join("body")).unwrap();
+            assert!(body.contains("b.txt holds [gone]"), "{body}");
+            let state = foundryd::review_gate::state::read(&body).unwrap();
+            assert_eq!(
+                state.findings[0].earlier.finding.title,
+                "b.txt holds [gone]"
+            );
+            for text in [body, rig.f.result_file(), printed] {
+                assert!(!text.contains("plain-stored-value"), "{text}");
+            }
+        }
+
+        #[test]
+        fn the_token_is_in_no_file_and_no_comment() {
+            let rig = Rig::new();
+            let mut reviewed = one_action();
+            reviewed.open[0].finding.title = format!("it prints {TOKEN}");
+            let (_, printed) = rig.posts(&reviewed);
+            assert!(!printed.contains(TOKEN), "{printed}");
+            assert!(
+                !fs::read_to_string(rig.gh.join("body"))
+                    .unwrap()
+                    .contains(TOKEN)
+            );
+            fs::remove_file(rig.f.ws.join(REVIEW_FOUND)).unwrap();
+            for file in fs::read_dir(rig.f.ws.join(".factory")).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_file() {
+                    let text = fs::read(&path).unwrap();
+                    assert!(
+                        !String::from_utf8_lossy(&text).contains(TOKEN),
+                        "{}",
+                        path.display()
+                    );
+                }
+            }
         }
     }
 

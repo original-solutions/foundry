@@ -1,6 +1,6 @@
 # 212. A review persona is a seat, and the gate's own code holds the checker
 
-Status: accepted, 2027-01-01
+Status: accepted, 2027-01-01. Amended by [ADR 0218](0218-a-review-keeps-the-engine-and-texts-it-started-with.md): the factory uses the review while **Built-in review** is on, edits reach it through the start call, and a restart ends the sessions of a review
 
 ## Context
 
@@ -34,5 +34,5 @@ Council seats already are read-only sessions that the daemon starts, confines, w
 - `crates/foundryd/src/review_gate/run.rs`: `Review`, `ReviewHost`
 - `crates/foundryd/src/review_gate/rules.rs`: `settle`
 - `crates/foundryd/src/review_gate/quote.rs`: `Texts`
-- `crates/foundryd/src/review_gate/prompts.rs`: `Prompts`, `own_persona`
+- `crates/foundryd/src/review_prompts.rs`: `Prompts`, `own_persona`
 - `crates/foundryd/src/api/review_try.rs`: `Tries`

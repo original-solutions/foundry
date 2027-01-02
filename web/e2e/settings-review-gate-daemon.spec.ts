@@ -24,7 +24,7 @@ test("switch a persona off and edit two prompts, find them after a reload, reset
   await page.goto(`${factory.ui}/settings/review-gate`);
   const menu = page.getByRole("navigation", { name: "Settings" }).getByRole("link", { name: /^Review Gate/ });
   await expect(menu).toContainText("10 of 11 personas");
-  await expect(page.getByRole("switch", { name: "Built-in review" })).toBeDisabled();
+  await expect(page.getByRole("switch", { name: "Built-in review" })).toBeEnabled();
 
   await persona(page, "Design system").click();
   await row(page, "Security").click();

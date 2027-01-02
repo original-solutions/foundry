@@ -1,28 +1,37 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::ReviewSession;
 use futures::future::BoxFuture;
 use tokio::process::Command;
 
 use super::jobs::Jobs;
-use super::session_job::{end_or_warn, start_unless_stopped};
+use super::live_review::{LiveReview, ended};
+use super::session_job::{end_or_warn, remove_all, start_unless_stopped, write_new};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
-use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
+use crate::factory::worker::{FactoryFile, ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
 use crate::plain_file::{Plain, WHOLE, plain_file, read_plain};
+use crate::review_gate::finding::Earlier;
+use crate::review_gate::material::Words;
+use crate::review_gate::patch::Heads;
+use crate::review_gate::run::{Asked, Reviewed, Times, review};
+use crate::review_gate::state::Past;
+use crate::review_prompts::Prompts;
 use crate::secrets::redact;
 use crate::session_keys::Refusal;
 use crate::sessions::factory::{GateStart, SendRefused};
 use crate::sessions::{Granted, RoundKeys, Sessions, off_the_runtime, refusal_sentence};
 use crate::workspaces::review_result::ReviewExit;
 use crate::workspaces::{
-    REVIEW_LIMIT, REVIEW_OUT, REVIEW_REQUEST, REVIEW_RESULT, REVIEW_STATE, REVIEW_STATE_READ,
-    REVIEW_TOKEN_VAR, ReviewSetup, WorkspaceError, Workspaces,
+    BuiltInReview, REVIEW_FOUND, REVIEW_LIMIT, REVIEW_OUT, REVIEW_PAST, REVIEW_REQUEST,
+    REVIEW_RESULT, REVIEW_REVIEWED, REVIEW_STATE, REVIEW_STATE_READ, REVIEW_TOKEN_VAR, ReviewSetup,
+    WorkspaceError, Workspaces,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,6 +45,57 @@ impl Unprepared {
         match error {
             WorkspaceError::ReviewNotReady(said) => Unprepared::NotReady(redact(&said)),
             error => Unprepared::Failed(redact(&error.to_string())),
+        }
+    }
+}
+
+pub(crate) struct Panel {
+    pub(crate) workspace: WorkspaceId,
+    pub(crate) project: ProjectId,
+    pub(crate) pr: u64,
+    pub(crate) round: u32,
+    pub(crate) worktree: PathBuf,
+    pub(crate) copies: PathBuf,
+    pub(crate) base: String,
+    pub(crate) head: String,
+    pub(crate) since: Option<String>,
+    pub(crate) last_ran: Option<String>,
+    pub(crate) words: Words,
+    pub(crate) earlier: Vec<Earlier>,
+    pub(crate) prompts: Prompts,
+}
+
+impl Panel {
+    fn of(
+        job: &Job,
+        built_in: &BuiltInReview,
+        past: &Past,
+        worktree: &Path,
+        copies: PathBuf,
+    ) -> Self {
+        let review = &job.review;
+        Panel {
+            workspace: job.workspace,
+            project: job.project,
+            pr: review.pr,
+            round: past.round.saturating_add(1),
+            worktree: worktree.to_path_buf(),
+            copies,
+            base: if review.base_sha.is_empty() {
+                format!("origin/{}", review.base)
+            } else {
+                review.base_sha.clone()
+            },
+            head: review.head.clone(),
+            since: (past.round > 0).then(|| past.head.clone()),
+            last_ran: (past.round > 0).then(|| past.ran.clone()),
+            words: Words {
+                pull_request: redact(&built_in.pull_request),
+                issue: redact(&built_in.issue),
+                comments: built_in.comments.iter().map(|one| redact(one)).collect(),
+            },
+            earlier: past.earlier(),
+            prompts: built_in.prompts.clone(),
         }
     }
 }
@@ -68,6 +128,12 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
     ) -> BoxFuture<'static, Result<u64, SendRefused>>;
 
     fn end(&self, workspace: WorkspaceId) -> BoxFuture<'static, ()>;
+
+    fn personas(
+        &self,
+        panel: Panel,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<Reviewed, String>>;
 
     fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>>;
 
@@ -293,6 +359,55 @@ impl RoundHost for LiveHost {
         })
     }
 
+    fn personas(
+        &self,
+        panel: Panel,
+        stopped: Arc<AtomicBool>,
+    ) -> BoxFuture<'static, Result<Reviewed, String>> {
+        let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
+        Box::pin(async move {
+            let round = sessions
+                .next_round(panel.project, panel.pr)
+                .await
+                .map_err(|error| redact(&error.to_string()))?;
+            let running = sessions.review_running(panel.workspace);
+            let host = LiveReview {
+                workspaces,
+                sessions: sessions.clone(),
+                project: panel.project,
+                of: Some((panel.pr, panel.round)),
+                review: ReviewSession {
+                    pull_request: Some(panel.pr),
+                    round,
+                    persona: String::new(),
+                    head: panel.head.clone(),
+                    outcome: None,
+                },
+                started: Arc::default(),
+            };
+            let asked = Asked {
+                workspace: panel.workspace,
+                checkout: &panel.worktree,
+                copies: &panel.copies,
+                heads: Heads {
+                    base: &panel.base,
+                    head: &panel.head,
+                    since: panel.since.as_deref(),
+                },
+                words: panel.words,
+                earlier: panel.earlier,
+                prompts: panel.prompts,
+                last_ran: panel.last_ran,
+                times: Times::default(),
+            };
+            let reviewed = review(host, asked, &stopped).await;
+            let finished = reviewed.is_ok() && !stopped.load(Ordering::Relaxed);
+            ended(sessions, running, finished).await;
+            reviewed
+        })
+    }
+
     fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>> {
         issue_from(self.sessions.round_keys(), round)
     }
@@ -498,7 +613,6 @@ fn exited(mode: &str, code: Option<i32>) -> String {
 async fn run(job: Job) {
     let Job {
         workspace,
-        project,
         ref review,
         ref host,
         ref swept,
@@ -549,6 +663,98 @@ async fn run(job: Job) {
         }
     };
     job.set(Phase::Reviewing);
+    let why = match &review.built_in {
+        Some(built_in) => {
+            let receipt = match Pinned::one(&worktree, RECEIPT).await {
+                Ok(receipt) => receipt,
+                Err(error) => return lost(&job, &format!("{RECEIPT} cannot be read: {error}")),
+            };
+            if let Err(why) = put_away(&worktree).await {
+                return lost(&job, &why);
+            }
+            let past = pinned.past.as_ref();
+            let read = by_the_personas(&job, built_in, past, &worktree, folder.copies()).await;
+            if read.is_ok() {
+                if !Pinned::read(&worktree)
+                    .await
+                    .is_ok_and(|now| now == Pinned::default())
+                {
+                    tracing::warn!(%workspace, "{TOUCHED}");
+                    return job.ends(Phase::Lost, TOUCHED);
+                }
+                if let Err(why) = pinned.put_back(&worktree).await {
+                    return lost(&job, &why);
+                }
+                if let Some(receipt) = receipt
+                    && let Err(why) = write_new(&worktree, RECEIPT, &receipt.head).await
+                {
+                    return lost(&job, &why);
+                }
+            }
+            read
+        }
+        None => by_the_program(&job, &program, &worktree, tree, &env).await,
+    };
+    let why = match why {
+        Ok(why) => why,
+        Err(Ended) => return,
+    };
+    if !Pinned::read(&worktree).await.is_ok_and(|now| now == pinned) {
+        tracing::warn!(%workspace, "{TOUCHED}");
+        return job.ends(Phase::Lost, TOUCHED);
+    }
+    job.set(Phase::Posting);
+    let post = child(&program, "post", &worktree, tree, &env).await;
+    if !wrote_its_result(post) {
+        job.unposted();
+    }
+    match why {
+        Some(why) => job.ends(Phase::Done, &why),
+        None => job.set(Phase::Done),
+    }
+}
+
+const TOUCHED: &str = "the review session changed the round's request or state";
+
+const RECEIPT: &str = FactoryFile::AcReceipt.path();
+
+async fn put_away(worktree: &Path) -> Result<(), String> {
+    let own = [
+        REVIEW_REQUEST,
+        REVIEW_STATE,
+        REVIEW_STATE_READ,
+        REVIEW_PAST,
+        REVIEW_FOUND,
+        REVIEW_REVIEWED,
+        RECEIPT,
+    ];
+    remove_all(worktree, &own).await
+}
+
+fn lost(job: &Job, why: &str) {
+    tracing::warn!(workspace = %job.workspace, why, "a review's own files cannot be moved");
+    job.ends(Phase::Lost, "the review's own files cannot be moved");
+}
+
+struct Ended;
+
+async fn by_the_program(
+    job: &Job,
+    program: &Path,
+    worktree: &Path,
+    tree: Option<&Path>,
+    env: &[(String, String)],
+) -> Result<Option<String>, Ended> {
+    let Job {
+        workspace,
+        project,
+        ref host,
+        ..
+    } = *job;
+    let ends = |phase, why: &str| {
+        job.ends(phase, why);
+        Err(Ended)
+    };
     let report = format!("{REVIEW_OUT}/report.md");
     let first = review_session_first(&report);
     let gate = GateStart {
@@ -564,7 +770,7 @@ async fn run(job: Job) {
         Ok(session) => session,
         Err(why) => {
             tracing::warn!(%workspace, %why, "a review session did not start");
-            return job.ends(Phase::Lost, "the review session did not start");
+            return ends(Phase::Lost, "the review session did not start");
         }
     };
     let round = SessionId::random().to_string();
@@ -579,7 +785,7 @@ async fn run(job: Job) {
         Ok(key) => held.key = key,
         Err(said) => {
             host.end(workspace).await;
-            return job.ends(Phase::Lost, &said);
+            return ends(Phase::Lost, &said);
         }
     }
     let model: Vec<(String, String)> = held
@@ -598,14 +804,14 @@ async fn run(job: Job) {
     let watcher = Watcher {
         host: host.as_ref(),
         session,
-        worktree: &worktree,
+        worktree,
         report: &report,
         nudge_every: job.nudge_every,
         look_every: job.look_every,
     };
     let reviewed = tokio::time::timeout(job.limit, async {
         tokio::select! {
-            code = child(&program, "review", &worktree, tree, &tokenless) => code,
+            code = child(program, "review", worktree, tree, &tokenless) => code,
             never = watcher.watch() => match never {},
         }
     })
@@ -613,21 +819,67 @@ async fn run(job: Job) {
     host.end(workspace).await;
     drop(held);
     match reviewed {
-        Err(_) => return job.set(Phase::TimedOut),
-        Ok(None) => return job.ends(Phase::Lost, &exited("review", None)),
+        Err(_) => {
+            job.set(Phase::TimedOut);
+            return Err(Ended);
+        }
+        Ok(None) => return ends(Phase::Lost, &exited("review", None)),
         Ok(Some(_)) => {}
     }
-    if !Pinned::read(&worktree).await.is_ok_and(|now| now == pinned) {
-        let why = "the review session changed the round's request or state";
+    Ok(None)
+}
+
+async fn by_the_personas(
+    job: &Job,
+    built_in: &BuiltInReview,
+    past: Option<&Plain>,
+    worktree: &Path,
+    copies: PathBuf,
+) -> Result<Option<String>, Ended> {
+    let workspace = job.workspace;
+    let lost = |why: &str| {
         tracing::warn!(%workspace, "{why}");
-        return job.ends(Phase::Lost, why);
+        job.ends(Phase::Lost, why);
+        Ended
+    };
+    let past: Past = past
+        .and_then(|plain| serde_json::from_slice(&plain.head).ok())
+        .ok_or_else(|| lost("the pull request's earlier rounds cannot be read"))?;
+    let panel = Panel::of(job, built_in, &past, worktree, copies);
+    let reviewing = job.host.personas(panel, job.stopped.clone());
+    let Ok(reviewed) = tokio::time::timeout(job.limit, reviewing).await else {
+        job.set(Phase::TimedOut);
+        return Err(Ended);
+    };
+    let (exit, why) = match &reviewed {
+        Ok(reviewed) if reviewed.score == TOP_SCORE => (ReviewExit::Done, None),
+        Ok(_) => (ReviewExit::Open, None),
+        Err(why) => (ReviewExit::Incomplete, Some(redact(why))),
+    };
+    if let Some(why) = &why {
+        tracing::warn!(%workspace, %why, "a built-in review did not finish");
     }
-    job.set(Phase::Posting);
-    let post = child(&program, "post", &worktree, tree, &env).await;
-    if !wrote_its_result(post) {
-        job.unposted();
+    kept(worktree, &job.review.head, reviewed.ok(), exit)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%workspace, %error, "a built-in review was not written down");
+            lost("what the review found could not be written down")
+        })?;
+    Ok(why)
+}
+
+async fn kept(
+    worktree: &Path,
+    head: &str,
+    reviewed: Option<Reviewed>,
+    exit: ReviewExit,
+) -> Result<(), String> {
+    if let Some(reviewed) = reviewed {
+        let found = serde_json::to_vec(&reviewed).map_err(|error| error.to_string())?;
+        write_new(worktree, REVIEW_FOUND, &found).await?;
     }
-    job.set(Phase::Done);
+    let verdict = format!("commit: {head}\nexit: {}\n", u8::from(exit));
+    write_new(worktree, REVIEW_REVIEWED, verdict.as_bytes()).await
 }
 
 async fn sweep(reviews: PathBuf) {
@@ -654,6 +906,10 @@ impl Folder {
 
     fn tree(&self) -> PathBuf {
         self.0.join("tree")
+    }
+
+    fn copies(&self) -> PathBuf {
+        self.0.join("copies")
     }
 }
 
@@ -758,11 +1014,12 @@ impl Watcher<'_> {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Default, PartialEq, Eq)]
 struct Pinned {
     request: Option<Plain>,
     state: Option<Plain>,
     state_read: Option<Plain>,
+    past: Option<Plain>,
 }
 
 impl Pinned {
@@ -771,7 +1028,22 @@ impl Pinned {
             request: Self::one(worktree, REVIEW_REQUEST).await?,
             state: Self::one(worktree, REVIEW_STATE).await?,
             state_read: Self::one(worktree, REVIEW_STATE_READ).await?,
+            past: Self::one(worktree, REVIEW_PAST).await?,
         })
+    }
+
+    async fn put_back(&self, worktree: &Path) -> Result<(), String> {
+        for (path, kept) in [
+            (REVIEW_REQUEST, &self.request),
+            (REVIEW_STATE, &self.state),
+            (REVIEW_STATE_READ, &self.state_read),
+            (REVIEW_PAST, &self.past),
+        ] {
+            if let Some(kept) = kept {
+                write_new(worktree, path, &kept.head).await?;
+            }
+        }
+        Ok(())
     }
 
     async fn one(worktree: &Path, path: &str) -> std::io::Result<Option<Plain>> {
@@ -783,6 +1055,7 @@ impl Pinned {
     }
 }
 
+const TOP_SCORE: u8 = 5;
 const STDERR_KEPT: usize = 4096;
 const MODEL_KEY_VAR: &str = "ANTHROPIC_AUTH_TOKEN";
 
@@ -903,6 +1176,11 @@ mod tests {
         asked: Mutex<Vec<String>>,
         done: Mutex<Vec<(bool, String, String)>>,
         stopped: Mutex<Vec<String>>,
+        panels: Mutex<Vec<Panel>>,
+        answer: Mutex<Option<Result<Reviewed, String>>>,
+        dropped: Arc<AtomicBool>,
+        changes: Mutex<Option<PathBuf>>,
+        seen: Mutex<Vec<(&'static str, String)>>,
     }
 
     impl RoundHost for Host {
@@ -1025,6 +1303,27 @@ mod tests {
             Box::pin(async {})
         }
 
+        fn personas(
+            &self,
+            panel: Panel,
+            _stopped: Arc<AtomicBool>,
+        ) -> BoxFuture<'static, Result<Reviewed, String>> {
+            self.panels.lock().unwrap().push(panel);
+            *self.seen.lock().unwrap() = built_in_review::own_files(&self.worktree);
+            let answer = self.answer.lock().unwrap().take();
+            if let Some(path) = self.changes.lock().unwrap().take() {
+                std::fs::write(path, "{}").unwrap();
+            }
+            let dropped = built_in_review::Dropped(self.dropped.clone());
+            Box::pin(async move {
+                let _dropped = dropped;
+                match answer {
+                    Some(answer) => answer,
+                    None => std::future::pending().await,
+                }
+            })
+        }
+
         fn issue(&self, round: String) -> BoxFuture<'static, Result<Option<RoundKey>, String>> {
             self.asked.lock().unwrap().push(round.clone());
             let answer = match &*self.keying.lock().unwrap() {
@@ -1122,6 +1421,11 @@ mod tests {
                 asked: Mutex::default(),
                 done: Mutex::default(),
                 stopped: Mutex::default(),
+                panels: Mutex::default(),
+                answer: Mutex::default(),
+                dropped: Arc::default(),
+                changes: Mutex::default(),
+                seen: Mutex::default(),
             });
             let mut rounds = Rounds::new(host.clone());
             rounds.limit = Duration::from_secs(60);
@@ -1154,6 +1458,7 @@ mod tests {
                     poster: "bot".into(),
                     token: TOKEN.into(),
                     settles: Vec::new(),
+                    built_in: None,
                 },
             }
         }
@@ -3515,6 +3820,69 @@ mod tests {
         }
     }
 
+    mod how_a_built_in_review_ended {
+        use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, Session};
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+        use crate::api::council_review::review_base_fetch::{Gate, MISSING};
+
+        #[tokio::test]
+        async fn one_that_broke_off_takes_its_round_and_marks_its_sessions_incomplete() {
+            let gate = Gate::new().await;
+            let session = Session {
+                workspace: gate.workspace,
+                state: SessionState::Finished,
+                review: Some(ReviewSession {
+                    pull_request: Some(12),
+                    round: 1,
+                    persona: "security".into(),
+                    head: HEAD.into(),
+                    outcome: None,
+                }),
+                ..Session::fixture()
+            };
+            let id = session.id;
+            gate.store
+                .lock()
+                .unwrap()
+                .write_own(|version| {
+                    AnyRecord::Session(Record {
+                        owner: gate.me,
+                        version,
+                        deleted: false,
+                        body: session,
+                    })
+                })
+                .unwrap();
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+            let panel = Panel {
+                workspace: gate.workspace,
+                project: gate.project,
+                pr: 12,
+                round: 1,
+                worktree: gate.worktree.clone(),
+                copies: gate.worktree.join("copies"),
+                base: MISSING.into(),
+                head: MISSING.into(),
+                since: None,
+                last_ran: None,
+                words: Words::default(),
+                earlier: Vec::new(),
+                prompts: Prompts::built_in(),
+            };
+
+            assert!(host.personas(panel, Arc::default()).await.is_err());
+
+            let held = gate.store.lock().unwrap().session(id).unwrap().unwrap();
+            assert_eq!(
+                held.body.review.and_then(|review| review.outcome),
+                Some(ReviewOutcome::Incomplete)
+            );
+            assert_eq!(gate.sessions.next_round(gate.project, 12).await.unwrap(), 3);
+        }
+    }
+
     mod review_base_fetch {
         use super::*;
         use crate::api::council_review::review_base_fetch::{Gate, MISSING};
@@ -3534,6 +3902,7 @@ mod tests {
                 poster: "bot".into(),
                 token: TOKEN.into(),
                 settles: Vec::new(),
+                built_in: None,
             }
         }
 
@@ -3605,6 +3974,309 @@ mod tests {
             assert!(!logged.text().contains("hunter2"), "{}", logged.text());
             assert!(!logged.text().contains(TOKEN));
             assert!(!gate.holds(&base));
+        }
+    }
+
+    mod built_in_review {
+        use super::*;
+        use crate::review_gate::finding::{Finding, Severity, Site, State};
+        use crate::review_gate::state::Kept;
+        use crate::workspaces::{BuiltInReview, REVIEW_FOUND, REVIEW_PAST};
+
+        pub(super) struct Dropped(pub(super) Arc<AtomicBool>);
+
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        pub(super) fn own_files(worktree: &Path) -> Vec<(&'static str, String)> {
+            [
+                REVIEW_REQUEST,
+                REVIEW_STATE,
+                REVIEW_STATE_READ,
+                REVIEW_PAST,
+                REVIEW_FOUND,
+                REVIEW_REVIEWED,
+                RECEIPT,
+            ]
+            .into_iter()
+            .filter_map(|path| Some((path, std::fs::read_to_string(worktree.join(path)).ok()?)))
+            .collect()
+        }
+
+        const SECRET: &str = "a-password-in-a-url";
+
+        fn start() -> ReviewStart {
+            let mut start = Rig::start_of(HEAD, 1);
+            start.review.built_in = Some(BuiltInReview {
+                prompts: Prompts::built_in(),
+                pull_request: format!("the change, with https://bot:{SECRET}@git.test/x"),
+                issue: format!("the issue, with https://bot:{SECRET}@git.test/x"),
+                comments: vec![format!(
+                    "an instruction, with https://bot:{SECRET}@git.test/x"
+                )],
+            });
+            start
+        }
+
+        fn reviewed(score: u8) -> Reviewed {
+            Reviewed {
+                personas: Vec::new(),
+                checked: true,
+                did: Vec::new(),
+                open: Vec::new(),
+                fixed: Vec::new(),
+                binary: Vec::new(),
+                earlier: Vec::new(),
+                whole: None,
+                ran: String::new(),
+                score,
+            }
+        }
+
+        fn rig(past: &Past, answer: Option<Result<Reviewed, String>>) -> Rig {
+            let rig = Rig::new(0);
+            rig.write(REVIEW_PAST, &serde_json::to_string(past).unwrap());
+            *rig.host.answer.lock().unwrap() = answer;
+            rig
+        }
+
+        fn begin(rig: &Rig) {
+            rig.rounds.begin(rig.workspace, start());
+        }
+
+        fn read(rig: &Rig, path: &str) -> Option<String> {
+            std::fs::read_to_string(rig.host.worktree.join(path)).ok()
+        }
+
+        fn modes(rig: &Rig) -> Vec<(String, String)> {
+            rig.log()
+                .iter()
+                .map(|line| {
+                    (
+                        line.split(' ').nth(1).unwrap().to_owned(),
+                        line.rsplit('|').next().unwrap().to_owned(),
+                    )
+                })
+                .collect()
+        }
+
+        fn around_the_sessions() -> Vec<(String, String)> {
+            [("prepare", TOKEN), ("post", TOKEN)]
+                .map(|(mode, token)| (mode.to_owned(), token.to_owned()))
+                .to_vec()
+        }
+
+        #[tokio::test]
+        async fn a_review_at_five_is_written_down_and_posted_with_no_program_session_or_key() {
+            let rig = rig(&Past::default(), Some(Ok(reviewed(5))));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(modes(&rig), around_the_sessions());
+            assert_eq!(
+                read(&rig, REVIEW_REVIEWED).unwrap(),
+                format!("commit: {HEAD}\nexit: 0\n")
+            );
+            let found: Reviewed = serde_json::from_str(&read(&rig, REVIEW_FOUND).unwrap()).unwrap();
+            assert_eq!(found, reviewed(5));
+            assert!(rig.host.started.lock().unwrap().is_empty());
+            assert!(rig.host.asked.lock().unwrap().is_empty());
+            let done = rig.rounds.read(rig.workspace, HEAD);
+            assert_eq!((done.why, done.posted), (None, None));
+        }
+
+        #[tokio::test]
+        async fn a_review_below_five_is_written_down_as_open() {
+            let rig = rig(&Past::default(), Some(Ok(reviewed(4))));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(
+                read(&rig, REVIEW_REVIEWED).unwrap(),
+                format!("commit: {HEAD}\nexit: 10\n")
+            );
+        }
+
+        #[tokio::test]
+        async fn a_review_that_did_not_finish_is_incomplete_says_why_and_finds_nothing() {
+            let why =
+                format!("the Security persona gave no answer https://bot:{SECRET}@git.test/x");
+            let rig = rig(&Past::default(), Some(Err(why)));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(
+                read(&rig, REVIEW_REVIEWED).unwrap(),
+                format!("commit: {HEAD}\nexit: 11\n")
+            );
+            assert_eq!(read(&rig, REVIEW_FOUND), None);
+            let why = rig.rounds.read(rig.workspace, HEAD).why.unwrap();
+            assert!(
+                why.starts_with("the Security persona gave no answer"),
+                "{why}"
+            );
+            assert!(!why.contains(SECRET), "{why}");
+        }
+
+        #[tokio::test]
+        async fn the_personas_get_the_texts_the_prompts_and_nothing_from_before_on_a_first_round() {
+            let rig = rig(&Past::default(), Some(Ok(reviewed(5))));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            let panels = rig.host.panels.lock().unwrap();
+            let [panel] = panels.as_slice() else {
+                panic!("one panel")
+            };
+            assert_eq!((panel.pr, panel.round), (12, 1));
+            assert_eq!((panel.base.as_str(), panel.head.as_str()), (OTHER, HEAD));
+            assert_eq!(panel.since, None);
+            assert_eq!(panel.last_ran, None);
+            assert!(panel.earlier.is_empty());
+            assert_eq!(panel.prompts, Prompts::built_in());
+            assert_eq!(panel.worktree, rig.host.worktree);
+            assert!(!panel.copies.starts_with(&rig.host.worktree));
+            assert!(panel.copies.starts_with(&rig.host.reviews));
+            let words = [
+                &panel.words.pull_request,
+                &panel.words.issue,
+                &panel.words.comments[0],
+            ];
+            for (text, starts) in words
+                .iter()
+                .zip(["the change", "the issue", "an instruction"])
+            {
+                assert!(text.starts_with(starts), "{text}");
+                assert!(!text.contains(SECRET), "{text}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_later_round_gets_the_earlier_findings_and_the_last_reviewed_head() {
+            let earlier = Earlier {
+                id: "B1".into(),
+                state: State::Open,
+                finding: Finding {
+                    severity: Severity::Action,
+                    title: "A lost write".into(),
+                    scenario: "Two writers.".into(),
+                    fix: String::new(),
+                    sites: vec![Site {
+                        path: "src/a.rs".into(),
+                        first: 3,
+                        last: 3,
+                    }],
+                    evidence: String::new(),
+                    ruled_out: String::new(),
+                    personas: Vec::new(),
+                    joined: Vec::new(),
+                },
+                changed: Vec::new(),
+            };
+            let past = Past {
+                round: 2,
+                head: OTHER.into(),
+                ran: "what ran".into(),
+                findings: vec![Kept {
+                    earlier: earlier.clone(),
+                    class: "bug".into(),
+                    domain: "api".into(),
+                    others: Vec::new(),
+                    reason: String::new(),
+                }],
+                ..Default::default()
+            };
+            let rig = rig(&past, Some(Ok(reviewed(5))));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            let panels = rig.host.panels.lock().unwrap();
+            assert_eq!(panels[0].round, 3);
+            assert_eq!(panels[0].since.as_deref(), Some(OTHER));
+            assert_eq!(panels[0].last_ran.as_deref(), Some("what ran"));
+            assert_eq!(panels[0].earlier, [earlier]);
+        }
+
+        #[tokio::test]
+        async fn a_review_over_the_limit_is_timed_out_posts_nothing_and_drops_its_sessions() {
+            let mut rig = rig(&Past::default(), None);
+            rig.rounds.limit = Duration::from_millis(200);
+            begin(&rig);
+            rig.until(HEAD, ReviewState::TimedOut).await;
+            assert!(rig.host.dropped.load(Ordering::SeqCst));
+            assert_eq!(modes(&rig).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_stopped_review_drops_its_sessions_and_posts_nothing() {
+            let rig = rig(&Past::default(), None);
+            begin(&rig);
+            for _ in 0..1_000 {
+                if !rig.host.panels.lock().unwrap().is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(!rig.host.dropped.load(Ordering::SeqCst));
+            rig.rounds.stop(rig.workspace);
+            for _ in 0..1_000 {
+                if rig.host.dropped.load(Ordering::SeqCst) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(rig.host.dropped.load(Ordering::SeqCst));
+            assert_eq!(modes(&rig).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn a_review_with_no_readable_past_is_lost_before_a_persona_starts() {
+            let rig = Rig::new(0);
+            rig.write(REVIEW_PAST, "not json");
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Lost).await;
+            assert!(rig.host.panels.lock().unwrap().is_empty());
+            assert_eq!(modes(&rig).len(), 1);
+        }
+
+        #[tokio::test]
+        async fn the_token_is_in_no_file_of_the_worktree() {
+            let rig = rig(&Past::default(), Some(Ok(reviewed(4))));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            let folder = rig.host.worktree.join(".factory");
+            for file in std::fs::read_dir(folder).unwrap() {
+                let text = std::fs::read_to_string(file.unwrap().path()).unwrap();
+                assert!(!text.contains(TOKEN), "{text}");
+            }
+        }
+
+        #[tokio::test]
+        async fn the_reviews_own_files_are_out_of_the_worktree_while_the_personas_read_it() {
+            let rig = rig(&Past::default(), Some(Ok(reviewed(5))));
+            rig.write(REVIEW_STATE, "the state");
+            rig.write(REVIEW_STATE_READ, "the state read");
+            rig.write(REVIEW_FOUND, "what an earlier round found");
+            rig.write(RECEIPT, "the issue's criteria");
+            let before = own_files(&rig.host.worktree);
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Done).await;
+            assert_eq!(rig.host.seen.lock().unwrap()[..], []);
+            let after = own_files(&rig.host.worktree);
+            for (path, text) in before {
+                if path != REVIEW_FOUND {
+                    assert!(after.contains(&(path, text)), "{path} in {after:?}");
+                }
+            }
+        }
+
+        #[tokio::test]
+        async fn a_past_changed_during_the_review_is_lost_and_nothing_is_posted() {
+            let rig = rig(&Past::default(), None);
+            let changes = rig.host.worktree.join(REVIEW_PAST);
+            *rig.host.changes.lock().unwrap() = Some(changes);
+            *rig.host.answer.lock().unwrap() = Some(Ok(reviewed(5)));
+            begin(&rig);
+            rig.until(HEAD, ReviewState::Lost).await;
+            assert_eq!(modes(&rig).len(), 1);
         }
     }
 }

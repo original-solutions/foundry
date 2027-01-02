@@ -2,6 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::review_gate::finding::Earlier;
+use foundry_proto::ids::ProjectId;
 
 fn reviewed() -> Reviewed {
     Reviewed {
@@ -13,6 +14,7 @@ fn reviewed() -> Reviewed {
         binary: Vec::new(),
         earlier: Vec::new(),
         whole: None,
+        ran: String::new(),
         score: 5,
     }
 }
