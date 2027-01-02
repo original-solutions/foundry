@@ -7,10 +7,10 @@ use foundry_proto::factory::{
 use foundry_proto::messages::{
     ACCOUNTS_SINCE, AGENT_PROVIDERS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, ANTIGRAVITY_SINCE,
     AWAY_SINCE, BUILDER_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE,
-    DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE, GROK_SINCE, INSTALL_CLI_SINCE,
-    INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL,
-    MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE,
-    REVIEW_PERSONAS_SINCE, STORAGE_SINCE,
+    DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, DISMISSED_SINCE, FLEET_LIMITS_SINCE,
+    GROK_SINCE, INSTALL_CLI_SINCE, INSTALL_GROK_SINCE, LEARNINGS_SINCE, LESSONS_SINCE,
+    MACHINE_PAUSE_SINCE, MIN_PROTOCOL, MULTI_PROVIDER_SEATS_SINCE, PROJECT_DEFAULTS_SINCE,
+    PROJECT_MODEL_SINCE, QUEUE_RECORD_SINCE, REVIEW_PERSONAS_SINCE, STORAGE_SINCE,
 };
 use foundry_proto::settings::{
     CouncilLens, DirectorSettings, EFFORTS, KNOWN_MODELS, Limits, Schedule,
@@ -22,6 +22,7 @@ use crate::api::files::MAX_FILE;
 use crate::factory::director_thread::acts::MOST_ACTIONS;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
+use crate::review_personas::BUILT_IN_NOT_YET;
 use crate::secrets::service_tokens::{
     ACCOUNT_MAX, BITBUCKET_HOST, GITHUB_HOST, GITLAB_HOST, GITLAB_PREFIX, HOST_MAX, LABEL_MAX,
     SERVICE_PREFIX, is_service_token,
@@ -68,6 +69,7 @@ fn build() -> String {
         ("SERVICE_HOST_PATTERN", None, json!(service_host_pattern())),
         ("SERVICE_HOST_RULE", None, json!(service_host_rule())),
         ("NO_RUN_SLOT", None, json!(NO_SLOT)),
+        ("BUILT_IN_NOT_YET", None, json!(BUILT_IN_NOT_YET)),
         (
             "NO_MAX_LOAD_PER_CORE",
             None,
@@ -111,6 +113,11 @@ fn build() -> String {
         ("QUEUE_RECORD_SINCE", None, json!(QUEUE_RECORD_SINCE)),
         ("DISMISSED_SINCE", None, json!(DISMISSED_SINCE)),
         ("FLEET_LIMITS_SINCE", None, json!(FLEET_LIMITS_SINCE)),
+        (
+            "DETAILED_SESSIONS_SINCE",
+            None,
+            json!(DETAILED_SESSIONS_SINCE),
+        ),
         ("REVIEW_PERSONAS_SINCE", None, json!(REVIEW_PERSONAS_SINCE)),
         ("INSTALL_CLI_SINCE", None, json!(INSTALL_CLI_SINCE)),
         ("INSTALL_GROK_SINCE", None, json!(INSTALL_GROK_SINCE)),
@@ -282,6 +289,13 @@ fn the_skill_upload_caps_name_pattern_and_ustar_lengths_leave_the_web() {
             "{name} in {text}"
         );
     }
+}
+
+#[test]
+fn the_built_in_reviews_refusal_reaches_the_web_as_the_daemon_words_it() {
+    let text = build();
+    let line = "export const BUILT_IN_NOT_YET = \"The built-in review cannot be turned on in this version yet.\";";
+    assert!(text.lines().any(|l| l == line), "{line} in {text}");
 }
 
 #[test]
@@ -551,6 +565,7 @@ mod setting_access {
             Family::Queue => "QUEUE_RECORD_SINCE",
             Family::Dismissed => "DISMISSED_SINCE",
             Family::FleetLimits => "FLEET_LIMITS_SINCE",
+            Family::DetailedSessions => "DETAILED_SESSIONS_SINCE",
             Family::ReviewGate => "REVIEW_PERSONAS_SINCE",
         }
     }

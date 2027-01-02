@@ -8,12 +8,17 @@ import { useFleetView } from "./FleetView";
 import { buildRecorded, canResume } from "./fleet";
 import { flowAttentionKey, useAllAttention } from "./flow/attention";
 import { questionOf } from "./flow/DecisionPart";
-import { refused, useForgetRefused } from "./flow/forgetRefused";
+import { type Forget, keepRefused, refused, useForgetRefused } from "./flow/forgetRefused";
 import { look as flowButton } from "./flow/look";
+import { keepPeekDraft, peekDraft, usePeekDraft } from "./flow/peekDraft";
 import { button, fieldLook, lostFocus } from "./Modal";
 
 const ASKED = "Resume asked. The factory takes it up on its next pass.";
 const STARTING = "Resume is starting. The run goes back to building once its session is up.";
+
+const boxKept: Forget = (m) => peekDraft(String(m.options.mutationKey?.[1])).resuming === true;
+
+const refusedUnkept: Forget = (m) => refused(m) && !boxKept(m);
 
 type Look = "flow" | "page";
 
@@ -41,23 +46,39 @@ const LOOKS = {
   },
 } as const;
 
-export function useRunResume(held: HeldUp | undefined, recorded: boolean) {
+function useResumeBox(run: string, inPeek: boolean) {
+  const [open, setOpen] = useState(false);
+  const [message, setMessage] = useState("");
+  const draft = usePeekDraft(run);
+  if (!inPeek) return { open, setOpen, message, setMessage };
+  return {
+    open: draft.resuming === true,
+    setOpen: (resuming: boolean) => keepPeekDraft(run, { resuming }),
+    message: draft.resumeMessage ?? "",
+    setMessage: (resumeMessage: string) => keepPeekDraft(run, { resumeMessage }),
+  };
+}
+
+export function useRunResume(held: HeldUp | undefined, recorded: boolean, inPeek = false) {
   const client = useQueryClient();
   const run = held?.run ?? "";
   const mutationKey = ["run-resume", run];
   const seen = `${held?.resume?.version ?? ""} ${held?.reason ?? ""}`;
-  const [open, setOpen] = useState(false);
-  const [message, setMessage] = useState("");
+  const { open, setOpen, message, setMessage } = useResumeBox(run, inPeek);
+  const [pressed, setPressed] = useState(false);
   const panel = useId();
   const opener = useId();
-  useForgetRefused(mutationKey);
+  useForgetRefused(mutationKey, refusedUnkept);
   const { mutate } = useMutation({
     mutationKey,
     mutationFn: ({ message }: Ask) => resumeRun(run, message),
+    onMutate: () => dropRefusal(),
     onSuccess: () => {
       setOpen(false);
       setMessage("");
+      keepPeekDraft(run, { resuming: undefined, resumeMessage: undefined });
     },
+    onError: () => keepRefused(client, mutationKey, boxKept),
   });
   const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, error: m.state.error, seen: (m.state.variables as Ask | undefined)?.seen }) }).at(-1);
   const starting = held?.resume?.state === "starting";
@@ -66,7 +87,11 @@ export function useRunResume(held: HeldUp | undefined, recorded: boolean) {
   const error = !starting && last?.status === "error" && last.seen === seen ? last.error : null;
   const offered = held !== undefined && recorded && canResume(held);
   const shown = offered && open && !starting && !asked;
-  if (starting && open) setOpen(false);
+  if (starting && open && !inPeek) setOpen(false);
+
+  useEffect(() => {
+    if (starting && inPeek) keepPeekDraft(run, { resuming: undefined });
+  }, [starting, inPeek, run]);
 
   useEffect(() => {
     const cache = client.getMutationCache();
@@ -93,10 +118,15 @@ export function useRunResume(held: HeldUp | undefined, recorded: boolean) {
     asked,
     status: asked ? ASKED : starting ? STARTING : null,
     label: pending || starting ? "Resuming…" : "Resume",
-    toggle: () => setOpen((was) => !was),
+    pressed,
+    toggle: () => {
+      setPressed(true);
+      setOpen(!open);
+    },
     cancel: () => {
       dropRefusal();
       setOpen(false);
+      if (inPeek) setMessage("");
       document.getElementById(opener)?.focus();
     },
     send: () => {
@@ -152,7 +182,7 @@ export function ResumePanel({ resume, look }: { resume: RunResume; look: Look })
             Message for the resumed session
             <textarea
               ref={box}
-              autoFocus
+              autoFocus={resume.pressed}
               rows={3}
               value={resume.message}
               readOnly={resume.pending}

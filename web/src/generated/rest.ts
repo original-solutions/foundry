@@ -4,7 +4,7 @@ export type AskedWhen = { "every": "day", hour: number, minute: number, } | { "e
 
 export type AttentionItem = { id: string, kind: AttentionKind, project: ProjectId | null, machine: MachineId, machine_name: string, what: string, title?: string, detail?: string, todo: string, terminal: TerminalId | null, issue_url: string | null, pr_url: string | null, retryable: boolean, card?: string, no_account?: boolean, };
 
-export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "scheduled_over_limit" | "webhook_failing";
+export type AttentionKind = "machine_offline" | "session_stuck" | "session_waiting" | "session_failed" | "setup_failed" | "gateway_unhealthy" | "disk_low" | "cleanup_failed" | "placement_waiting" | "setting_overwritten" | "update_refused" | "run_stuck" | "run_needs_info" | "factory_idle" | "foreign_claim" | "gate_infra" | "claude_logged_out" | "keyboard_held" | "director_token_missing" | "app_lacks_actions" | "gateway_refuses_keys" | "static_key_in_use" | "removed_machine_not_revoked" | "scheduled_over_limit" | "webhook_failing";
 
 export type AwaySaved = { settings: AwaySettings, };
 
@@ -36,13 +36,15 @@ export type ConfigProposed = { url: string, number: number, };
 
 export type CouncilFindingState = "open" | "settled";
 
-export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, };
+export type CouncilMembers = { missing?: string, newest?: CouncilQuestion, voted?: number, };
 
 export type CouncilQuestion = { question: string, choices: Array<string>, project_name?: string, issue?: IssueKey, votes: Array<CouncilVote>, decided?: number, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
 export type CouncilReviewSeats = { missing?: string, };
 
 export type CouncilSaved = { settings: CouncilSettings, };
+
+export type CouncilVotes = { votes: Array<PastVote>, };
 
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
 
@@ -149,6 +151,10 @@ export type OpenChoice = { kind: AnswerKind, text: string, needs_text: boolean, 
 export type OpenDecision = { issue: IssueKey, issue_url?: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
 
 export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
+
+export type PastChoice = { provider: Provider, model: string, choice?: string, };
+
+export type PastVote = { at: string, question: string, votes: Array<PastChoice>, };
 
 export type PersonaView = { id: string, name: string, on: boolean, default_prompt: string, prompt: string, edited: boolean, };
 

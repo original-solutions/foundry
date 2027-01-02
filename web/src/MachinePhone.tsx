@@ -26,9 +26,9 @@ export const phoneValue = "shrink-0 text-[14px] leading-[17px] text-(--set-muted
 export const phoneButton = `mt-3 flex h-[46px] w-full items-center justify-center rounded-[9px] text-[14px] leading-[17px] font-semibold text-(--set-text) disabled:opacity-50 ${focusRing} ${machineEdge}`;
 export const phoneLink = "shrink-0 text-[13px] leading-4 font-semibold whitespace-pre text-(--set-accent-text)";
 
-export function PhoneHeading({ id, action, children }: { id?: string; action?: ReactNode; children: ReactNode }) {
+export function PhoneHeading({ id, action, className = "mt-[26px]", children }: { id?: string; action?: ReactNode; className?: string; children: ReactNode }) {
   return (
-    <div className="mt-[26px] flex items-center justify-between gap-3 pr-[11px] pl-0.5">
+    <div className={`flex items-center justify-between gap-3 pr-[11px] pl-0.5 ${className}`}>
       <h3 id={id} className="text-[17px] leading-5 text-(--set-text)">
         {children}
       </h3>
@@ -37,12 +37,12 @@ export function PhoneHeading({ id, action, children }: { id?: string; action?: R
   );
 }
 
-export function PhoneSummary({ label, above, title, below, bars }: { label: string; above: ReactNode; title: ReactNode; below: ReactNode; bars: string[] }) {
+export function PhoneSummary({ label, above, title, below, bars }: { label: string; above: ReactNode; title?: ReactNode; below?: ReactNode; bars: string[] }) {
   return (
     <div role="group" aria-label={label} className={`rounded-[13px] px-4 pt-[15px] pb-[11px] ${machineEdge}`}>
       <div className="text-[13px] leading-[15px] text-(--set-muted)">{above}</div>
-      <p className="mt-[9px] text-[22px] leading-[25px] text-(--set-text)">{title}</p>
-      <p className="mt-[9px] text-[13px] leading-[17px] text-(--set-muted)">{below}</p>
+      {title !== undefined && <p className="mt-[9px] text-[22px] leading-[25px] text-(--set-text)">{title}</p>}
+      {below !== undefined && <p className="mt-[9px] text-[13px] leading-[17px] text-(--set-muted)">{below}</p>}
       {bars.length > 0 && (
         <div aria-hidden className="mt-[13px] flex h-1.5 gap-[3px]">
           {bars.map((tone, i) => (

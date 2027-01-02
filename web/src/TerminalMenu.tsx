@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DropdownMenu } from "radix-ui";
 import { cloneElement, createContext, Fragment, useCallback, useContext, useEffect, useId, useMemo, useRef, useState, type ComponentType, type MouseEvent, type PointerEvent, type ReactElement, type ReactNode, type SyntheticEvent } from "react";
 import { closeTerminal, machineQuery, startShell, unsettleSession, type Blockers } from "./api";
@@ -9,7 +9,7 @@ import { ArchiveDialog, useArchive, useLeaving } from "./Archive";
 import { agentLabel } from "./accounts";
 import { archivesAtOnce, ended, endOf } from "./ends";
 import { matches, MD } from "./media";
-import { locate, workspaceIn, type Located, type MachineView, type WorkspaceView } from "./fleet";
+import { locate, settledIn, workspaceIn, type Located, type MachineView, type WorkspaceView } from "./fleet";
 import { button, dangerButton, Modal } from "./Modal";
 import { StateGlyph, StateLabel } from "./StateGlyph";
 import { shellFrom, ShellNotStarted, type ShellFrom } from "./launch";
@@ -56,6 +56,15 @@ export interface Context extends Actions {
 export const ARCHIVED_FOR = 6000;
 
 export const shellKey = ["shell"] as const;
+
+const RESUME = "session-resume";
+
+export const resumeKey = (session: string) => [RESUME, session];
+
+function resumedName(machines: MachineView[], session: string): string {
+  const live = machines.flatMap((m) => m.workspaces.flatMap((w) => w.sessions)).find((s) => s.id === session);
+  return settledIn(machines, session)?.session.name ?? live?.title ?? live?.name ?? "a session";
+}
 
 type OpenMenu = { x: number; y: number; by: string } & ({ kind: "terminal"; id: string; place?: Place } | { kind: "workspace"; workspace: string });
 
@@ -118,10 +127,15 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
     onSuccess: actions.onOpen,
     onError: (error) => setFailed(couldNot("start a shell", error)),
   });
-  const [resuming, setResuming] = useState<ReadonlyMap<string, string>>(new Map());
+  const [asked, setAsked] = useState<ReadonlyMap<string, string>>(new Map());
   const resumes = useRef(new Map<string, Promise<boolean>>());
   const { data: here } = useQuery(machineQuery);
   const { machines, stale } = useFleetView();
+  const onPages = useMutationState({ filters: { mutationKey: [RESUME], status: "pending" }, select: (m) => String(m.options.mutationKey?.[1]) });
+  const resuming = useMemo<ReadonlyMap<string, string>>(
+    () => (onPages.length === 0 ? asked : new Map([...onPages.map((id): [string, string] => [id, resumedName(machines, id)]), ...asked])),
+    [onPages, asked, machines],
+  );
   const { current } = actions;
   const machinesRef = useRef(machines);
   const latest = useRef(actions);
@@ -181,6 +195,7 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
   const resume = useCallback((session: string, name: string) => {
     const running = resumes.current.get(session);
     if (running) return running;
+    if (client.isMutating({ mutationKey: resumeKey(session), exact: true }) > 0) return Promise.resolve(false);
     const landing = unsettleSession(session)
       .then(
         (terminal) => {
@@ -194,12 +209,12 @@ export function TerminalActions({ children, ...actions }: Actions & { children: 
       )
       .finally(() => {
         resumes.current.delete(session);
-        setResuming((all) => new Map([...all].filter(([id]) => id !== session)));
+        setAsked((all) => new Map([...all].filter(([id]) => id !== session)));
       });
     resumes.current.set(session, landing);
-    setResuming((all) => new Map([...all, [session, name]]));
+    setAsked((all) => new Map([...all, [session, name]]));
     return landing;
-  }, []);
+  }, [client]);
   const context = useMemo<Context>(
     () => ({
       machines,

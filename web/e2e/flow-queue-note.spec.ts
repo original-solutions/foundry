@@ -110,7 +110,7 @@ test.beforeAll(async () => {
     merge_queue: "auto",
   });
   try {
-    await expect.poll(queued, { timeout: 300_000 }).toBe(FIRST_ORDER.join(" "));
+    await factory.advancing(() => expect.poll(queued, { timeout: 300_000 }).toBe(FIRST_ORDER.join(" ")));
   } catch (error) {
     throw new Error(`${error instanceof Error ? error.message : error}\n${await seen()}\n${factory.log().split("\n").slice(-60).join("\n")}`, { cause: error });
   }
@@ -126,14 +126,15 @@ test("a note asks for one pull request first, the order changes, and the reply s
   await page.getByRole("button", { name: "Send", exact: true }).click();
 
   const reply = page.getByRole("article", { name: "The Director's reply", exact: true });
-  await expect(reply).toBeVisible({ timeout: 90_000 });
+  await factory.advancing(() => expect(reply).toBeVisible({ timeout: 90_000 }));
   const line = reply.getByRole("list", { name: "Actions" }).getByRole("listitem");
   await expect(line).toHaveCount(1);
   await expect(line).toContainText(NOTE);
-  await expect(line, await seen()).toContainText(`Release Manager: ${ANSWER}`, { timeout: 120_000 });
+  const before = await seen();
+  await factory.advancing(() => expect(line, before).toContainText(`Release Manager: ${ANSWER}`, { timeout: 120_000 }));
   await expect(line).toContainText("Done");
 
-  await expect.poll(queued, { timeout: 60_000 }).toBe(NOTED_ORDER.join(" "));
+  await factory.advancing(() => expect.poll(queued, { timeout: 60_000 }).toBe(NOTED_ORDER.join(" ")));
   const noted = requests.filter((body) => body.includes("## Note"));
   expect(noted).toHaveLength(1);
   expect(noted[0]).toContain(NOTE);
@@ -143,7 +144,7 @@ test("the reply stays and the note is not sent again after the daemon starts aga
   await factory.restart();
   await page.goto(`${factory.ui}/director`);
   await expect(page.getByRole("list", { name: "Actions" }).getByRole("listitem")).toContainText(`Release Manager: ${ANSWER}`);
-  await expect.poll(queued, { timeout: 60_000 }).toBe(NOTED_ORDER.join(" "));
+  await factory.advancing(() => expect.poll(queued, { timeout: 60_000 }).toBe(NOTED_ORDER.join(" ")));
   expect(requests.filter((body) => body.includes("## Note"))).toHaveLength(1);
   expect(factory.github.unknown).toEqual([]);
 });

@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, type ComponentProps, type ReactNode } from "react";
-import { AccessSwitch, accessLines, antigravityLines, useGrokLines, type AccessLine, type GrokLine } from "./accessRows";
+import { AccessSwitch, accessLines, antigravityLines, useAntigravityAccountLines, useGrokLines, type AccessLine, type SignInLine } from "./accessRows";
 import { focusRing, insetRing, outlined, usePhone } from "./AccountDialog";
 import { mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
 import { PhoneAccess } from "./AccountPhone";
@@ -46,7 +46,7 @@ function Words({ children }: { children: ReactNode }) {
 
 const Older = ({ children }: { children: ReactNode }) => <p className="w-[220px] pt-3.5 text-[12px] leading-[17px] text-(--set-muted)">{children}</p>;
 
-function GrokRow({ line }: { line: GrokLine }) {
+function SignInRow({ line }: { line: SignInLine }) {
   const { account, machine, status, older, refused, signInWords } = line;
   return (
     <li className={row}>
@@ -114,6 +114,7 @@ function AccountRow({ accounts, line }: { accounts: Accounts; line: AccessLine }
 function Desktop({ accounts }: { accounts: Accounts }) {
   const grok = useGrokLines(accounts);
   const antigravity = antigravityLines(accounts);
+  const added = useAntigravityAccountLines(accounts);
   const lines = accessLines(accounts);
   const { refusal, reason, holdAdd, setAdding } = accounts;
   return (
@@ -134,19 +135,19 @@ function Desktop({ accounts }: { accounts: Accounts }) {
         <div className="grid min-w-[min(100%,420px)] flex-[529_1_0]">
           <Card title={providerLabel("grok")} help="Grok uses a signed-in account on each machine." label="Grok accounts" empty={grok.length === 0 ? "No Grok accounts" : undefined}>
             {grok.map((line) => (
-              <GrokRow key={line.account.id} line={line} />
+              <SignInRow key={line.account.id} line={line} />
             ))}
           </Card>
         </div>
         <div className="grid min-w-[min(100%,420px)] flex-[550_1_0]">
           <Card title={providerLabel("antigravity")} help="Uses the Google account signed in on each machine." label="Antigravity machines" empty={antigravity.length === 0 ? "No machine has reported its Antigravity yet" : undefined}>
-            {antigravity.map(({ id, name: machine, status, older, signIn, settings }) => (
+            {antigravity.map(({ id, name: machine, login, status, older, signIn, settings }) => (
               <li key={id} className={row}>
                 <Words>
                   <span title={machine} className={name}>
-                    {machine}
+                    {login ?? machine}
                   </span>
-                  <span className={detail}>{status}</span>
+                  <span className={detail}>{login ? `${machine} · ${status}` : status}</span>
                 </Words>
                 <div className="flex flex-col items-end">
                   {older && <Older>{older}</Older>}
@@ -164,6 +165,9 @@ function Desktop({ accounts }: { accounts: Accounts }) {
                   </div>
                 </div>
               </li>
+            ))}
+            {added.map((line) => (
+              <SignInRow key={line.account.id} line={line} />
             ))}
           </Card>
         </div>

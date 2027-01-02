@@ -78,9 +78,9 @@ use std::time::Duration;
 
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
-    AccountRecord, FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey,
-    Keyboard, ManualWorkspace, MergeQueue, NotHolding, Priority, ProjectDefaults, RunId,
-    SessionTask, StuckCode,
+    AccountRecord, ActingAs, FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings,
+    IdentityKey, Keyboard, ManualWorkspace, MergeQueue, NotHolding, Priority, ProjectDefaults,
+    RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -607,6 +607,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::FleetLimits => "the fleet's default limits".to_owned(),
+            SettingKey::DetailedSessions => "the detailed sessions setting".to_owned(),
             SettingKey::ReviewGate => "the review personas".to_owned(),
             SettingKey::ProjectQueue(id) => {
                 let named = fleet.settings.project(*id);
@@ -623,6 +624,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
         let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
             (SettingKey::Dismissed(_), None) => "restored".to_owned(),
+            (SettingKey::DetailedSessions, None) => "off".to_owned(),
             (SettingKey::Limits(_), Some(SettingValue::Limits(limits))) => {
                 limits_text(limits, "the fleet's")
             }
@@ -911,6 +913,24 @@ fn factory_items(
                     .to_owned(),
             );
             item.issue_url = issue_url(run);
+            item.project = Some(project.id);
+            items.push(item);
+        }
+        if status.app_lacks_actions
+            && let Some(ActingAs::App { slug }) = &status.credential
+        {
+            let repo =
+                crate::factory::github_repo(&project.repo).unwrap_or_else(|| redact(&project.repo));
+            let mut item = fleet.item_detailed(
+                Kind::AppLacksActions,
+                project.id,
+                writer,
+                crate::raise::title(Kind::AppLacksActions).to_owned(),
+                format!("{slug} may not write to Actions on {repo}"),
+                "Set the App's repository permission Actions to Read and write on GitHub, then \
+                 have the owner of the installation accept the change"
+                    .to_owned(),
+            );
             item.project = Some(project.id);
             items.push(item);
         }
@@ -1264,6 +1284,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Council(council)) => council_line(council),
         Some(SettingValue::Away(away)) => away_line(away),
         Some(SettingValue::ReviewGate(review_gate)) => review_gate_line(review_gate),
+        Some(SettingValue::DetailedSessions) => "on".to_owned(),
         Some(SettingValue::Learning(learning)) => learning.text.clone(),
     }
 }

@@ -4,7 +4,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { searchIssues, type AnyRecord } from "./api";
 import { fleet } from "./fleet";
 import { JumpPalette } from "./JumpPalette";
-import { TerminalActions } from "./TerminalMenu";
+import { useResume } from "./resume";
+import { TerminalActions, useTerminalActions } from "./TerminalMenu";
 import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
 import { fakeDaemon, json, renderApp, withFleet } from "./test-utils";
 
@@ -45,6 +46,21 @@ function held() {
   return { reply, answer };
 }
 
+function OnItsPage() {
+  const { start, pending } = useResume("s5", false);
+  const at = useTerminalActions();
+  return (
+    <>
+      <button type="button" onClick={start}>
+        {pending ? "Its page is resuming" : "Resume on its page"}
+      </button>
+      <button type="button" onClick={() => void at?.resume("s5", "auth spike")}>
+        Resume from the palette
+      </button>
+    </>
+  );
+}
+
 async function palette() {
   const onOpen = vi.fn();
   function Shown() {
@@ -54,6 +70,7 @@ async function palette() {
         <button type="button" onClick={() => setOpen(true)}>
           Open the palette
         </button>
+        <OnItsPage />
         <JumpPalette machines={ended} open={open} onOpenChange={setOpen} onCreate={vi.fn()} />
       </TerminalActions>
     );
@@ -148,6 +165,24 @@ describe("resuming from the palette", () => {
     expect(listed(again).getByRole("option", { name: /auth spike/ }).textContent).not.toContain("Resuming…");
     fireEvent.keyDown(box, { key: "Tab" });
     expect(listed(again).getAllByRole("option")[0].textContent).toBe("Resume");
+  });
+
+  it("reads Resuming… and sends nothing for a session its own page is already resuming", async () => {
+    const unsettle = held();
+    const { reads } = fakeDaemon({ "/api/machine": () => json(200, { id: ME }), "POST /api/sessions/:id/unsettle": () => unsettle.reply });
+    const { dialog, input, onOpen } = await palette();
+    fireEvent.click(screen.getByText("Resume on its page"));
+    await waitFor(() => expect(said(dialog, "Resuming auth spike…")).toBe("status"));
+    expect(listed(dialog).getByRole("option", { name: /auth spike/ }).textContent).toContain("Resuming…");
+    fireEvent.keyDown(input, { key: "Tab" });
+    expect(listed(dialog).getAllByRole("option")[0].textContent).toBe("Open its page");
+
+    fireEvent.click(screen.getByText("Resume from the palette"));
+    unsettle.answer(json(200, { terminal: "t9" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Jump to" })).toBeNull());
+    expect(reads.filter((r) => r.method === "POST")).toHaveLength(1);
+    expect(onOpen).not.toHaveBeenCalled();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("marks the New shell row it is starting and names its workspace at the foot", async () => {

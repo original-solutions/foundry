@@ -1,22 +1,29 @@
 import { Link } from "@tanstack/react-router";
-import { type FC, type ReactNode, useContext, useId, useRef } from "react";
+import { type FC, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import { Refusal } from "./accountParts";
 import type { Project } from "./api";
 import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments } from "./experiments";
 import { issueShown } from "./factory";
 import { lookAtColumn } from "./flow/columnInView";
 import { filterBoard, useFlowFilter } from "./flow/filter";
+import { BUILDING_SHOWN, type FlowCard } from "./flow/place";
+import { namesOf } from "./flow/Unlocked";
 import { firstNamed, useShownGroups } from "./flow/UpNext";
 import { FlowBoardContext } from "./flow/useFlowBoard";
 import { ArrowRightIcon, CloseIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon, MousePointerClickIcon } from "./icons";
+import { setDetailedSessions } from "./labsApi";
 import { useLanding } from "./landing";
 import { MD, useMediaQuery } from "./media";
 import { filledLinkButton, linkButton } from "./Modal";
-import { spotOn } from "./settingSpots";
+import { type Access, actingCoordinator, settingAccess } from "./settingAccess";
+import { LockedReason } from "./SettingsFactory";
+import { detailedSessionsCopy, spotOn } from "./settingSpots";
 import { Page, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
 
 const PERSONAL = "text-(--set-personal)";
 const HEAD = "[&>section>header]:-mt-px [&>section>header]:items-start [&>section>header>div:first-child]:gap-2.5 [&>section>header+div]:mt-0 [&>section>header_h2]:text-[26px] [&>section>header_h2]:font-bold [&>section>header_h2+p]:text-[15px] [&>section>header_h2+p]:leading-[normal] max-[719px]:[&>section>header_h2+p]:text-[14px]";
+const CARD = "rounded-[14px] border border-(--set-border) bg-(--set-card) px-[29px] pt-[27px] leading-[normal] max-[719px]:px-[15px] max-[719px]:pt-[17px] max-[719px]:pb-4";
 const LINE = "absolute rounded-[1px] bg-current";
 const JUNCTION = "absolute size-2 rounded-full bg-current";
 const DOTS = "absolute inset-0 bg-size-[17px_17px] bg-position-[0_0] @min-[700px]:bg-position-[0_6px]";
@@ -145,16 +152,23 @@ interface Face {
   Drawing: FC<{ tone: string }>;
   off: string;
   On: FC<{ projects: Project[] }>;
-  Open: FC<{ filled: boolean }>;
+  Open: FC<{ on: boolean; projects: Project[] }>;
 }
 
-function UnlocksOn({ projects }: { projects: Project[] }) {
+function useFirstNamed(projects: Project[]): Pick<FlowCard, "column" | "issue"> | undefined {
   const all = useContext(FlowBoardContext);
   const filter = useFlowFilter();
   const phone = !useMediaQuery(MD, true);
   const shown = useShownGroups();
-  const blocker = all ? firstNamed(filterBoard(all, filter).columns.next, projects, { phone, open: false, shown })?.issue : undefined;
-  return <>{blocker === undefined ? "Open Up next to see the issue names below each blocker." : `Open Up next to see the issues under ${issueShown(blocker)}.`}</>;
+  if (!all) return undefined;
+  const { columns } = filterBoard(all, filter);
+  const started = [...columns.building.slice(0, BUILDING_SHOWN), ...columns.gate, ...columns.merge, ...columns.need];
+  return firstNamed(columns.next, projects, { phone, open: false, shown }) ?? started.find((card) => namesOf(card, all.columns.next, projects).length > 0);
+}
+
+function UnlocksOn({ projects }: { projects: Project[] }) {
+  const issue = useFirstNamed(projects)?.issue;
+  return <>{issue === undefined ? "Open the board to see the issue names below each blocker." : `Open the board to see the issues under ${issueShown(issue)}.`}</>;
 }
 
 function BoardLink({ filled, onClick, children }: { filled: boolean; onClick?: () => void; children: string }) {
@@ -170,10 +184,12 @@ function BoardLink({ filled, onClick, children }: { filled: boolean; onClick?: (
   );
 }
 
-function OpenUpNext({ filled }: { filled: boolean }) {
+function OpenBoard({ on, projects }: { on: boolean; projects: Project[] }) {
+  const named = useFirstNamed(projects)?.column;
+  const column = on && named ? named : "next";
   return (
-    <BoardLink filled={filled} onClick={() => lookAtColumn("next")}>
-      Open Up next
+    <BoardLink filled={on} onClick={() => lookAtColumn(column)}>
+      Open the board
     </BoardLink>
   );
 }
@@ -183,9 +199,9 @@ const faces: Record<ExperimentKey, Face> = {
     Icon: GitForkIcon,
     place: "UP NEXT",
     Drawing: UnlocksDrawing,
-    off: "Turn on to see the issue names below each blocker in Up next.",
+    off: "Turn on to see the issue names below each blocker on the board.",
     On: UnlocksOn,
-    Open: OpenUpNext,
+    Open: OpenBoard,
   },
   clickAway: {
     Icon: MousePointerClickIcon,
@@ -193,31 +209,39 @@ const faces: Record<ExperimentKey, Face> = {
     Drawing: ClickAwayDrawing,
     off: "Turn on to close a card's peek by clicking empty space on the board.",
     On: () => "Click empty space on the board to close a card's peek.",
-    Open: ({ filled }) => <BoardLink filled={filled}>Open the board</BoardLink>,
+    Open: ({ on }) => <BoardLink filled={on}>Open the board</BoardLink>,
   },
 };
+
+function CardHead({ id, title, help, on, heading: Heading = "h3", disabled, pending, onChange }: { id: string; title: string; help: string; on: boolean; heading?: "h3" | "h4"; disabled?: boolean; pending?: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <>
+      <div className="mt-[5px] mr-0.5 flex items-start gap-4 max-[719px]:mt-2 max-[719px]:mr-0">
+        <Heading id={id} className="mt-4 min-w-0 flex-1 text-[24px] break-words text-(--set-text) max-[719px]:mt-[9px] max-[719px]:text-[19px]">
+          {title}
+        </Heading>
+        <div className="flex shrink-0 items-center gap-2.5">
+          <span aria-hidden="true" className={`mb-0.5 w-6 text-[15px] whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
+            {on ? "On" : "Off"}
+          </span>
+          <Switch label={title} tone="experiment" checked={on} disabled={disabled} pending={pending} onChange={onChange} />
+        </div>
+      </div>
+      <p className="mt-[15px] text-[15px] text-(--set-muted) max-[719px]:mt-4 max-[719px]:text-[14px]">{help}</p>
+    </>
+  );
+}
 
 function ExperimentCard({ experiment: { key, title, help }, on, projects }: { experiment: (typeof experiments)[number]; on: boolean; projects: Project[] }) {
   const id = useId();
   const face = faces[key];
   return (
-    <section aria-labelledby={id} data-land={key} data-row="" className="rounded-[14px] border border-(--set-border) bg-(--set-card) px-[29px] pt-[27px] pb-12 leading-[normal] max-[719px]:px-[15px] max-[719px]:pt-[17px] max-[719px]:pb-4">
+    <section aria-labelledby={id} data-land={key} data-row="" className={`${CARD} pb-12`}>
       <p className={`flex h-[18px] items-center gap-2 font-flow-mono text-[12px] font-bold ${PERSONAL}`}>
         <face.Icon size="size-[18px]" />
         {face.place}
       </p>
-      <div className="mt-[5px] mr-0.5 flex items-start gap-4 max-[719px]:mt-2 max-[719px]:mr-0">
-        <h3 id={id} className="mt-4 min-w-0 flex-1 text-[24px] break-words text-(--set-text) max-[719px]:mt-[9px] max-[719px]:text-[19px]">
-          {title}
-        </h3>
-        <div className="flex shrink-0 items-center gap-2.5">
-          <span aria-hidden="true" className={`mb-0.5 w-6 text-[15px] whitespace-nowrap ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
-            {on ? "On" : "Off"}
-          </span>
-          <Switch label={title} tone="experiment" checked={on} onChange={(next) => setExperiment(key, next)} />
-        </div>
-      </div>
-      <p className="mt-[15px] text-[15px] text-(--set-muted) max-[719px]:mt-4 max-[719px]:text-[14px]">{help}</p>
+      <CardHead id={id} title={title} help={help} on={on} onChange={(next) => setExperiment(key, next)} />
       <div
         data-testid="labs-preview"
         className="@container relative mt-[34px] overflow-hidden rounded-[10px] border border-(--set-border) bg-(--set-bg) max-[719px]:mt-[29px]"
@@ -234,14 +258,62 @@ function ExperimentCard({ experiment: { key, title, help }, on, projects }: { ex
           <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? <face.On projects={projects} /> : face.off}</p>
         </div>
         <div className="mt-2 flex max-[719px]:mt-0">
-          <face.Open filled={on} />
+          <face.Open on={on} projects={projects} />
         </div>
       </div>
     </section>
   );
 }
 
-export const SettingsLabs: FC<PageProps> = ({ state }) => {
+interface Saving {
+  pressed?: boolean;
+  sent?: { value: boolean; seq: number };
+  error?: string;
+}
+
+function useDetailedSessions(fleet: boolean, seq: number) {
+  const [saving, setSaving] = useState<Saving>({});
+  const latest = useRef(seq);
+  const awaited = useRef<{ value: boolean; since: number; arrived: boolean }>(undefined);
+  useEffect(() => {
+    latest.current = seq;
+    const edit = awaited.current;
+    if (edit && seq > edit.since && fleet === edit.value) edit.arrived = true;
+  }, [fleet, seq]);
+  const choose = async (on: boolean) => {
+    const edit = { value: on, since: seq, arrived: false };
+    awaited.current = edit;
+    setSaving({ sent: saving.sent, pressed: on });
+    try {
+      await setDetailedSessions(on);
+      setSaving(edit.arrived ? {} : { sent: { value: on, seq: latest.current } });
+    } catch (e) {
+      setSaving({ sent: saving.sent, error: e instanceof Error ? e.message : "Detailed sessions was not saved." });
+    }
+  };
+  const sent = saving.sent?.seq === seq ? saving.sent.value : undefined;
+  return { on: saving.pressed ?? sent ?? fleet, pending: saving.pressed !== undefined, error: saving.error, choose };
+}
+
+function EveryMachine({ fleet, seq, access }: { fleet: boolean; seq: number; access: Access }) {
+  const id = useId();
+  const { on, pending, error, choose } = useDetailedSessions(fleet, seq);
+  return (
+    <section aria-labelledby={id} className="mt-7 flex flex-col gap-4 max-[719px]:mt-4">
+      <h3 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
+        On every machine
+      </h3>
+      <section aria-labelledby={`${id}-card`} data-land={detailedSessionsCopy.key} data-row="" className={`${CARD} pb-[27px]`}>
+        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h4" disabled={!access.editable} pending={pending} onChange={(next) => void choose(next)} />
+        <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.</p>
+        <LockedReason reason={access.editable ? undefined : access.reason} className="mt-[11px]" />
+        {error && <Refusal message={error} className="mt-[11px]" />}
+      </section>
+    </section>
+  );
+}
+
+export const SettingsLabs: FC<PageProps> = ({ state, machines, here }) => {
   const root = useRef<HTMLDivElement>(null);
   const enabled = useEnabledExperiments();
   useLanding(root, "labs", spotOn("labs"));
@@ -249,7 +321,7 @@ export const SettingsLabs: FC<PageProps> = ({ state }) => {
     <div ref={root} className={HEAD}>
       <Page
         title="Labs"
-        intro="Try new features in this browser. Every experiment starts off and can be turned off at any time."
+        intro="Try new features before they change Foundry for everyone. Every experiment starts off and can be turned off at any time."
         action={
           <p className="mt-[7px] flex w-[147px] items-center gap-2.5 text-[14px] leading-[normal] text-(--set-muted)">
             <span className="mt-0.5 text-(--set-personal)">
@@ -269,6 +341,11 @@ export const SettingsLabs: FC<PageProps> = ({ state }) => {
             </span>
             Your choice applies only to this browser. Other people and machines keep their own settings.
           </p>
+          <EveryMachine
+            fleet={state.settings.detailed_sessions === true}
+            seq={state.settings.seq}
+            access={settingAccess("detailed_sessions", actingCoordinator(machines, here), state.protocols, state.protocol)}
+          />
         </div>
       </Page>
     </div>

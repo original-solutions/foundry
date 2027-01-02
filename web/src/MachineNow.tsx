@@ -1,13 +1,13 @@
 import { Link } from "@tanstack/react-router";
-import { useContext, type CSSProperties, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { usePhone } from "./AccountDialog";
 import type { Limits } from "./api";
 import { issueShown, runParts } from "./factory";
 import type { FleetState, MachineView } from "./fleet";
 import { phoneButton, phoneCard, PhoneHeading, phoneLabel, phoneOverlay, phoneRow, phoneSub, phoneValue } from "./MachinePhone";
 import { machineCard } from "./MachinesHead";
-import { faceOf, Faces } from "./face";
 import { NO_MAX_SESSIONS } from "./generated/limits";
+import { ProjectChip } from "./ProjectChip";
 
 interface Work {
   key: string;
@@ -25,7 +25,6 @@ export function workOn(state: FleetState, machine: MachineView): Work[] {
   const taken = new Set<string>();
   const terminalOf = (ids: readonly string[]) => sessions.find((s) => ids.includes(s.id))?.terminal;
   const claim = (workspaces: readonly string[]) => workspaces.forEach((w) => taken.add(w));
-  const nameOf = (project: string) => state.settings.projects.find((p) => p.id === project)?.name ?? project;
   const issueOf = (item: Parameters<typeof runParts>[0]) => {
     const parts = runParts(item);
     return parts ? issueShown(parts.issue) : "";
@@ -35,26 +34,17 @@ export function workOn(state: FleetState, machine: MachineView): Work[] {
       .filter((r) => r.machine === machine.id && !r.host)
       .map((r) => {
         claim(r.workspaces);
-        return { key: r.run, project: nameOf(project), what: issueOf(r), title: r.title, terminal: terminalOf(r.sessions), aside: `${r.minutes_used}m`, ...(r.limits_minutes ? { used: Math.min(1, r.minutes_used / r.limits_minutes) } : {}) };
+        return { key: r.run, project, what: issueOf(r), title: r.title, terminal: terminalOf(r.sessions), aside: `${r.minutes_used}m`, ...(r.limits_minutes ? { used: Math.min(1, r.minutes_used / r.limits_minutes) } : {}) };
       }),
     ...status.held_up
       .filter((h) => h.machine === machine.id)
       .map((h) => {
         claim(h.workspaces);
-        return { key: h.run, project: nameOf(project), what: issueOf(h), title: h.title ?? h.reason, terminal: terminalOf(h.sessions), aside: h.kind === "stuck" ? "failed" : "needs info", used: 1, held: true };
+        return { key: h.run, project, what: issueOf(h), title: h.title ?? h.reason, terminal: terminalOf(h.sessions), aside: h.kind === "stuck" ? "failed" : "needs info", used: 1, held: true };
       }),
   ]);
-  const others: Work[] = sessions.filter((s) => !taken.has(s.workspace.id)).map((s) => ({ key: s.id, project: s.workspace.project, what: s.workspace.name, title: s.title ?? s.name, terminal: s.terminal }));
+  const others: Work[] = sessions.filter((s) => !taken.has(s.workspace.id)).map((s) => ({ key: s.id, project: s.workspace.projectId, what: s.workspace.name, title: s.title ?? s.name, terminal: s.terminal }));
   return [...runs, ...others];
-}
-
-function Chip({ project }: { project: string }) {
-  const face = faceOf(project, useContext(Faces));
-  return (
-    <span aria-hidden="true" title={project} style={{ "--hue": face.hue } as CSSProperties} className="project-chip shrink-0 rounded-[4px] px-[5px] py-0.5 text-[10px] leading-[13px] font-semibold">
-      {face.letters}
-    </span>
-  );
 }
 
 function Title({ terminal, children }: { terminal?: string; children: ReactNode }) {
@@ -83,7 +73,7 @@ export function MachineNow({ state, machine, limits, running }: { state: FleetSt
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-2">
                   <span className={`min-w-0 truncate ${phoneLabel}`}>{w.what}</span>
-                  <Chip project={w.project} />
+                  <ProjectChip id={w.project} projects={state.settings.projects} />
                 </span>
                 {w.terminal ? (
                   <Link to="/terminals/$terminalId" params={{ terminalId: w.terminal }} className={`mt-[7px] line-clamp-2 ${phoneSub} ${phoneOverlay}`}>
@@ -121,7 +111,7 @@ export function MachineNow({ state, machine, limits, running }: { state: FleetSt
           {work.map((w) => (
             <li key={w.key} className="border-b border-(--set-border) pt-[11px] pb-2.5 first:pt-3">
               <div className="flex items-center gap-1.5 font-flow-mono text-[11px] leading-[15px] text-(--set-muted)">
-                <Chip project={w.project} />
+                <ProjectChip id={w.project} projects={state.settings.projects} />
                 <span className="min-w-0 truncate pt-px">{w.what}</span>
                 {w.aside && <span className={`ml-auto shrink-0 pt-px ${w.held ? "text-(--set-err)" : ""}`}>{w.aside}</span>}
               </div>

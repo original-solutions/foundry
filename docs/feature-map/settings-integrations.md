@@ -36,7 +36,7 @@ Preconditions:
 The steps were driven in headless Chromium on the build of the branch for #2878, after doctor showed the served path was that checkout. A Vims run cannot be made here, so the bar with workspaces in it, use above the limit and use not known were not driven: `web/e2e/settings-vims.spec.ts` and `web/src/SettingsIntegrations.test.tsx` cover them.
 
 - **Other addresses.** Open `/settings/integrations`. Heading `Vims` shows, and `Vims` is the entry marked open. Open `/settings/vims`. Heading `Vims` shows, and `Vims` is the entry marked open.
-- **Phone.** At 390 wide, the back link `‹ Settings` (button `All settings`) opens a dialog with the groups `Operations`, `Intelligence`, `Integrations` and `Personal`. Click `Vims` in it: the dialog closes on Vims's page.
+- **Phone.** At 390 wide, the back link `‹ Settings` (button `All settings`) opens a dialog with the groups `Operations`, `Intelligence`, `Review Gates`, `Integrations` and `Personal`. Click `Vims` in it: the dialog closes on Vims's page.
 - **Nav entry.** In navigation `Settings`, the entry after `Credentials` is the link `Vims 8 vCPU`. Click it. The URL is `/settings/integrations/vims`.
 - **Vims page.** Region `Vims` with heading `Vims` shows. Textbox `Login` is empty, spinbutton `vCPU limit` reads `8`, switch `Relay` is unchecked, and no region `Unsaved changes` shows.
 - **Pool capacity.** Region `Pool capacity` reads `0 of 8 vCPU in use` over an empty bar, with `Available 8 vCPU`.

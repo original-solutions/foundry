@@ -327,7 +327,7 @@ Where the org has a GitHub App installed on its repos, the factory calls GitHub 
 
 The App ID is the first line and the PEM key follows it. No restart is needed. To check that it took, run `foundryd status`: the project's line reads `<project>  factory: app <slug>` after its next pass. A line that still reads `login <login>` means the App is not installed on that repo, its key could not be used, or the machine holding the lease holds no App for the owner.
 
-Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning and the runs finish as before.
+Where a project sets `gate_in_ci`, give the App the repository permission **Actions: Read and write**. When you add it to an App that is already installed, the org has to accept the new permission before it applies. The factory cancels and reruns GitHub Actions runs as the App there, and a login's token does not stand in for it. Without it Foundry logs a warning for each commit whose runs it could not cancel, those runs finish as before, and the **Need you** list shows `GitHub App cannot stop CI runs`, naming the App and the repo. Once the permission is accepted, the item can take up to an hour to clear, because Foundry reuses the token it holds until that token is close to expiring.
 
 ### The `factory-build` skill
 

@@ -190,6 +190,7 @@ pub mod github_sign_in;
 mod guard;
 mod hidden;
 mod jobs;
+pub mod labs;
 pub mod lessons;
 mod live_seat;
 mod machine;
@@ -382,6 +383,7 @@ pub(crate) struct AppParts {
     pub council: Router,
     pub review_gate: Router,
     pub away: Router,
+    pub labs: Router,
     pub accounts: Router,
     pub factory: Router,
     pub sign_ins: Router,
@@ -409,6 +411,7 @@ pub(crate) fn app(api: Api, parts: AppParts) -> Router {
         .merge(parts.council)
         .merge(parts.review_gate)
         .merge(parts.away)
+        .merge(parts.labs)
         .merge(parts.accounts)
         .merge(parts.factory)
         .merge(parts.sign_ins)

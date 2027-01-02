@@ -327,6 +327,20 @@ fn a_split_or_a_vote_for_a_person_decides_nothing_and_keeps_each_vote() {
 }
 
 #[test]
+fn a_question_keeps_the_time_it_was_asked_when_its_votes_come_later() {
+    let mut rig = Rig::new();
+    rig.asks(1, &[question("Retry it?")]);
+    rig.tick();
+    let asked = rig.of("Retry it?").at;
+    rig.pass(10);
+    rig.hears(answered([Some(2); 3]));
+
+    let held = rig.of("Retry it?");
+    assert_eq!(held.at, asked);
+    assert_eq!(held.council.unwrap().votes.len(), 3);
+}
+
+#[test]
 fn a_council_that_cannot_run_asks_no_one_and_says_why_at_once() {
     let mut rig = Rig::new();
     rig.threads.on_question_place(QuestionPlace::Never(

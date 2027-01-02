@@ -1,4 +1,4 @@
-# 220. The council votes on an unsure ruling before a person
+# 221. The council votes on an unsure ruling before a person
 
 Status: accepted, 2027-01-02
 
