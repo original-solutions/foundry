@@ -392,6 +392,48 @@ mod login_pattern {
     }
 }
 
+mod service_patterns {
+    use super::build;
+    use crate::secrets::is_service_token;
+
+    fn names(kind: &str, answer: &str) -> Vec<String> {
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../web/src/service_name_cases.json")).unwrap();
+        serde_json::from_value(table[kind][answer].clone()).unwrap()
+    }
+
+    #[test]
+    fn the_service_patterns_reach_the_web_as_the_daemon_rule_has_them() {
+        let text = build();
+        for line in [
+            r#"export const SERVICE_ACCOUNT_PATTERN = "^[\\-.0-9_a-z]{1,255}$";"#,
+            r#"export const SERVICE_HOST_PATTERN = "^(?=.{1,253}$)(?!(?:github\\.com|gitlab\\.com|bitbucket\\.org)$)[0-9a-z](?:[\\-0-9a-z]{0,61}[0-9a-z])?(?:\\.[0-9a-z](?:[\\-0-9a-z]{0,61}[0-9a-z])?)*$";"#,
+        ] {
+            assert!(text.lines().any(|l| l == line), "{line} in {text}");
+        }
+    }
+
+    #[test]
+    fn the_names_the_web_checks_its_patterns_with_are_answered_by_the_daemon_alike() {
+        for (kind, prefixes) in [
+            ("account", &["gitlab:", "bitbucket:"][..]),
+            ("host", &["service:"][..]),
+        ] {
+            for prefix in prefixes {
+                for (answer, taken) in [("taken", true), ("refused", false)] {
+                    for name in names(kind, answer) {
+                        assert_eq!(
+                            is_service_token(&format!("{prefix}{name}")),
+                            taken,
+                            "{prefix}{name:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
 mod settings_defaults {
     use super::{build, path};
     use foundry_proto::factory::FactorySettings;
