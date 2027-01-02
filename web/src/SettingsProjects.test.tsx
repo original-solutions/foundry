@@ -2689,10 +2689,49 @@ describe("SettingsProjects setting access", () => {
       expect(Array.from(pick.options).map((o) => [o.value, o.label])).toEqual([
         ["off", "Off"],
         ["advises", "Advises"],
+        ["decides", "Decides"],
       ]);
       save();
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
       expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "advises" });
+    });
+
+    describe("when it is to decide", () => {
+      const asked = { id: "p2", name: "foundry", passed: [41], in_review: [44] };
+      const dialog = () => screen.findByRole("dialog", { name: "Make Council the only gate?" });
+      const ask = async (answer: object, ...replies: Response[]) => {
+        const daemon = fakeDaemon({ ...inFile({}), "GET /api/council/decides": (_, url) => (url === "/api/council/decides?project=p2" ? json(200, answer) : json(404, { error: url })) }, ...replies);
+        await showRead({ factory: ownGate("advises"), council: "advises" });
+        choose("foundry", "Council review", "decides");
+        save();
+        return { ...daemon, shown: await dialog() };
+      };
+
+      it("asks first, and sends nothing when the person cancels", async () => {
+        const { calls, shown } = await ask({ projects: [asked] });
+        expect(await within(shown).findByText("Review Gate stops running on foundry, except on the pull requests that stay with it.")).toBeDefined();
+        expect(within(within(shown).getByRole("list", { name: "Passed by Review Gate on foundry" })).getByRole("link", { name: "#41" })).toBeDefined();
+        await act(async () => fireEvent.click(within(shown).getByRole("button", { name: "Cancel" })));
+        expect(screen.queryByRole("dialog")).toBeNull();
+        expect(posts(calls)).toEqual([]);
+        expect(within(bar()!).getByRole("button", { name: "Save 1 change" })).toBeDefined();
+      });
+
+      it("saves once the person confirms", async () => {
+        const { calls, shown } = await ask({ projects: [asked] }, json(200, { factory: ownGate("decides").p2 }));
+        const agree = within(shown).getByRole<HTMLButtonElement>("button", { name: "Let Council decide" });
+        await waitFor(() => expect(agree.disabled).toBe(false));
+        expect(posts(calls)).toEqual([]);
+        await act(async () => fireEvent.click(agree));
+        expect(posts(calls).map((c) => c.body)).toEqual([{ on: true, paused: false, logins: ["ops"], council_gate: "decides" }]);
+        expect(screen.queryByRole("dialog")).toBeNull();
+      });
+
+      it("cannot be confirmed for a project it cannot be chosen for", async () => {
+        const { shown } = await ask({ projects: [], left: [{ id: "p2", name: "foundry", why: "foundry has no review." }] });
+        expect(await within(shown).findByText("foundry has no review.")).toBeDefined();
+        expect(within(shown).getByRole<HTMLButtonElement>("button", { name: "Let Council decide" }).disabled).toBe(true);
+      });
     });
 
     it("keeps a value equal to the default as the project's own", async () => {

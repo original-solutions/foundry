@@ -402,3 +402,79 @@ fn who_reviews_a_run_is_read_once_in_a_pass_and_again_in_the_next() {
     another_pass(&flow);
     assert_eq!(reviewer_under(&flow, gate), Review::ReviewGate);
 }
+
+mod the_council_decides {
+    use super::*;
+    use crate::factory::runs::gating::{KeptBecause, KeptPull, kept_by_review_gate};
+    use crate::factory::runs::question::History;
+
+    fn kept(flow: &Flow) -> Option<KeptPull> {
+        let ctx = flow.rig.ctx();
+        let events = flow.rig.events(&flow.run);
+        kept_by_review_gate(&History::of(&ctx), &flow.run, &events).unwrap()
+    }
+
+    fn for_reason(because: KeptBecause) -> Option<KeptPull> {
+        Some(KeptPull { pr: 12, because })
+    }
+
+    #[test]
+    fn a_pull_request_review_gate_passed_is_kept_as_passed() {
+        let mut flow = starts_at(CouncilGate::Advises);
+        flow.gate_passes();
+        assert_eq!(ends_review_gate(&mut flow, 0), GateStep::Passed { pr: 12 });
+        assert_eq!(kept(&flow), for_reason(KeptBecause::Passed));
+    }
+
+    #[test]
+    fn a_pull_request_with_an_open_finding_is_kept_until_it_is_settled() {
+        let flow = left_with_a_review_gate_finding();
+        assert_eq!(kept(&flow), for_reason(KeptBecause::OpenFinding));
+        let ids = open_ids(&flow);
+        ruled_wrong(&flow, &ids);
+        assert_eq!(kept(&flow), None);
+    }
+
+    #[test]
+    fn a_later_attempt_is_kept_for_the_finding_the_attempt_before_left() {
+        let flow = left_with_a_review_gate_finding().second_run(HEAD);
+        assert_eq!(kept(&flow), for_reason(KeptBecause::OpenFinding));
+    }
+
+    #[test]
+    fn a_pull_request_review_gate_reviews_now_is_kept_as_in_review() {
+        let mut flow = starts_at(CouncilGate::Advises);
+        flow.gate_passes();
+        flow.until("review-session-started ", 0);
+        assert_eq!(kept(&flow), for_reason(KeptBecause::InReview));
+    }
+
+    #[test]
+    fn a_pull_request_the_council_holds_or_nothing_holds_is_not_kept() {
+        let flow = starts_at(CouncilGate::Advises);
+        assert_eq!(kept(&flow), None);
+        assert_eq!(kept(&left_with_a_council_finding()), None);
+        let mut flow = starts_at(CouncilGate::Decides);
+        flow.started();
+        assert_eq!(kept(&flow), None);
+    }
+
+    #[test]
+    fn every_pull_request_listed_is_one_that_stays_and_no_other() {
+        let mut passed_one = starts_at(CouncilGate::Advises);
+        passed_one.gate_passes();
+        ends_review_gate(&mut passed_one, 0);
+        let mut in_review = starts_at(CouncilGate::Advises);
+        in_review.gate_passes();
+        in_review.until("review-session-started ", 0);
+        for flow in [
+            passed_one,
+            in_review,
+            left_with_a_review_gate_finding(),
+            starts_at(CouncilGate::Advises),
+        ] {
+            let stays = reviewer_under(&flow, CouncilGate::Decides) == Review::ReviewGate;
+            assert_eq!(kept(&flow).is_some(), stays, "{:#?}", flow.steps());
+        }
+    }
+}

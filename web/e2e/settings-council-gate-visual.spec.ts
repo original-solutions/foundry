@@ -67,6 +67,19 @@ const saves = (stored: object): Api => ({ ...answers, "POST /api/council/setting
 const test = settingsTest({ frames: [...WIDE, "mobile-gate-setup", "mobile-gate-off", "mobile-gate-on", "mobile-add-lens"], api: answers, snapshot: council(gate), now: fixture.now, references });
 
 const comparePage = (page: Page, guard: Guard, drawn: Comparison) => compareSettings(page, guard, { ...drawn, layer: "Settings Main", reference: { ...drawn.reference, blank: ["Top Bar"] } });
+const picker = (pane: Locator) => pane.getByRole("radiogroup", { name: "Council Review Gate" });
+const SWITCH = "Power · Shadow review";
+
+const compareGate = (page: Page, guard: Guard, drawn: Comparison) =>
+  compareSettings(page, guard, {
+    ...drawn,
+    layer: "Settings Main",
+    reference: { ...drawn.reference, blank: ["Top Bar", SWITCH] },
+    app: (pane) => {
+      const left = drawn.app?.(pane);
+      return { ...left, blank: [...(left?.blank ?? []), picker(pane)] };
+    },
+  });
 const seatDialog = (page: Page) => page.getByTestId("seat-dialog");
 const blur = (page: Page) => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 
@@ -125,7 +138,7 @@ for (const theme of themes) {
 
     test.describe("with the gate off", () => {
       test.use({ snapshot: council({}) });
-      test("the page matches gate-off", ({ page, guard }) => comparePage(page, guard, { theme, frame: "gate-off", open: GATE, app: (pane) => ({ remove: [pane.getByRole("region", { name: "Review seats" })] }) }));
+      test("the page matches gate-off", ({ page, guard }) => compareGate(page, guard, { theme, frame: "gate-off", open: GATE, app: (pane) => ({ remove: [pane.getByRole("region", { name: "Review seats" })] }) }));
 
       test("the whole Council page matches council", ({ page, guard }) =>
         comparePage(page, guard, {
@@ -143,20 +156,20 @@ for (const theme of themes) {
         }));
     });
 
-    test("the page matches gate-on", ({ page, guard }) => comparePage(page, guard, { theme, frame: "gate-on", open: GATE }));
+    test("the page matches gate-on", ({ page, guard }) => compareGate(page, guard, { theme, frame: "gate-on", open: GATE }));
 
     test.describe("with a lens no seat uses", () => {
       test.use({ snapshot: council({ ...gate, lenses: [ACCESSIBILITY] }) });
-      test("the page matches unassigned-lens", ({ page, guard }) => comparePage(page, guard, { theme, frame: "unassigned-lens", open: GATE }));
+      test("the page matches unassigned-lens", ({ page, guard }) => compareGate(page, guard, { theme, frame: "unassigned-lens", open: GATE }));
     });
 
     test("a seat not yet saved matches pending-seat", ({ page, guard }) =>
-      comparePage(page, guard, { theme, frame: "pending-seat", open: addCodexSeat, reference: { unlabel: ["Seat 4/Factory (high)"] }, app: (pane) => ({ unlabel: [fourthEffort(pane)] }) }));
+      compareGate(page, guard, { theme, frame: "pending-seat", open: addCodexSeat, reference: { unlabel: ["Seat 4/Factory (high)"] }, app: (pane) => ({ unlabel: [fourthEffort(pane)] }) }));
 
     test.describe("with a save the daemon answers", () => {
       test.use({ api: saves({ ...gate, seats: [...threeSeats, codexSeat] }) });
       test("four saved seats match four-seats", ({ page, guard }) =>
-        comparePage(page, guard, {
+        compareGate(page, guard, {
           theme,
           frame: "four-seats",
           open: async (...opened) => {
@@ -305,7 +318,7 @@ test.describe("on a phone", () => {
 
   async function openGate(page: Page, guard: Guard, theme: Theme): Promise<Locator> {
     await openSettings(page, guard, theme, GATE);
-    await expect(page.getByRole("switch", { name: TITLE })).toBeVisible();
+    await expect(page.getByRole("radiogroup", { name: TITLE })).toBeVisible();
     return page.getByRole("main");
   }
 
@@ -314,14 +327,13 @@ test.describe("on a phone", () => {
 
   const states: { frame: string; stored: object; spots: Spot[] }[] = [
     { frame: "mobile-gate-setup", stored: { members: [] }, spots: [...INTRO, "Set up Council to enable review.", "Off", "Set up Council", "How reviews work", ...LENS_LINES] },
-    { frame: "mobile-gate-off", stored: {}, spots: [...INTRO, "Council is ready for review.", "Off", "How reviews work", ...LENS_LINES] },
+    { frame: "mobile-gate-off", stored: {}, spots: [...INTRO, "Council is ready for review.", "How reviews work", ...LENS_LINES] },
     {
       frame: "mobile-gate-on",
       stored: gate,
       spots: [
         ...INTRO,
         "Findings never block a PR.",
-        "On",
         "All seats use Claude",
         "3 independent reviews",
         "A second provider may catch issues these seats miss.",
