@@ -3086,7 +3086,7 @@ pub(crate) mod machine_pause {
     #[test]
     fn a_machine_pause_is_a_family_of_its_own_named_machine_pause_and_before_the_council() {
         assert_eq!(Family::ALL[8], Family::Pause);
-        assert_eq!(Family::ALL.len(), 16);
+        assert_eq!(Family::ALL.len(), 17);
         assert_eq!(Family::Pause.name(), "machine pause");
         assert_eq!(Family::Pause.since(), MACHINE_PAUSE_SINCE);
         assert!(Family::Learning.since() < Family::Pause.since());
