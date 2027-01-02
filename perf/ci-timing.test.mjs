@@ -663,6 +663,14 @@ describe("the tests that ran", () => {
     assert.match(only(report).reasons.join("\n"), /nextest linux dev\/default: no base run has complete evidence/);
   });
 
+  test("a base without one partition's log is not a smaller base to match", () => {
+    const base = evidence("100");
+    delete base.logs[job(base, "test (2)").id];
+    const report = judge(evidence("200"), [base]);
+    assert.match(report.base.runs[0].reasons.join("\n"), /nextest linux dev\/default: 3 of 4 partitions are in the logs/);
+    assert.match(only(report).reasons.join("\n"), /nextest linux dev\/default: no base run has complete evidence/);
+  });
+
   test("a doctest or vitest test that is newly ignored", () => {
     const base = evidence("100");
     const item = evidence("200");
