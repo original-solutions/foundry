@@ -21,7 +21,12 @@ interface Part {
   layer: string;
   app: Within;
   anyOrder?: boolean;
-  leftOut?: { layer: string; app: Within; text: string };
+  leftOut?: LeftOut[];
+}
+
+interface LeftOut {
+  layers: string[];
+  app: Within;
 }
 
 interface Shot {
@@ -44,15 +49,30 @@ const council: Within = (page) => page.getByRole("region", { name: "Council", ex
 const roster: Within = (page) => page.getByTestId("voting-roster");
 const dialog: Within = (page) => page.getByTestId("member-dialog");
 const readiness: Within = (page) => page.getByRole("region", { name: QUESTIONS });
-const codexEffort = { layer: "Factory (high)", text: "high" };
-const codexRows: Within = (page) => roster(page).getByRole("listitem").filter({ has: page.locator("option:checked", { hasText: /^Codex/ }) });
+const rows: Within = (page) => roster(page).getByRole("listitem");
+const codexRows: Within = (page) => rows(page).filter({ has: page.locator("option:checked", { hasText: /^Codex/ }) });
+const inRows = (drawn: string[]): LeftOut[] => [
+  { layers: drawn.flatMap((account, at) => (account.startsWith("Codex") ? [`Member ${at + 1}/Factory (high)`] : [])), app: (page) => codexRows(page).getByRole("combobox", { name: "Effort" }) },
+  { layers: drawn.map((account, at) => `Member ${at + 1}/${account}`), app: (page) => rows(page).getByRole("combobox", { name: "Agent" }) },
+  { layers: [], app: (page) => roster(page).getByTestId("runs-on") },
+  { layers: ["Agent & account"], app: (page) => roster(page).getByText("Agent", { exact: true }) },
+];
+const THREE = ["Claude · Work", "Codex · Work", "Claude · Team"];
+const inDialog: LeftOut[] = [
+  { layers: ["Factory (high)"], app: (page) => dialog(page).getByRole("combobox", { name: "Effort" }) },
+  { layers: ["Agent & connected account"], app: (page) => dialog(page).getByText("Agent", { exact: true }) },
+  { layers: ["Codex · Personal"], app: (page) => dialog(page).getByRole("combobox", { name: "Agent" }) },
+  { layers: [], app: (page) => dialog(page).getByTestId("runs-on") },
+  { layers: ["Model on Codex · Personal"], app: (page) => dialog(page).getByText("Model on Codex", { exact: true }) },
+  { layers: ["Only models available on this account are listed."], app: (page) => dialog(page).getByText("Only models available on Codex are listed.", { exact: true }) },
+];
 
 const HEADER: Part = { name: "page-header", board: "council", layer: "Page Head", app: (page) => council(page).locator("header").first() };
 const READY: Part = { name: "readiness", board: "council", layer: "Council readiness", app: readiness };
-const ROSTER: Part = { name: "members", board: "council", layer: "Voting roster", app: roster, leftOut: { ...codexEffort, app: (page) => codexRows(page).getByRole("combobox", { name: "Effort" }) } };
-const FOUR: Part = { ...ROSTER, name: "four-members", board: "four-members" };
+const ROSTER: Part = { name: "members", board: "council", layer: "Voting roster", app: roster, leftOut: inRows(THREE) };
+const FOUR: Part = { ...ROSTER, name: "four-members", board: "four-members", leftOut: inRows([...THREE, "Codex · Work"]) };
 const EXAMPLE: Part = { name: "example-vote", board: "council", layer: "Example decision", app: (page) => page.getByTestId("example-vote") };
-const DIALOG: Part = { name: "add-member", board: "add-member", layer: "Add member dialog", app: dialog, anyOrder: true, leftOut: { ...codexEffort, app: (page) => dialog(page).getByRole("combobox", { name: "Effort" }) } };
+const DIALOG: Part = { name: "add-member", board: "add-member", layer: "Add member dialog", app: dialog, anyOrder: true, leftOut: inDialog };
 
 function served(snapshot: unknown): Served {
   return { pages: themedPages(references, ["council", "four-members", "add-member", "mobile-council", "mobile-add-member"]), answer: fromApi(fixture.api), events: [snapshot] };
@@ -73,18 +93,17 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(fixture.now);
 });
 
-async function referenceShot(page: Page, guard: Guard, theme: Theme, { board, layer, leftOut }: Part): Promise<Shot> {
+async function referenceShot(page: Page, guard: Guard, theme: Theme, { board, layer, leftOut = [] }: Part): Promise<Shot> {
   await page.goto(`${REFERENCE}/${board}-${theme}.html`);
   await page.addStyleTag({ content: TEST_CSS });
   await settle(page, guard);
   const element = page.locator(`[data-pencil-name="${layer}"]`);
   await expect(element, `the ${theme} ${board} reference's ${layer} layer`).toHaveCount(1);
-  if (leftOut) {
-    const codex = element.locator('[data-pencil-name^="Member "]').filter({ has: page.locator('[data-pencil-name^="Codex"]') });
-    const within = (await codex.count()) > 0 ? codex : element;
-    const labels = within.locator(`[data-pencil-name="${leftOut.layer}"]`);
-    expect(await labels.count(), `the ${leftOut.layer} labels to leave out`).toBeGreaterThan(0);
-    for (const label of await labels.all()) await label.evaluate((node) => (node.textContent = ""));
+  for (const path of leftOut.flatMap(({ layers }) => layers)) {
+    const names = path.split("/");
+    const label = names.reduce<Locator>((within, name) => within.locator(`[data-pencil-name="${name}"]`), element);
+    await expect(label, `the ${path} label to leave out`).toHaveCount(1);
+    await label.evaluate((node) => (node.style.visibility = "hidden"));
   }
   return { png: await element.screenshot(SHOT), text: await lines(element) };
 }
@@ -107,22 +126,26 @@ async function openDialog(page: Page, guard: Guard, theme: Theme) {
 
 async function addCodex(page: Page, guard: Guard) {
   await page.getByRole("button", { name: "Add member", exact: true }).click();
-  await dialog(page).getByRole("combobox", { name: "Agent & connected account" }).selectOption({ label: "Codex · Personal" });
-  await dialog(page).getByRole("combobox", { name: "Model on Codex · Personal" }).selectOption("gpt-5.4");
+  await dialog(page).getByRole("combobox", { name: "Agent" }).selectOption({ label: "Codex" });
+  await dialog(page).getByRole("combobox", { name: "Model on Codex" }).selectOption("gpt-5.4");
   await dialog(page).getByRole("combobox", { name: "Effort" }).selectOption("high");
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
   await settle(page, guard);
 }
 
-async function appShot(page: Page, { name, app, leftOut }: Part): Promise<Shot> {
+async function appShot(page: Page, { name, app, leftOut = [] }: Part): Promise<Shot> {
   const element = app(page);
   await expect(element, `the app's ${name}`).toHaveCount(1);
-  const text = await lines(element);
-  if (!leftOut) return { png: await element.screenshot(SHOT), text };
-  const labels = await leftOut.app(page).all();
-  expect(labels.length, `the app's ${leftOut.text} labels to leave out`).toBeGreaterThan(0);
-  for (const label of labels) await label.evaluate((node) => ((node as HTMLElement).style.color = "transparent"));
-  return { png: await element.screenshot(SHOT), text: text.filter((line) => line !== leftOut.text) };
+  for (const { app: part } of leftOut) {
+    const labels = await part(page).all();
+    expect(labels.length, `the app's labels to leave out of ${name}`).toBeGreaterThan(0);
+    for (const label of labels)
+      await label.evaluate((node) => {
+        if (node instanceof HTMLSelectElement) node.selectedOptions[0].text = "";
+        else (node as HTMLElement).style.visibility = "hidden";
+      });
+  }
+  return { png: await element.screenshot(SHOT), text: await lines(element) };
 }
 
 async function compare(page: Page, theme: Theme, part: Part, reference: Shot) {
@@ -213,7 +236,7 @@ test.describe("on a phone", () => {
 
   for (const theme of ["dark", "light"] as const) {
     test(`${theme}: the page follows its picture with no sideways scroll`, async ({ page, guard }) => {
-      const texts = [QUESTIONS, "3 members · 2 providers", "Each member votes on the same question.", "Voting members", "01", "Claude · Work", "02", "Codex · Work", "03", "Claude · Team", "Example vote", "Should the demo seed keep the original bill amounts?", "Director / #2384", "3 yes · 0 no", "All three members voted independently.", "Keep the bill amounts", "Raise the seeded funding to cover them."];
+      const texts = [QUESTIONS, "3 members · 2 providers", "Each member votes on the same question.", "Voting members", "01", "02", "03", "Example vote", "Should the demo seed keep the original bill amounts?", "Director / #2384", "3 yes · 0 no", "All three members voted independently.", "Keep the bill amounts", "Raise the seeded funding to cover them."];
       await follows(page, guard, `mobile-council-${theme}`, "3 members · 2 providers", texts, async () => {
         await phone(page, guard, theme);
         return council(page);
@@ -223,12 +246,15 @@ test.describe("on a phone", () => {
     });
 
     test(`${theme}: the Add member dialog follows its picture with no sideways scroll`, async ({ page, guard }) => {
-      const texts = ["Add member", "This member votes on every question sent to Council.", "Agent & connected account", "Model on Codex · Personal", "Effort", "Only models available on this account are listed.", "Manage AI accounts", "Cancel"];
-      await follows(page, guard, `mobile-add-member-${theme}`, "Agent & connected account", texts, async () => {
+      const texts = ["Add member", "This member votes on every question sent to Council.", "Effort", "Manage AI accounts", "Cancel"];
+      await follows(page, guard, `mobile-add-member-${theme}`, "Add member", texts, async () => {
         await phone(page, guard, theme);
         await addCodex(page, guard);
+        await dialog(page).getByTestId("runs-on").evaluate((line) => (line.style.display = "none"));
         return dialog(page);
       });
+      await dialog(page).getByTestId("runs-on").evaluate((line) => (line.style.display = ""));
+      await expect(dialog(page).getByTestId("runs-on"), "the line under the agent").toBeVisible();
       expect(await sideways(page), "parts that scroll sideways").toBe(0);
       await page.screenshot({ path: path.join(renders, `phone-add-member-${theme}.png`) });
     });
