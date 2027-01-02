@@ -1,5 +1,5 @@
 use super::council::{BOT, Flow, NEXT};
-use super::gate_sessions::gate_session_in_ci::gate_machine;
+use super::gate_sessions::gate_session_in_ci::{gate_machine, gsession};
 use super::who_stays::{ends_review_gate, starts_at};
 use super::*;
 use crate::factory::worker::{FileRead, ReviewRead, ReviewStart, ReviewState};
@@ -332,6 +332,81 @@ fn the_next_review_runs_what_the_settings_say_then() {
             assert_eq!(persona(prompts, "security").prompt, LATER);
         }
     }
+}
+
+#[track_caller]
+fn the_next_commit_is_reviewed(flow: &mut Flow) {
+    flow.gate_is(SessionState::Idle);
+    flow.pushes(NEXT);
+    for _ in 0..3 {
+        flow.go();
+    }
+    flow.gate_passes();
+    asked_again(flow);
+}
+
+#[test]
+fn a_new_commit_after_a_review_that_did_not_finish_takes_the_settings_of_then() {
+    let ends: [fn(&mut Flow); 2] = [is_lost, |flow| {
+        flow.rig.step(&flow.run, "review-dropped 2");
+    }];
+    for ended in ends {
+        let mut flow = switched(true);
+        security_says(&mut flow, SECURITY);
+        review_starts(&mut flow);
+        ended(&mut flow);
+        security_says(&mut flow, LATER);
+        the_next_commit_is_reviewed(&mut flow);
+        assert_eq!(security_sent(&flow), [SECURITY, LATER]);
+    }
+}
+
+#[test]
+fn a_new_commit_after_a_review_that_did_not_finish_takes_the_switch_of_then() {
+    let ends: [fn(&mut Flow); 2] = [is_lost, |flow| {
+        flow.rig.step(&flow.run, "review-dropped 2");
+    }];
+    for ended in ends {
+        for first in [true, false] {
+            let mut flow = switched(first);
+            review_starts(&mut flow);
+            ended(&mut flow);
+            flow.settings.review_gate.built_in = !first;
+            the_next_commit_is_reviewed(&mut flow);
+            let built_in: Vec<bool> = sent(&flow).iter().map(Option::is_some).collect();
+            assert_eq!(built_in, [first, !first]);
+        }
+    }
+}
+
+fn a_new_gate_passed_for_the_built_in_review(flow: &Flow, k: u32) {
+    let requested =
+        flow.steps()[flow.at("gate-session-requested 1 1 ")].replacen("1 1", &format!("1 {k}"), 1);
+    for step in [
+        format!("gate-session-built-in {k}"),
+        requested,
+        format!("gate-created {k} {}", gate_ws(k)),
+        format!("gate-session-started {k} {}", gsession(k)),
+        format!("gate-receipt-passed {k}"),
+        format!("gate-passed {} {}", flow.head, k + 1),
+    ] {
+        flow.rig.step(&flow.run, &step);
+    }
+}
+
+#[test]
+fn a_python_review_lost_and_retried_where_there_is_no_checkout_is_built_in() {
+    let mut flow = switched(false);
+    review_starts(&mut flow);
+    is_lost(&mut flow);
+    flow.settings.review_gate.built_in = true;
+    without_the_checkout(&mut flow);
+    a_new_gate_passed_for_the_built_in_review(&flow, 3);
+    asked_again(&mut flow);
+    let sent = sent(&flow);
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0], None);
+    assert!(sent[1].is_some());
 }
 
 #[test]

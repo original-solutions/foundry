@@ -5554,10 +5554,7 @@ pub(crate) mod gate_forms {
         ("ReviewSettlesSent", "review-settles-sent 4 F1,F1"),
         ("ReviewSettlesSent", "review-settles-sent 4 F1 F2"),
         ("ReviewPrompts", "review-prompts 4"),
-        (
-            "ReviewPrompts",
-            "review-prompts 04 shared\nRead.",
-        ),
+        ("ReviewPrompts", "review-prompts 04 shared\nRead."),
         ("ReviewPrompts", "review-prompts 4 shared"),
         ("ReviewPrompts", "review-prompts 4 whole"),
         ("ReviewPrompts", "review-prompts 4 whole 011"),
