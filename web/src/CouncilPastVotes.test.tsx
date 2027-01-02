@@ -161,4 +161,27 @@ describe("the past votes", () => {
       vi.useRealTimers();
     }
   });
+
+  it("show a time that does not parse as it is stored", async () => {
+    await show(answers([{ ...split, at: "not a time" }]));
+    expect((await past()).querySelector("time")?.textContent).toBe("not a time");
+  });
+
+  it("keep saying they cannot be read while they are read again", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let reply = (): Response | Promise<Response> => json(500, { error: "The store did not answer." });
+      const daemon = await show({ "GET /api/council/votes": () => reply() });
+      await act(() => vi.advanceTimersByTimeAsync(10_000));
+      const alert = within(await past()).getByRole("alert");
+      const reads = () => daemon.reads.filter(({ url }) => url === "/api/council/votes").length;
+      const before = reads();
+      reply = () => new Promise<Response>(() => {});
+      await act(() => vi.advanceTimersByTimeAsync(31_000));
+      expect(reads()).toBeGreaterThan(before);
+      expect(screen.getByRole("alert")).toBe(alert);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

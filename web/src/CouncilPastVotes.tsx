@@ -2,20 +2,20 @@ import { useQuery } from "@tanstack/react-query";
 import { get } from "./api";
 import { voterOf } from "./councilVote";
 import type { CouncilVotes } from "./generated/rest";
+import { dateOf } from "./localTimes";
 import { Alert, card, heading, narrowHeading, small } from "./memberParts";
 import { BOARD_BUSY_EVERY, pollEvery, useRereadOnChange } from "./poll";
 
 const QUERY = ["council-votes"];
-const ASKED = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 export function CouncilPastVotes({ signal, narrow }: { signal: string; narrow: boolean }) {
-  const { data, isError } = useQuery({
+  const { data, errorUpdateCount } = useQuery({
     queryKey: QUERY,
     queryFn: async () => (await get("/api/council/votes")) as CouncilVotes,
     refetchInterval: (query) => pollEvery(BOARD_BUSY_EVERY, query.state.status === "error")(query),
   });
   useRereadOnChange(QUERY, signal);
-  const unread = isError && !data;
+  const unread = !data && errorUpdateCount > 0;
   if (!unread && !data?.votes.length) return null;
   return (
     <section aria-label="Past votes" data-testid="past-votes" className={narrow ? "mt-6" : "mt-8"}>
@@ -27,7 +27,7 @@ export function CouncilPastVotes({ signal, narrow }: { signal: string; narrow: b
             <li key={data.votes.length - entry}>
               <article className={`${narrow ? "rounded-xl px-4 pt-3.5 pb-4" : "rounded-[10px] px-[22px] pt-[18px] pb-5"} ${card}`}>
                 <time dateTime={at} className={`block leading-4 ${small}`}>
-                  {ASKED.format(new Date(at))}
+                  {dateOf(at)}
                 </time>
                 <h3 className="mt-2 text-[15px] leading-[20px] font-semibold break-words text-(--set-text)">{question}</h3>
                 <ul aria-label="Votes" className="mt-3.5 flex flex-col gap-2">
