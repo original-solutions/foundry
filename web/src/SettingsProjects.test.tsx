@@ -1307,6 +1307,32 @@ describe("SettingsProjects: the list and the defaults", () => {
     expect(describes("foundry")[1]).toBe("GitHub login: uses default, Factory: uses default, Priority: High, Model: uses default, Effort: uses default");
   });
 
+  describe("an override that has no column", () => {
+    const edit = (name: string) => screen.getByRole("button", { name: `Edit ${name}` });
+    const settingsOf = (name: string) => document.getElementById(edit(name).getAttribute("aria-describedby")!.split(" ")[1])!.textContent;
+
+    it("is counted and named beside the project when it is Council review", async () => {
+      await show({ fleetFactory: seeded(), factory: { ...allFollow, p2: { ...allFollow.p2, council_gate: "advises" } } });
+      expect(screen.getByText("1 uses every default · 1 has overrides")).toBeDefined();
+      expect(within(edit("foundry")).getByTitle("Council review: Advises").className).toContain("text-(--set-accent-text)");
+      expect(settingsOf("foundry")).toBe("GitHub login: uses default, Factory: uses default, Priority: uses default, Model: uses default, Effort: uses default, Council review: Advises");
+      expect(rings("foundry")).toBe(4);
+      expect(within(edit("demo")).queryByTitle(/^Council review/)).toBeNull();
+      expect(settingsOf("demo")).not.toContain("Council review");
+    });
+
+    it("is named beside the project when it is the GitHub login, with Council review after it", async () => {
+      await show({ fleetFactory: seeded(), factory: { p1: { ...allFollow.p1, follows: { ...following, login: false } }, p2: { ...allFollow.p2, follows: { ...following, login: false }, council_gate: "off" } } });
+      expect(within(edit("demo")).getByTitle("GitHub login: bot")).toBeDefined();
+      expect(within(edit("foundry")).getByTitle("GitHub login: bot, Council review: Off")).toBeDefined();
+    });
+
+    it("is not named before the fleet has its defaults, when a login is no override", async () => {
+      await show({ factory: both });
+      expect(within(edit("demo")).queryByTitle(/^GitHub login/)).toBeNull();
+    });
+  });
+
   it("holds the defaults of Factory, Priority, Model and Effort for all projects, and the Default GitHub login", async () => {
     await show({ factory: allFollow, fleetFactory: seeded() });
     expect(screen.getByLabelText<HTMLSelectElement>("Factory for all projects").value).toBe("true");
@@ -2708,6 +2734,18 @@ describe("SettingsProjects setting access", () => {
       save();
       await waitFor(() => expect(posts(calls)).toHaveLength(1));
       expect(posts(calls)[0].body).toEqual({ on: true, paused: false, logins: ["ops"], council_gate: "" });
+    });
+
+    it("shows a project's own Decides, which the select does not offer, and does not send it with another setting", async () => {
+      const { calls } = fakeDaemon(inFile({}), json(200, { factory: ownGate("decides").p2 }));
+      await showRead({ factory: ownGate("decides") });
+      const pick = control("foundry", "Council review")!;
+      expect(pick.value).toBe("decides");
+      expect(pick.selectedOptions[0].label).toBe("Decides");
+      choose("foundry", "Priority", "high");
+      save();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0].body).not.toHaveProperty("council_gate");
     });
 
     it("is not sent when another setting is saved", async () => {

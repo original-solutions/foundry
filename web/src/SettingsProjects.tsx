@@ -318,8 +318,11 @@ function PageLink({ category, children }: { category: "director" | "credentials"
 }
 
 function ProjectRow({ project: p, projects, chosen, compact, onPick, words, config, draft }: { project: Project; projects: Project[]; chosen: boolean; compact: boolean; onPick: () => void; words: StatusWords | undefined; config: ReactNode; draft: ProjectsDraft }) {
-  const { savedOf, hasDefault, shownOf } = draft;
+  const { savedOf, hasDefault, shownOf, overridesOf, ownsCouncil, values } = draft;
   const saved = savedOf(p.id);
+  const council = saved && ownsCouncil(p.id, values) ? [`${COUNCIL_LABEL}: ${councilGateLabel(String(values[keyCouncil(p.id)]))}`] : [];
+  const unlisted = saved ? overridesOf(p.id, values).filter((setting) => !COLUMNS.includes(setting)) : [];
+  const beside = [...unlisted.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting)}`), ...council].join(", ");
   const described = `${p.id}-about`;
   const Arrow = chosen ? ArrowIcon16 : ChevronRightIcon;
   return (
@@ -339,11 +342,17 @@ function ProjectRow({ project: p, projects, chosen, compact, onPick, words, conf
             <span className="truncate text-[13px] leading-4 font-semibold text-(--set-text)" title={p.repo}>
               {p.name}
             </span>
+            {!compact && beside && (
+              <span aria-hidden title={beside} className="ml-1 flex max-w-max min-w-3.5 flex-1 items-center gap-1.5 overflow-hidden text-xs leading-4 font-medium text-(--set-accent-text)">
+                <BranchIcon size={14} />
+                <span className="truncate">{beside}</span>
+              </span>
+            )}
           </span>
           <ProjectStatusLine id={`${described}-status`} words={words} className="mt-1.5" />
           {saved && (
             <span id={`${described}-settings`} className="sr-only">
-              {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).join(", ")}
+              {SETTINGS.map((setting) => `${SETTING_LABEL[setting]}: ${shownOf(p.id, setting) || "uses default"}`).concat(council).join(", ")}
             </span>
           )}
         </span>

@@ -469,6 +469,8 @@ describe("the phone pages", () => {
 
     it("lists a project that overrides only this under Project overrides, with its value", async () => {
       await show({ factory: { ...own, p1: { ...working, follows: following } }, fleet: seeded });
+      expect(screen.getByText("1 follows every default")).toBeDefined();
+      expect(screen.getByText("1 project has overrides.")).toBeDefined();
       const heading = screen.getByRole("heading", { name: "Project overrides" });
       const row = within(heading.nextElementSibling as HTMLElement).getByRole("button", { name: "Edit foundry" });
       expect(within(row).getByText("Council review: Advises").className).toContain("text-(--set-accent-text)");

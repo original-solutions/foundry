@@ -1,9 +1,10 @@
 import { expect, type Locator, type Page } from "@playwright/test";
-import { drawnProjects, longProjects, projectId } from "./settings-projects-fixture";
+import { drawnProjects, longProjects, ownProjects, projectId } from "./settings-projects-fixture";
 import { openSettings, settingsTest } from "./settings-visual";
 
 const test = settingsTest({ frames: [], ...drawnProjects });
 const longTest = settingsTest({ frames: [], ...longProjects });
+const ownTest = settingsTest({ frames: [], ...ownProjects });
 const PHONE = { width: 390, height: 844 };
 const OPEN = `/settings/projects#project:${projectId("mypick")}`;
 const ADDRESSES = { list: "/settings/projects", "open project": OPEN };
@@ -109,6 +110,19 @@ for (const width of [800, 900]) {
     await expect(pane.getByRole("button", { name: "Edit MyPick" })).toBeVisible();
   });
 }
+
+ownTest("1440: an override with no column is cut before the project's name is", async ({ page, guard }) => {
+  await page.setViewportSize({ width: 1440, height: 1100 });
+  const pane = await openSettings(page, guard, "light", ADDRESSES.list);
+  const cut = (text: Locator) => text.evaluate((one) => one.scrollWidth > one.clientWidth);
+  expect(await cut(pane.getByText("GitHub login: tomkaczocha, Council review: Advises", { exact: true }).first())).toBe(true);
+  const { text, box } = await pane.getByText("TC Supplier Portal v2", { exact: true }).evaluate((one) => {
+    const range = document.createRange();
+    range.selectNodeContents(one);
+    return { text: range.getBoundingClientRect().width, box: one.getBoundingClientRect().width };
+  });
+  expect(box).toBeGreaterThanOrEqual(text - 0.01);
+});
 
 test("text typed in Factory config stays when the window crosses between the two layouts", async ({ page, guard }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });

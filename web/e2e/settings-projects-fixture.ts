@@ -104,8 +104,19 @@ export const longProjects = {
     settings: {
       ...(drawnProjects.snapshot as unknown as { settings: object }).settings,
       projects: entries.map(({ id, name }) => ({ id, name: `${name} ${LONG}`, repo: `https://github.com/tomkaczocha/${name.toLowerCase().replaceAll(" ", "-")}` })),
-      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, model: LONG_MODEL, login: LONG_LOGIN, logins: [LONG_LOGIN], follows: { ...factory.follows, login: false } }])),
+      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, model: LONG_MODEL, login: LONG_LOGIN, logins: [LONG_LOGIN], council_gate: "advises", follows: { ...factory.follows, login: false } }])),
     },
   },
   events: entries.map(({ status }) => ({ type: "factory_status", protocol, status: { ...status, idle: WORDS, config_missing: status.config_missing } })),
+} as unknown as typeof drawnProjects;
+
+export const ownProjects = {
+  ...drawnProjects,
+  snapshot: {
+    ...drawnProjects.snapshot,
+    settings: {
+      ...(drawnProjects.snapshot as unknown as { settings: object }).settings,
+      project_factory: Object.fromEntries(entries.map(({ id, factory }) => [id, { ...factory, council_gate: "advises", follows: { ...factory.follows, login: false } }])),
+    },
+  },
 } as unknown as typeof drawnProjects;
