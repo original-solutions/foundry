@@ -143,8 +143,8 @@ pub const COUNCIL_GATE_SINCE: u16 = 95;
 pub const PROJECT_LOGIN_SINCE: u16 = 96;
 pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
-
-pub const CODEX_PLANS_SINCE: u16 = 99;
+pub const SCHEDULED_CREATE_SINCE: u16 = 99;
+pub const CODEX_PLANS_SINCE: u16 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -1582,6 +1582,7 @@ mod tests {
                 }),
                 review: false,
                 notify_webhook: None,
+                service_tokens: None,
                 session_keys: None,
                 claude: None,
                 hub: None,
@@ -2591,6 +2592,18 @@ mod antigravity_accounts {
     #[test]
     fn an_added_antigravity_account_follows_the_directors_message() {
         assert_eq!(ANTIGRAVITY_ACCOUNTS_SINCE, DIRECTOR_MESSAGE_SINCE + 1);
+        const { assert!(PROTOCOL >= ANTIGRAVITY_ACCOUNTS_SINCE) };
+    }
+}
+
+#[cfg(test)]
+mod scheduled_create {
+    use super::*;
+
+    #[test]
+    fn a_create_for_a_scheduled_session_follows_an_added_antigravity_account() {
+        assert_eq!(SCHEDULED_CREATE_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
+        const { assert!(PROTOCOL >= SCHEDULED_CREATE_SINCE) };
     }
 }
 
@@ -2600,7 +2613,7 @@ mod codex_plans {
 
     #[test]
     fn a_plan_that_pays_for_factory_work_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(CODEX_PLANS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE + 1);
+        assert_eq!(CODEX_PLANS_SINCE, SCHEDULED_CREATE_SINCE + 1);
         assert_eq!(PROTOCOL, CODEX_PLANS_SINCE);
     }
 }

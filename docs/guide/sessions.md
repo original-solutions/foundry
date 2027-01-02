@@ -360,6 +360,21 @@ Every 10 minutes each machine looks at its own workspaces, apart from the factor
 - **Quiet for 24 hours with no session in it and no pull request open:** the workspace is archived without asking, and its branch is kept. This is a workspace with no terminals, or whose terminals are shells that have all ended; a workspace with a session in it, even an ended one, waits for its pull request to merge, or for you. A session still counts after you **Clear** its terminal, until its record expires: a week after it ended, and never if it ended before it was sent a prompt. Only then can the workspace be archived this way. Its branch must be the one checked out, with an upstream on GitHub and no commit that is not there. Uncommitted work keeps the workspace, and so does a file git ignores, as above. If Foundry cannot tell whether the branch has a pull request, it keeps the workspace.
 - **Quiet for 12 hours:** its build caches are deleted, whatever its pull request says. These are the folders at the top of the worktree that git ignores and that the build tool marked as a cache, such as Cargo's `target/`. The next build makes them again and takes longer. Python virtualenvs are kept.
 
+## A Rust compile that waits for memory
+
+On a Linux machine, two big Rust compiles at once can need more memory than there is, and the system then stops one of them. So in every terminal Foundry opens there, a compile starts only when its memory fits beside the compiles that already run.
+
+- **What waits.** A compile of your own crates, tests included, by cargo and `clippy`. The crates cargo downloads, from a registry or from git, never wait. Nothing that runs is ever stopped to make room.
+- **The order.** Compiles in terminals you work in go first: every shell you open, and every session you start or resume. Then the ones in a factory gate. Then everything else, such as factory builds and scheduled sessions, with the setup of their workspaces. Among equals, the session or run that started first goes first.
+- **How to see it.** The terminal says what it waits for, such as `foundry: foundryd (test) waits for memory: needs 16 GB, 9 GB is free, 1 ahead`. `foundryd capacity`, run on the machine, lists every compile that runs or waits, in order. The machine's card on the [machines view](machines.md#read-a-machines-card) counts those that wait, and a machine where one has waited for a minute [takes less new work](machines.md#limits).
+- **Turn it off in one terminal.** Run `unset RUSTC_WRAPPER`. Compiles you start in that terminal after that do not wait. Cargo builds nothing again because of it.
+
+Foundry does this by setting `RUSTC_WRAPPER` to its own program, `foundry-hold`. A wrapper of your own, such as sccache, keeps it out: Foundry sets nothing when `RUSTC_WRAPPER` or `CARGO_BUILD_RUSTC_WRAPPER` is already set where it runs, or when cargo's configuration names a `rustc-wrapper`, in your cargo home or in `.cargo` of the terminal's folder or one above. Compiles in such a terminal do not wait, and take no place in the order.
+
+A Codex session does not have it yet, and neither does a terminal on a Mac. A terminal that was open before the update that brought it gets it when you open a new one.
+
+While a compile of a project's setup or gate command waits and none of them runs, the command's time limit stands still, until the command has had twice its limit. A factory run's own time limit does count the wait.
+
 ## On a phone
 
 ![The key bar for a session that needs you, with answers 1, 2 and 3](images/sessions-phone-waiting.png)

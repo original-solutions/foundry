@@ -634,6 +634,7 @@ struct LastAnswer {
     began: u64,
     out: Option<LoggedOut>,
     unnamed: Option<bool>,
+    checked: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -793,6 +794,10 @@ impl Login {
         lock(&self.last).out
     }
 
+    pub(crate) fn check_pending(&self) -> bool {
+        !lock(&self.last).checked
+    }
+
     pub(crate) fn signed_in_unnamed(&self) -> Option<bool> {
         lock(&self.last).unnamed
     }
@@ -810,6 +815,7 @@ impl Login {
                     Err(LoggedOut::NotLoggedIn) => Some(false),
                     Err(LoggedOut::Unchecked) => last.unnamed,
                 },
+                checked: true,
             };
         }
         answer
@@ -1220,8 +1226,13 @@ impl Login {
                 let mut last = lock(&self.last);
                 last.out = None;
                 last.unnamed = Some(false);
+                last.checked = true;
             }
-            None => lock(&self.last).out = None,
+            None => {
+                let mut last = lock(&self.last);
+                last.out = None;
+                last.checked = false;
+            }
         }
         let Some(held) = self.held.get() else {
             return;

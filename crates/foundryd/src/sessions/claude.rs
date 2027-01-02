@@ -16,7 +16,8 @@ use serde_json::{Map, Value, json};
 
 use crate::claude_auth::CONFIG_DIR_VAR;
 use crate::file_stamp::FileStamp;
-use crate::git_auth::ASKPASS;
+use crate::git_auth::{ASKPASS, SERVICE_ASKPASS};
+use crate::home::BIN;
 use crate::lock::lock;
 use crate::sign_in_terminal::GITHUB_SIGN_INS;
 use crate::terminals::HELD;
@@ -392,7 +393,8 @@ fn foundry_machinery() -> Vec<String> {
     .map(str::to_owned)
     .into_iter()
     .chain(marks.map(|mark| format!("/sessions/*/{mark}")))
-    .chain([format!("/{ASKPASS}")])
+    .chain([ASKPASS, SERVICE_ASKPASS].map(|script| format!("/{script}")))
+    .chain([format!("/{BIN}/**")])
     .collect()
 }
 
@@ -829,6 +831,7 @@ fn read_roots(bounds: &Bounds<'_>) -> Vec<PathBuf> {
         .flat_map(|seen| seen.folders.iter().chain(&seen.sources));
     let cache = bounds.data.join(CACHE);
     let askpass = bounds.data.join(crate::git_auth::ASKPASS);
+    let bin = bounds.data.join(BIN);
     let mut roots: Vec<PathBuf> = Vec::new();
     for path in [
         bounds.worktree,
@@ -836,6 +839,7 @@ fn read_roots(bounds: &Bounds<'_>) -> Vec<PathBuf> {
         bounds.clone,
         &cache,
         &askpass,
+        &bin,
     ]
     .into_iter()
     .chain(hub.map(PathBuf::as_path))
@@ -997,7 +1001,7 @@ fn own_git_folder(worktree: &Path, clone: &Path) -> Result<Option<PathBuf>, Sess
         })
 }
 
-fn resolved(path: &Path) -> PathBuf {
+pub(super) fn resolved(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| in_resolved_parent(path))
 }
 

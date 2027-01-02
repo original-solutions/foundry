@@ -8,7 +8,7 @@ import { coverage } from "./coverage";
 import { factoryKey, useProjectFactory } from "./factory";
 import type { MachineView } from "./fleet";
 import { FACTORY_DEFAULTS } from "./generated/limits";
-import { appInstallUrl, readFactory, stopsTheProject, type Shown } from "./factoryReadout";
+import { appInstallUrl, readFactory, needsActionOnProject, type Shown } from "./factoryReadout";
 import { ModelPicker } from "./ModelPicker";
 import { ChevronIcon, InfoIcon } from "./accountIcons";
 import { MoreIcon } from "./icons";
@@ -72,15 +72,16 @@ function Mark({ shown, plain = false }: { shown: string; plain?: boolean }) {
 
 function statusWords(status: FactoryStatus | undefined): { line: string; busy: boolean } {
   if (!status) return { line: "no status yet", busy: false };
-  const { building, gates, waiting, blocked } = rightNow([status]);
+  const { building, freeing, gates, waiting, blocked } = rightNow([status]);
   const counted: [number, string][] = [
     [building, "building"],
+    [freeing, "freeing up"],
     [gates, "in the gate"],
     [waiting, "ready"],
     [blocked, "blocked"],
   ];
   const parts = counted.filter(([count]) => count > 0).map(([count, what]) => `${count} ${what}`);
-  if (parts.length > 0) return { line: parts.join(" · "), busy: building + gates > 0 };
+  if (parts.length > 0) return { line: parts.join(" · "), busy: building + freeing + gates > 0 };
   return { line: status.idle ? "idle" : "nothing ready", busy: false };
 }
 
@@ -88,7 +89,7 @@ const claimsWork = (saved: ProjectFactory, now: Values, id: string) => now[keyOn
 
 function StatusLine({ id, shown, status, on, unread }: { id: string; shown: Shown | undefined; status: FactoryStatus | undefined; on: boolean | undefined; unread: string | undefined }) {
   if (on === undefined) return null;
-  const problem = shown?.facts.problems.find((pr) => stopsTheProject(shown.entry, pr));
+  const problem = shown?.facts.problems.find((pr) => needsActionOnProject(shown.entry, pr));
   const { line, busy } = unread ? { line: unread, busy: false } : statusWords(status);
   const [dot, words, tone] = problem ? ["bg-(--set-err)", problem.line ?? "", "text-(--set-err)"] : !on ? ["bg-(--set-dim)", "factory off", "text-(--set-muted)"] : [busy ? "bg-(--set-accent-text)" : "bg-(--set-dim)", line, "text-(--set-muted)"];
   return (
@@ -597,7 +598,7 @@ function ProjectPage({ project: p, heading, shown, draft, state, machines, login
   const noteFor = (...keys: string[]) => <ProjectNote projectId={p.id} keys={keys} draft={draft} />;
   const own = saved ? overridesOf(p.id, values).length : 0;
   const inheritable = SETTINGS.filter(hasDefault).length;
-  const problems = shown?.facts.problems.filter((problem) => stopsTheProject(shown.entry, problem)) ?? [];
+  const problems = shown?.facts.problems.filter((problem) => needsActionOnProject(shown.entry, problem)) ?? [];
   return (
     <section aria-label={p.name} id={`project-${p.id}`} className="@container min-w-0">
       <header className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-(--set-border) bg-(--set-accent-wash) px-6 py-5 @max-xl:px-4">

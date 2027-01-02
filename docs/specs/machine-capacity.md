@@ -46,7 +46,7 @@ Exit criterion: in the 7 days after every worker runs it, the five kernel logs s
 
 ## The wrapper
 
-`install` and an update copy the binary to `<home>/bin/foundry-hold`, by writing beside it and renaming, since a wrapper can be running. A rolled back update puts the earlier one back. It is the same program as `foundryd`, and acts as the wrapper when it is started under that name. It is a copy and not a link, because a factory session's sandbox hides `<home>` but for the paths it lists. `<home>/bin` joins that list for reading, for every agent kind that is confined. It never goes in `cache`, which those sessions can write: one of them could then replace a program that a person's terminals run.
+`install` and an update copy the binary to `<home>/bin/foundry-hold`, by writing beside it and renaming, since a wrapper can be running. A rolled back update puts the earlier one back. It is the same program as `foundryd`, and acts as the wrapper when it is started under that name. It is a copy and not a link, because a factory session's sandbox hides `<home>` but for the paths it lists. `<home>/bin` joins that list for reading, for every agent kind that is confined. A Codex build on a Mac is the exception: it is not granted `<home>/bin` ([ADR 212](../adr/0212-foundrys-terminals-on-linux-compile-through-foundry-hold.md)). It never goes in `cache`, which those sessions can write: one of them could then replace a program that a person's terminals run.
 
 Foundry sets `RUSTC_WRAPPER` to it in a terminal it opens when all of these hold. Otherwise cargo would fail every build, or a wrapper someone chose would be lost.
 
@@ -121,7 +121,8 @@ When that is 60 seconds or more, the machine is skipped for a fresh claim and fo
 ## Wire
 
 - `MachineSample` gains `compiles_waiting` and `longest_wait_secs`, absent when 0. A machine that does not send them has nothing waiting.
-- Nothing else. The place in the order and the project's id are in the environment of the terminal. They come from what the machine knows when it opens the terminal: a gate's workspace, a factory or scheduled session, or else a person's.
+- The create of a workspace for a scheduled session carries `scheduled: true`, so the terminal that sets it up is `other`. It is sent only to a machine that speaks `SCHEDULED_CREATE_SINCE` or later. An older one gets the create without it, and its setup is `person`.
+- Nothing else. The place in the order and the project's id are in the environment of the terminal. They come from what the machine knows when it opens the terminal: a gate's workspace, a factory or scheduled session, the workspace made for one, or else a person's.
 
 ## Measured so far
 
@@ -169,7 +170,7 @@ Not measured: a wrapper inside a live Codex session, whose sandbox filters syste
 - **A property:** for any sequence of requests, what all that run asked for is never more than the offer.
 - **Process tests, with real locks, a stand-in compiler and a stand-in for the machine's memory:** two that start at the same moment and do not fit run in turn; two that fit run together; a wrapper killed alone keeps its compiler counted; a killed waiter, a suspended one and one whose cargo has gone hold nobody up; nothing goes while a live record cannot be read; a compiler killed as it grows leaves its peak; five small builds after a large one do not lower what it asks for; the lock lasts through a real linker; a suspended runner that asked for little lets one that fits go; memory that a runner lets go of and takes again is not counted as free, also when its newest record is from before it let go; only a compile no person started has its score raised; a gate command's clock skips a wait, and ends by twice its limit; a link in the folder is not followed; a folder that cannot be opened runs the compile once.
 - **Real cargo:** a small workspace with a library, its dependant, a test and a build script, built and checked with clippy through the wrapper, gives the same output and exit code as without it.
-- **Sandbox:** each confined agent kind's settings let it read `<home>/bin`, not write there, and write in `cache/capacity`.
+- **Sandbox:** each confined agent kind's settings let it read `<home>/bin`, not write there, and write in `cache/capacity`. A Codex build on a Mac is the exception: it is not granted `<home>/bin` ([ADR 212](../adr/0212-foundrys-terminals-on-linux-compile-through-foundry-hold.md)).
 - **By hand, on a Linux worker:** two worktrees of Foundry run `cargo build --workspace --tests` at once in two factory sessions. They take turns, and the kernel log has no kill.
 
 ## Cut

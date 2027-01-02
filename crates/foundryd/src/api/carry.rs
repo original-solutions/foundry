@@ -2543,6 +2543,33 @@ mod tests {
                 assert_eq!(calling.ran.load(Ordering::SeqCst), 0);
             }
 
+            #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+            async fn a_create_says_it_is_for_a_scheduled_session_only_to_an_owner_that_reads_it() {
+                use foundry_proto::messages::SCHEDULED_CREATE_SINCE;
+
+                let project = ProjectId::random();
+                for (protocol, scheduled, says) in [
+                    (SCHEDULED_CREATE_SINCE, true, true),
+                    (SCHEDULED_CREATE_SINCE, false, false),
+                    (SCHEDULED_CREATE_SINCE - 1, true, false),
+                ] {
+                    let (calling, owner, heard) = pair_speaking(protocol).await;
+                    crate::api::make_on(&calling.api, owner, project, "main", "nightly", scheduled)
+                        .await
+                        .unwrap();
+                    let mut body = serde_json::json!({
+                        "project": project,
+                        "base": "main",
+                        "name": "nightly",
+                        "machine": owner,
+                    });
+                    if says {
+                        body["scheduled"] = true.into();
+                    }
+                    assert_eq!(*heard.lock().unwrap(), [body], "{protocol} {scheduled}");
+                }
+            }
+
             async fn start_on(
                 machine: &Machine1,
                 path: &str,

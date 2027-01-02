@@ -16,8 +16,12 @@ export function runOfItem(item: AttentionItem): string | undefined {
 export const closable = (item: AttentionItem): item is AttentionItem & { terminal: string } =>
   item.kind === "setup_failed" && item.terminal !== null;
 
-export async function allAttention(): Promise<AttentionItem[]> {
-  const json = await get("/api/attention");
+export interface Attention {
+  items: AttentionItem[];
+  loginPending: boolean;
+}
+
+function listed(json: Record<string, unknown>): AttentionItem[] {
   if (!Array.isArray(json.items)) return [];
   const dismissed = Array.isArray(json.dismissed) ? (json.dismissed as AttentionItem[]) : [];
   return [...(json.items as AttentionItem[]), ...dismissed.map((item) => ({ ...item, dismissed: true as const }))].map((item) => ({
@@ -27,6 +31,11 @@ export async function allAttention(): Promise<AttentionItem[]> {
     ...(item.title === undefined ? {} : { title: localTimes(item.title) }),
     ...(item.detail === undefined ? {} : { detail: localTimes(item.detail) }),
   }));
+}
+
+export async function allAttention(): Promise<Attention> {
+  const json = await get("/api/attention");
+  return { items: listed(json), loginPending: json.login_pending === true };
 }
 
 async function hold(id: string, verb: "dismiss" | "restore"): Promise<void> {

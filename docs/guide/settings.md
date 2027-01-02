@@ -30,13 +30,34 @@ Each group has its own icon and colour, and the category you have open is marked
 
 A change under the first three applies to every machine. A change on **This browser** stays in this browser. **When nobody is watching**, a page you open from there, applies to every machine and browser.
 
-Under each category, a line shows its current values, so you can check a setting without opening its page. For example, **Projects** reads `2 projects · factory on 0`, **Schedules** reads `2 schedules · 1 paused`, or `None` with none, **Skills** reads `12 skills`, adding `· 2 new lessons` while some wait, or `None`, **Machines** reads `3 machines · 1 offline`, **AI accounts** reads `Claude · 2 accounts`, adding `· 1 at limit` while one is, or `None`, and **This browser** reads `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off. **Factory** shows the factory's settings on one line, with a count such as `2 to do` beside its name while its [Status](factory.md#what-each-project-shows) has something for you to do. **Director** reads `needs info: off · retry: off · disputed: off · 1 answer per issue`, with `paused · ` in front while it is paused. **Council** reads how many voting members it has, such as `2 voting members`. With none, it lists each review seat's own model in list order, such as `opus · Factory's · sonnet`, or reads `Factory's model` when no seat has one. **Vims** reads its login and limit, such as `shop-bot · 8 vCPU`, or `8 vCPU` before you set its login. **Credentials** always reads `Services and tokens`, and **Labs** always reads `Experimental features`.
+Under each category, a line shows its current values, so you can check a setting without opening its page:
 
-Under **Machines**, each machine has its own entry, marked `offline`, `paused`, `update ready` or `coordinator` when one of those applies. Click one to open that machine's page.
+- **Factory**: the model, the effort and the limits, such as `opus · high · 3 runs · 2 gates`.
+- **Projects**: `3 projects`, or `3 projects · 1 stopped` while the factory is stopped on one.
+- **Schedules**: how many repeat each way and the next run, such as `2 daily · 1 weekly · next 09:00 tomorrow`, or `None`.
+- **Machines**: `3 machines`, adding `· Vims` while a Vims login is set.
+- **AI accounts**: the providers in use, such as `Claude · Codex`, or `None`.
+- **Skills**: `12 skills`, or `None`.
+- **Director**: `running`, or `off` while it is paused.
+- **Council**: how many voting members it has, such as `2 voting members`. With none, it reads each review seat's own model in list order, such as `opus · Factory's · sonnet`, or `Factory's model` when no seat has one.
+- **Credentials**: always `Services and tokens`.
+- **Vims**: its limit, such as `8 vCPU`, adding `· relay` while the relay is on.
+- **This browser**: `notifications · dark · keys`, naming the theme you chose, or `notifications off · dark · keys` with all three notifications off.
+- **Labs**: always `Experimental features`.
 
-Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Other hosts** on **Machines**.
+A badge beside a category's name says something there wants a look:
 
-On a narrow screen the categories are one row that scrolls sideways above the page, without the group names, the lines of values or the entries under Machines. Reach a machine's page from **Machines** there. Or tap **All** at the row's right end: a dialog shows the whole list as on a wide screen, with the group names, each category with its line of values and every machine with its mark, and one tap opens any of them.
+- **Factory**: a count such as `2 to do`, while its [Status](factory.md#what-each-project-shows) has something for you to do.
+- **Projects**: how many are stopped.
+- **Schedules**: how many are `paused`.
+- **Machines**: how many are `offline`, `paused` or have an `update ready`. With more than one kind, each badge shows only its count. Hold the pointer over it to read which it is.
+- **AI accounts**: how many are `at limit`.
+- **Skills**: how many new lessons wait, such as `2 new`.
+- **This browser**: `no webhook`, when you have set up **When nobody is watching** and no machine holds a webhook.
+
+Every page opens the same way: its name, one line on what it holds, and its add button at the top right where it has one (**Add project**, **Add a schedule**, **Add machine**, **Add account**, **Add member**). A page's parts sit under small headings with a rule beneath, such as **Release** and **Credentials** on **Machines**. On a phone, **Machines** has no such line, and its **Add machine** is beside **All machines**.
+
+On a narrow screen the list is not beside the page. Tap **‹ Settings** above the page: a dialog shows the whole list as on a wide screen, and one tap opens any category. A machine's page, an open project, its Workflow page and **When nobody is watching** go back to the page they belong to, such as **‹ All machines**. There, tap the sliders icon at the right to see the whole list.
 
 ## Save your changes
 
@@ -50,15 +71,15 @@ Each field on **Director** and each review seat's field on **Council** ends its 
 
 While the acting coordinator runs a Foundry too old for a kind of setting, the fields of that kind are disabled, with the reason under them, such as `A Director setting can be edited once the acting coordinator speaks protocol 30`. This applies to **Factory**, **Director** and its learnings, **Council**, **Projects**, **Schedules**, the lessons under **Skills**, **AI accounts**, **Vims**, the limits for **All machines** and a machine's **Take new work** switch under **Machines**, and **When nobody is watching**.
 
-This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
+This browser's settings save the moment you change them. So does a move in the coordinator order under **Machines**, the Director's **Run the Director** switch, a machine's **Take new work** switch, the council's voting members (on a phone, when you press **Add member**, **Save member** or **Remove member** in the member's dialog) and everything on **AI accounts**. A machine's name and limits, the factory's settings, the Director's kinds and its three limits, the council's review seats, each project's factory settings, Vims's settings and what **When nobody is watching** sends all go through the bar.
 
 ## Factory
 
-The page opens with a banner that says whether the factory is claiming, green **Claiming new issues** or red **Not claiming new issues**, with the **Claim new issues** switch in it. Under it are the settings every project's factory runs with: **Model**, **Effort**, **Build agent**, **Runs at once** and **Gates at once** under **Runs**, **Hold back** under **When the model pool is spent**, and **Look for issues every** and **Check PRs for feedback every** under **Timing**. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does. **Status**, below the settings, says what each project's factory is doing and what it needs from you: see [What each project shows](factory.md#what-each-project-shows).
+The page opens with a **Claiming new issues** banner: green while the **Claim new issues** switch in it is on, plain while it is off. Under it are the settings every project's factory runs with: **Model**, **Effort**, **Runs at once** and **Gates at once** under **Runs**, **Hold back** under **When the model pool is spent**, and **Look for issues every** and **Check PRs for feedback every** under **Timing**, and **Build agent** in a part of its own. **Related settings** links to the projects' own values and to each machine's limits. [Settings for the whole fleet](factory.md#settings-for-the-whole-fleet) says what each one does. **Status**, below the settings, says what each project's factory is doing and what it needs from you: see [What each project shows](factory.md#what-each-project-shows).
 
-**Model** and **Effort** are what a Claude build and every review and gate session start with, unless the project sets [its own](#projects). Builds set to Codex start with the Codex model and effort set beside them, whatever the project: see [Run builds on Codex](#run-builds-on-codex). Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. The Director always uses `fable`, at this effort, except that its rulings and drafted answers for a project with its own effort use that one. A session you start from **New session** does not use these, and neither does a task you write in the Composer: they take the defaults in [AI accounts](#ai-accounts).
+**Model** and **Effort** are what a Claude build and every review and gate session start with, unless the project sets [its own](#projects). Builds set to Codex start with the Codex model and effort set under **Build agent**, whatever the project: see [Run builds on Codex](#run-builds-on-codex). Pick the model from the list, or type another under **Custom model…**, and the effort from `low`, `medium`, `high`, `xhigh` and `max`. The list has the aliases `opus`, `sonnet`, `haiku` and `fable`, then the two newest versions of each by full id, such as `claude-opus-5-5`. An alias follows the newest version; an id stays on that version. The Director always uses `fable`, at this effort, except that its rulings and drafted answers for a project with its own effort use that one. A session you start from **New session** does not use these, and neither does a task you write in the Composer: they take the defaults in [AI accounts](#ai-accounts).
 
-The banner follows the **Claim new issues** switch as you press it, and the change waits in the bar like any other. Each number has **−** and **+** beside it, so on a phone you can step it without typing. Under **Runs at once** and **Gates at once**, a bar shows how many are going now. Look for issues is set in seconds and feedback in minutes. The **Right now** panel counts the slots in use and the runs building, in their gate and waiting.
+The banner follows the **Claim new issues** switch as you press it, and the change waits in the bar like any other. Each number has **−** and **+** beside it, so on a phone you can step it without typing. Under **Runs at once** and **Gates at once**, you see how many are going now. Look for issues is set in seconds and feedback in minutes. The **Right now** panel counts the slots in use and the runs building, in their gate and waiting. Its slots are **Runs at once**, or the sessions your online machines may hold when that is fewer. A paused or offline machine, and Vims, add only the runs they still hold. If you lower a machine's limit under the runs it holds, it counts all of them until they end. The total stays **Runs at once** while a project has **Overflow to Vims** on, or while an online machine that is not paused has no session limit.
 
 **Hold back** is a choice of **Nothing**, the default, or **Issues without priority:high**. With the second, the factory claims no issue without the `priority:high` label while the gateway reads every account cooling down, or none enabled, and claims those issues once that reading clears. A gateway it cannot read holds nothing back. It saves through the bar with the other factory settings. While the acting coordinator runs an older Foundry that cannot carry it, a change to it is refused, and the reason shows beside **Save**.
 
@@ -104,7 +125,9 @@ The list starts empty. Click **Add member** and choose:
 - **Model**: for Claude, the models Foundry knows, or another typed under **Custom model…**, whatever the account. For Codex or Grok, the models your machines report. Once you name an account, only the ones its own machines report are listed. An agent with no reported models takes a name you type.
 - **Effort**: a Claude member may leave its model and effort to **Factory**. A Codex or Grok member needs both, and is refused without them: `Choose a Codex model and an effort for this member.` A Codex member runs on an OpenAI API key or an endpoint, never on a ChatGPT plan.
 
-Each member is a row you can change in place, and the trash can at the end of the row removes it. On a phone, tap a member to change or remove it. Each change saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+Each member is a row you can change in place, and the trash can at the end of the row removes it. A change made in the row saves the moment you make it, not through the bar. A Codex or Grok row that still lacks a model or an effort waits, unsaved, until you choose both. Changing a member's agent clears its model and effort.
+
+On a phone, tap a member to open **Edit member**. What you change there is saved only when you press **Save member**; **Cancel**, or closing the dialog, drops it. **Remove member** removes the member at once.
 
 The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent or account, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: one@example.com is not signed in.` You can save a list that is not ready yet.
 
@@ -273,13 +296,13 @@ Pause, Resume, Edit and Remove are sent at once, not through the bar. If Foundry
 
 **Settings → Skills** lists the skills in each machine's skills hub, `.claude/skills` in the home of the user `foundryd` runs as. A session on a machine reads that machine's hub as it is at that moment, so a prompt names a skill there as `/<name>`. Foundry keeps no copy of a hub skill. A factory start on a machine whose hub has no `factory-build` is refused. When the coordinator starts, it changes each schedule whose task begins `/foundry:<name>` to begin with the name of the matching skill in a machine's hub. A factory run on [Vims](factory.md#runs-on-vims) gets the hub of the machine that placed it. Skills uploaded to the fleet before are gone: each machine deletes its copy when it starts.
 
-The page adds nothing. Each skill shows once, however many machines hold it: its name, the first line of its description, the machines that have it, such as `Mac, VPS` or `Mac only`, and its command `/<name>` with **Copy**. When the browser does not allow copying, **Copy** selects the command for you to copy. **Find a skill**, above the list, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back.
+The page adds nothing. Each skill shows once, however many machines hold it: its name, the first line of its description, the machines that have it, such as `Mac, VPS` or `Mac only`, and its command `/<name>` with a copy button. When the browser does not allow copying, the button selects the command for you to copy. **Find a skill**, beside the heading, or above the list on a narrow screen, stays in view while you scroll: type words from a skill's name or from what it does, and only the skills holding every word stay, with the words marked, the whole description shown, and a count such as `2 of 21 skills`. Esc or the clear button brings every skill back.
 
 Under the list, `VPS has no skills hub.` names each machine without one. A folder in a hub whose name is not a skill name is left out, and a line names it: `Mac skips Bad_Name: a skill name is lowercase letters, digits and hyphens.`
 
 ### Lessons
 
-A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows `1 new lesson`, and a band above the list counts them and says which machine writes them, for example `2 new lessons in 2 skills. Mac writes them to its skills folders.`
+A session can note what it learned about a skill. Foundry gives it a lessons file for each skill, and what it added shows here at the end of each turn and when the session ends. A skill with lessons waiting shows how many, such as `1 new`, and the skill with the most comes first. A band above the list counts them and says which machine writes them, for example `2 new lessons in 2 skills. Mac writes them to its skills folders.`
 
 - **Lessons** opens a skill's lessons. A long lesson shows its first lines, and **Show all** opens the rest. Each names its project and date.
 - **Discard** asks first. Click **Discard lesson** to confirm, or **Cancel**.
@@ -302,7 +325,7 @@ The band says when no machine has it on: `No machine writes lessons. Run foundry
 
 ### Set limits for every machine
 
-**All machines**, at the top of the list, holds the limits every machine follows: **Max sessions**, **Max load / core** and **Min free disk**. Change one with **−** and **+**, or type it, then save from the bar. An empty box reads `none`: the fleet sets no such limit. [Set a machine's limits](#set-a-machines-limits) says what each one does, and how one machine takes its own.
+**All machines**, at the top of the list, holds the limits every machine follows: **Max sessions**, **Max load / core** and **Min free disk**. Change one with **−** and **+**, or type it, then save from the bar. An empty box reads `none`: the fleet sets no such limit. On a phone each limit is a row with its value: tap the row to open its **−** and **+**. [Set a machine's limits](#set-a-machines-limits) says what each one does, and how one machine takes its own.
 
 A limit you set here applies at once to every machine without its own value for it. **Max sessions** 0 pauses every such machine. The controls are locked, with the reason under the list, until the machine that coordinates runs a Foundry new enough to keep these limits. A machine on an older Foundry does not follow them when it places work, so update every machine first.
 
@@ -315,11 +338,15 @@ Each row is one machine, in coordinator order. Click it to open the machine's pa
 - **Its live numbers**: sessions and load per core, as it last reported them, in red while the load is at its limit or the free disk is under its limit. Under the disk limit, the row also shows the free disk. When compiles on the machine [wait for memory](machines.md#limits), the row also shows how many.
 - **AI providers**: how many of the agent providers have a working sign-in there, such as `3 / 4`. Point at the bars for each one's state. **AI accounts** opens [their page](#ai-accounts).
 
+On a phone a row is shorter. Beside the name it has the sessions, such as `1 / 3`, or `Paused`. Under it is one line, such as `0.93 load · 2 providers`: the load per core, and how many agent providers have a working sign-in, or how many limits of its own the machine has, such as `1 override`. That line says `Coordinator`, `Offline` or `Unknown` when the machine is one, and does not say `Online`. The coordinator's load is there only when the machine is past a limit, and a paused machine with nothing running says `No new sessions` and no count of providers. Open the machine's page for each limit and each provider.
+
+**Fleet overview**, under the list, opens the [machines view](machines.md). On a phone, **AI accounts** and **Fleet overview** are rows under **Manage fleet**, below the machines.
+
 ### Change the coordinator order
 
 The machines are listed in the order they take the coordinator role. The first machine online in this order coordinates the fleet, and its row reads `Coordinator`.
 
-With two or more machines, drag a machine by the handle at its left onto the place it should take. With a keyboard, focus the handle and press `↑` or `↓`. The change is sent at once. The handles wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
+With two or more machines, drag a machine by the handle at its left, which on a phone is its place number, onto the place it should take. With a keyboard, focus the handle and press `↑` or `↓`. The change is sent at once. The handles wait until the new order shows before they take another move. Each card in the machines view shows its place, such as `Coordinator order 1 of 2`.
 
 ### Store a token on every machine
 
@@ -350,7 +377,7 @@ With nothing waiting, **Release** says whether every machine runs the same relea
 
 ### Update agent CLIs
 
-A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the machine's entry in the Settings list reads `update ready`, or `paused` if the machine is paused.
+A machine can also report that one of its agent CLIs, such as Claude Code or Codex, has a newer version out. Foundry installs it only when you ask. While a machine that is not offline has one waiting, **Settings** in the top bar carries a dot, and the **Machines** entry in the Settings list has a badge such as `1 update ready`, or `1 paused` if the machine is paused.
 
 **Update agent CLIs** lists each CLI with an update, ticked, with its machine and both versions, such as `0.179.0 → 0.180.0`. Untick any you want to leave out and click **Update**. Each CLI picked runs its own update command on its machine. Foundry does not restart, and running sessions keep going. Each row then says how its update goes: **Updating…**, then `Up to date` or why it failed. One that failed or was not sent can be sent again. If a second try fails exactly as the first did and the page heard nothing of it, the row stays on **Updating…**: reload the page to see the failure and send it again. An offline machine's row reads `Offline` and cannot be ticked.
 
@@ -358,19 +385,21 @@ The section shows only while an update waits.
 
 ### Other hosts
 
-**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its own page, such as [Vims](#vims).
+**Other hosts** lists the hosts runs can build on besides the fleet, such as Vims. Each opens its own page, such as [Vims](#vims). On a phone there is no such section: each host is a row under **Manage fleet**.
 
 ### A machine's page
 
-A machine's page lists the other machines at its left, on a wide screen, so you can go from one to the next. Beside them it has, in this order:
+**All machines**, at the top of a machine's page, goes back to the list. A machine's page lists the other machines at its left, on a wide screen, so you can go from one to the next. Under **All machines** the page has, in this order on a computer:
 
 - **Its name and status**, the **Take new work** switch, which [pauses the machine](#pause-a-machine), and **Reset to fleet defaults**.
-- **Placement limits**: each limit's fleet default, and the machine's own value where it has one.
-- **AI accounts**: how each agent provider is signed in on this machine. **Sign in** or **Manage accounts** starts a sign-in here, and **Manage priority** opens [AI accounts](#ai-accounts).
+- **Placement limits**: each limit's fleet default, and the machine's own value where it has one. On a phone each limit is a row with the value in effect, and says `Inherited from fleet` or the fleet's default under its name.
+- **AI accounts**: how each agent provider is signed in on this machine. **Sign in** or **Manage accounts** starts a sign-in here, and **Manage priority** opens [AI accounts](#ai-accounts). On a phone, tap the provider's row instead, and the link is **Priority →**.
 - **Update**, only while a release or an agent CLI update waits on the machine.
-- **On this machine**: the factory runs and sessions there now. A run that needs you reads `stuck` or `needs info`.
+- **On this machine**: the factory runs and sessions there now. A run that needs you reads `failed` or `needs info`, or `Failed` or `Needs info` on a phone. **Open in Machines view →**, or **Open Machines view** on a phone, opens the [machines view](machines.md). On a computer it also has the sessions over the machine's limit, such as `2 / 6`.
 - **Kept on this machine**: the GitHub logins, gateway keys, integration tokens and notification webhook the machine holds in its own secret store, and its model gateway.
 - **Remove from fleet**, except on the machine serving the page, and on a machine not in the machine list yet.
+
+On a phone, the machine's name is the page's heading, and the page does not list the other machines. Under the name is its status, then how many sessions are running, such as `2 of 6 sessions running`, its load and its free disk. The page does not count the machine's overrides. **Reset to fleet defaults** is under the limits. Under **AI accounts** are **Take new work** and **Storage**, which opens the machine's [Storage page](machines.md#storage). On a computer, get there from the machine's card in the machines view. **Update** is under **On this machine**.
 
 ![A machine's page: its name and switch, three placement limits with one overridden, what each control does, its AI accounts, and under them what runs on it](images/settings-machine.png)
 
@@ -392,19 +421,19 @@ Limits keep a machine from taking more work than you want. They apply when Found
 - **Max load per core**. Foundry skips it at this load per core or more.
 - **Min free disk (GB)**. Foundry skips it with less free disk than this.
 
-A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one.
+A machine follows the fleet's limits, set under [All machines](#set-limits-for-every-machine), until you give it its own. Each row shows the fleet's value, then `Inherited`, or the machine's own. On a phone, tap a limit to open its controls. Click **Override**, change the value with **−** and **+** or type it, and save from the bar. **Use default** goes back to the fleet's value for that limit, and **Reset to fleet defaults** does it for all three, which the bar shows as one change, `Limits … → fleet defaults`. The other limits still follow the fleet when you override one.
 
-A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
+A machine cannot turn a fleet limit off, only set another value. A free disk of 0 GB where the fleet has a limit is refused, for the same reason. The lines under the limits say what each one does. On a phone, a limit says it once you tap it. Foundry also refuses a value that does not fit, such as a fraction of a session or a load of 0, and the row says why. You can change the limits while the machine is offline, because the fleet's coordinator keeps them.
 
 The machine's card then shows the limits in effect, its own and the fleet's together, such as `At most 3 sessions · load 1.5 per core · 10 GB disk free`, or **No limits**. A machine still on an older Foundry does not know the fleet's limits, so it places work by the machine's own alone, and its pages show only the machine's own limits, or **No limits**. A much older Foundry, from before a limit could be left blank, shows a blank limit as the number Foundry stores for it: `4294967295` sessions, a load per core of `1.7976931348623157e+308`, and `0 GB disk free`. Each means the machine has no value of its own.
 
 ### Pause a machine
 
-Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. At the top of the machine's page, turn off **Take new work**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Placement then sends the machine no new factory run, gate, review-gate round, Director session or ruling, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and work already on the machine carries on. The switch leaves the machine's limits as they are.
+Pause a machine when runs placed on it keep failing, for example because its service lost a setting, or when you want it to finish its work and take no more. At the top of the machine's page, or under **AI accounts** on a phone, turn off **Take new work**. It saves the moment you turn it, with no bar, and reads an amber **Paused**. Placement then sends the machine no new factory run, gate, review-gate round, Director session or ruling, and no task you let Foundry choose a machine for. A task you start on the machine by name still starts, and work already on the machine carries on. The switch leaves the machine's limits as they are.
 
 When every machine that could take a piece of work is paused or busy, the work waits, as it does when the fleet is busy, and goes ahead once a machine can take it. A pause never fails it. A run a project would overflow to Vims still goes there when Vims has room.
 
-The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet, and its entry under **Machines** in Settings shows a `paused` chip.
+The machine's card on the machines board then says **Paused**, its row under **Settings → Machines** reads `Paused`, or `Coordinator, paused` when it coordinates the fleet (on a phone, `Paused` with `Coordinator` under the name), and the **Machines** entry in the Settings list has a badge such as `1 paused`.
 
 To resume, turn the switch on. It reads **Taking work**.
 
@@ -582,13 +611,19 @@ Leaving or reloading the page stops the machines not yet reached. A machine that
 
 **Settings → Vims** holds the settings of the one host runs can build on besides the fleet's machines. [Runs on Vims](factory.md#runs-on-vims) says how a run behaves there.
 
-![Settings → Vims with its login, vCPU limit and relay switch](images/settings-integrations.png)
+![Settings → Vims with the pool's use, its settings and each machine's token](images/settings-integrations.png)
+
+**Pool capacity** shows how much of the vCPU limit is in use now. The bar has one part for each workspace running on Vims, with its issue and size below, and what is still available. A workspace with no issue, such as one started by hand, shows its own name instead. After you lower the limit, the use can be above it: the card shows the true number and a full bar. When Foundry cannot tell the use, for example because Vims cannot be reached, the card says why and shows no number.
+
+**Project overflow** opens **Settings → Projects**, where you choose which projects run on Vims when the fleet is full.
+
+**Host settings** holds three settings:
 
 - **Login**. The one GitHub login Vims runs act as. It starts empty. Clear it and save to remove it. A project already on Vims then makes no new claims on Vims until the login is set back, as after any change of the login.
-- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) shows what is in use.
+- **vCPU limit**. Vims's account quota. The vCPU of every Vims project's running workspaces counts against it. It must be a whole number, 1 or more. [Machines](machines.md#vims-pool) lists the same workspaces with what waits for room.
 - **Relay**. Marks new claims on Vims as relay runs, which build in a session you can open once relay sessions ship. While it is on, or while a relay run has not ended, a machine on an older build cannot join. Turning it off marks new claims as headless again and lets relay runs finish.
 
-These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Token** lists each machine with `Set`, `Not set` or `unknown`; click a machine to land on its **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
+These wait in the bar until you save them. Vims also needs a token on each machine that talks to it. **Tokens by machine** lists each machine with `Token set`, `No token stored` or `unknown`. Click **Set token** or **Manage** to land on that machine's **Vims token** field. See [What a machine keeps](#what-a-machine-keeps).
 
 ## This browser
 
@@ -600,7 +635,7 @@ How you hear about a session that finishes its turn or needs you while you are n
 
 ### Theme
 
-Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the choices says which way the device is now. On a phone the three are plain buttons in one row. On a wider window each choice is a small picture of Foundry in that theme's colours, **System**'s in the theme the device asks for, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
+Under **Theme**, pick **Dark**, **Light** or **System**. **System** follows the device's colour scheme, and changes with it while the page is open; the line under the choices says which way the device is now. On a phone the three are plain buttons in one row. On a wider window each choice is a small picture of Foundry in that theme's colours, **System**'s half light and half dark, and the choice you pick opens out from its picture. It is the same choice as **Switch to light theme** or **Switch to dark theme** in the jump palette, so a change in either place shows in the other. Under **System**, the palette command picks **Light** or **Dark** and stops following the device.
 
 ### Keyboard
 
@@ -608,12 +643,12 @@ The keys that work anywhere in Foundry. You cannot change them here. **All short
 
 ## When nobody is watching
 
-**When nobody is watching →**, at the top of **This browser**, opens this page. It is for every machine and browser, not only this one. Once it has been saved, the line beside that button shows the digest's time and the webhook, such as `digest 07:30 · webhook on 2 of 3`. **This browser →** goes back. The page sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
+**When nobody is watching →**, at the foot of **This browser**, or after **Notifications** on a phone, opens this page. It is for every machine and browser, not only this one. Once it has been saved, the line beside that button shows the digest's time and the webhook, such as `digest 07:30 · webhook on 2 of 3`. **This browser →** goes back. The page sets what Foundry sends to a webhook, so that someone hears about work that ran while no page was open:
 
-- **Morning digest at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It shows 07:30 in your browser's zone until you choose another.
+- **Morning digest**: **Send at**, with its **Zone**. Once a day at that time, Foundry posts what the fleet did since the last digest. It shows 07:30 in your browser's zone until you choose another.
 - **Send to the webhook**. What is posted as it happens: **Session waiting for you**, **Session stuck** and **Session failed**, which are for scheduled sessions only, then **Run stuck**, **Run needs info** and **Scheduled session over its limit**. All six are ticked until you choose.
 
-Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, a line for each machine that can act as coordinator says `holds the webhook`, `no webhook` or `unknown`. Click it to open that machine's page, where you set its **Notification webhook**. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line beside **When nobody is watching →** on **This browser** ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
+Nothing is sent until these have been saved once. Until then the page says so, and **Turn on** saves them as shown. Saving a change does the same. A change waits in the bar until you save it. Below them, **Webhook destinations** says for each machine that can act as coordinator whether its webhook is `Set`, `Not set` or `Unknown`. The coordinator comes first, then the machines with no webhook. With more than two, **Machines →** beside **Other machines** opens the rest. **Set webhook →** or **Manage** opens that machine's page, where you set its **Notification webhook**. On a phone, tap `Set`, `Unknown` or **Set webhook** beside a machine to open its page, and tap the count beside **Other machines**, such as `1 not set · 2 set`, to open the rest. Only the acting coordinator posts, so set the webhook on every machine that may take over. If the acting coordinator has none, nothing is posted, and the line beside **When nobody is watching →** on **This browser** ends in `not on the coordinator` when another machine has one, or reads `no webhook` when none does.
 
 ## Labs
 

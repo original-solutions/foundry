@@ -1,5 +1,5 @@
 import { screen, within } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyState, fleet, type FleetState } from "./fleet";
 import { MachineNow, workOn } from "./MachineNow";
 import { factoryStatus, ME, OTHER, session, settings, terminal, workspace } from "./test-fixtures";
@@ -16,11 +16,13 @@ status.p1.runs[0] = { ...status.p1.runs[0], title: "Add a till", sessions: ["s1"
 const state: FleetState = { ...emptyState, synced: true, settings: settings(), records, factory: status };
 const studio = fleet(records, state.settings, {}, [ME]).find((m) => m.id === ME)!;
 
+afterEach(() => vi.unstubAllGlobals());
+
 describe("what runs on a machine", () => {
   it("lists factory runs, then held runs, then sessions no run claims, each once", () => {
     expect(workOn(state, studio).map(({ what, title, terminal: open, aside, used, held }) => ({ what, title, open, aside, used, held }))).toEqual([
       { what: "#162", title: "Add a till", open: "t1", aside: "30m", used: 0.25, held: undefined },
-      { what: "#170", title: "Fix the cart", open: undefined, aside: "stuck", used: 1, held: true },
+      { what: "#170", title: "Fix the cart", open: undefined, aside: "failed", used: 1, held: true },
       { what: "by hand", title: expect.any(String), open: "t3", aside: undefined, used: undefined, held: undefined },
     ]);
   });
@@ -47,5 +49,23 @@ describe("what runs on a machine", () => {
     const card = screen.getByRole("region", { name: "On this machine" });
     expect(card.textContent).toContain("Nothing is running here.");
     expect(card.textContent).not.toContain("/");
+  });
+});
+
+describe("the way to the Machines view", () => {
+  it("opens it from the card, whether or not anything runs", async () => {
+    await renderApp(<MachineNow state={state} machine={studio} limits={undefined} running={1} />);
+    expect(screen.getByRole("link", { name: "Open in Machines view →" }).getAttribute("href")).toBe("/machines");
+  });
+});
+
+describe("what runs on a machine, on a phone", () => {
+  it("gives each run its minutes or its state, and leads to the Machines view", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: false, media: query, addEventListener: () => {}, removeEventListener: () => {} }));
+    await renderApp(<MachineNow state={state} machine={studio} limits={undefined} running={1} />);
+    expect(screen.getByText(/^\d+ min$/)).toBeDefined();
+    expect(screen.getByText("Failed").className).toContain("--set-err");
+    expect(screen.getByText("Fix the cart")).toBeDefined();
+    expect(screen.getByRole("link", { name: "Open Machines view" }).getAttribute("href")).toBe("/machines");
   });
 });

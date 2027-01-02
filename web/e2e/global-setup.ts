@@ -55,7 +55,7 @@ function git(cwd: string, ...args: string[]) {
 
 const fresh = process.env.FOUNDRY_E2E_FRESH === "1";
 
-const sessionSteps = ["- hook: {event: SessionStart}", '- print: "fake agent ready"', "- wait_prompt", "- hook: {event: Stop}", ...Array(50).fill("- wait_input")];
+const sessionSteps = ["- hook: {event: SessionStart}", '- print: "fake agent ready"', "- wait_prompt", ...(fresh ? ["- sleep_ms: 5000"] : []), "- hook: {event: Stop}", ...Array(50).fill("- wait_input")];
 
 const firstRunLogin = { loggedIn: true, authMethod: "claude.ai", email: "first-run@example.com", orgId: "4c1f0e1a-0000-4000-8000-0000000000e2", subscriptionType: "pro" };
 
@@ -81,8 +81,10 @@ export async function stop(child: ChildProcess | undefined) {
 }
 
 export default async function globalSetup() {
-  execFileSync("cargo", ["build", "--locked", "-p", "foundryd", "-p", "foundry-holder", "-p", "foundry-fake-agent"], { cwd: root, stdio: "inherit" });
-  execFileSync(path.join(web, "node_modules/.bin/vite"), ["build"], { cwd: web, stdio: "inherit" });
+  if (process.env.FOUNDRY_E2E_BUILT !== "1") {
+    execFileSync(path.join(web, "node_modules/.bin/vite"), ["build"], { cwd: web, stdio: "inherit" });
+    execFileSync("cargo", ["build", "--locked", "-p", "foundryd", "-p", "foundry-holder", "-p", "foundry-fake-agent"], { cwd: root, stdio: "inherit" });
+  }
 
   const data = mkdtempSync("/tmp/fde2e");
   chmodSync(data, 0o700);
@@ -143,7 +145,17 @@ export default async function globalSetup() {
       PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
     };
     delete env.CLAUDE_CONFIG_DIR;
-    if (fresh) delete env.FOUNDRY_GATEWAY_URL;
+    if (fresh) {
+      delete env.FOUNDRY_GATEWAY_URL;
+      const githubPort = await freePort();
+      env.FOUNDRY_GITHUB_API = `http://127.0.0.1:${githubPort}`;
+      const github = spawn(process.execPath, [path.join(web, "e2e/github-stand-in.mjs"), home, String(githubPort)], { env: withoutSessionVars(), stdio: ["ignore", "ignore", "inherit"] });
+      children.push(github);
+      await until("the GitHub stand-in to answer", async () => {
+        if (hasExited(github)) throw new Fatal(`the GitHub stand-in exited: ${github.exitCode ?? github.signalCode}`);
+        return (await fetch(`${env.FOUNDRY_GITHUB_API}/user`)).status === 401;
+      });
+    }
 
     if (!fresh) execFileSync(bin("foundryd"), ["secret", "set", "gateway"], { env, input: "sk-e2e-not-a-real-key\n", stdio: ["pipe", "pipe", "pipe"] });
 

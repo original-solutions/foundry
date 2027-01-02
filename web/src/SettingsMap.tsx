@@ -1,54 +1,56 @@
 import { Link } from "@tanstack/react-router";
 import { useRef, useState, type CSSProperties } from "react";
-import { machineChip, machineChipLook } from "./machineChip";
+import { LineChevronIcon } from "./accountIcons";
 import { Modal } from "./Modal";
-import { categoryLink, groupLooks, type Category, type NavEntry, type NavGroup } from "./settingsNav";
+import { categoryLink, groupLooks, type Category, type NavBadge, type NavEntry, type NavGroup } from "./settingsNav";
 
 const testIds: Partial<Record<Category, string>> = { accounts: "ai-accounts-nav-item" };
 
 interface Where {
   category: Category;
-  machine: string | undefined;
   deeper: boolean;
 }
 
-function entryLook({ open, deeper, full, ruled }: { open: boolean; deeper: boolean; full: boolean; ruled: boolean }) {
-  const here = open && !deeper;
-  if (full) {
-    const at = here ? "-ml-0.5 rounded-[5px] border-l-4 border-(--group) bg-(--group-wash) pl-2.5" : "rounded-md pl-3 hover:bg-(--set-raised)";
-    return { rule: ruled ? "border-t border-(--set-border) pt-0.5" : "", link: `min-h-11 justify-center gap-px py-1.5 pr-8 ${at}`, name: `text-[16px] ${here ? "font-bold text-(--group)" : "font-medium text-(--set-menu-text)"}` };
-  }
-  const bar = here ? "min-[720px]:-ml-0.5 min-[720px]:rounded-[5px] min-[720px]:border-l-4 min-[720px]:border-(--group) min-[720px]:pl-2.5" : "min-[720px]:pl-3";
-  const wash = here ? "bg-(--group-wash)" : `hover:bg-(--set-raised)${open ? " max-[719px]:bg-(--group-wash)" : ""}`;
-  const name = here ? "font-bold text-(--group)" : open ? "max-[719px]:font-bold max-[719px]:text-(--group) min-[720px]:font-medium min-[720px]:text-(--set-menu-text)" : "font-medium text-(--set-muted) min-[720px]:text-(--set-menu-text)";
-  return { rule: "", link: `gap-0.5 rounded-md px-2.5 py-2 min-[720px]:h-[47px] min-[720px]:justify-center min-[720px]:gap-px min-[720px]:py-1.5 ${bar} ${wash}`, name: `text-[13px] min-[720px]:text-[14px] ${name}` };
+const badgeTones: Record<NavBadge["tone"], string> = {
+  err: "bg-[color-mix(in_srgb,var(--set-err)_var(--set-menu-wash),transparent)] text-(--set-err)",
+  warn: "bg-[color-mix(in_srgb,var(--set-warn)_var(--set-menu-wash),transparent)] text-(--set-warn)",
+  new: "bg-[color-mix(in_srgb,var(--set-accent)_var(--set-menu-new),transparent)] text-(--set-accent-text)",
+};
+
+function entryLook({ here, full, ruled }: { here: boolean; full: boolean; ruled: boolean }) {
+  const at = here ? "-ml-0.5 rounded-[5px] border-l-4 border-(--group) bg-(--group-wash) pl-3" : "rounded-md pl-3 hover:bg-(--set-raised)";
+  const name = here ? "font-bold text-(--group)" : "font-medium text-(--set-menu-text)";
+  return full
+    ? { rule: ruled ? "border-t border-(--set-border) pt-0.5" : "", link: `min-h-11 pr-8 ${at}`, name: `text-[16px] ${name}` }
+    : { rule: "", link: `h-[47px] pr-2.5 ${at}`, name: `text-[14px] ${name}` };
 }
 
-function Entry({ entry, active, deeper, machine, full, ruled, onPick }: { entry: NavEntry; active: boolean; deeper: boolean; machine: string | undefined; full: boolean; ruled: boolean; onPick?: () => void }) {
-  const wide = full ? "block" : "hidden min-[720px]:block";
-  const look = entryLook({ open: active, deeper, full, ruled });
+function Entry({ entry, active, deeper, full, ruled, onPick }: { entry: NavEntry; active: boolean; deeper: boolean; full: boolean; ruled: boolean; onPick?: () => void }) {
+  const here = active && !deeper;
+  const badges = entry.badges ?? [];
+  const look = entryLook({ here, full, ruled });
   return (
     <div className={`shrink-0 ${look.rule}`}>
       <Link
         {...categoryLink(entry.category)}
         activeOptions={{ exact: true }}
-        aria-current={active && !deeper ? "page" : undefined}
+        aria-current={here ? "page" : undefined}
+        aria-label={[entry.label, ...badges.map((b) => b.says ?? b.text), ...(entry.summary ? [entry.summary] : [])].join(" ")}
         data-open={active || undefined}
         data-testid={full ? undefined : testIds[entry.category]}
         onClick={onPick}
-        className={`relative flex flex-col items-start font-flow leading-[normal] whitespace-nowrap ${look.link}`}
+        className={`relative flex flex-col items-start justify-center gap-px py-1.5 font-flow leading-[normal] whitespace-nowrap ${look.link}`}
       >
-        <span className={`flex w-full items-baseline gap-2 ${look.name}`}>
-          {entry.label}
-          {entry.alert && (
-            <span className="ml-auto flex items-center gap-1 text-[11px] font-medium text-(--set-warn)">
-              <span aria-hidden className="size-1.5 rounded-full bg-(--set-warn)" />
-              {entry.alert}
+        <span className={`flex w-full items-center gap-1.5 ${look.name}`}>
+          <span className="min-w-0 flex-1 truncate">{entry.label}</span>
+          {badges.map((badge) => (
+            <span key={badge.tone} title={badge.says} className={`shrink-0 rounded-lg px-1.5 py-px font-flow-mono text-[10px] leading-[normal] font-semibold ${badgeTones[badge.tone]}`}>
+              {badge.text}
             </span>
-          )}
+          ))}
         </span>
         {entry.summary && (
-          <span title={entry.summary} className={`${wide} w-full truncate text-[12px] text-(--set-menu-dim)`}>
+          <span title={entry.summary} className="w-full truncate text-[12px] text-(--set-menu-dim)">
             {entry.summary}
           </span>
         )}
@@ -58,26 +60,6 @@ function Entry({ entry, active, deeper, machine, full, ruled, onPick }: { entry:
           </span>
         )}
       </Link>
-      {entry.machines && entry.machines.length > 0 && (
-        <ul className={`mt-0.5 ml-3 ${wide} border-l border-(--set-border)`}>
-          {entry.machines.map((m) => (
-            <li key={m.id}>
-              <Link
-                to="/settings/machines/$machine"
-                params={{ machine: m.id }}
-                aria-current={machine === m.id ? "page" : undefined}
-                onClick={onPick}
-                className={`flex items-baseline justify-between gap-2 rounded-md px-2.5 text-xs ${full ? "min-h-10 items-center" : "py-1"} ${machine === m.id ? "bg-(--group-wash)" : "hover:bg-(--set-raised)"}`}
-              >
-                <span title={m.name} className={`min-w-0 truncate ${machine === m.id ? "font-bold text-(--group)" : "text-(--set-menu-text)"}`}>
-                  {m.name}
-                </span>
-                {m.chip && <span className={`shrink-0 ${machineChipLook} ${machineChip[m.chip]}`}>{m.chip}</span>}
-              </Link>
-            </li>
-          ))}
-        </ul>
-      )}
     </div>
   );
 }
@@ -91,7 +73,7 @@ function groupColours(title: NavGroup["title"]) {
 function Heading({ title, first, full }: { title: NavGroup["title"]; first: boolean; full: boolean }) {
   const { Icon } = groupLooks[title];
   return (
-    <p className={`${full ? "flex text-[14px]" : "hidden text-[13px] min-[720px]:flex"} ${first ? "h-[23px]" : "h-[35px] pt-2.5"} shrink-0 items-center gap-2 px-2 font-flow leading-[normal] font-bold tracking-[0.7px] whitespace-nowrap text-(--group) uppercase`}>
+    <p className={`flex ${full ? "text-[14px]" : "text-[13px]"} ${first ? "h-[23px]" : "h-[35px] pt-2.5"} shrink-0 items-center gap-2 px-2 font-flow leading-[normal] font-bold tracking-[0.7px] whitespace-nowrap text-(--group) uppercase`}>
       <Icon size={`${full ? "size-[19px]" : "size-[17px]"} shrink-0`} />
       <span>{title}</span>
       <span aria-hidden className="h-px flex-1 bg-(--group-line)" />
@@ -101,7 +83,7 @@ function Heading({ title, first, full }: { title: NavGroup["title"]; first: bool
 
 export function NavGroups({ groups, where, full = false, onPick }: { groups: NavGroup[]; where: Where; full?: boolean; onPick?: () => void }) {
   return groups.map((group, at) => (
-    <div key={group.title} data-group={group.title} style={groupColours(group.title)} className={full ? "flex flex-col gap-0.5" : "flex gap-1 min-[720px]:flex-col min-[720px]:gap-0.5"}>
+    <div key={group.title} data-group={group.title} style={groupColours(group.title)} className="flex flex-col gap-0.5">
       <Heading title={group.title} first={at === 0} full={full} />
       {group.entries.map((entry, i) => (
         <Entry
@@ -109,7 +91,6 @@ export function NavGroups({ groups, where, full = false, onPick }: { groups: Nav
           entry={entry}
           active={entry.category === where.category}
           deeper={where.deeper}
-          machine={entry.category === "machines" ? where.machine : undefined}
           full={full}
           ruled={full && i > 0}
           onPick={onPick}
@@ -119,16 +100,56 @@ export function NavGroups({ groups, where, full = false, onPick }: { groups: Nav
   ));
 }
 
-export function AllSettings({ groups, where }: { groups: NavGroup[]; where: Where }) {
+export interface Parent {
+  label: string;
+  to: "/settings/$category";
+  params: { category: Category };
+  hash?: string;
+}
+
+const backLook = "flex h-full min-w-0 items-start gap-[3px] pt-[14px] pr-3 pl-[13px] font-flow text-[14px] leading-[17px] font-semibold text-(--set-accent-text) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
+
+const besideLook = "flex h-full shrink-0 items-start pt-[15px] pr-[22px] pl-4 text-(--set-muted) focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--set-accent)";
+
+function SlidersIcon() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 24 24" className="size-[18px] shrink-0 fill-none stroke-current stroke-2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M10 5H3M12 19H3M14 3v4M16 17v4M21 12h-9M21 19h-5M21 5h-7M8 10v4M8 12H3" />
+    </svg>
+  );
+}
+
+function BackTo({ children }: { children: string }) {
+  return (
+    <>
+      <LineChevronIcon to="left" size={20} />
+      <span className="mt-px min-w-0 truncate">{children}</span>
+    </>
+  );
+}
+
+export function SettingsBack({ groups, where, parent }: { groups: NavGroup[]; where: Where; parent: Parent | undefined }) {
+  return (
+    <div data-testid="settings-back" className="flex h-8 shrink-0 justify-between min-[720px]:hidden">
+      {parent && (
+        <Link to={parent.to} params={parent.params} hash={parent.hash} className={backLook}>
+          <BackTo>{parent.label}</BackTo>
+        </Link>
+      )}
+      <AllSettings groups={groups} where={where} beside={parent !== undefined} />
+    </div>
+  );
+}
+
+function AllSettings({ groups, where, beside }: { groups: NavGroup[]; where: Where; beside: boolean }) {
   const [open, setOpen] = useState(false);
   const list = useRef<HTMLDivElement>(null);
   const toHere = (event: Event) => {
-    const here = list.current?.querySelectorAll<HTMLElement>('[aria-current="page"]');
-    const last = here?.[here.length - 1];
-    if (!last) return;
+    const here = list.current?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (!here) return;
     event.preventDefault();
-    last.focus();
-    last.scrollIntoView?.({ block: "nearest" });
+    here.focus();
+    here.scrollIntoView?.({ block: "nearest" });
   };
   return (
     <Modal
@@ -139,21 +160,8 @@ export function AllSettings({ groups, where }: { groups: NavGroup[]; where: Wher
       description="Every category with what it holds now. Pick one to open it."
       onOpenAutoFocus={toHere}
       trigger={
-        <button
-          type="button"
-          aria-label="All settings"
-          title="All settings"
-          className="group absolute top-0 right-0 bottom-px flex items-center bg-[linear-gradient(to_right,transparent,var(--set-bg)_14px)] pr-2 pl-5 font-flow focus-visible:outline-none min-[720px]:hidden"
-        >
-          <span className="flex h-8 items-center gap-1.5 rounded-md border border-(--set-border) bg-(--set-bg) px-2 text-[12px] font-medium text-(--set-muted) group-hover:bg-(--set-raised) group-hover:text-(--set-text) group-focus-visible:outline-2 group-focus-visible:outline-(--set-accent)">
-            <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5 fill-current">
-              <rect x="2" y="2" width="5" height="5" rx="1" />
-              <rect x="9" y="2" width="5" height="5" rx="1" />
-              <rect x="2" y="9" width="5" height="5" rx="1" />
-              <rect x="9" y="9" width="5" height="5" rx="1" />
-            </svg>
-            All
-          </span>
+        <button type="button" aria-label="All settings" title="All settings" className={beside ? besideLook : backLook}>
+          {beside ? <SlidersIcon /> : <BackTo>Settings</BackTo>}
         </button>
       }
     >

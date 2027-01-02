@@ -17,7 +17,7 @@ Source: web/src/SettingsCredentials.tsx, web/src/githubAccounts.ts, web/src/mach
 ## How to get to it (user POV)
 
 - URL `/settings/credentials`.
-- Link `Settings` in the top bar (role `banner`), then `Credentials`, first under `Integrations` in the settings list. On a narrow screen, link `Credentials` in the row above the page.
+- Link `Settings` in the top bar (role `banner`), then `Credentials`, first under `Integrations` in the settings list. On a narrow screen, use the back link `‹ Settings` above the page (button `All settings`), then `Credentials` in dialog `All settings`.
 - Button `Jump to`, then type `credentials`: option `Settings: Credentials`.
 - Settings → Machines, section `Credentials`, link `Manage accounts →`.
 

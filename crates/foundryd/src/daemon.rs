@@ -392,6 +392,7 @@ fn node_config(
     let holder = exe.with_file_name("foundry-holder");
     let gateway_url = var("FOUNDRY_GATEWAY_URL").and_then(|url| url.into_string().ok());
     let gateway_keys = keys_from(&var)?;
+    let github = github_api(var("FOUNDRY_GITHUB_API"), GITHUB_API_OVERRIDE);
     let claude_json = sessions::claude::claude_json(var(claude_auth::CONFIG_DIR_VAR), var("HOME"))
         .ok_or(DaemonError::NoClaudeState)?;
     Ok(NodeConfig {
@@ -407,10 +408,19 @@ fn node_config(
         sandbox: SandboxCheck::of_this_machine(),
         seams: Seams {
             tailscale: Some(tailscale_cli()),
-            github: Some(Arc::new(UreqHttp::github())),
+            github: Some(Arc::new(UreqHttp::at(&github))),
             ..Seams::default()
         },
     })
+}
+
+const GITHUB_API_OVERRIDE: bool = cfg!(debug_assertions);
+
+fn github_api(set: Option<OsString>, taken: bool) -> String {
+    set.filter(|_| taken)
+        .and_then(|base| base.into_string().ok())
+        .filter(|base| !base.is_empty())
+        .unwrap_or_else(|| crate::github_http::API.to_owned())
 }
 
 async fn serve(
@@ -3769,6 +3779,51 @@ chmod 755 "$bin/grok"
 
             let github = config.seams.github.expect("no way to reach GitHub");
             assert_eq!(github.api(), crate::github_http::API);
+        }
+
+        mod github_stand_in {
+            use super::*;
+
+            const STAND_IN: &str = "http://127.0.0.1:4";
+
+            fn api_with(set: &'static str) -> String {
+                let dir = tempfile::tempdir().unwrap();
+                let home = dir.path().as_os_str().to_owned();
+                let config = node_config(
+                    dir.path().join("data"),
+                    PORT,
+                    shared_store(secrets::MemorySecrets::default()),
+                    dir.path().join("foundryd"),
+                    move |asked: &str| match asked {
+                        "HOME" => Some(home.clone()),
+                        "FOUNDRY_GITHUB_API" => Some(OsString::from(set)),
+                        _ => None,
+                    },
+                )
+                .unwrap();
+                let github = config.seams.github.expect("no way to reach GitHub");
+                github.api().to_owned()
+            }
+
+            #[cfg(debug_assertions)]
+            #[test]
+            fn this_debug_build_takes_foundry_github_api() {
+                assert_eq!(api_with(STAND_IN), STAND_IN);
+            }
+
+            #[cfg(not(debug_assertions))]
+            #[test]
+            fn this_release_build_ignores_foundry_github_api() {
+                assert_eq!(api_with(STAND_IN), crate::github_http::API);
+            }
+
+            #[test]
+            fn a_build_that_does_not_take_it_or_an_empty_value_reads_github() {
+                let set = |value: &str| Some(OsString::from(value));
+                assert_eq!(github_api(set(STAND_IN), false), crate::github_http::API);
+                assert_eq!(github_api(set(""), true), crate::github_http::API);
+                assert_eq!(github_api(None, true), crate::github_http::API);
+            }
         }
 
         #[tokio::test]
