@@ -47,6 +47,7 @@ import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend,
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
+import { keepPeekDraft, peekDraft, usePeekDraft } from "./peekDraft";
 import { PeekStages } from "./PeekStages";
 import { onThis, PeekTerminal } from "./PeekTerminal";
 import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
@@ -279,8 +280,7 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
 function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const client = useQueryClient();
   const { state, machines, here } = useFleetView();
-  const [picked, setPicked] = useState<string[]>([]);
-  const [reason, setReason] = useState("");
+  const { picked = [], reason = "" } = usePeekDraft(run);
   const [listed, setListed] = useState(false);
   const queryKey = ["run-findings", run];
   const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
@@ -288,8 +288,7 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
     mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
     onSuccess: (answer) => {
       client.setQueryData(queryKey, answer);
-      setPicked([]);
-      setReason("");
+      keepPeekDraft(run, { picked: undefined, reason: undefined });
     },
     onError: () => client.invalidateQueries({ queryKey }),
   });
@@ -331,7 +330,7 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                       type="checkbox"
                       checked={picked.includes(f.id)}
                       disabled={settling.isPending}
-                      onChange={(event) => setPicked(event.target.checked ? [...picked, f.id] : picked.filter((id) => id !== f.id))}
+                      onChange={(event) => keepPeekDraft(run, { picked: event.target.checked ? [...picked, f.id] : picked.filter((id) => id !== f.id) })}
                       className="mt-0.5 size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)"
                     />
                   )}
@@ -356,7 +355,7 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                 value={reason}
                 disabled={settling.isPending}
                 placeholder="Why these findings need no fix."
-                onChange={(event) => setReason(event.target.value)}
+                onChange={(event) => keepPeekDraft(run, { reason: event.target.value })}
                 className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
               />
               {settling.error && (
@@ -435,15 +434,19 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
   );
 }
 
-function LearningBlock({ project, onSkip }: { project: string; onSkip: () => void }) {
+const learningKey = (card: Placed) => (card.issue === undefined ? card.key : `${card.project} ${card.issue}`);
+
+function LearningBlock({ project, draft, onSkip }: { project: string; draft: string; onSkip: () => void }) {
   const client = useQueryClient();
-  const [text, setText] = useState("");
-  const attempt = useRef<{ text: string; id: string } | undefined>(undefined);
+  const text = usePeekDraft(draft).learning ?? "";
   const adding = useMutation({
     mutationFn: (typed: string) => {
-      if (attempt.current?.text !== typed) attempt.current = { text: typed, id: newId() };
-      return addLearning(project, typed, attempt.current.id);
+      const before = peekDraft(draft).attempt;
+      const attempt = before?.text === typed ? before : { text: typed, id: newId() };
+      keepPeekDraft(draft, { attempt });
+      return addLearning(project, typed, attempt.id);
     },
+    onSuccess: () => keepPeekDraft(draft, { learning: undefined, attempt: undefined }),
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: directorLearningsKey });
       await client.invalidateQueries({ queryKey: directorCountsKey });
@@ -467,7 +470,7 @@ function LearningBlock({ project, onSkip }: { project: string; onSkip: () => voi
             value={text}
             disabled={adding.isPending}
             placeholder="Type what the Director should know next time, or skip."
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => keepPeekDraft(draft, { learning: event.target.value })}
             className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
           />
           <p className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim)">only you write learnings</p>
@@ -580,7 +583,9 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const shown = useShownDraft(card);
   const editable = editedBody(shown);
   const [edited, setEdited] = useState<string | null>(null);
-  const [learning, setLearning] = useState(false);
+  const typed = usePeekDraft(card.key).answer;
+  const learned = learningKey(card);
+  const [learning, setLearning] = useState(() => (peekDraft(learned).learning ?? "").trim() !== "");
   const [run, setRun] = useState(card.key);
   if (run !== card.key) {
     setRun(card.key);
@@ -598,18 +603,28 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
     setSeen(asked);
     if (asked === card.key) openEdit();
   }
-  const editing = edited !== null && editable !== undefined && card.column === "need";
+  const endEdit = () => {
+    setEdited(null);
+    keepPeekDraft(card.key, { answer: undefined });
+  };
+  const text = typed ?? edited;
+  const editing = text !== null && editable !== undefined && card.column === "need";
   const edit: Editing | null = editing
     ? {
-        text: edited,
-        change: setEdited,
-        cancel: () => setEdited(null),
+        text,
+        change: (answer) => keepPeekDraft(card.key, { answer }),
+        cancel: endEdit,
         sent: () => {
-          setEdited(null);
+          endEdit();
           setLearning(true);
         },
       }
     : null;
+
+  const skipLearning = () => {
+    setLearning(false);
+    keepPeekDraft(learned, { learning: undefined, attempt: undefined });
+  };
 
   const title = titleOf(card);
   const opening = (event: MouseEvent) => {
@@ -638,7 +653,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
         {card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
-        {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
+        {learning && card.project ? <LearningBlock project={card.project} draft={learned} onSkip={skipLearning} /> : null}
         <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />
         {mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
