@@ -1242,7 +1242,7 @@ describe("a held run while a session a person started works in its workspace", (
 
 describe("ended gate session row", () => {
   const RUN2 = "o__r__13__1";
-  const built = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t1", "w1"), terminal(ME, "sh1", "w1", "exited", { exit_code: 0 })];
+  const build1 = [workspace(ME, "w1", "fac/12-1"), session(ME, "s1", "w1", "t1", "idle"), terminal(ME, "t1", "w1"), terminal(ME, "sh1", "w1", "exited", { exit_code: 0 })];
   const gateEnded = (id: string, name: string, state: SessionState = "finished", since?: number) => [
     workspace(OTHER, id, name),
     session(OTHER, `s-${id}`, id, `t-${id}`, state, { version: 5, ...(since !== undefined && { since }) }),
@@ -1251,19 +1251,19 @@ describe("ended gate session row", () => {
   const gating = (run = RUN) => liveRun({ run, workspaces: ["w1"], sessions: ["s1"], gating: true, holds_gate: true });
 
   it("carries the newest gate workspace's ended session on the run card, apart from its terminals", () => {
-    const board = build({ records: [...built, ...gateEnded("g1", "fac/12-1-g1", "finished", 1000)], statuses: runs(gating()) });
+    const board = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1", "finished", 1000)], statuses: runs(gating()) });
     const c = card(board, RUN);
     expect(c.ended).toEqual({ workspace: "g1", state: "finished", model: "opus", since: 1000 });
     expect(c.terminals.map((t) => t.terminal)).toEqual(["t1", "sh1"]);
   });
 
   it("carries a failed one with no since when the session never said when", () => {
-    const board = build({ records: [...built, ...gateEnded("g1", "fac/12-1-g1", "failed")], statuses: runs(gating()) });
+    const board = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1", "failed")], statuses: runs(gating()) });
     expect(card(board, RUN).ended).toEqual({ workspace: "g1", state: "failed", model: "opus" });
   });
 
   it("carries nothing while the gate workspace has a session open", () => {
-    const records = [...built, ...gateEnded("g1", "fac/12-1-g1"), session(OTHER, "review", "g1", "t-review", "working"), terminal(OTHER, "t-review", "g1")];
+    const records = [...build1, ...gateEnded("g1", "fac/12-1-g1"), session(OTHER, "review", "g1", "t-review", "working"), terminal(OTHER, "t-review", "g1")];
     const c = card(build({ records, statuses: runs(gating()) }), RUN);
     expect(c.ended).toBeUndefined();
     expect(c.terminals.map((t) => t.terminal)).toContain("t-review");
@@ -1277,9 +1277,9 @@ describe("ended gate session row", () => {
   });
 
   it("carries nothing from an older gate workspace, only from the newest", () => {
-    const older = build({ records: [...built, ...gateEnded("g1", "fac/12-1-g1"), workspace(OTHER, "g2", "fac/12-1-g2")], statuses: runs(gating()) });
+    const older = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1"), workspace(OTHER, "g2", "fac/12-1-g2")], statuses: runs(gating()) });
     expect(card(older, RUN).ended).toBeUndefined();
-    const newest = build({ records: [...built, ...gateEnded("g1", "fac/12-1-g1", "failed"), ...gateEnded("g10", "fac/12-1-g10")], statuses: runs(gating()) });
+    const newest = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1", "failed"), ...gateEnded("g10", "fac/12-1-g10")], statuses: runs(gating()) });
     expect(card(newest, RUN).ended).toEqual({ workspace: "g10", state: "finished", model: "opus" });
   });
 
@@ -1293,8 +1293,8 @@ describe("ended gate session row", () => {
   it("leaves the column, the lead, the dead mark and the order as they are without it", () => {
     const other = [workspace(ME, "w2", "fac/13-1"), session(ME, "s2", "w2", "t2", "working"), terminal(ME, "t2", "w2")];
     const statuses = runs(gating(), liveRun({ run: RUN2, workspaces: ["w2"], sessions: ["s2"], gating: true, holds_gate: true }));
-    const without = build({ records: [...built, ...other, workspace(OTHER, "g1", "fac/12-1-g1")], statuses });
-    const withIt = build({ records: [...built, ...other, ...gateEnded("g1", "fac/12-1-g1", "failed")], statuses });
+    const without = build({ records: [...build1, ...other, workspace(OTHER, "g1", "fac/12-1-g1")], statuses });
+    const withIt = build({ records: [...build1, ...other, ...gateEnded("g1", "fac/12-1-g1", "failed")], statuses });
     expect(card(withIt, RUN).ended).toBeDefined();
     expect(card(without, RUN).ended).toBeUndefined();
     for (const c of COLUMNS) expect(keys(withIt, c)).toEqual(keys(without, c));
@@ -1307,7 +1307,7 @@ describe("ended gate session row", () => {
 
   it("joins no attention item to the card through the ended session's terminal or workspace", () => {
     const attention = [item("a1", { terminal: "t-g1" }), item("a2", { terminal: "g1" })];
-    const board = build({ records: [...built, ...gateEnded("g1", "fac/12-1-g1")], statuses: runs(gating()), attention });
+    const board = build({ records: [...build1, ...gateEnded("g1", "fac/12-1-g1")], statuses: runs(gating()), attention });
     expect(card(board, RUN).items).toEqual([]);
     expect(card(board, "a1").kind).toBe("alert");
     expect(card(board, "a2").kind).toBe("alert");
