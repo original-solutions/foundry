@@ -1176,3 +1176,169 @@ mod what_it_is_about {
         assert_eq!(rig.threads.questions().len(), 1);
     }
 }
+
+mod ruling_questions {
+    use foundry_proto::director_thread::DirectorEventKind;
+    use foundry_proto::factory::RunEvent;
+    use foundry_proto::messages::{COUNCIL_ASK_SINCE, RULING_COUNCIL_SINCE};
+    use foundry_proto::settings::DisputedFindingMode;
+
+    use super::super::super::Happened;
+    use super::*;
+    use crate::factory::ledger::events::Event;
+    use crate::factory::ledger::steps::{Ruled, Ruling, Step};
+
+    const HEAD: &str = "cb6b77800000000000000000000000000000000a";
+
+    fn run() -> RunId {
+        RunId::new(REPO, 7, 1).unwrap()
+    }
+
+    fn about(finding: &str) -> DirectorAct {
+        DirectorAct::Council {
+            question: format!("Does {finding} stand?"),
+            choices: vec!["It stands".into(), "It is wrong".into()],
+            leaning: 0,
+            why: "I cannot tell.".into(),
+            issues: Vec::new(),
+            runs: vec![run()],
+            commit: Some(HEAD.into()),
+        }
+    }
+
+    fn steps(rig: &Rig, steps: impl IntoIterator<Item = Step>) {
+        let events = (1..)
+            .zip(steps)
+            .map(|(ms, step)| {
+                let (name, data) = Event::StepChanged {
+                    step: step.to_string(),
+                }
+                .parts();
+                RunEvent {
+                    run: run(),
+                    generation: 1,
+                    ts: String::new(),
+                    ms,
+                    event: name.into(),
+                    data,
+                    cause: None,
+                }
+            })
+            .collect();
+        let mut store = rig.store.lock().unwrap();
+        store.write_own_run_events(machine(1), events).unwrap();
+    }
+
+    fn requested(k: u32) -> Step {
+        Step::RulingRequested {
+            k,
+            head: HEAD.into(),
+            machine: machine(2).to_string(),
+            ids: vec!["F1".into()],
+        }
+    }
+
+    fn ruled(k: u32, ruling: Ruled) -> Step {
+        Step::RulingSaved {
+            k,
+            comment: None,
+            rulings: vec![Ruling {
+                id: "F1".into(),
+                ruling,
+                reason: "I cannot tell.".into(),
+            }],
+        }
+    }
+
+    fn tells(rig: &Rig, actions: Vec<DirectorAct>) {
+        DirectorThread::new(rig.store.clone(), machine(1), shown(), ticking(T0, 1000))
+            .event(Happened {
+                project: Some(project()),
+                issue: Some(7.into()),
+                run: Some(run()),
+                event: DirectorEventKind::RulingSaved,
+                text: "The Director is unsure.".into(),
+                work: None,
+                actions,
+            })
+            .unwrap();
+    }
+
+    fn unsure(findings: &[&str]) -> Rig {
+        let rig = Rig::new();
+        rig.set(|settings| settings.director.disputed_finding = DisputedFindingMode::Rule);
+        steps(&rig, [requested(1), ruled(1, Ruled::Unsure)]);
+        tells(&rig, findings.iter().copied().map(about).collect());
+        rig
+    }
+
+    #[test]
+    fn a_question_an_event_carries_is_asked_once_at_its_commit() {
+        let mut rig = unsure(&["F1"]);
+        rig.tick();
+        let asked = rig.threads.questions();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1.commit.as_deref(), Some(HEAD));
+        assert!(asked[0].1.brief.contains("Does F1 stand?"));
+        assert!(!asked[0].1.brief.contains("I cannot tell."));
+        assert_eq!(rig.threads.question_since(), Some(RULING_COUNCIL_SINCE));
+        rig.hears(answered([Some(2); 3]));
+        rig.tick();
+        rig.restarts();
+        rig.tick();
+        let (state, council) = rig.only();
+        assert!(matches!(state, DirectorActionState::Done), "{state:?}");
+        assert_eq!(council.decided, Some(2));
+        assert_eq!(council.votes.len(), 3);
+        assert_eq!(rig.threads.questions().len(), 1);
+    }
+
+    #[test]
+    fn the_questions_of_one_event_are_asked_one_after_the_other() {
+        let mut rig = unsure(&["F1", "F2"]);
+        rig.tick();
+        assert_eq!(rig.threads.questions().len(), 1);
+        rig.hears(answered([Some(1); 3]));
+        rig.tick();
+        let asked = rig.threads.questions();
+        assert_eq!(asked.len(), 2);
+        assert!(asked[1].1.brief.contains("Does F2 stand?"));
+    }
+
+    #[test]
+    fn a_question_of_the_director_names_no_commit_and_asks_for_no_newer_machine() {
+        let mut rig = Rig::new();
+        rig.asks(1, &[question("Retry it?")]);
+        rig.tick();
+        assert_eq!(rig.threads.questions()[0].1.commit, None);
+        assert_eq!(rig.threads.question_since(), Some(COUNCIL_ASK_SINCE));
+    }
+
+    #[test]
+    fn turning_disputed_finding_off_ends_a_question_even_when_it_was_asked() {
+        for asked in [false, true] {
+            let mut rig = unsure(&["F1"]);
+            if asked {
+                rig.tick();
+                assert_eq!(rig.threads.questions().len(), 1);
+            }
+            rig.set(|settings| settings.director.disputed_finding = DisputedFindingMode::Off);
+            rig.tick();
+            assert_eq!(rig.threads.question_hold(), None);
+            assert_eq!(rig.only().0, acts::refused(TURNED_OFF));
+            assert_eq!(rig.threads.questions().len(), usize::from(asked));
+        }
+    }
+
+    #[test]
+    fn a_run_that_no_longer_waits_ends_its_question() {
+        for moved in [requested(2), ruled(1, Ruled::Wrong)] {
+            let mut rig = unsure(&["F1"]);
+            rig.tick();
+            steps(&rig, [moved]);
+            rig.tick();
+            assert_eq!(rig.threads.question_hold(), None);
+            assert_eq!(rig.only().0, acts::refused(RUN_MOVED_ON));
+        }
+    }
+}
