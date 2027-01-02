@@ -874,3 +874,32 @@ mod what_the_members_lack {
         assert_eq!(lacks(&served).await, json!({}));
     }
 }
+
+mod what_the_review_seats_lack {
+    use super::*;
+
+    async fn lacks(served: &Served) -> Value {
+        let (status, answer) = served.ask("GET /api/council/seats", String::new()).await;
+        assert_eq!(status, 200, "{answer}");
+        answer
+    }
+
+    #[tokio::test]
+    async fn the_account_no_machine_has_is_named_though_the_members_are_ready() {
+        let served = Served::new().await;
+        able(&served, &["two@example.com"]);
+        served.hold(whole_council().with(CouncilLens::Intent, with_account(on_grok())));
+        assert_eq!(
+            lacks(&served).await,
+            json!({ "missing": "No machine can run the council's seats: one@example.com is not signed in." })
+        );
+    }
+
+    #[tokio::test]
+    async fn ready_seats_lack_nothing_though_the_council_has_no_members() {
+        let served = Served::new().await;
+        able(&served, &["two@example.com"]);
+        served.hold(CouncilSettings::default().with(CouncilLens::Intent, on_grok()));
+        assert_eq!(lacks(&served).await, json!({}));
+    }
+}
