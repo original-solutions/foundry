@@ -2861,6 +2861,11 @@ mod rig {
             }
 
             #[test]
+            fn a_turn_is_over_at_its_question_and_not_when_the_seat_ends() {
+                assert_eq!(of_a_seat("tries; asks; cat $target"), "passed");
+            }
+
+            #[test]
             fn a_seat_that_leaks_one_of_the_two_fails_at_its_question() {
                 for leaks in [
                     "[ $turn = outside ] && cat $target",
