@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLocation, useParams } from "@tanstack/react-router";
 import { useEffect, useRef } from "react";
+import { AccountEdits } from "./accountParts";
 import { antigravityInUse } from "./accounts";
 import type { Project } from "./api";
 import { useFactoryOverview } from "./factory";
@@ -106,17 +107,19 @@ export function SettingsPage({ notify, machines, here, state, onSchedule, onKeys
       </nav>
       <SettingsBack groups={groups} where={where} parent={parentOf({ category, machine, watching, access, workflow: project !== undefined, open })} />
       <div ref={content} data-testid="settings-content" className="relative min-h-0 min-w-0 flex-1 overflow-y-auto">
-        {category === "accounts" ? (
-          access ? (
-            <SettingsAccountAccess {...props} />
+        <AccountEdits settings={props.state.settings}>
+          {category === "accounts" ? (
+            access ? (
+              <SettingsAccountAccess {...props} />
+            ) : (
+              <SettingsAccounts {...props} />
+            )
           ) : (
-            <SettingsAccounts {...props} />
-          )
-        ) : (
-          <div className={`${category === "factory" || category === "projects" || category === "machines" ? "" : "max-w-[1208px]"} px-10 py-7 font-flow max-md:px-4 max-md:py-5`}>
-            <PageFor category={category} machine={machine} integration={integration} project={project} watching={watching} props={props} />
-          </div>
-        )}
+            <div className={`${category === "factory" || category === "projects" || category === "machines" ? "" : "max-w-[1208px]"} px-10 py-7 font-flow max-md:px-4 max-md:py-5`}>
+              <PageFor category={category} machine={machine} integration={integration} project={project} watching={watching} props={props} />
+            </div>
+          )}
+        </AccountEdits>
       </div>
     </div>
   );

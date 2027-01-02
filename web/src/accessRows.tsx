@@ -1,12 +1,12 @@
 import { useMutation } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import { antigravityMachines } from "./accountCells";
-import { focusRing } from "./AccountDialog";
 import { another, type Accounts, type Ordered } from "./accountParts";
 import { grokAccounts, grokOn, isKey, olderForAntigravity, olderForGrok, payLabel, providerLabel, removeAccount, words, type Identity } from "./accounts";
 import type { AddProvider } from "./AddAccount";
 import type { AccountRecord } from "./generated/wire";
 import { lostFocus } from "./Modal";
+import { PowerSwitch } from "./Switch";
 
 export const machinesOf = (n: number) => `${n} machine${n === 1 ? "" : "s"}`;
 
@@ -115,33 +115,18 @@ export function accessLines(accounts: Accounts): AccessLine[] {
   });
 }
 
-export function AccessSwitch({ accounts, line: { identity, provider, on, ordered } }: { accounts: Accounts; line: AccessLine }) {
-  const id = useId();
-  const pending = accounts.held && accounts.reason === undefined;
-  const hold = (e: MouseEvent | KeyboardEvent) => {
-    if (pending) e.preventDefault();
-  };
+export function AccessSwitch({ accounts: { held, reason }, line: { identity, provider, on, ordered } }: { accounts: Accounts; line: AccessLine }) {
   return (
-    <label htmlFor={id} title={accounts.reason} className={`flex h-[26px] w-20 shrink-0 items-center justify-between ${accounts.reason ? "opacity-50" : ""}`}>
-      <span aria-hidden="true" className={`text-[14px] font-semibold ${on ? "text-(--set-ok-text)" : "text-(--set-muted)"}`}>
-        {on ? "On" : "Off"}
-      </span>
-      <span className="relative flex h-[26px] w-[46px]">
-        <input
-          id={id}
-          type="checkbox"
-          role="switch"
-          aria-label={`Use ${providerLabel(provider)} ${identity.email}`}
-          data-landing={identity.identity}
-          checked={on}
-          disabled={accounts.reason !== undefined}
-          aria-disabled={pending || undefined}
-          onClick={hold}
-          onChange={() => accounts.reason === undefined && ordered.act(identity, on ? "disable" : "enable")}
-          className={`size-full cursor-pointer appearance-none rounded-[13px] outline-1 outline-offset-[-1px] outline-solid disabled:cursor-default ${focusRing} ${on ? "bg-(--set-ok)/20 outline-(--set-ok)/60" : "bg-(--set-raised) outline-(--set-border)"}`}
-        />
-        <span aria-hidden="true" className={`pointer-events-none absolute top-[3px] size-5 rounded-[10px] ${on ? "left-[23px] bg-(--set-ok)" : "left-[3px] bg-(--set-dim)"}`} />
-      </span>
-    </label>
+    <span title={reason} className="flex shrink-0">
+      <PowerSwitch
+        size="large"
+        label={`Use ${providerLabel(provider)} ${identity.email}`}
+        landing={identity.identity}
+        checked={on}
+        disabled={reason !== undefined}
+        pending={held && reason === undefined}
+        onChange={(next) => ordered.act(identity, next ? "enable" : "disable")}
+      />
+    </span>
   );
 }

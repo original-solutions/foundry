@@ -8,7 +8,7 @@ import { providerLabel } from "./accounts";
 import { LockedReason } from "./SettingsFactory";
 import type { PageProps } from "./SettingsRow";
 
-const look = `flex h-[34px] shrink-0 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold whitespace-nowrap text-(--set-text) aria-disabled:opacity-50 ${outlined}`;
+const look = `flex h-[34px] shrink-0 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold whitespace-nowrap text-(--set-text) aria-disabled:opacity-50 ${outlined} ${focusRing}`;
 
 function RowAction({ wide, className = "", ...rest }: { wide?: boolean } & ComponentProps<"button">) {
   return <button type="button" {...rest} className={`${look} ${wide ? "w-[180px]" : "px-4"} ${className}`} />;

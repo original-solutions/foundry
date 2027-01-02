@@ -137,7 +137,7 @@ export function lastTerminalOn(records: AnyRecord[], machine: string, identity: 
   return last?.terminal;
 }
 
-export type Problem = { text: string; tone: "warn" | "err"; action?: { kind: "sign_in" } | { kind: "retry"; terminal?: string } };
+export type Problem = { text: string; tone: "warn" | "err"; action?: { kind: "sign_in" } | { kind: "retry"; terminal: string } };
 
 export function problemOf(records: AnyRecord[], row: TableRow, { record, machine }: AccountCell): Problem | undefined {
   const identity = row.identity;
@@ -151,5 +151,5 @@ export function problemOf(records: AnyRecord[], row: TableRow, { record, machine
   if (record.status !== "failed") return undefined;
   if (row.provider === "codex" && !isKey(identity.kind)) return { text: `Failed on ${machine.name}.`, tone: "err", action: { kind: "sign_in" } };
   const terminal = lastTerminalOn(records, machine.id, identity.identity);
-  return { text: `Failed on ${machine.name}.`, tone: "err", action: { kind: "retry", ...(terminal && { terminal }) } };
+  return { text: `Failed on ${machine.name}.`, tone: "err", ...(terminal && { action: { kind: "retry", terminal } }) };
 }

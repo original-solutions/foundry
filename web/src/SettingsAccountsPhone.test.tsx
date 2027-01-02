@@ -1,6 +1,6 @@
 import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { closeMenu, menuWords, openRowMenu, problemLines } from "./account-test-utils";
+import { closeMenu, menuWords, openRowMenu, problemLines } from "./test-accounts";
 import type { SharedSettings } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
 import { ACCOUNTS_SINCE, ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
@@ -74,6 +74,23 @@ describe("AI accounts on a phone", () => {
     expect(document.body.textContent).not.toMatch(/backup|fallback/i);
   });
 
+  it("opens the dialog for the account on the machine chosen in its menu", async () => {
+    await page(SettingsAccounts, [record("claude", "w4", "work")]);
+    openLine(rows("Claude accounts")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Sign in on name-w5" }));
+    const modal = within(await screen.findByTestId("add-account-modal"));
+    await waitFor(() => expect(modal.getByText(/work/)).toBeTruthy());
+    expect(modal.getByRole("button", { name: "Machine name-w5" })).toBeTruthy();
+  });
+
+  it("offers no Antigravity sign-in on a machine with an older Foundry", async () => {
+    const held = { w5: { logins: [], skill: false, default: null, gateway: null, vims: null, agents: [{ provider: "antigravity" as const, signed_in: false }] } };
+    await page(SettingsAccounts, [], undefined, ANTIGRAVITY_SINCE - 1, held);
+    openLine(rows("Antigravity accounts")[0]);
+    expect(screen.getByRole("menu").textContent).toContain("name-w5: Sign in");
+    expect(menuWords()).not.toContain("Sign in on name-w5");
+  });
+
   it("moves an account with the arrow keys and sends the order once", async () => {
     const reads = mockFetch(json(200, {}));
     await page(SettingsAccounts, [record("claude", "w4", "work"), record("claude", "w4", "home")], order(["work", "home"]));
@@ -119,6 +136,35 @@ describe("Account access on a phone", () => {
     expect(row.queryAllByRole("button").map((b) => b.textContent)).toEqual(signIns);
     expect(row.queryAllByRole("link").map((l) => l.getAttribute("aria-label"))).toEqual(links);
     for (const link of row.queryAllByRole("link")) expect(link.getAttribute("href")).toBe("/settings/machines/w5");
+  });
+
+  it("signs a Grok account in on its machine, and removes it after the confirmation", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page(SettingsAccountAccess, [record("grok", "w5", "gk", { status: "signed_out" })]);
+    const grok = () => within(rows("Grok accounts")[0]);
+    fireEvent.click(grok().getByRole("button", { name: "Sign in" }));
+    const modal = await screen.findByTestId("add-account-modal");
+    expect(within(modal).getByText("Sign in as gk")).toBeTruthy();
+    expect(within(modal).getByRole("button", { name: "Machine name-w5" })).toBeTruthy();
+    fireEvent.click(within(modal).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByTestId("add-account-modal")).toBeNull());
+    const before = sent(reads).length;
+    fireEvent.click(grok().getByRole("button", { name: "Remove" }));
+    const confirm = within(await screen.findByRole("alertdialog"));
+    expect(sent(reads)).toHaveLength(before);
+    fireEvent.click(confirm.getByRole("button", { name: /Remove/ }));
+    await waitFor(() => expect(sent(reads).slice(before)).toMatchObject([{ url: `/api/machines/w5/accounts/${encodeURIComponent("grok/w5/gk")}/remove`, method: "POST" }]));
+  });
+
+  it("removes an account from its menu after the confirmation", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page(SettingsAccountAccess, [record("claude", "w4", "work")]);
+    openRowMenu(rows("Claude and Codex accounts")[0]);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove" }));
+    const confirm = within(await screen.findByRole("alertdialog", { name: "Remove work?" }));
+    expect(sent(reads)).toEqual([]);
+    fireEvent.click(confirm.getByRole("button", { name: /Remove/ }));
+    await waitFor(() => expect(sent(reads)).toMatchObject([{ url: "/api/accounts/remove", method: "POST", body: { provider: "claude", identity: "org/work" } }]));
   });
 
   it("turns an account off, and shows a refused edit's reason", async () => {

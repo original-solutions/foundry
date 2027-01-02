@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cellState, firstChoice, startAccount } from "./accountMatrix";
+import { cellState, startAccount } from "./accountMatrix";
 import shared from "./first_choice_cases.json";
 import type { AccountKind, AccountRecord, AccountSettings, AccountStatus, Provider } from "./generated/wire";
 
@@ -35,8 +35,9 @@ const settingsOf = ({ provider, order, disabled, removed }: Case): AccountSettin
 describe("the first choice on a machine", () => {
   it.each(cases)("is the account a start there takes: $name", (one) => {
     const [records, settings, provider] = [recordsOf(one), settingsOf(one), one.provider as Provider];
-    expect(startAccount(records, settings, "here", provider)?.identity ?? null).toBe(one.chosen);
-    expect(firstChoice(records, settings, "here", provider)?.identity ?? null).toBe(one.starts ? one.chosen : null);
+    const chosen = startAccount(records, settings, "here", provider);
+    expect(chosen?.identity ?? null).toBe(one.chosen);
+    expect(chosen !== undefined && cellState(chosen, chosen, false) === "first").toBe(one.starts);
   });
 });
 

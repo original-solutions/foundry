@@ -8,7 +8,7 @@ import type { AnyRecord, MachineSample, SharedSettings } from "./api";
 import { emptyState, type MachineView } from "./fleet";
 import { ACCOUNTS_SINCE } from "./generated/limits";
 import type { AccountRecord } from "./generated/wire";
-import { cellNames, chooseAction, closeMenu, offers, openRowMenu, problemLines } from "./account-test-utils";
+import { cellNames, chooseAction, closeMenu, offers, openRowMenu, problemLines } from "./test-accounts";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settingsToFind } from "./settingSpots";

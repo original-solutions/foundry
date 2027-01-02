@@ -158,4 +158,51 @@ describe("Account access", () => {
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(reads).toHaveLength(0);
   });
+
+  it("turns an account off with Enter on its switch", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page([record("claude", "w4", "work")]);
+    fireEvent.keyDown(screen.getByRole("switch", { name: "Use Claude work" }), { key: "Enter" });
+    await waitFor(() => expect(reads).toMatchObject([{ url: "/api/accounts/disable", body: { provider: "claude", identity: "claude/work" } }]));
+  });
+
+  it("lists the Grok accounts and the Antigravity machines in the coordinator's order", async () => {
+    const agy: AgentHeld = { provider: "antigravity", signed_in: true };
+    await page([record("grok", "w4", "one"), record("grok", "w5", "two")], { machines: [machine("w4", { rank: 1 }), machine("w5", { rank: 0 })], held: { w4: holds(agy), w5: holds(agy) } });
+    expect(rows("Grok").map((li) => /name-w\d/.exec(li.textContent ?? "")?.[0])).toEqual(["name-w5", "name-w4"]);
+    expect(rows("Antigravity").map((li) => /name-w\d/.exec(li.textContent ?? "")?.[0])).toEqual(["name-w5", "name-w4"]);
+  });
+
+  it("removes a Grok account while the acting coordinator is older, for its machine does the removal", async () => {
+    const reads = mockFetch(json(200, {}));
+    await page([record("grok", "w4", "work")], { machines: [machine("w4"), machine("w5", { acting: true })], protocols: { w5: ACCOUNTS_SINCE - 1 } });
+    fireEvent.click(rowOf("Grok", "work").getByRole("button", { name: "Remove" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: /Remove/ }));
+    await waitFor(() => expect(reads).toMatchObject([{ url: `/api/machines/w4/accounts/${encodeURIComponent("grok/w4/work")}/remove`, method: "POST" }]));
+  });
+
+  describe("the order on the access page", () => {
+    const two = () => page([record("claude", "w4", "work"), record("claude", "w4", "home")], { shared: claudeOrder(["work", "home"]) });
+    const grip = (at: number) => within(rows("Claude and Codex")[at]).getByLabelText("Drag to reorder");
+    const swapped = { url: "/api/accounts/order", method: "POST", body: { provider: "claude", order: ["claude/home", "claude/work"] } };
+
+    it("moves an account up with the arrow key, in one request", async () => {
+      const reads = mockFetch(json(200, {}));
+      await two();
+      fireEvent.keyDown(grip(1), { key: "ArrowUp" });
+      await waitFor(() => expect(reads).toEqual([swapped]));
+    });
+
+    it("moves an account dropped on another, in one request", async () => {
+      const reads = mockFetch(json(200, {}));
+      await two();
+      const [first, second] = rows("Claude and Codex");
+      fireEvent.dragStart(grip(0));
+      fireEvent.dragEnter(second);
+      fireEvent.dragOver(second);
+      fireEvent.drop(second);
+      fireEvent.dragEnd(first);
+      await waitFor(() => expect(reads).toEqual([swapped]));
+    });
+  });
 });

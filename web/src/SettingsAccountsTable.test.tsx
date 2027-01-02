@@ -7,7 +7,7 @@ import { ACCOUNTS_SINCE, ANTIGRAVITY_SINCE, INSTALL_CLI_SINCE } from "./generate
 import type { AccountRecord, AgentHeld, GatewayKeys } from "./generated/wire";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { session, settings } from "./test-fixtures";
-import { endTest, FakeSocket, json, mockFetch, pageProps, renderApp, withFleet } from "./test-utils";
+import { accountOptions, endTest, FakeSocket, isPicked, json, mockFetch, pageProps, renderApp, withFleet } from "./test-utils";
 
 beforeEach(() => FakeSocket.install());
 afterEach(endTest);
@@ -47,6 +47,11 @@ function Page({ accounts, given }: { accounts: AccountRecord[]; given: Given }) 
   return withFleet(<SettingsAccounts {...pageProps({ state, machines: given.machines ?? [machine("w4"), machine("w5"), machine("mac")], here: "w4" })} />);
 }
 const page = (accounts: AccountRecord[], given: Given = {}) => renderApp(<Page accounts={accounts} given={given} />, "/settings/accounts");
+const ran = (owner: string, terminal: string, identity: string): AnyRecord => {
+  const record = session(owner, `s-${terminal}`, "ws", terminal);
+  if (record.kind !== "session") throw new Error("not a session");
+  return { ...record, body: { ...record.body, account: { identity, directory: "/h" } } };
+};
 const ordered = (...emails: string[]) => ({ accounts: { providers: { claude: { order: emails.map((e) => `org/${e}`) } } } });
 const cell = (name: string) => screen.getByRole("button", { name });
 const row = (provider: string, name: string) => within(screen.getByRole("list", { name: `${provider} accounts` })).getAllByRole("listitem").find((li) => within(li).queryByTestId("account-email")?.textContent === name)!;
@@ -91,6 +96,12 @@ describe("the table of accounts and machines", () => {
   it("has one column for each listed machine, in the coordinator's order", async () => {
     await page([claude("w4", "a@x.dev")], { machines: [machine("z"), { ...machine("left"), listed: false }, machine("w4")] });
     expect(screen.getAllByTestId("machine-column").map((c) => c.textContent)).toEqual(["name-z", "name-w4"]);
+  });
+
+  it("puts the columns in the coordinator's order when the fleet lists its machines in another, with unranked machines last", async () => {
+    await page([claude("w4", "a@x.dev")], { machines: [machine("new"), { ...machine("w4"), rank: 2 }, { ...machine("w5"), rank: 0 }, { ...machine("mac"), rank: 1 }] });
+    expect(screen.getAllByTestId("machine-column").map((c) => c.textContent)).toEqual(["name-w5", "name-mac", "name-w4", "name-new"]);
+    expect(cells("Claude", "a@x.dev")[2]).toBe("a@x.dev on name-w4: First choice");
   });
 
   it("dims an offline machine and its cells, which do nothing", async () => {
@@ -140,10 +151,44 @@ describe("what a cell does", () => {
     expect(menu.getByRole("menuitem", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
   });
 
-  it("offers Try again from a cell whose key failed", async () => {
-    await page([key("w4", "team", "failed")]);
+  it("offers Try again from a cell whose key failed, in the last session that used the key there", async () => {
+    await page([key("w4", "team", "failed")], { records: [ran("w5", "t7", "key/team"), ran("w4", "t9", "key/team")] });
     const menu = await menuOf(cell("team on name-w4: Failed"));
-    expect(menu.getByRole("menuitem", { name: "Try again" })).toBeTruthy();
+    expect(menu.getByRole("menuitem", { name: "Try again" }).getAttribute("href")).toBe("/terminals/t9");
+  });
+
+  it("offers no Try again for a failed key that no session on the machine used", async () => {
+    await page([key("w4", "team", "failed")], { records: [ran("w5", "t7", "key/team")] });
+    expect(screen.getAllByTestId("status-line").map((l) => l.textContent)).toEqual(["teamFailed on name-w4."]);
+    const menu = await menuOf(cell("team on name-w4: Failed"));
+    expect(menu.queryByRole("menuitem", { name: "Try again" })).toBeNull();
+  });
+
+  it("opens the key's form with the cell's machine picked", async () => {
+    await page([key("w4", "team")]);
+    fireEvent.click(cell("team on name-w5: Sign in"));
+    await screen.findByTestId("add-account-modal");
+    expect(accountOptions("Machine").filter(isPicked).map((option) => option.textContent)).toEqual([expect.stringContaining("name-w5")]);
+  });
+
+  it.each([
+    [INSTALL_CLI_SINCE - 1, "Not installed", false],
+    [INSTALL_CLI_SINCE, "Sign in", true],
+  ] as const)("on a machine without codex at protocol %s has the cell %s", async (w5, state, opens) => {
+    await page([codex("w4", "work")], { machines: [machine("w4"), machine("w5")], held: { w4: holds(null, { provider: "codex" }), w5: holds(null) }, protocols: { w5 } });
+    const other = cell(`work on name-w5: ${state}`);
+    expect(other.getAttribute("aria-disabled")).toBe(opens ? null : "true");
+    fireEvent.click(other);
+    expect(screen.queryByTestId("add-account-modal") !== null).toBe(opens);
+  });
+
+  it("opens no Antigravity sign-in on a machine with an older Foundry, and says why", async () => {
+    await page([], { machines: [machine("w4"), machine("w5")], held: { w5: holds(null, { provider: "antigravity", signed_in: false }) }, protocols: { w5: ANTIGRAVITY_SINCE - 1 } });
+    const old = cell("Google account on name-w5: Sign in");
+    expect(old.getAttribute("aria-disabled")).toBe("true");
+    expect(old.title).toMatch(/older Foundry/);
+    fireEvent.click(old);
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("does nothing on a cell that is not known yet", async () => {
@@ -190,7 +235,7 @@ describe("a problem on a machine", () => {
   });
 
   it("writes one line for each account and machine, with today's words and action", async () => {
-    const records: AnyRecord[] = [session("w5", "s1", "ws", "t9")];
+    const records: AnyRecord[] = [session("w5", "s1", "ws", "t9"), ran("w4", "t8", "key/team")];
     await page([claude("w4", "a@x.dev", "signed_out"), claude("w5", "a@x.dev", "at_limit", { at_limit: { session: "s1", name: "fix" } }), key("w4", "team", "failed")], { records });
     const lines = screen.getAllByTestId("status-line");
     expect(lines.map((l) => l.textContent)).toEqual([

@@ -352,6 +352,8 @@ export const offlineCount = (machines: readonly Pick<MachineView, "status">[]): 
 
 export const rankedMachines = <M extends Pick<MachineView, "rank">>(machines: readonly M[]): M[] => machines.filter((m) => m.rank !== undefined).sort((a, b) => a.rank! - b.rank!);
 
+export const inCoordinatorOrder = <M extends Pick<MachineView, "rank">>(machines: readonly M[]): M[] => [...rankedMachines(machines), ...machines.filter((m) => m.rank === undefined)];
+
 export const waitingReleases = (machines: readonly MachineView[]): { machine: MachineView; tag: string }[] =>
   machines.flatMap((m) => (m.listed && m.sample?.update_ready ? [{ machine: m, tag: m.sample.update_ready }] : []));
 

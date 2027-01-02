@@ -6,7 +6,7 @@ import { AGENT_PROVIDERS_SINCE, INSTALL_CLI_SINCE } from "./generated/limits";
 import type { AccountRecord, AgentHeld, MachineHeld } from "./generated/wire";
 import type { MachineSample, SharedSettings } from "./api";
 import { outlined } from "./AccountDialog";
-import { cellNames, chooseAction, offers, problemLines } from "./account-test-utils";
+import { cellNames, chooseAction, offers, problemLines } from "./test-accounts";
 import { SettingsAccountAccess } from "./SettingsAccountAccess";
 import { SettingsAccounts } from "./SettingsAccounts";
 import { settings } from "./test-fixtures";

@@ -1,7 +1,8 @@
-import { DropdownMenu, RadioGroup } from "radix-ui";
+import { DropdownMenu } from "radix-ui";
 import { useId, type CSSProperties } from "react";
 import { EFFORTS, providerLabel, startEffort } from "./accounts";
-import { outlined } from "./AddAccount";
+import { focusRing } from "./AccountDialog";
+import { outlined, Segments } from "./AddAccount";
 import { ignoreWhile, menu, menuItem, menuKeys, type Accounts } from "./accountParts";
 import { ChevronDownIcon, PhoneChevronDownIcon } from "./accountTableIcons";
 import { EffortPicker } from "./EffortPicker";
@@ -9,7 +10,7 @@ import { ModelPicker } from "./ModelPicker";
 import { defaultsCopy, effortHelp } from "./settingSpots";
 
 const label = "text-[12px] font-semibold text-(--set-muted) max-md:text-[13px] max-md:font-normal";
-const control = `flex h-10 w-full items-center gap-2 rounded-[7px] bg-(--set-card) px-[13px] text-left text-[14px] font-medium text-(--set-text) aria-disabled:opacity-50 max-md:h-[49px] max-md:rounded-[9px] max-md:px-3.5 max-md:text-[15px] ${outlined}`;
+const control = `flex h-10 w-full items-center gap-2 rounded-[7px] bg-(--set-card) px-[13px] text-left text-[14px] font-medium text-(--set-text) aria-disabled:opacity-50 max-md:h-[49px] max-md:rounded-[9px] max-md:px-3.5 max-md:text-[15px] ${outlined} ${focusRing}`;
 
 export const providerHelp = "Where new sessions get their model.";
 
@@ -96,26 +97,13 @@ export function EffortControl({ accounts }: { accounts: Accounts }) {
   );
 }
 
+const segments = EFFORTS.map((effort) => ({ value: effort, label: effort }));
+
 export function EffortSegments({ accounts }: { accounts: Accounts }) {
-  const id = useId();
   const { defaults, held, reason, choose } = accounts;
   return (
     <div data-land="effort" className="flex flex-col" title={reason ?? effortHelp(defaults.effort)}>
-      <span id={id} className="text-[15px] leading-[18px] font-semibold text-(--set-text)">
-        {defaultsCopy.effort.label}
-      </span>
-      <RadioGroup.Root
-        aria-labelledby={id}
-        aria-disabled={held || undefined}
-        value={defaults.effort}
-        onValueChange={(effort) => !held && choose({ effort })}
-        className="mt-[11px] flex h-[49px] w-full gap-0.5 rounded-[10px] bg-(--set-raised) p-1 aria-disabled:opacity-50">
-        {EFFORTS.map((effort) => (
-          <RadioGroup.Item key={effort} value={effort} aria-label={effort} className="h-[41px] min-w-0 flex-1 rounded-[7px] text-[14px] font-semibold text-(--set-muted) data-[state=checked]:bg-(--set-accent) data-[state=checked]:text-(--set-on-accent)">
-            {effort}
-          </RadioGroup.Item>
-        ))}
-      </RadioGroup.Root>
+      <Segments label={defaultsCopy.effort.label} options={segments} value={EFFORTS.find((effort) => effort === defaults.effort)} onChoose={(effort) => effort !== defaults.effort && choose({ effort })} pending={held} className="" />
       {odd(defaults.effort) && <p className="pt-1.5 text-[13px] text-(--set-warn)">{`${defaults.effort}: ${effortHelp(defaults.effort)}`}</p>}
     </div>
   );

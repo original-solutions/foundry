@@ -9,11 +9,6 @@ export function startAccount(records: AccountRecord[] | undefined, settings: Acc
     .find((signin) => signin.machine === machine && signin.record.kind !== "unknown")?.record;
 }
 
-export function firstChoice(records: AccountRecord[] | undefined, settings: AccountSettings | undefined, machine: string, provider: Provider): AccountRecord | undefined {
-  const chosen = startAccount(records, settings, machine, provider);
-  return chosen?.status === "ready" ? chosen : undefined;
-}
-
 export function cellState(record: AccountRecord | undefined, chosen: AccountRecord | undefined, missing: boolean): CellState {
   if (record === undefined) return missing ? "not_installed" : "sign_in";
   if (record.status !== "ready") return record.status;

@@ -4,19 +4,19 @@ import { accountRows, antigravityRow, columnsOf } from "./accountCells";
 import { DefaultsBand, providerHelp } from "./AccountDefaults";
 import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { Legend, ProblemLines } from "./accountMenu";
-import { mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
+import { eachMachine, mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
 import { PhoneAccounts } from "./AccountPhone";
 import { AccountTable, DisabledLine } from "./AccountTable";
-import { ArrowUpRightIcon, BigArrowUpRightIcon, NoteIcon } from "./accountTableIcons";
+import { NoteIcon } from "./accountTableIcons";
 import { PlusIcon } from "./accountIcons";
 import { useLanding } from "./landing";
+import { ArrowUpRightIcon as BigArrowUpRightIcon } from "./machineIcons";
 import { LockedReason } from "./SettingsFactory";
 import { pageAction, type PageProps } from "./SettingsRow";
 import { spotOn } from "./settingSpots";
+import { ArrowUpRightIcon } from "./workflowIcons";
 
 export { menu, menuItem } from "./accountParts";
-
-export const eachMachine = "Each machine uses the first account in the list that was added there.";
 
 function Note({ children }: { children: ReactNode }) {
   return (
@@ -41,7 +41,7 @@ function Desktop({ accounts }: { accounts: Accounts }) {
           <h2 className="text-[22px] font-semibold whitespace-nowrap text-(--set-text)">AI accounts</h2>
           <p className="w-full text-[13px] leading-[18px] text-(--set-muted)">Choose how sessions start and manage which accounts each machine can use.</p>
         </div>
-        <Link to="/settings/accounts/access" className={`mt-[5px] flex h-[34px] w-[205px] shrink-0 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold text-(--set-text) ${outlined}`}>
+        <Link to="/settings/accounts/access" className={`mt-[5px] flex h-[34px] w-[205px] shrink-0 items-center justify-center rounded-md bg-(--set-card) text-[13px] font-semibold text-(--set-text) ${outlined} ${focusRing}`}>
           Provider access →
         </Link>
         <span aria-hidden="true" className="min-w-0 flex-[0_1_183px]" />

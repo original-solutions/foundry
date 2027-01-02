@@ -4,30 +4,19 @@ import { useId, useRef, type ReactNode } from "react";
 import { AccessSwitch, accessLines, antigravityLines, machinesOf, useGrokLines, type AccessLine } from "./accessRows";
 import { accountRows, antigravityRow, problemOf, type AccountCell, type TableRow } from "./accountCells";
 import { EffortSegments, ModelControl, ProviderControl } from "./AccountDefaults";
-import { focusRing, outlined } from "./AccountDialog";
+import { focusRing } from "./AccountDialog";
 import { PlusIcon } from "./accountIcons";
 import { asksSignIn, MenuContent, ProblemLines, Retry, RowItems, signInTo } from "./accountMenu";
-import { menuItem, Refusal, type Accounts, type Ordered } from "./accountParts";
+import { eachMachine, menuItem, Refusal, type Accounts, type Ordered } from "./accountParts";
 import { providerLabel } from "./accounts";
-import { ChevronRightIcon } from "./accountTableIcons";
 import { DisabledLine } from "./AccountTable";
+import { PhoneHeading, phoneCard, phoneLink, phoneRow, phoneSub } from "./MachinePhone";
 import { LockedReason } from "./SettingsFactory";
+import { ChevronRightIcon } from "./workflowIcons";
 
-const card = `flex w-full flex-col overflow-hidden rounded-xl bg-(--set-card) ${outlined}`;
 const words = "text-[14px] leading-[19px] text-(--set-muted)";
-const go = `shrink-0 rounded text-[13px] font-semibold whitespace-pre text-(--set-accent-text) ${focusRing}`;
-const second = "truncate text-[12.5px] text-(--set-muted)";
-
-function Title({ children, id, link }: { children: ReactNode; id?: string; link?: ReactNode }) {
-  return (
-    <div className="flex w-full items-center justify-between gap-3">
-      <h3 id={id} className="text-[17px] text-(--set-text)">
-        {children}
-      </h3>
-      {link}
-    </div>
-  );
-}
+const go = `${phoneLink} rounded ${focusRing}`;
+const second = `truncate ${phoneSub}`;
 
 function AddButton({ accounts: { holdAdd, setAdding }, className }: { accounts: Accounts; className: string }) {
   return (
@@ -41,8 +30,6 @@ function AddButton({ accounts: { holdAdd, setAdding }, className }: { accounts: 
     </button>
   );
 }
-
-const Divider = ({ inset = "left-[52px]" }: { inset?: string }) => <span aria-hidden="true" className={`absolute top-0 right-0 h-px bg-(--set-border) ${inset}`} />;
 
 function CellLine({ accounts, row, cell }: { accounts: Accounts; row: TableRow; cell: AccountCell }) {
   const action = problemOf(accounts.state.records, row, cell)?.action;
@@ -77,8 +64,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
   const under = [row.second, row.cells.some((cell) => cell.state === "first") && identity ? "First choice" : undefined].filter(Boolean).join(" · ");
   const on = identity ? identity.signins.length : row.cells.filter((cell) => cell.state === "first").length;
   return (
-    <li className={`relative flex items-center ${under ? "h-[69px]" : "h-[54px]"}`} {...(identity && ordered?.dropTarget(identity.identity))}>
-      {position > 1 && <Divider />}
+    <li className={`${phoneRow} gap-0! px-0! before:left-[52px]! ${under ? "h-[69px]" : "h-[54px]"}`} {...(identity && ordered?.dropTarget(identity.identity))}>
       {identity && ordered ? (
         <button
           type="button"
@@ -120,25 +106,24 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
 function ProviderList({ accounts, label, rows, ordered }: { accounts: Accounts; label: string; rows: TableRow[]; ordered?: Ordered }) {
   const heading = useId();
   return (
-    <section aria-labelledby={heading} className="flex w-full flex-col gap-[13px] pt-[27px]">
-      <Title id={heading}>{label}</Title>
+    <section aria-labelledby={heading} className="w-full">
+      <PhoneHeading id={heading}>{label}</PhoneHeading>
       {rows.length > 0 ? (
-        <ul aria-label={`${label} accounts`} className={card}>
+        <ul aria-label={`${label} accounts`} className={phoneCard}>
           {rows.map((row, at) => (
             <AccountLine key={row.key} accounts={accounts} row={row} position={at + 1} ordered={ordered} />
           ))}
         </ul>
       ) : (
-        <p className={words}>{`No ${label} accounts`}</p>
+        <p className={`mt-3.5 ${words}`}>{`No ${label} accounts`}</p>
       )}
     </section>
   );
 }
 
-function CardLink({ children, first, ...rest }: { first?: boolean; children: ReactNode } & LinkProps) {
+function CardLink({ children, ...rest }: { children: ReactNode } & LinkProps) {
   return (
-    <Link {...rest} className={`relative flex h-[54px] items-center justify-between px-3.5 text-[15px] text-(--set-text) ${focusRing}`}>
-      {!first && <Divider inset="left-3.5" />}
+    <Link {...rest} className={`${phoneRow} h-[54px] justify-between text-[15px] text-(--set-text) ${focusRing}`}>
       <span>{children}</span>
       <ChevronRightIcon className="text-(--set-dim)" />
     </Link>
@@ -154,15 +139,15 @@ export function PhoneAccounts({ accounts }: { accounts: Accounts }) {
     <div className="flex w-full min-w-0 flex-col pb-8">
       <h2 className="text-[26px] text-(--set-text)">AI accounts</h2>
       <p className={`pt-3.5 ${words}`}>Manual sessions and schedules use these defaults. Factory runs use their own settings.</p>
-      <div className="flex flex-col gap-[15px] pt-[26px]">
-        <Title
-          link={
+      <div className="flex flex-col gap-[15px]">
+        <PhoneHeading
+          action={
             <Link to="/settings/$category" params={{ category: "factory" }} className={go}>
               {"Factory  →"}
             </Link>
           }>
           Session defaults
-        </Title>
+        </PhoneHeading>
         <ProviderControl accounts={accounts} phone />
         <ModelControl accounts={accounts} phone />
         <EffortSegments accounts={accounts} />
@@ -170,30 +155,30 @@ export function PhoneAccounts({ accounts }: { accounts: Accounts }) {
         {refusal?.where === "defaults" && <Refusal message={refusal.message} className="" />}
       </div>
       <AddButton accounts={accounts} className="mt-3.5" />
-      <div className="flex flex-col gap-[13px] pt-6">
-        <Title
-          link={
+      <div className="flex flex-col gap-[13px]">
+        <PhoneHeading
+          action={
             <Link to="/settings/accounts/access" className={go}>
               {"Access  →"}
             </Link>
           }>
           Account priority
-        </Title>
-        <p className={words}>Drag to reorder within each provider. Each machine uses the first account in the list that was added there.</p>
+        </PhoneHeading>
+        <p className={words}>{`Drag to reorder within each provider. ${eachMachine}`}</p>
         {refusal && refusal.where !== "defaults" && <Refusal message={refusal.message} className="" />}
       </div>
       <ProviderList accounts={accounts} label={providerLabel("claude")} rows={claude.enabled} ordered={accounts.provider("claude")} />
       <ProviderList accounts={accounts} label={providerLabel("codex")} rows={codex.enabled} ordered={accounts.provider("codex")} />
       <ProviderList accounts={accounts} label={providerLabel("antigravity")} rows={[antigravity]} />
-      <div className="flex flex-col gap-3 py-5">
+      <div className="flex flex-col gap-3 pt-5 pb-1.5">
         <ProblemLines accounts={accounts} rows={[...claude.enabled, ...codex.enabled, antigravity]} />
         <DisabledLine count={claude.disabled.length + codex.disabled.length} />
         {reason && <LockedReason reason={reason} className="" />}
         <p className={words}>Each machine uses its active Google login. Run /logout to switch accounts.</p>
         <p className={words}>Claude accounts have separate homes. CLAUDE.md, MCP servers and commands in ~/.claude don’t carry over.</p>
       </div>
-      <nav aria-label="More about accounts" className={card}>
-        <CardLink first to="/settings/accounts/access">
+      <nav aria-label="More about accounts" className={phoneCard}>
+        <CardLink to="/settings/accounts/access">
           Grok and provider access
         </CardLink>
         <CardLink to="/settings/$category" params={{ category: "machines" }}>
@@ -211,12 +196,12 @@ const Chevron = () => <ChevronRightIcon className="text-(--set-dim)" />;
 function Group({ title, label, empty, children }: { title: string; label: string; empty?: string; children: ReactNode }) {
   const heading = useId();
   return (
-    <section aria-labelledby={heading} className="flex w-full flex-col gap-[13px] pt-[27px]">
-      <Title id={heading}>{title}</Title>
+    <section aria-labelledby={heading} className="w-full">
+      <PhoneHeading id={heading}>{title}</PhoneHeading>
       {empty ? (
-        <p className={words}>{empty}</p>
+        <p className={`mt-3.5 ${words}`}>{empty}</p>
       ) : (
-        <ul aria-label={label} className={card}>
+        <ul aria-label={label} className={phoneCard}>
           {children}
         </ul>
       )}
@@ -224,12 +209,11 @@ function Group({ title, label, empty, children }: { title: string; label: string
   );
 }
 
-function AccessRow({ accounts, line, first }: { accounts: Accounts; line: AccessLine; first: boolean }) {
+function AccessRow({ accounts, line }: { accounts: Accounts; line: AccessLine }) {
   const { identity, provider, position, on, ordered, elsewhere, detail } = line;
   const from = useRef<HTMLButtonElement>(null);
   return (
-    <li className="relative flex min-h-[69px] items-center gap-2.5 px-3.5" {...(on ? ordered.dropTarget(identity.identity) : {})}>
-      {!first && <Divider inset="left-3.5" />}
+    <li className={`${phoneRow} min-h-[69px]`} {...(on ? ordered.dropTarget(identity.identity) : {})}>
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span data-testid="access-account" title={identity.email} className="truncate text-[15px] text-(--set-text)">{`${providerLabel(provider)} · ${identity.email}`}</span>
         <span data-testid="access-detail" className={second}>
@@ -267,9 +251,8 @@ export function PhoneAccess({ accounts }: { accounts: Accounts }) {
     <div className="flex w-full min-w-0 flex-col pb-8">
       <h2 className="text-[26px] text-(--set-text)">Account access</h2>
       <Group title={providerLabel("grok")} label="Grok accounts" empty={grok.length === 0 ? "No Grok accounts" : undefined}>
-        {grok.map((line, at) => (
-          <li key={line.account.id} className="relative flex min-h-[69px] items-center gap-3 px-3.5">
-            {at > 0 && <Divider inset="left-3.5" />}
+        {grok.map((line) => (
+          <li key={line.account.id} className={`${phoneRow} min-h-[69px]`}>
             <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span title={line.account.email} className="truncate text-[15px] text-(--set-text)">
                 {line.account.email}
@@ -294,9 +277,8 @@ export function PhoneAccess({ accounts }: { accounts: Accounts }) {
         ))}
       </Group>
       <Group title={providerLabel("antigravity")} label="Antigravity machines" empty={antigravity.length === 0 ? "No machine has reported its Antigravity yet" : undefined}>
-        {antigravity.map(({ id, name, status, older, signIn, settings }, at) => (
-          <li key={id} className="relative flex min-h-[54px] items-center gap-3 px-3.5">
-            {at > 0 && <Divider inset="left-3.5" />}
+        {antigravity.map(({ id, name, status, older, signIn, settings }) => (
+          <li key={id} className={`${phoneRow} min-h-[54px]`}>
             <span className={`flex min-w-0 flex-1 flex-col gap-1 ${older ? "py-2" : ""}`}>
               <span title={name} className="truncate text-[15px] text-(--set-text)">
                 {name}
@@ -320,8 +302,8 @@ export function PhoneAccess({ accounts }: { accounts: Accounts }) {
         ))}
       </Group>
       <Group title="Claude and Codex" label="Claude and Codex accounts" empty={lines.length === 0 ? "No Claude or Codex accounts" : undefined}>
-        {lines.map((line, at) => (
-          <AccessRow key={`${line.provider} ${line.identity.identity}`} accounts={accounts} line={line} first={at === 0} />
+        {lines.map((line) => (
+          <AccessRow key={`${line.provider} ${line.identity.identity}`} accounts={accounts} line={line} />
         ))}
       </Group>
       {reason && <LockedReason reason={reason} className="pt-3" />}

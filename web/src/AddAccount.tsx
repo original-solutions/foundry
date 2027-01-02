@@ -309,7 +309,10 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   const [typed, setTyped] = useState("");
   const [address, setAddress] = useState("");
   const [secret, setSecret] = useState("");
-  const [ticked, setTicked] = useState<Record<string, boolean>>({});
+  const [ticked, setTicked] = useState<Record<string, boolean>>(() => {
+    const asked = machines.find((m) => m.id === open.selected && m.status === "online" && !open.held?.includes(m.id));
+    return asked ? { [asked.id]: true } : {};
+  });
   const [doubted, setDoubted] = useState<Record<string, boolean>>({});
   const [outcomes, setOutcomes] = useState<Record<string, KeyOutcome>>({});
   const held = new Set(open.held ?? []);
@@ -409,20 +412,37 @@ function KeyForm({ provider, endpoint, open, machines, sending, onSending }: { p
   );
 }
 
-function Segments<T extends string>({ label, options, value, onChoose, disabled }: { label: string; options: { value: T; label: string }[]; value: T; onChoose: (value: T) => void; disabled: boolean }) {
+export function Segments<T extends string>({
+  label,
+  options,
+  value,
+  onChoose,
+  disabled = false,
+  pending = false,
+  className = "mt-4 -mb-0.5",
+}: {
+  label: string;
+  options: { value: T; label: string }[];
+  value: T | undefined;
+  onChoose: (value: T) => void;
+  disabled?: boolean;
+  pending?: boolean;
+  className?: string;
+}) {
+  const entry = value ?? options[0]?.value;
   return (
-    <div className="mt-4 -mb-0.5 flex shrink-0 flex-col gap-[11px]">
+    <div className={`flex shrink-0 flex-col gap-[11px] ${className}`}>
       <span className="px-0.5 text-[15px] font-semibold text-(--set-text)">{label}</span>
-      <div role="radiogroup" aria-label={label} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex h-[49px] rounded-[10px] bg-(--set-raised) p-1 ${outlined}`}>
+      <div role="radiogroup" aria-label={label} aria-disabled={pending || undefined} onKeyDown={(event) => rove(event, "[role=radio]:not(:disabled)")?.click()} className={`flex h-[49px] rounded-[10px] bg-(--set-raised) p-1 aria-disabled:opacity-50 ${outlined}`}>
         {options.map((option) => (
           <button
             key={option.value}
             type="button"
             role="radio"
             aria-checked={option.value === value}
-            tabIndex={option.value === value ? 0 : -1}
+            tabIndex={option.value === entry ? 0 : -1}
             disabled={disabled}
-            onClick={() => onChoose(option.value)}
+            onClick={() => !pending && onChoose(option.value)}
             className={`flex flex-1 items-center justify-center rounded-[7px] text-[14px] font-semibold whitespace-nowrap disabled:opacity-50 ${focusRing} ${option.value === value ? "bg-(--set-accent) text-(--set-on-accent)" : "text-(--set-muted)"}`}
           >
             {option.label}

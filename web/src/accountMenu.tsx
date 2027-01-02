@@ -4,7 +4,7 @@ import { type ComponentProps, type ReactNode, type RefObject } from "react";
 import { XIcon } from "./accountIcons";
 import { problemOf, stateWords, type AccountCell, type Problem, type TableRow } from "./accountCells";
 import type { CellState } from "./accountMatrix";
-import { another, menu, menuItem, type Accounts } from "./accountParts";
+import { another, keyOf, menu, menuItem, type Accounts } from "./accountParts";
 import { CheckIcon, CircleIcon, ClockIcon, MinusIcon, PlusIcon } from "./accountTableIcons";
 import type { AddAccountOpen, AddProvider } from "./AddAccount";
 
@@ -30,11 +30,11 @@ export const asksSignIn = (state: CellState) => state === "sign_in" || state ===
 
 export function signInTo({ provider, identity }: TableRow, { machine, state }: AccountCell): AddAccountOpen {
   const open = { provider: provider as AddProvider, selected: machine.id, email: identity?.email, ...(state === "sign_in" && { held: identity?.signins.map((s) => s.machine) }) };
-  return identity && (identity.kind === "api_key" || identity.kind === "endpoint") ? { ...open, method: identity.kind, id: identity.identity.replace(/^key\//, "") } : open;
+  return { ...open, ...keyOf(identity) };
 }
 
-export function Retry({ terminal, ...rest }: { terminal?: string } & Omit<ComponentProps<"a">, "href">) {
-  return terminal ? <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} {...rest} /> : <Link to="/" {...rest} />;
+export function Retry({ terminal, ...rest }: { terminal: string } & Omit<ComponentProps<"a">, "href">) {
+  return <Link to="/terminals/$terminalId" params={{ terminalId: terminal }} {...rest} />;
 }
 
 export function RowItems({ accounts, row, from }: { accounts: Accounts; row: TableRow; from: RefObject<HTMLElement | null> }) {

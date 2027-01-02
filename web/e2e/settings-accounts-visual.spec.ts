@@ -187,7 +187,7 @@ for (const theme of themes) {
         const button = (card: string, at: number, name: string) => row(card, at).getByRole("button", { name, exact: true });
         const both = "Claude and Codex";
         return {
-          remove: [button("Grok", 0, "Remove"), button("Grok", 1, "Remove"), ...[0, 1, 2].flatMap((at) => [button(both, at, "Remove"), row(both, at).locator("label")]), button(both, 1, "Sign in elsewhere"), button(both, 2, "Sign in elsewhere")],
+          remove: [button("Grok", 0, "Remove"), button("Grok", 1, "Remove"), ...[0, 1, 2].flatMap((at) => [button(both, at, "Remove"), row(both, at).getByRole("switch").locator("xpath=..")]), button(both, 1, "Sign in elsewhere"), button(both, 2, "Sign in elsewhere")],
         };
       },
     });

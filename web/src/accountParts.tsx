@@ -1,9 +1,11 @@
 import { useMutation } from "@tanstack/react-query";
 import { AlertDialog } from "radix-ui";
-import { useCallback, useEffect, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type KeyboardEvent, type RefObject, type SyntheticEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { fullOrder, groupAccounts, isKey, moved, saveDefaults, saveOrder, sendAction, sessionDefaults, withAction, withDefaults, withOrder, type AccountAction, type Identity } from "./accounts";
+import { focusRing } from "./AccountDialog";
 import { AddAccount, outlined, useAntigravitySignIn, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import type { AccountKind, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
+import { inCoordinatorOrder } from "./fleet";
 import { lostFocus } from "./Modal";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import type { PageProps } from "./SettingsRow";
@@ -32,7 +34,7 @@ export function RowButton({ children, danger, pending, onClick, ...rest }: { chi
         ignoreWhile(pending ?? false)(e);
         if (!e.defaultPrevented) onClick?.(e);
       }}
-      className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap aria-disabled:opacity-50 ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined}`}>
+      className={`flex h-7 items-center rounded-md px-2.5 text-[12px] font-medium whitespace-nowrap aria-disabled:opacity-50 ${danger ? "text-(--set-err)" : "text-(--set-text)"} ${outlined} ${focusRing}`}>
       {children}
     </button>
   );
@@ -80,11 +82,19 @@ function RemoveDialog({ asked, open, pending, onClose, fallback }: { asked: Remo
   );
 }
 
+export const eachMachine = "Each machine uses the first account in the list that was added there.";
+
+export function keyOf(identity: Identity | undefined): Pick<AddAccountOpen, "method" | "id"> | undefined {
+  if (identity?.kind !== "api_key" && identity?.kind !== "endpoint") return undefined;
+  return { method: identity.kind, id: identity.identity.replace(/^key\//, "") };
+}
+
 export function another(identity: Identity, provider: AddProvider, machines: string[]): { words: string; open: AddAccountOpen } | undefined {
   const held = identity.signins.map((s) => s.machine);
   if (machines.every((m) => held.includes(m))) return undefined;
   const open = { provider, held, email: identity.email };
-  if (identity.kind === "api_key" || identity.kind === "endpoint") return { words: "Add to another machine", open: { ...open, method: identity.kind, id: identity.identity.replace(/^key\//, "") } };
+  const key = keyOf(identity);
+  if (key) return { words: "Add to another machine", open: { ...open, ...key } };
   return identity.signins.every((s) => s.record.status === "ready") ? { words: "Sign in on another machine", open } : undefined;
 }
 
@@ -142,6 +152,12 @@ export function useEdits(seq: number, saved: AccountSettings | undefined) {
   return { shown, refusal, apply, pending: edit.isPending };
 }
 
+const SharedEdits = createContext<ReturnType<typeof useEdits> | undefined>(undefined);
+
+export function AccountEdits({ settings, children }: { settings: PageProps["state"]["settings"]; children: ReactNode }) {
+  return <SharedEdits value={useEdits(settings.seq, settings.accounts)}>{children}</SharedEdits>;
+}
+
 export interface Ordered {
   enabled: Identity[];
   disabled: Identity[];
@@ -161,9 +177,11 @@ interface Landing {
 export type Accounts = ReturnType<typeof useAccounts>;
 
 export function useAccounts(props: PageProps, root: RefObject<HTMLDivElement | null>) {
-  const { state, machines, here } = props;
+  const { state, here } = props;
+  const machines = inCoordinatorOrder(props.machines);
   const nameOf = (id: string) => machines.find((m) => m.id === id)?.name ?? id;
-  const { shown, refusal, apply, pending } = useEdits(state.settings.seq, state.settings.accounts);
+  const own = useEdits(state.settings.seq, state.settings.accounts);
+  const { shown, refusal, apply, pending } = useContext(SharedEdits) ?? own;
   const access = settingAccess("account", actingCoordinator(machines, here), state.protocols, state.protocol);
   const editable = access.editable;
   const held = pending || !editable;
@@ -251,7 +269,7 @@ export function useAccounts(props: PageProps, root: RefObject<HTMLDivElement | n
   const dialogs = (
     <>
       {google.dialog}
-      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={machines} here={here} fleet={state} back="AI accounts" />
+      <AddAccount open={adding} onClose={() => setAdding(undefined)} machines={props.machines} here={here} fleet={state} back="AI accounts" />
       <RemoveDialog asked={asked} open={asking} pending={held && !asked?.unlocked} onClose={() => setAsking(false)} fallback={add} />
     </>
   );
