@@ -16,6 +16,7 @@ import { heldUp, liveRun, ME, OTHER, sample, session, settings, terminal, worksp
 import { fakeDaemon, FakeSocket, json, renderApp, withBoard, withFleet } from "../test-utils";
 import { forgetExperiments, setExperiment } from "../experiments";
 import { forgetColumn } from "./columnInView";
+import { forgetPicks } from "./decisionDraft";
 import { setFlowFilter, toggleMachine } from "./filter";
 import { FlowRoute } from "./FlowPage";
 import { RECENT_KEY } from "./recent";
@@ -1778,6 +1779,7 @@ describe("a click on empty board space while Click away to close is on", () => {
   });
   afterEach(() => {
     peekMode.real = false;
+    forgetPicks();
     forgetExperiments();
     localStorage.clear();
   });
@@ -1805,8 +1807,8 @@ describe("a click on empty board space while Click away to close is on", () => {
 
   const asking: AttentionItem = { id: "ask:o__r__5__1", kind: "run_needs_info", project: "p1", machine: ME, machine_name: "studio", what: "Run needs info: o/r#5", todo: "answer it", terminal: null, issue_url: "https://github.com/o/r/issues/5", pr_url: null, retryable: false };
 
-  async function showHeld(draft = true) {
-    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [draft ? held : { ...held, kind: "stuck", draft: undefined }] }) } }), undefined, {}, { ...findings, "/api/attention": () => json(200, { items: draft ? [asking] : [] }) });
+  async function showHeld(draft = true, item: HeldUp = draft ? held : { ...held, kind: "stuck", draft: undefined }, routes: Parameters<typeof showFlow>[3] = {}) {
+    await showFlow(fleet({ factory: { p1: status("p1", { held_up: [item] }) } }), undefined, {}, { ...findings, "/api/attention": () => json(200, { items: draft ? [asking] : [] }), ...routes });
     fireEvent.click(await screen.findByRole("article", { name: "five" }));
     return screen.findByRole("complementary", { name: "Peek at five" });
   }
@@ -2003,6 +2005,38 @@ describe("a click on empty board space while Click away to close is on", () => {
     click(column());
     expect(peek("five")).not.toBeNull();
     fireEvent.change(field, { target: { value: "  " } });
+    click(column());
+    expect(peek("five")).toBeNull();
+  });
+
+  it("leaves the peek open while it holds a Learning typed after an edited answer was sent", async () => {
+    const panel = await showHeld(true, held, { "POST /api/attention/:id/send": () => new Response(null, { status: 204 }) });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Edit" }));
+    fireEvent.change(await within(panel).findByRole("textbox", { name: "Edited answer" }), { target: { value: `${ANSWER} And the tab.` } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Send edited answer" }));
+    const field = await within(panel).findByRole("textbox", { name: "Learning" });
+    fireEvent.change(field, { target: { value: "Bills have a tab." } });
+    click(column());
+    expect(peek("five")).not.toBeNull();
+    fireEvent.change(field, { target: { value: "" } });
+    click(column());
+    expect(peek("five")).toBeNull();
+  });
+
+  it.each([
+    ["Other", "Other answer for f3"],
+    ["Send it back with an instruction.", "Instruction for f3"],
+  ])("leaves the peek open while the answer under %s to the Director's question holds text", async (choice, name) => {
+    const questions = [{ id: "f3", question: "Is it acceptable?", choices: [{ kind: "settle" as const, text: "It is accepted." }, { kind: "fix" as const, text: "Send it back with an instruction." }] }];
+    const told = { pr_url: "https://github.com/o/r/pull/9", decided: [], questions: questions.map((q) => ({ ...q, choices: q.choices.map((c) => ({ ...c, needs_text: c.kind === "fix" })) })) };
+    const unsure = heldUp({ run: "o__r__5__1", title: "five", kind: "stuck", code: "arbiter-unsure", reason: "the Director is unsure", decision: { pr_url: told.pr_url, questions } });
+    const panel = await showHeld(false, unsure, { "POST /api/factory/runs/o__r__5__1/decision": () => json(200, told) });
+    fireEvent.click(await within(panel).findByRole("button", { name: choice }));
+    const field = within(panel).getByRole("textbox", { name });
+    fireEvent.change(field, { target: { value: "Keep one." } });
+    click(column());
+    expect(peek("five")).not.toBeNull();
+    fireEvent.change(field, { target: { value: "" } });
     click(column());
     expect(peek("five")).toBeNull();
   });
