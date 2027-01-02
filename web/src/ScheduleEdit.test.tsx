@@ -268,4 +268,32 @@ describe("a schedule that changes elsewhere while its form is open", () => {
     fireEvent.click(save());
     expect(onSave.mock.calls).toEqual([[{ ...theirs, when: { every: "week", day: "tue", hour: 10, minute: 15 } }]]);
   });
+
+  it("takes the next change in a task typed the same as the saved one after someone else's save", () => {
+    const { field, change, save, again } = edit();
+    change("Task", "My task");
+    again({ prompt: "Bump every dep" });
+    change("Task", "Bump every dep");
+    again({ prompt: "Bump every dep weekly" });
+    expect(field("Task").value).toBe("Bump every dep weekly");
+    expect(save().disabled).toBe(true);
+  });
+
+  it("keeps the day picked when a weekly schedule goes to another repeat and back", () => {
+    const { onSave, field, change, save } = edit(weekly);
+    change("Day", "tue");
+    change("Repeat", "weekday");
+    change("Repeat", "week");
+    expect(field("Day").value).toBe("tue");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ ...same, when: { ...weekly.when, day: "tue" } }]]);
+  });
+
+  it("starts on Monday when Every week is picked for a schedule that had no day", () => {
+    const { onSave, field, change, save } = edit();
+    change("Repeat", "week");
+    expect(field("Day").value).toBe("mon");
+    fireEvent.click(save());
+    expect(onSave.mock.calls).toEqual([[{ ...same, when: weekly.when }]]);
+  });
 });
