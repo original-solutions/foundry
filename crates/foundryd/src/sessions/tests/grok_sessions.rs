@@ -1142,7 +1142,7 @@ mod grok_seat {
                 effort: "high".into(),
                 account: None,
                 added: None,
-                run: None,
+                repo: None,
             };
             let brief = Message::new(SEAT_LINE.to_owned(), BRIEF.to_owned());
             let f = &self.grok.f;

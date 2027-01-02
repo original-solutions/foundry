@@ -59,9 +59,9 @@ fn start(project: ProjectId, run: Option<RunId>) -> GateStart {
     }
 }
 
-fn seat(project: ProjectId, run: Option<RunId>) -> CouncilStart {
+fn seat(project: ProjectId, repo: Option<String>) -> CouncilStart {
     CouncilStart {
-        run,
+        repo,
         ..CouncilStart::for_seats(project, &Default::default()).remove(0)
     }
 }
@@ -73,6 +73,7 @@ async fn began(
     part: GatePart,
     run: Option<RunId>,
 ) -> SessionId {
+    let repo = run.as_ref().map(|run| run.repo().to_owned());
     let (sessions, at, first) = (&f.sessions, f.worktree.path(), Fx::message(TASK));
     let id = match part {
         GatePart::Criteria => {
@@ -82,13 +83,13 @@ async fn began(
                 .await
         }
         GatePart::Review => {
-            let start = start(project, run);
+            let start = start(project, None);
             sessions
-                .start_review_session(workspace, at, start, first)
+                .start_review_session(workspace, at, start, repo, first)
                 .await
         }
         _ => {
-            let seat = seat(project, run);
+            let seat = seat(project, repo);
             assert_eq!(seat.provider, Provider::Claude);
             sessions
                 .start_council_session(workspace, at, seat, first)
@@ -105,13 +106,15 @@ async fn each_session_of_a_runs_gate_says_which_gate_it_is_from_and_keeps_its_fo
     let f = Fx::new("- hook: {event: SessionStart}\n- wait_input\n").await;
     let head = committed(f.worktree.path());
     let project = ProjectId::random();
-    let workspace = named(&f, project, &gate::name(&run(), 2));
-    for part in PARTS {
-        let id = began(&f, workspace, project, part, Some(run())).await;
+    let second: RunId = "original-solutions__foundry__ISS-123__2".parse().unwrap();
+    let of = |run: RunId, k: u32| PARTS.map(|part| (run.clone(), k, part));
+    for (run, k, part) in of(run(), 2).into_iter().chain(of(second, 1)) {
+        let workspace = named(&f, project, &gate::name(&run, k));
+        let id = began(&f, workspace, project, part, Some(run.clone())).await;
         let body = bodies(&f, id);
         let said = GateSession {
-            run: run(),
-            k: 2,
+            run,
+            k,
             part,
             head: head.clone(),
         };

@@ -306,7 +306,7 @@ impl Asking {
                 model: member.model.clone(),
                 effort: member.effort.clone(),
                 account: member.account.clone(),
-                run: None,
+                repo: None,
             };
             let brief = question::brief(&self.start, member.provider, &whole);
             let first = Message::new(question::first_line(), brief);

@@ -441,6 +441,7 @@ impl crate::api::review_round::RoundHost for Waits {
         &self,
         _: WorkspaceId,
         _: GateStart,
+        _repo: String,
         _: crate::factory::messages::Message,
         _: Arc<std::sync::atomic::AtomicBool>,
     ) -> futures::future::BoxFuture<'static, Result<SessionId, String>> {

@@ -180,6 +180,7 @@ impl crate::api::review_round::RoundHost for Held {
         &self,
         _: WorkspaceId,
         _: crate::sessions::factory::GateStart,
+        _: String,
         _: crate::factory::messages::Message,
         _: Arc<std::sync::atomic::AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {

@@ -828,7 +828,7 @@ impl Job {
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
                 account: seat.account.clone(),
-                run: self.start.run.parse().ok(),
+                repo: Some(self.start.repo.clone()),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
@@ -2143,6 +2143,7 @@ mod tests {
                 assert_eq!(start.model, format!("model-{}", lens.as_str()));
                 assert_eq!(start.effort, "high");
                 assert_eq!(start.project, ProjectId(uuid::Uuid::from_u128(5)));
+                assert_eq!(start.repo.as_deref(), Some("rawphp/softfac"));
                 assert_eq!(
                     *first,
                     Message::new(council::SEAT_LINE.to_owned(), council::brief(lens, 3))

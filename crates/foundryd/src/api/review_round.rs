@@ -5,7 +5,6 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use foundry_proto::factory::RunId;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
@@ -58,6 +57,7 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         &self,
         workspace: WorkspaceId,
         start: GateStart,
+        repo: String,
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
@@ -255,6 +255,7 @@ impl RoundHost for LiveHost {
         &self,
         workspace: WorkspaceId,
         start: GateStart,
+        repo: String,
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {
@@ -269,7 +270,7 @@ impl RoundHost for LiveHost {
                 "a stopped round's review session did not end",
                 move |sessions, worktree| async move {
                     sessions
-                        .start_review_session(workspace, &worktree, start, first)
+                        .start_review_session(workspace, &worktree, start, Some(repo), first)
                         .await
                 },
             )
@@ -568,10 +569,16 @@ async fn run(job: Job) {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
-        run: RunId::new(&job.review.repo, job.review.issue, job.review.attempt).ok(),
+        run: None,
     };
     let session = match host
-        .start(workspace, gate, first, job.stopped.clone())
+        .start(
+            workspace,
+            gate,
+            job.review.repo.clone(),
+            first,
+            job.stopped.clone(),
+        )
         .await
     {
         Ok(session) => session,
@@ -875,7 +882,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use foundry_proto::factory::KeysMode;
+    use foundry_proto::factory::{KeysMode, RunId};
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
     use futures::future::BoxFuture;
 
@@ -902,6 +909,7 @@ mod tests {
         env_broken: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
+        judged: Mutex<Vec<(String, Option<RunId>)>>,
         session: Mutex<Option<SessionId>>,
         refusals: AtomicUsize,
         typed_then_fails: AtomicUsize,
@@ -980,6 +988,7 @@ mod tests {
             &self,
             _workspace: WorkspaceId,
             start: GateStart,
+            repo: String,
             first: Message,
             stopped: Arc<AtomicBool>,
         ) -> BoxFuture<'static, Result<SessionId, String>> {
@@ -987,6 +996,7 @@ mod tests {
             if self.start_fails.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("the session did not start".to_owned()) });
             }
+            self.judged.lock().unwrap().push((repo, start.run));
             self.started
                 .lock()
                 .unwrap()
@@ -1121,6 +1131,7 @@ mod tests {
                 env_broken: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
+                judged: Mutex::default(),
                 session: Mutex::default(),
                 refusals: AtomicUsize::new(0),
                 typed_then_fails: AtomicUsize::new(0),
@@ -1287,6 +1298,8 @@ mod tests {
         assert!(line.contains(".factory/review-out/report.md"), "{line}");
         assert!(!line.contains("review-round"), "{line}");
         assert!(!line.contains(TOKEN), "{line}");
+        let judged = rig.host.judged.lock().unwrap().clone();
+        assert_eq!(judged, [("rawphp/softfac".to_owned(), None)]);
         assert_eq!(rig.state(HEAD), ReviewState::Running);
         rig.release();
     }

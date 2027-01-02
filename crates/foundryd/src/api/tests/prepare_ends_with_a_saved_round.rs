@@ -78,6 +78,7 @@ impl RoundHost for Saved {
         &self,
         _workspace: WorkspaceId,
         _start: GateStart,
+        _repo: String,
         _first: crate::factory::messages::Message,
         _stopped: Arc<std::sync::atomic::AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {

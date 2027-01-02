@@ -3300,7 +3300,7 @@ mod seat {
                 effort: EFFORT.into(),
                 account: None,
                 added: None,
-                run: None,
+                repo: None,
             };
             let first = Message::new(
                 "Read the brief at {body}.".into(),

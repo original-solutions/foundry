@@ -4873,6 +4873,7 @@ mod sandbox {
                 WorkspaceId::random(),
                 f.worktree.path(),
                 gate(project),
+                None,
                 f.line(),
             )
             .await
@@ -4890,7 +4891,7 @@ mod sandbox {
                     effort: EFFORT.into(),
                     account: None,
                     added: None,
-                    run: None,
+                    repo: None,
                 },
                 f.line(),
             )
@@ -5094,7 +5095,7 @@ mod credential_links {
         };
         let (at, line) = (f.worktree.path(), || f.line());
         f.sessions
-            .start_review_session(WorkspaceId::random(), at, gate(project), line())
+            .start_review_session(WorkspaceId::random(), at, gate(project), None, line())
             .await
             .unwrap();
         f.sessions
@@ -5110,7 +5111,7 @@ mod credential_links {
                     effort: EFFORT.into(),
                     account: None,
                     added: None,
-                    run: None,
+                    repo: None,
                 },
                 line(),
             )
@@ -5262,6 +5263,7 @@ mod gate_session {
                 WorkspaceId::random(),
                 f.worktree.path(),
                 gate(project),
+                None,
                 f.line(),
             )
             .await
@@ -5565,6 +5567,7 @@ mod arbiter {
                 WorkspaceId::random(),
                 f.worktree.path(),
                 review(project),
+                None,
                 f.line(),
             )
             .await
@@ -6303,7 +6306,7 @@ mod seat_saved_output {
             effort: EFFORT.into(),
             account: None,
             added: None,
-            run: None,
+            repo: None,
         };
         let line = Fx::message("Review the change.");
         let id = f
@@ -6710,6 +6713,7 @@ mod factory_session_tools {
                     effort: EFFORT.into(),
                     run: None,
                 },
+                None,
                 f.line(),
             )
             .await

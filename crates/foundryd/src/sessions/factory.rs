@@ -137,7 +137,7 @@ pub struct CouncilStart {
     pub model: String,
     pub effort: String,
     pub account: Option<IdentityKey>,
-    pub run: Option<RunId>,
+    pub repo: Option<String>,
 }
 
 impl CouncilStart {
@@ -174,7 +174,7 @@ impl CouncilStart {
                     model,
                     effort,
                     account: seat.account.clone(),
-                    run: None,
+                    repo: None,
                 }
             })
             .collect()
@@ -457,7 +457,7 @@ struct GateKind {
     provider: Provider,
     account: Option<IdentityKey>,
     review: Option<ReviewSession>,
-    judges: Option<(RunId, GatePart)>,
+    judges: Option<(String, GatePart)>,
 }
 
 impl GateKind {
@@ -472,9 +472,9 @@ impl GateKind {
         }
     }
 
-    fn judging(self, run: Option<RunId>, part: GatePart) -> Self {
+    fn judging(self, repo: Option<String>, part: GatePart) -> Self {
         Self {
-            judges: run.map(|run| (run, part)),
+            judges: repo.map(|repo| (repo, part)),
             ..self
         }
     }
@@ -1765,15 +1765,15 @@ async fn gate_judged(
     inner: &Arc<Inner>,
     workspace: WorkspaceId,
     worktree: &Path,
-    judges: Option<(RunId, GatePart)>,
+    judges: Option<(String, GatePart)>,
 ) -> Option<GateSession> {
-    let (run, part) = judges?;
+    let (repo, part) = judges?;
     let record = inner
         .on_store(move |store| store.workspace(workspace))
         .await
         .inspect_err(|error| tracing::warn!(%workspace, %error, "a gate's workspace was not read"))
         .ok()??;
-    let k = crate::gate_number::read(&record.body.name)?;
+    let (run, k) = crate::gate_number::read(&repo, &record.body.name)?;
     let head = crate::git_copy::head(worktree)
         .await
         .inspect_err(|error| tracing::warn!(%workspace, %error, "a gate's head was not read"))
@@ -2012,8 +2012,8 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Gate);
-        let kind = GateKind::claude(mark, FactoryArgs::Local)
-            .judging(start.run.clone(), GatePart::Criteria);
+        let repo = start.run.as_ref().map(|run| run.repo().to_owned());
+        let kind = GateKind::claude(mark, FactoryArgs::Local).judging(repo, GatePart::Criteria);
         self.start_gate_kind(workspace, worktree, start, first, kind)
             .await
     }
@@ -2023,11 +2023,11 @@ impl Sessions {
         workspace: WorkspaceId,
         worktree: &Path,
         start: GateStart,
+        repo: Option<String>,
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Review);
-        let kind = GateKind::claude(mark, FactoryArgs::Watching)
-            .judging(start.run.clone(), GatePart::Review);
+        let kind = GateKind::claude(mark, FactoryArgs::Watching).judging(repo, GatePart::Review);
         self.start_gate_kind(workspace, worktree, start, first, kind)
             .await
     }
@@ -2093,7 +2093,7 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let name = start.label.replace('_', " ");
-        let (provider, account, run) = (start.provider, start.account, start.run);
+        let (provider, account, repo) = (start.provider, start.account, start.repo);
         let start = GateStart {
             project: start.project,
             model: start.model,
@@ -2101,7 +2101,7 @@ impl Sessions {
             run: None,
         };
         let kind =
-            GateKind::council(provider, start.project, account).judging(run, GatePart::Council);
+            GateKind::council(provider, start.project, account).judging(repo, GatePart::Council);
         self.start_named(workspace, worktree, &name, start, first, kind)
             .await
     }

@@ -279,7 +279,7 @@ async fn a_session_that_judges_or_is_the_director_s_own_is_refused_and_types_not
     let (ws, tree) = (WorkspaceId::random, f.worktree.path());
     let review = f
         .sessions
-        .start_review_session(ws(), tree, gate(project), f.line())
+        .start_review_session(ws(), tree, gate(project), None, f.line())
         .await
         .unwrap();
     let ruling = f

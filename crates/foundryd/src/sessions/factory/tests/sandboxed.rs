@@ -76,7 +76,7 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
         }
         Start::Review => {
             sessions
-                .start_review_session(workspace, tree, gate(), line)
+                .start_review_session(workspace, tree, gate(), None, line)
                 .await
         }
         Start::Arbiter => {
@@ -99,7 +99,7 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
                 effort: EFFORT.into(),
                 account: None,
                 added: None,
-                run: None,
+                repo: None,
             };
             sessions
                 .start_council_session(workspace, tree, seat, line)

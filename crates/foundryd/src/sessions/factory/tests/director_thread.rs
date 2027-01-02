@@ -35,7 +35,7 @@ pub(super) fn council(project: ProjectId) -> CouncilStart {
         effort: EFFORT.into(),
         account: None,
         added: None,
-        run: None,
+        repo: None,
     }
 }
 
@@ -139,7 +139,7 @@ async fn each_start_writes_the_kind_it_is_and_a_draft_and_a_ruling_differ() {
         .unwrap();
     let review = f
         .sessions
-        .start_review_session(ws(), tree, gate(project), f.line())
+        .start_review_session(ws(), tree, gate(project), None, f.line())
         .await
         .unwrap();
     let (draft, ruling) = (draft(&f, project).await, ruling(&f, project).await);
@@ -259,7 +259,7 @@ async fn a_build_a_gate_and_a_review_session_keep_no_transcript() {
         .unwrap();
     let review = f
         .sessions
-        .start_review_session(ws(), tree, gate(project), f.line())
+        .start_review_session(ws(), tree, gate(project), None, f.line())
         .await
         .unwrap();
     for id in [build, gated, review] {
