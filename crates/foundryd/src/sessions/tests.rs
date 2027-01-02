@@ -2264,6 +2264,7 @@ mod limit;
 mod antigravity_sessions;
 
 mod grok_sessions;
+mod readable_steps;
 
 mod grok {
     use foundry_proto::factory::Provider;
