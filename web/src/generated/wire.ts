@@ -252,6 +252,10 @@ export type Returned = { re_add?: ReAddId, stamp: Stamp, vouched?: Stamp, };
 
 export type ReviewGateSettings = { built_in?: boolean, personas?: { [key in string]: PersonaEdit }, shared?: PromptText, checker?: PromptText, };
 
+export type ReviewOutcome = "finished" | "incomplete" | "unknown";
+
+export type ReviewSession = { pull_request?: number, round: number, persona: string, head: string, outcome?: ReviewOutcome, };
+
 export type RulingEnd = "before_post" | "posting" | "finished" | "unknown";
 
 export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "unknown";
@@ -288,7 +292,7 @@ export type ScheduleId = string;
 
 export type SeatAgent = { provider: Provider, model: string, effort?: string, };
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, ran_model?: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, cut_off?: boolean, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, ran_model?: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, cut_off?: boolean, review?: ReviewSession, };
 
 export type SessionAccount = { identity: IdentityKey, directory: string, past_gateway?: boolean, };
 
