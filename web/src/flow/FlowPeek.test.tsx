@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useMutation } from "@tanstack/react-query";
+import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
@@ -711,6 +711,22 @@ describe("factory build session", () => {
       expect(box(drawer)?.value).toBe("");
     });
 
+    it("takes no change while a resume sent before the peek closed is on its way", async () => {
+      const resuming = unanswered();
+      const daemon = fakeDaemon({ [RESUME]: resuming.route });
+      const shown = await besideItsCard(resumable());
+      type(shown.drawer());
+      fireEvent.click(within(shown.drawer()).getByRole("button", { name: "Resume now" }));
+      await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+      shown.close();
+      shown.open();
+      expect(box(shown.drawer())?.value).toBe("go on");
+      expect(box(shown.drawer())?.readOnly).toBe(true);
+      for (const name of ["Resume now", "Cancel"]) expect(within(shown.drawer()).getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(true);
+      await resuming.answer(json(200, { asked: true }));
+      await waitFor(() => expect(box(shown.drawer())).toBeNull());
+    });
+
     it("is gone once the run was resumed from its card", async () => {
       fakeDaemon({ [RESUME]: () => json(200, { asked: true }) });
       const shown = await besideItsCard(resumable());
@@ -744,7 +760,9 @@ describe("factory build session", () => {
 });
 
 async function besideItsCard(card: Placed) {
+  let client: QueryClient | undefined;
   function Board() {
+    client = useQueryClient();
     const [peeking, setPeeking] = useState(true);
     return (
       <FactoryContext.Provider value={{ p0: { on: true, logins: ["ops"], login: "ops", paused: false, priority: "normal", director: "foundry-director" } }}>
@@ -768,6 +786,7 @@ async function besideItsCard(card: Placed) {
       expect(screen.queryByRole("complementary")).toBeNull();
     },
     open: toggle,
+    calls: (mutationKey: string[]) => client!.getMutationCache().findAll({ mutationKey }),
   };
 }
 
@@ -898,6 +917,29 @@ describe("settle_from_foundry", () => {
     await settle.answer(json(200, { findings: [settled("c1"), finding("c2")] } satisfies RunFindings));
     await waitFor(() => expect(reason().disabled).toBe(false));
     expect(reason().value).toBe("");
+  });
+
+  it.each([
+    ["after the peek opened again", true],
+    ["while the peek was closed", false],
+  ])("says why a settle failed %s, and keeps what was picked and typed", async (_, early) => {
+    const settle = unanswered();
+    const daemon = fakeDaemon({ [FINDINGS]: says(finding("c1"), finding("c2")), [`POST ${SETTLE}`]: settle.route });
+    const shown = await besideItsCard(stuck());
+    await block();
+    pick(/c1/);
+    because("known");
+    press();
+    await waitFor(() => expect(daemon.reads.filter((r) => r.method === "POST")).toHaveLength(1));
+    shown.close();
+    if (early) shown.open();
+    await settle.answer(json(500, { error: "the write failed" }));
+    if (!early) shown.open();
+    expect(await within(await block()).findByText("the write failed")).toBeDefined();
+    const reason = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reason" });
+    expect([reason.value, reason.disabled]).toEqual(["known", false]);
+    expect(screen.getByRole<HTMLInputElement>("checkbox", { name: /c1/ }).checked).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Settle" }).disabled).toBe(false);
   });
 
   it("says every finding is settled once none is open, with no list, reason or button", async () => {
@@ -2714,6 +2756,75 @@ describe("flow peek director", () => {
       cleanup();
       await act(async () => answer(new Response(null, { status: 204 })));
       await waitFor(async () => expect(within(await reopened()).queryByRole("textbox", { name: "Edited answer" })).toBeNull());
+    });
+
+    async function sendingEdited() {
+      const sending = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": sending.route, "POST /api/director/learnings": () => json(200, { number: 12 }) });
+      const shown = await besideItsCard(card(drafted()));
+      fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+      fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+      fireEvent.click(sendEdited(shown.drawer()));
+      await waitFor(() => expect(sends(daemon)).toHaveLength(1));
+      return { ...shown, sending };
+    }
+
+    const locks = (drawer: HTMLElement) => [field(drawer).disabled, within(drawer).getByRole<HTMLButtonElement>("button", { name: "Cancel" }).disabled, sendEdited(drawer).disabled];
+
+    it("takes no change to an edited answer while it is on its way, also in a peek opened again, and offers the learning there", async () => {
+      const shown = await sendingEdited();
+      expect(locks(shown.drawer())).toEqual([true, true, true]);
+      shown.close();
+      shown.open();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+      expect(locks(shown.drawer())).toEqual([true, true, true]);
+      await shown.sending.answer(new Response(null, { status: 204 }));
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      expect(within(shown.drawer()).queryByRole("textbox", { name: "Edited answer" })).toBeNull();
+    });
+
+    it("offers the learning once when the edited send was answered while the peek was closed", async () => {
+      const shown = await sendingEdited();
+      shown.close();
+      await shown.sending.answer(new Response(null, { status: 204 }));
+      shown.open();
+      await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      shown.close();
+      shown.open();
+      expect(learningOf(shown.drawer())).toBeNull();
+    });
+
+    it("says why an edited send failed after the peek opened again, and takes changes again", async () => {
+      const shown = await sendingEdited();
+      shown.close();
+      shown.open();
+      await shown.sending.answer(json(500, { error: "the write failed" }));
+      expect(await within(shown.drawer()).findByText("the write failed")).toBeDefined();
+      expect(field(shown.drawer()).value).toBe(EDITED);
+      expect(locks(shown.drawer())).toEqual([false, false, false]);
+      expect(learningOf(shown.drawer())).toBeNull();
+    });
+
+    it("says why a learning was not added when its add failed while the peek was closed, until Skip", async () => {
+      const adding = unanswered();
+      const daemon = fakeDaemon({ "POST /api/attention/:id/send": ok, "POST /api/director/learnings": adding.route });
+      const shown = await besideItsCard(card(drafted()));
+      const send = async () => {
+        fireEvent.click(within(footOf(shown.drawer())).getByRole("button", { name: "Edit" }));
+        fireEvent.change(field(shown.drawer()), { target: { value: EDITED } });
+        fireEvent.click(sendEdited(shown.drawer()));
+        await waitFor(() => expect(learningOf(shown.drawer())).not.toBeNull());
+      };
+      await send();
+      fireEvent.change(within(learningOf(shown.drawer())!).getByRole("textbox", { name: "Learning" }), { target: { value: LEARNING } });
+      fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Add learning" }));
+      await waitFor(() => expect(learned(daemon)).toHaveLength(1));
+      shown.close();
+      await adding.answer(json(500, { error: "the write failed" }));
+      shown.open();
+      expect(within(learningOf(shown.drawer())!).getByRole("alert").textContent).toBe("the write failed");
+      fireEvent.click(within(learningOf(shown.drawer())!).getByRole("button", { name: "Skip" }));
+      expect(shown.calls(["director-learning"])).toEqual([]);
     });
 
     it("keeps a learning that was typed and not added when the peek closes, until it is added", async () => {
