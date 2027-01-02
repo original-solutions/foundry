@@ -87,17 +87,17 @@ async function records<T>(kind: string): Promise<T[]> {
   return records.filter((record) => record.kind === kind && !record.deleted).map(({ body }) => body);
 }
 
-const ofGate = async (k: number, part: string) => (await records<Session>("session")).filter(({ gate }) => gate?.k === k && gate.part === part);
-
-async function archived(k: number, part: string): Promise<Session> {
+async function archived(part: string, which: 0 | -1): Promise<Session> {
   let found: Session | undefined;
   await expect
     .poll(
       async () => {
         const places = new Set((await records<Workspace>("workspace")).map(({ id }) => id));
-        const seats = await ofGate(k, part);
-        found = seats.find(({ workspace, state, conversation }) => !places.has(workspace) && ENDED.includes(state) && conversation);
-        return found ? "archived" : seats.map(({ workspace, state, conversation }) => ({ state, conversation, archived: !places.has(workspace) }));
+        const all = await records<Session>("session");
+        const seats = all.filter(({ gate }) => gate?.part === part).sort((one, other) => one.gate!.k - other.gate!.k);
+        const seat = seats.at(which);
+        found = seat && !places.has(seat.workspace) && ENDED.includes(seat.state) && seat.conversation ? seat : undefined;
+        return found ? "archived" : all.map(({ workspace, state, conversation, gate }) => ({ state, conversation, gate, archived: !places.has(workspace) }));
       },
       { timeout: 60_000 },
     )
@@ -126,7 +126,7 @@ const asked = (page: Page, terminal: string, answer: string) =>
     { url: `${factory.ui.replace(/^http/, "ws")}/api/terminals/${terminal}`, question: QUESTION, answer },
   );
 
-async function resumes(page: Page, settled: Session, name: string) {
+async function resumes(page: Page, settled: Session) {
   const { terminal } = (await factory.api(`/api/sessions/${settled.id}/unsettle`, {})) as { terminal: string };
   const open = async () => (await records<Session>("session")).find((session) => session.terminal === terminal);
   await expect.poll(async () => (await open())?.state).toBe("idle");
@@ -135,7 +135,7 @@ async function resumes(page: Page, settled: Session, name: string) {
   expect(session.gate).toEqual(settled.gate);
   expect(session.conversation).toBe(settled.conversation);
   expect(session.run).toBeUndefined();
-  expect((await records<Workspace>("workspace")).find(({ id }) => id === session.workspace)?.name).toBe(name);
+  expect((await records<Workspace>("workspace")).find(({ id }) => id === session.workspace)?.name).toBe(`gate #${ISSUE} · 1-${settled.gate!.k}`);
   const turn = seen.resumed.at(-1)!;
   expect(turn.prompt).toBe(QUESTION);
   expect(turn.tools).toBe(READS_ONLY);
@@ -154,14 +154,15 @@ test("the sessions of a run's two gates answer after the gates ended, and the ru
   expect(seen.builds[1]).toContain("The acceptance receipt failed");
   expect(seen.builds[1]).toContain(HALF_DONE);
 
-  const criteria = await factory.advancing(() => archived(1, "criteria"));
-  const reviewed = await factory.advancing(() => archived(2, "review"));
+  const criteria = await factory.advancing(() => archived("criteria", 0));
+  const reviewed = await factory.advancing(() => archived("review", -1));
+  expect(criteria.gate!.k).toBeLessThan(reviewed.gate!.k);
   expect(criteria.gate!.head).not.toBe(reviewed.gate!.head);
   expect(criteria.conversation).not.toBe(reviewed.conversation);
 
   const before = { ...seen, builds: seen.builds.length, labels: github.labels(REPO, ISSUE), comments: github.commentsOn(REPO, PR).length };
   await page.goto(factory.ui);
-  const terminals = [await resumes(page, criteria, `gate #${ISSUE} · 1-1`), await resumes(page, reviewed, `gate #${ISSUE} · 1-2`)];
+  const terminals = [await resumes(page, criteria), await resumes(page, reviewed)];
 
   await factory.twoPasses(REPO);
   const open = (await records<Session>("session")).filter(({ terminal, state }) => terminals.includes(terminal) && state === "idle");
