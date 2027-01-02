@@ -21,6 +21,7 @@ const url = (at: string) => `${process.env.FOUNDRY_E2E_URL}${at}`;
 const BLOCKER = "Rates come from one table";
 const FREED = "Invoices read the new rates";
 const HELD = "The rates page prints";
+const BUILDING = "A clearance's number and state live on its document";
 const OTHER = "Old rates can be exported";
 const SAMPLES = ["API reference access rules", "Publish the API reference", "Test guest access"];
 
@@ -101,15 +102,12 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       page.on("load", () => loads.push(page.url()));
 
       await page.getByRole("link", { name: "Open the board" }).click();
-      const peek = page.getByRole("complementary", { name: `Peek at ${BLOCKER}` });
-      const empty = async () => {
-        const box = (await upNext(page).boundingBox())!;
-        const last = (await entry(page, HELD).boundingBox())!;
-        return { x: box.x + box.width / 2, y: last.y + last.height + 40 };
-      };
-      await entry(page, BLOCKER).click({ position: { x: 20, y: 12 } });
+      const peek = page.getByRole("complementary", { name: `Peek at ${BUILDING}` });
+      const card = page.getByRole("article", { name: BUILDING, exact: true });
+      await card.click();
       await expect(peek).toBeVisible();
-      const space = await empty();
+      const column = (await upNext(page).boundingBox())!;
+      const space = { x: column.x + column.width / 2, y: 900 };
       await page.mouse.click(space.x, space.y);
       await expect(peek).toBeVisible();
 
@@ -124,9 +122,9 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await picture(page, "2-on");
       await page.getByRole("link", { name: "Open the board" }).click();
 
-      await entry(page, BLOCKER).click({ position: { x: 20, y: 12 } });
+      await card.click();
       await expect(peek).toBeVisible();
-      const words = (await peek.getByText(BLOCKER).first().boundingBox())!;
+      const words = (await peek.getByText(BUILDING).first().boundingBox())!;
       await page.mouse.move(words.x + words.width - 4, words.y + words.height / 2);
       await page.mouse.down();
       await page.mouse.move(words.x + 10, words.y + words.height / 2, { steps: 4 });
@@ -140,7 +138,7 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await expect(peek).toBeVisible();
       await page.mouse.click(space.x, space.y);
       await expect(peek).toHaveCount(0);
-      await expect(entry(page, BLOCKER)).toHaveAttribute("aria-current", "true");
+      await expect(card).toHaveAttribute("aria-current", "true");
       await picture(page, "4-closed");
       expect(loads).toEqual([]);
     });
