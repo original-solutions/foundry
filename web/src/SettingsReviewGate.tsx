@@ -34,7 +34,7 @@ const CONFIG_KEPT_MS = 5 * 60_000;
 const card = `overflow-hidden rounded-[10px] bg-(--set-card) ${outlined}`;
 
 export function SettingsReviewGate({ state, machines, here }: PageProps) {
-  const read = useReviewGate(state.settings.seq);
+  const read = useReviewGate(state);
   const access = settingAccess("review_gate", actingCoordinator(machines, here), state.protocols, state.protocol);
   return (
     <div className="md:-mt-px">

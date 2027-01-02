@@ -44,11 +44,11 @@ async function show({ view = gateView(), read = () => json(200, view), save = ()
     "POST /api/review-gate/settings": save,
     ...Object.fromEntries(Object.entries(configs).map(([id, reply]) => [`GET /api/projects/${id}/factory-config`, reply])),
   });
-  let put: (next: { shown?: boolean; seq?: number; factories?: Record<string, ProjectFactory>; gate?: CouncilGate }) => void;
+  let put: (next: { shown?: boolean; seq?: number; protocols?: Record<string, number>; factories?: Record<string, ProjectFactory>; gate?: CouncilGate }) => void;
   function Shell() {
-    const [now, setNow] = useState<{ shown: boolean; seq: number; factories: Record<string, ProjectFactory>; gate?: CouncilGate }>({ shown: true, seq: 1, factories });
+    const [now, setNow] = useState<{ shown: boolean; seq: number; protocols?: Record<string, number>; factories: Record<string, ProjectFactory>; gate?: CouncilGate }>({ shown: true, seq: 1, protocols, factories });
     put = (next) => setNow((was) => ({ ...was, ...next }));
-    const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: now.factories, ...(now.gate && { council: { gate: now.gate } }) }), seq: now.seq }, ...(protocols && { protocols, protocol: REVIEW_PERSONAS_SINCE }) };
+    const state = { ...emptyState, synced: true, settings: { ...settings({ projects, project_factory: now.factories, ...(now.gate && { council: { gate: now.gate } }) }), seq: now.seq }, ...(now.protocols && { protocols: now.protocols, protocol: REVIEW_PERSONAS_SINCE }) };
     return now.shown && <SettingsReviewGate {...pageProps({ state, machines, here: "me" })} />;
   }
   await renderApp(<Shell />);
@@ -222,6 +222,18 @@ describe("the Review Gate page", () => {
 
 describe("when the settings change elsewhere", () => {
   const MOVED = "This changed elsewhere since you edited it.";
+
+  it("frees the built-in switch and keeps an edit once the machine that blocked it is updated", async () => {
+    const why = "peer runs an older Foundry, which cannot run the built-in review.";
+    const daemon = await ready({ view: gateView({ built_in_refused: why }), protocols: { me: REVIEW_PERSONAS_SINCE, peer: 1 } });
+    open("Security");
+    type("Security", "Mine.");
+    daemon.answer("GET /api/review-gate/settings", () => json(200, gateView()));
+    await daemon.put({ protocols: { me: REVIEW_PERSONAS_SINCE, peer: REVIEW_PERSONAS_SINCE } });
+    await waitFor(() => expect(personaSwitch("Built-in review").disabled).toBe(false));
+    expect(screen.queryByText(why)).toBeNull();
+    expect(box("Security").value).toBe("Mine.");
+  });
 
   it("marks the edited row, keeps its text and asks for a look before it saves", async () => {
     const theirs = gateView({ edited: { shared: "Theirs.", checker: "Their checker." } });
