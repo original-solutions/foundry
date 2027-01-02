@@ -907,12 +907,23 @@ pub fn model_request_failed_after_retries() -> String {
 /// How long a session may do nothing before a time-limit stop says it looked idle.
 const IDLE_MS: u64 = 15 * 60_000;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LastActivity {
+    Working,
+    Quiet { ms: u64 },
+}
+
 /// The reason of a time-limit stop: [`TIME_LIMIT`] with the minutes the run worked and how long
 /// before the stop the session last did anything, so a busy session reads apart from a stalled
 /// one. Plain [`TIME_LIMIT`] when that is unknown.
-pub fn time_limit_reason(worked_ms: u64, quiet_ms: Option<u64>) -> String {
-    let Some(quiet_ms) = quiet_ms else {
-        return TIME_LIMIT.to_string();
+pub fn time_limit_reason(worked_ms: u64, activity: Option<LastActivity>) -> String {
+    let worked = worked_ms / 60_000;
+    let quiet_ms = match activity {
+        None => return TIME_LIMIT.to_string(),
+        Some(LastActivity::Working) => {
+            return format!("{TIME_LIMIT} ({worked} min worked; the session was still working)");
+        }
+        Some(LastActivity::Quiet { ms }) => ms,
     };
     let idle = if quiet_ms > IDLE_MS {
         ": the session looked idle"
@@ -920,8 +931,7 @@ pub fn time_limit_reason(worked_ms: u64, quiet_ms: Option<u64>) -> String {
         ""
     };
     format!(
-        "{TIME_LIMIT} ({} min worked; last session activity {} min before the stop{idle})",
-        worked_ms / 60_000,
+        "{TIME_LIMIT} ({worked} min worked; last session activity {} min before the stop{idle})",
         quiet_ms / 60_000
     )
 }
@@ -4900,7 +4910,11 @@ mod tests {
             ] {
                 texts.push(dropped_comment("o/r", 1.into(), "123", reason));
             }
-            texts.push(time_limit_reason(60_000, Some(20 * 60_000)));
+            texts.push(time_limit_reason(
+                60_000,
+                Some(LastActivity::Quiet { ms: 20 * 60_000 }),
+            ));
+            texts.push(time_limit_reason(60_000, Some(LastActivity::Working)));
             texts.push(comment_text("o/r", 1.into(), "2", "tom", "b"));
             texts.push(body_edit_text("o/r", 1.into(), "tom", "b"));
             texts.push(failure_text(&CommandFailure {
@@ -5370,14 +5384,29 @@ mod tests {
         fn a_time_limit_reason_says_how_long_the_run_worked_and_when_the_session_was_last_busy() {
             assert_eq!(time_limit_reason(5, None), TIME_LIMIT);
             assert_eq!(
-                time_limit_reason(180 * 60_000 + 59_999, Some(2 * 60_000)),
+                time_limit_reason(
+                    180 * 60_000 + 59_999,
+                    Some(LastActivity::Quiet { ms: 2 * 60_000 })
+                ),
                 "the run passed its time limit (180 min worked; last session activity 2 min before the stop)"
             );
             assert_eq!(
-                time_limit_reason(180 * 60_000, Some(15 * 60_000 + 1)),
+                time_limit_reason(
+                    180 * 60_000,
+                    Some(LastActivity::Quiet {
+                        ms: 15 * 60_000 + 1
+                    })
+                ),
                 "the run passed its time limit (180 min worked; last session activity 15 min before the stop: the session looked idle)"
             );
-            assert!(!time_limit_reason(0, Some(15 * 60_000)).contains("idle"));
+            assert!(
+                !time_limit_reason(0, Some(LastActivity::Quiet { ms: 15 * 60_000 }))
+                    .contains("idle")
+            );
+            assert_eq!(
+                time_limit_reason(180 * 60_000 + 59_999, Some(LastActivity::Working)),
+                "the run passed its time limit (180 min worked; the session was still working)"
+            );
         }
     }
 

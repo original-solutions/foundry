@@ -5001,3 +5001,268 @@ mod end_not_running {
         refused_with_nothing_recorded(&relayed, &worker);
     }
 }
+
+mod a_working_session_whose_owner_did_not_hear_it {
+    use super::*;
+
+    fn online(relayed: &Relayed) -> VimsView {
+        relayed.rig.fake.on("github", Reply::ok(tom()));
+        let runs = relayed.rig.worker().snapshot().to_vec();
+        VimsView::read(
+            Some(relayed.rig.spy.as_ref()),
+            &relayed.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(&relayed.relay, &runs, project(), me())
+    }
+
+    fn is_unread(view: &VimsView) -> bool {
+        assert_eq!(view.session_state(session()), Some(SessionState::Working));
+        HostSource::session_unread(view, session())
+    }
+
+    fn working() -> Relayed {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        relayed
+    }
+
+    #[test]
+    fn is_read_while_its_owner_hears_it() {
+        assert!(!is_unread(&online(&working())));
+    }
+
+    #[test]
+    fn is_unread_while_vims_does_not_answer() {
+        let relayed = working();
+        assert!(is_unread(&relayed.view(&relayed.relay)));
+    }
+
+    #[test]
+    fn is_unread_after_a_read_that_failed_until_one_is_heard() {
+        let relayed = working();
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry-relay-read", Reply::timeout());
+        relayed.ticks(1);
+        assert!(is_unread(&online(&relayed)));
+        relayed.ticks(2);
+        assert!(!is_unread(&online(&relayed)));
+    }
+
+    #[test]
+    fn is_unread_when_its_workspace_sleeps() {
+        let relayed = working();
+        relayed
+            .relay
+            .with(session(), |owner, ctx| owner.set_power(Power::Asleep, ctx))
+            .unwrap();
+        assert!(is_unread(&online(&relayed)));
+    }
+
+    #[test]
+    fn is_unread_once_its_workspace_wakes_until_the_read_it_owes_is_heard() {
+        let relayed = working();
+        let power = |power| {
+            relayed
+                .relay
+                .with(session(), |owner, ctx| owner.set_power(power, ctx))
+                .unwrap();
+        };
+        power(Power::Asleep);
+        relayed.ticks(1);
+        power(Power::Running);
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-read",
+            Reply::ok(json!({"id": "op_read", "status": "running"}).to_string()),
+        );
+        relayed.rig.fake.on("operation show", Reply::timeout());
+        relayed.ticks(1);
+        assert!(is_unread(&online(&relayed)));
+        relayed.ticks(3);
+        assert!(!is_unread(&online(&relayed)));
+    }
+
+    #[test]
+    fn is_unread_when_its_launch_was_refused() {
+        let relayed = Relayed::new();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(json!({"id": "op_launch", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        relayed.rig.fake.on(
+            "operation logs",
+            Reply::ok("no such file: claude\n".to_owned()),
+        );
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(10);
+        let view = online(&relayed);
+        assert!(view.session_refused(session()).is_some());
+        assert!(is_unread(&view));
+    }
+
+    #[test]
+    fn is_not_one_that_finished_its_turn() {
+        let relayed = working();
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let view = online(&relayed);
+        assert_eq!(view.session_state(session()), Some(SessionState::Idle));
+        assert!(!HostSource::session_unread(&view, session()));
+    }
+}
+
+mod a_relayed_session_s_quiet_time {
+    use foundry_proto::factory::Keyboard;
+
+    use super::hold::{grip, idle};
+    use super::*;
+    use crate::factory::vims::relay::schedule::UNREADABLE_AFTER;
+    use crate::sessions::STUCK_AFTER;
+
+    fn recorded(relayed: &Relayed) -> (SessionState, Option<u64>) {
+        relayed
+            .relay
+            .with(session(), |owner, _| {
+                let record = owner.record().unwrap();
+                (record.state, record.since)
+            })
+            .unwrap()
+    }
+
+    fn shown(relayed: &Relayed) -> (Option<SessionState>, Option<u64>) {
+        let view = relayed.view(&relayed.relay);
+        let since = HostSource::session_since(&view, session());
+        let workspace = view.session_turn(session()).unwrap().workspace;
+        let record = HostSource::session_of(&view, workspace).unwrap();
+        assert_eq!(record.body.since, since);
+        (view.session_state(session()), since)
+    }
+
+    #[test]
+    fn is_its_owner_s_since_the_turn_ended() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let (state, since) = recorded(&relayed);
+        assert_eq!(state, SessionState::Idle);
+        assert!(since.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Idle), since));
+    }
+
+    fn working() -> Relayed {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        assert_eq!(recorded(&relayed).0, SessionState::Working);
+        relayed
+    }
+
+    fn ticks_in(time: Duration) -> usize {
+        (time.as_secs() / READ_EVERY.as_secs()) as usize
+    }
+
+    fn stuck_unread() -> Relayed {
+        let relayed = working();
+        let ticks = ticks_in(UNREADABLE_AFTER) + 5;
+        for _ in 0..ticks {
+            relayed
+                .rig
+                .fake
+                .when("exec", "foundry-relay-read", Reply::timeout());
+        }
+        relayed.ticks(ticks);
+        let (state, since) = recorded(&relayed);
+        assert_eq!(state, SessionState::Stuck);
+        assert!(since.is_some());
+        relayed
+    }
+
+    #[test]
+    fn is_its_owner_s_while_it_waits() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        let (_, since) = recorded(&relayed);
+        assert!(since.is_some());
+        relayed
+            .relay
+            .with(session(), |owner, _| {
+                owner.set_state(SessionState::WaitingForYou)
+            })
+            .unwrap();
+        assert_eq!(shown(&relayed), (Some(SessionState::WaitingForYou), since));
+    }
+
+    #[test]
+    fn is_its_owner_s_once_it_is_stuck_for_saying_nothing() {
+        let relayed = working();
+        relayed.ticks(ticks_in(STUCK_AFTER) + 5);
+        let (state, since) = recorded(&relayed);
+        assert_eq!(state, SessionState::Stuck);
+        assert!(since.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Stuck), since));
+    }
+
+    #[test]
+    fn is_not_known_once_it_is_stuck_for_being_unreadable() {
+        let relayed = stuck_unread();
+        assert_eq!(shown(&relayed), (Some(SessionState::Stuck), None));
+    }
+
+    #[test]
+    fn is_still_not_known_when_a_session_stuck_for_being_unreadable_is_read_again() {
+        let relayed = stuck_unread();
+        relayed
+            .relay
+            .with(session(), |owner, ctx| {
+                owner.set_power(Power::Asleep, ctx);
+            })
+            .unwrap();
+        relayed.ticks(1);
+        relayed
+            .relay
+            .with(session(), |owner, ctx| {
+                owner.set_power(Power::Running, ctx);
+            })
+            .unwrap();
+        relayed.ticks(10);
+        assert!(
+            relayed
+                .relay
+                .with(session(), |owner, _| owner.heard())
+                .unwrap()
+        );
+        assert_eq!(recorded(&relayed).0, SessionState::Stuck);
+        assert_eq!(shown(&relayed), (Some(SessionState::Stuck), None));
+    }
+
+    #[test]
+    fn is_not_known_while_it_is_shown_in_another_state_than_its_owner_s() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        grip(&relayed, Keyboard::Person);
+        assert!(recorded(&relayed).1.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Working), None));
+    }
+
+    #[test]
+    fn is_its_owner_s_once_a_handed_back_keyboard_has_its_turn_written() {
+        let relayed = Relayed::new();
+        idle(&relayed);
+        grip(&relayed, Keyboard::HandingBack { target: 1 });
+        let (_, since) = recorded(&relayed);
+        assert!(since.is_some());
+        assert_eq!(shown(&relayed), (Some(SessionState::Idle), since));
+    }
+}
