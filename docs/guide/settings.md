@@ -65,7 +65,7 @@ On a narrow screen the list is not beside the page. Tap **‹ Settings** above t
 
 Foundry does not send a fleet setting as you type. Each edit goes into a bar at the foot of the page, as old → new, such as `3 changes · Max sessions none → 3 · Max load per core none → 1.5 · Min free disk (GB) none → 10`. The row you changed is marked at its left edge. Click **Save 3 changes** to send them all, or **Discard** to drop them. If Foundry refuses a change, the reason shows beside it, or beside Save, and the change stays in the bar.
 
-A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and gives the new value, and Save reads **Look again**. Press it, check the row, then press Save.
+A field you have not touched follows the fleet's settings as they change. If someone else changes a field you are editing, its row says so and gives the new value, and Save reads **Look again**. Press it, check the row, then press Save. On **Review Gate** the row only says that it changed: your save replaces the other person's text, and **Discard** drops all your edits and shows it. Copy your text first if you want to merge the two.
 
 If you try to leave the page, or close the tab, with changes not saved, Foundry asks first: `You have unsaved changes. Leave and lose them?`
 
