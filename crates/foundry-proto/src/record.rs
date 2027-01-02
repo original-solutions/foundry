@@ -885,6 +885,42 @@ pub(crate) mod tests {
                 Some(ReviewOutcome::Unknown)
             );
         }
+
+        #[test]
+        fn what_a_review_found_and_how_it_went_round_trip_and_are_left_out_while_unknown() {
+            let quiet = serde_json::to_value(of("security").body.review).unwrap();
+            for field in ["pr_round", "panel", "findings", "checked", "end"] {
+                assert!(quiet.get(field).is_none(), "{field}");
+            }
+            let mut record = of("checker");
+            record.body.review = Some(ReviewSession {
+                pr_round: Some(2),
+                panel: vec![ReviewPersona {
+                    id: "security".into(),
+                    name: "Security".into(),
+                }],
+                findings: Some(0),
+                checked: Some(ReviewChecked {
+                    kept: 2,
+                    joined: 1,
+                    dropped: 0,
+                }),
+                end: Some(ReviewEnd {
+                    score: Some(4),
+                    open: Some(2),
+                    why: None,
+                }),
+                ..record.body.review.unwrap()
+            });
+            assert_round_trip(&record);
+            let wire = serde_json::to_value(record.body.review).unwrap();
+            assert_eq!(wire["findings"], 0);
+            assert_eq!(
+                wire["checked"],
+                serde_json::json!({ "kept": 2, "joined": 1 })
+            );
+            assert_eq!(wire["end"], serde_json::json!({ "score": 4, "open": 2 }));
+        }
     }
 
     mod session_account {

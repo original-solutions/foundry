@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{SessionId, WorkspaceId};
+use foundry_proto::record::{ReviewChecked, ReviewPersona};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tokio::time::Instant;
@@ -11,7 +12,7 @@ use tokio::time::Instant;
 use super::super::finding::{Severity, State};
 use super::super::material::Material;
 use super::super::quote::Texts;
-use super::super::run::{CHECKER, Opening, Review, ReviewHost, Reviewed, Times};
+use super::super::run::{CHECKER, Found, Opening, Review, ReviewHost, Reviewed, Times};
 use super::{earlier, site};
 use crate::lock::lock;
 use crate::review_prompts::{Persona, Prompts};
@@ -114,6 +115,8 @@ struct World {
     sent: Mutex<Vec<(SessionId, Instant, Message)>>,
     ended: Mutex<Vec<(SessionId, Instant)>>,
     texts: AtomicUsize,
+    panels: Mutex<Vec<Vec<ReviewPersona>>>,
+    found: Mutex<Vec<(SessionId, Instant, Found)>>,
 }
 
 #[derive(Clone, Default)]
@@ -174,6 +177,7 @@ impl SeatHost for Fake {
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let world = self.0.clone();
         let who = opening.name;
+        lock(&world.panels).push(opening.panel);
         Box::pin(async move {
             tokio::time::sleep(Duration::from_secs(1)).await;
             if let Some(left) = lock(&world.refused).get_mut(&who)
@@ -249,6 +253,11 @@ impl ReviewHost for Fake {
     fn idle(&self, session: SessionId) -> BoxFuture<'static, bool> {
         let idle = lock(&self.0.seats)[&session].idle();
         Box::pin(async move { idle })
+    }
+
+    fn found(&self, session: SessionId, found: Found) -> BoxFuture<'static, ()> {
+        lock(&self.0.found).push((session, Instant::now(), found));
+        Box::pin(async {})
     }
 }
 
@@ -930,5 +939,126 @@ mod whole {
             .await
             .expect_err("one id for two findings");
         assert!(host.started().is_empty());
+    }
+}
+
+mod what_the_sessions_are_told {
+    use super::*;
+
+    fn told(host: &Fake) -> Vec<(String, Found)> {
+        let started = lock(&host.0.started);
+        lock(&host.0.found)
+            .iter()
+            .map(|(session, _, found)| {
+                let who = started.iter().find(|one| one.1 == *session).unwrap();
+                (who.0.clone(), *found)
+            })
+            .collect()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn every_session_starts_with_the_personas_that_run() {
+        let host = Fake::default()
+            .with("Ann", vec![says(finds("one"))])
+            .with("Ben", vec![says(nothing())])
+            .with(CHECKER, vec![says(keeps(&["n1"], "action"))]);
+        let did = review(host, &["Ann", "Ben"]).await;
+        did.read.expect("a whole review");
+        let panels = lock(&did.host.0.panels).clone();
+        assert_eq!(panels.len(), 3);
+        for panel in panels {
+            let names: Vec<_> = panel
+                .iter()
+                .map(|one| (one.id.as_str(), one.name.as_str()))
+                .collect();
+            assert_eq!(names, [("ann", "Ann"), ("ben", "Ben")]);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_personas_count_is_told_as_soon_as_it_answers_and_the_checkers_once_it_is_read() {
+        let host = Fake::default()
+            .with("Ann", vec![says(finds("one"))])
+            .with("Ben", vec![Turn::Says(5 * MINUTE, finds("two"))])
+            .with("Cat", vec![says(nothing())])
+            .with(CHECKER, vec![says(keeps(&["n1", "n2"], "blocker"))]);
+        let did = review(host, &["Ann", "Ben", "Cat"]).await;
+        did.read.expect("a whole review");
+        let mut told = told(&did.host);
+        assert_eq!(
+            told.pop().unwrap(),
+            (
+                CHECKER.to_owned(),
+                Found::Checked(ReviewChecked {
+                    kept: 1,
+                    joined: 1,
+                    dropped: 0
+                })
+            )
+        );
+        assert_eq!(told.pop().unwrap(), ("Ben".to_owned(), Found::Findings(1)));
+        told.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            told,
+            [
+                ("Ann".to_owned(), Found::Findings(1)),
+                ("Cat".to_owned(), Found::Findings(0))
+            ]
+        );
+        let found = lock(&did.host.0.found);
+        assert!(found[2].1 - found[1].1 >= 3 * MINUTE);
+        let ended = lock(&did.host.0.ended);
+        assert!(found.iter().all(|one| one.1 <= ended[0].1));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_dropped_finding_is_not_counted_as_kept() {
+        let drop = answer(&json!({"keep": [], "open": [],
+            "drop": [{"id": "n1", "settled": "f1"}]}));
+        let material = Material {
+            earlier: vec![earlier(
+                "f1",
+                State::Settled,
+                Severity::Action,
+                &["src/a.rs:3"],
+            )],
+            ..Material::default()
+        };
+        let host = Fake::default()
+            .with("Ann", vec![says(finds("one"))])
+            .with(CHECKER, vec![says(drop)]);
+        let did = review_of(host, &["Ann"], material, Arc::default()).await;
+        assert!(did.read.expect("a whole review").open.is_empty());
+        assert_eq!(
+            told(&did.host).pop().unwrap().1,
+            Found::Checked(ReviewChecked {
+                kept: 0,
+                joined: 0,
+                dropped: 1
+            })
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_answer_that_replaced_the_first_is_counted() {
+        let host = Fake::default()
+            .with(
+                "Ann",
+                vec![
+                    says(nothing()),
+                    Turn::Typed(MINUTE + Duration::from_secs(1), MINUTE, finds("one")),
+                ],
+            )
+            .with("Ben", vec![Turn::Says(5 * MINUTE, nothing())])
+            .with(CHECKER, vec![says(keeps(&["n1"], "action"))]);
+        let did = review(host, &["Ann", "Ben"]).await;
+        let read = did.read.expect("a whole review");
+        assert_eq!(read.personas[0].findings.len(), 1);
+        let ann: Vec<_> = told(&did.host)
+            .into_iter()
+            .filter(|one| one.0 == "Ann")
+            .map(|one| one.1)
+            .collect();
+        assert_eq!(ann, [Found::Findings(0), Found::Findings(1)]);
     }
 }

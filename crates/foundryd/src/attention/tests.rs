@@ -399,6 +399,35 @@ fn closing_its_terminal_clears_session_failed() {
     assert!(world.of(Kind::SessionFailed).is_empty());
 }
 
+mod a_reviews_sessions {
+    use foundry_proto::record::ReviewSession;
+
+    use super::*;
+
+    #[test]
+    fn raise_no_item_as_their_review_reports_them() {
+        for state in [
+            SessionState::WaitingForYou,
+            SessionState::Stuck,
+            SessionState::Failed,
+        ] {
+            let mut world = World::new();
+            let peer = world.peer;
+            let mut session = world.session(peer, state);
+            assert_eq!(world.items().len(), 1, "{state:?}");
+            session.review = Some(ReviewSession {
+                pull_request: Some(12),
+                round: 3,
+                persona: "security".into(),
+                ..ReviewSession::default()
+            });
+            world.put_session(peer, session, false);
+            let items = world.items();
+            assert!(items.is_empty(), "{items:?}");
+        }
+    }
+}
+
 mod offline_failed_session {
     use super::*;
 

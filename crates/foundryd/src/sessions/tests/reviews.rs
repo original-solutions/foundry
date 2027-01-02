@@ -106,6 +106,7 @@ impl<'a> Pulls<'a> {
             persona: persona.into(),
             head: HEAD.into(),
             outcome,
+            ..ReviewSession::default()
         }
     }
 
@@ -1033,5 +1034,101 @@ mod tries_in_one_workspace {
         drop(newer);
         f.sessions.expire_reviews().await;
         assert_eq!(outcome(), INCOMPLETE);
+    }
+}
+
+mod what_a_review_found {
+    use foundry_proto::record::{ReviewChecked, ReviewEnd};
+
+    use super::*;
+    use crate::review_gate::run::Found;
+    use crate::sessions::{BROKE_OFF, Judgement};
+
+    fn review_of(f: &Fixture, id: SessionId) -> ReviewSession {
+        f.record(id).unwrap().body.review.unwrap()
+    }
+
+    #[tokio::test]
+    async fn is_written_on_its_own_session_while_the_review_runs() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let at = workspace(&f, pulls.project, f.me);
+        let _guard = f.sessions.review_running(at);
+        let [persona, checker] = pulls.review(1, None);
+
+        f.sessions.found(persona.id, Found::Findings(2)).await;
+        let checked = ReviewChecked {
+            kept: 1,
+            joined: 1,
+            dropped: 0,
+        };
+        f.sessions.found(checker.id, Found::Checked(checked)).await;
+
+        assert_eq!(
+            review_of(&f, persona.id),
+            ReviewSession {
+                findings: Some(2),
+                ..pulls.of(1, "security", None)
+            }
+        );
+        assert_eq!(
+            review_of(&f, checker.id),
+            ReviewSession {
+                checked: Some(checked),
+                ..pulls.of(1, "checker", None)
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn is_not_written_on_a_session_that_is_not_a_reviews() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let at = workspace(&f, pulls.project, f.me);
+        let own = pulls.put(pulls.session(at, None));
+        f.sessions.found(own.id, Found::Findings(2)).await;
+        assert_eq!(f.record(own.id).unwrap().body.review, None);
+    }
+
+    #[tokio::test]
+    async fn and_how_it_ended_are_on_all_its_sessions_and_never_change_after() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let at = workspace(&f, pulls.project, f.me);
+        let made = ["security", "checker"]
+            .map(|who| pulls.put(pulls.session(at, Some(pulls.of(1, who, None)))));
+        let end = ReviewEnd {
+            score: Some(4),
+            open: Some(2),
+            why: None,
+        };
+        for (outcome, end) in [
+            (ReviewOutcome::Finished, end.clone()),
+            (ReviewOutcome::Incomplete, ReviewEnd::default()),
+        ] {
+            let guard = f.sessions.review_running(at);
+            guard
+                .ended(Judgement {
+                    outcome,
+                    end: Some(end),
+                })
+                .await;
+        }
+        for one in made {
+            let review = review_of(&f, one.id);
+            assert_eq!(review.outcome, FINISHED);
+            assert_eq!(review.end, Some(end.clone()));
+        }
+    }
+
+    #[tokio::test]
+    async fn says_why_a_review_no_one_runs_any_more_is_incomplete() {
+        let f = Fixture::new("[]").await;
+        let pulls = Pulls::new(&f);
+        let [forsaken, _] = pulls.review(1, None);
+        f.sessions.expire_reviews().await;
+        let review = review_of(&f, forsaken.id);
+        assert_eq!(review.outcome, INCOMPLETE);
+        assert_eq!(review.end.unwrap().why.as_deref(), Some(BROKE_OFF));
     }
 }
