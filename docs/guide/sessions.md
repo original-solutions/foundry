@@ -320,13 +320,14 @@ End and clear work for a terminal on any machine Foundry can reach. This machine
 - **Clear** removes a terminal that has already ended, with its final screen, without asking. **Clear N ended** does it for every ended terminal of a workspace. Both are in the terminal's menu.
 - **Archive** stops a workspace's terminals and removes its worktree. It is in the terminal's menu, which a card on the Flow board and the jump palette also open. When nothing in the workspace runs and no live factory run builds in it, it archives at once. Otherwise Foundry asks first. See [Archive a workspace](#archive-a-workspace) for when it still asks.
 
-When the open terminal goes, its neighbouring tab shows, or the Flow board if it was the last. A session you can resume is the exception: its page stays, with **Resume** on it.
+When the open terminal goes, its neighbouring tab shows, or the Flow board if it was the last. A session is the exception: if its page was open when it ended, the page stays with the last screen, which you can still scroll, select, search and copy. Under it is **Resume** when the session can be resumed, or just **Ended.** when it cannot. The last screen is kept only in that open page: reload it, or come back later, and it is gone. Archiving the workspace from the page of a session that got no prompt closes the page.
 
 ### Resume an ended session
 
-A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. An Antigravity session is the exception: it resumes on the Google account that `agy` is signed in to on that machine at that moment, which may not be the one it ran on. A Grok session resumes only on its own account: Foundry refuses it when you removed that account or it is **Signed out**, and allows it when the account is **Failed**. It [starts without asking](#start-grok), whatever you had set before it ended. There are three places to press it:
+A session that has been sent at least one prompt can be resumed for 7 days after it ends, whether you ended it, it stopped by itself or its workspace was archived. **Resume** opens its last conversation in a new terminal, with the same agent and on the account it ran on. An Antigravity session is the exception: it resumes on the Google account that `agy` is signed in to on that machine at that moment, which may not be the one it ran on. A Grok session resumes only on its own account: Foundry refuses it when you removed that account or it is **Signed out**, and allows it when the account is **Failed**. It [starts without asking](#start-grok), whatever you had set before it ended. There are four places to press it:
 
-- The ended session's page, which reads **Ended. You can resume it until** and the date.
+- The ended session's page, which reads **Ended. You can resume it until** and the date. If the page was open when the session ended, its last screen is above that line.
+- The session's row in a card's [peek](board.md#peek-at-a-card), if it was open there when the session ended.
 - Under a session that stopped by itself, beside **Clear**, until you clear it.
 - The jump palette, under **Ended sessions**. `Enter` opens the session's page, and `Tab` lists **Resume**.
 
