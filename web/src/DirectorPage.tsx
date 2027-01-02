@@ -9,6 +9,7 @@ import { DIRECTOR_MESSAGE_LIMIT, DIRECTOR_MOST_ACTIONS } from "./generated/limit
 import type { DirectorActionLine, DirectorEventEntry, DirectorReplyEntry, DirectorThreadList } from "./generated/rest";
 import type { CouncilPlace, DirectorAct, RulingEnd } from "./generated/wire";
 import { couldNot } from "./labels";
+import { dateOf } from "./localTimes";
 import { button, field, primaryButton } from "./Modal";
 import { BOARD_BUSY_EVERY, pollEvery } from "./poll";
 import { ReplyText } from "./ReplyText";
@@ -20,7 +21,6 @@ const count = new Intl.NumberFormat("en-GB");
 const REASONING = "Claude Code does not record the model's hidden reasoning, so nothing is shown as thinking.";
 const alertLook = "rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-300";
 const prose = "text-sm whitespace-pre-line break-words text-neutral-200";
-const dated = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 
 type Entry = DirectorThreadEntry;
 
@@ -477,9 +477,4 @@ function titleOf(entry: Entry, entries: Entry[]): string {
   if (event.kind === "conversation_rebuilt") return `Conversation rebuilt: ${event.reason}`;
   if (event.kind === "unknown") return "An event a newer Foundry wrote";
   return events[event.kind];
-}
-
-function dateOf(at: string): string {
-  const ms = Date.parse(at);
-  return Number.isNaN(ms) ? at : dated.format(ms);
 }

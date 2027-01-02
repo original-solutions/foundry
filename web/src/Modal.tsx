@@ -1,5 +1,6 @@
 import { Dialog } from "radix-ui";
 import { isValidElement, type ReactNode } from "react";
+import { focusRing, outlined } from "./AccountDialog";
 
 export const buttonShape = "rounded border px-2 py-0.5 text-xs disabled:opacity-50";
 export const button = `${buttonShape} border-neutral-600 hover:bg-neutral-800`;
@@ -12,6 +13,9 @@ export const compactDangerButton = `${cardButton} ${compactCard} border-(--set-e
 const linkShape = "inline-flex h-[34px] shrink-0 items-center justify-center gap-[7px] rounded-md border px-3.5 text-[13px] leading-[normal] font-semibold whitespace-nowrap";
 export const linkButton = `${linkShape} border-(--set-border) bg-(--set-card) hover:bg-(--set-raised)`;
 export const filledLinkButton = `${linkShape} border-(--set-accent) bg-(--set-accent) text-(--set-on-accent) hover:brightness-110`;
+const rowShape = `h-[26px] shrink-0 rounded-md px-[9px] text-xs leading-[normal] font-semibold disabled:opacity-50 ${focusRing}`;
+export const rowButton = `${rowShape} text-(--set-text) ${outlined} enabled:hover:bg-(--set-raised)`;
+export const dangerRowButton = `${rowShape} text-(--set-err) outline -outline-offset-[0.5px] outline-(--set-err) enabled:hover:bg-(--set-err)/10`;
 const largeLinkShape = "flex h-[46px] items-center justify-center rounded-lg border px-4 text-[14px] leading-[normal] font-semibold whitespace-nowrap disabled:opacity-50 md:h-10";
 export const largeLinkButton = `${largeLinkShape} border-(--set-border) bg-(--set-card) text-(--set-text) not-disabled:hover:bg-(--set-raised)`;
 export const largeDangerLinkButton = `${largeLinkShape} border-(--set-err)/40 bg-(--set-card) text-(--set-err) not-disabled:hover:bg-(--set-err)/5`;

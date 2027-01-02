@@ -1,6 +1,6 @@
 # 219. The council answers a question in one gate slot
 
-Status: accepted, 2027-01-02. Amended by [ADR 0220](0220-a-drafts-council-question-is-kept-on-the-run.md): a question can come from a run's draft, and is then kept on the run's Director record.
+Status: accepted, 2027-01-02. Amended by [ADR 0221](0221-a-drafts-council-question-is-kept-on-the-run.md): a question can come from a run's draft, and is then kept on the run's Director record.
 
 Amends [ADR 0195](0195-the-council-s-members-lenses-and-gate-are-stored-before-they-work.md): the members it stores now answer.
 

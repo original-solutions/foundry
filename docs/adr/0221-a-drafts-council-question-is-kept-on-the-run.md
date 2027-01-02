@@ -1,4 +1,4 @@
-# 220. A draft's council question is kept on the run's Director record
+# 221. A draft's council question is kept on the run's Director record
 
 Status: accepted, 2027-01-02
 
@@ -23,7 +23,8 @@ The council is asked about a run's missing information, either because the proje
 
 ## Consequences
 
-- A run asks the council at most once for each stop. A later stop is a new record and can ask again.
+- A run puts at most one question to the council for each stop. A later stop is a new record and can ask again.
+- A question rests while the Director is paused or its answers to missing information are off: its council is stopped and its votes so far are cleared. Afterwards the same question is asked again from the start, with its full wait, so a pause can cost a second council.
 - A decided question costs a second Director session.
 - A draft can wait as long as ADR 0219 lets a question wait, while the run is already waiting for a person. A person can answer on the issue at any time, which ends the question.
 

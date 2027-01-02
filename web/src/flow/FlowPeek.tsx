@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, type MouseEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type ComponentType, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
@@ -58,6 +58,7 @@ import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable 
 import { recordViewed, useRecent } from "./recent";
 import { Stage, StageDot } from "./RecentStrip";
 import { Linked, RunMessage } from "./RunMessage";
+import { type KeptRow, useOpenRow } from "./openRow";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
 import { needOf, TONE } from "./needText";
 import { usePeekClickAway } from "./usePeekClickAway";
@@ -205,12 +206,13 @@ function SessionHead({ session, terminal, now, children }: { session: string; te
   );
 }
 
-function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
+function TerminalRows({ card, terminals, label, here, gating, open, kept, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; kept: KeptRow | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
   return (
     <ul aria-label={label} className="flex w-full flex-col gap-2.5">
       {terminals.map((terminal) => {
-        const look = rowLook(terminal, card, now);
+        const still = kept?.terminal === terminal.terminal ? kept : undefined;
+        const look = { ...rowLook(terminal, card, now), ...(still && { name: still.name, model: still.model }) };
         const expanded = terminal.terminal === open;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
@@ -229,8 +231,8 @@ function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { 
             </RowHead>
             {expanded && (
               <>
-                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} resumeOnRow />
-                <TerminalControls id={terminal.terminal} gating={gating} />
+                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} kept={still} resumeOnRow />
+                {!still?.gone && <TerminalControls id={terminal.terminal} gating={gating && !still} />}
               </>
             )}
           </li>
@@ -653,7 +655,7 @@ function StagePill({ card }: { card: Placed }) {
   );
 }
 
-export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: RunAhead; onClose: (held: boolean) => void }) {
+export function FlowPeek({ card, left = false, projects, here, ahead, onHold, onClose }: { card: Placed; left?: boolean; projects: Project[]; here: string | undefined; ahead?: RunAhead; onHold?: (holds: boolean) => void; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected, machines } = useFleetView();
@@ -662,10 +664,12 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const first = card.workspaces[0];
   const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
-  const [chosen, setChosen] = useState<string>();
-  const seats = card.shadows?.flatMap((shadow) => shadow.seats) ?? [];
   const ownRows = shownRows.filter((t) => t.kind === "shell" || t.seat === undefined);
-  const open = [...shownRows, ...seats].some((t) => t.terminal === chosen) ? chosen : lead;
+  const { open, holds, kept, rows: listed, shadows, choose } = useOpenRow(card, ownRows);
+  useLayoutEffect(() => {
+    onHold?.(holds);
+    return () => onHold?.(false);
+  }, [holds, onHold]);
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
@@ -736,7 +740,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         <div className="flex items-center gap-2 leading-[normal]">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
             <Head card={card} projects={projects} machines={machines} peek />
-            <StagePill card={card} />
+            {!left && <StagePill card={card} />}
           </div>
           <span className="font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
           <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={close} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
@@ -747,10 +751,10 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {card.kind === "run" && live && <PeekStages card={card} live={live} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
-        {card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
+        {!left && card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
         {learning && card.project ? <LearningBlock project={card.project} draft={learned} onSkip={skipLearning} /> : null}
-        <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />
-        {mergeable(card) && <MergeBrief card={card} projects={projects} />}
+        {!left && <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />}
+        {!left && mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
@@ -771,20 +775,20 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
           )}
         </div>
         <WorkspaceActions card={card} />
-        {!first && shownRows.length === 0 ? (
+        {listed.length > 0 ? (
+          <TerminalRows card={card} terminals={listed} label="Terminals" here={here} gating={live?.gating === true} open={open} kept={kept} onOpen={choose} />
+        ) : !first && shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
-        ) : shownRows.length === 0 ? (
-          <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          ownRows.length > 0 && <TerminalRows card={card} terminals={ownRows} label="Terminals" here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+          shownRows.length === 0 && <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         )}
-        {card.shadows?.map((shadow) => (
+        {shadows.map((shadow) => (
           <section key={shadow.workspace} className="flex flex-col gap-2.5">
             <div className="flex items-center gap-2 leading-[normal]">
               <h3 className="text-[14px] font-semibold text-(--flow-text)">{`Shadow council ${shadow.number}`}</h3>
               <span className="font-flow-mono text-[11px] text-(--flow-dim)">decides nothing</span>
             </div>
-            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} kept={kept} onOpen={choose} />
           </section>
         ))}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}
@@ -792,7 +796,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div data-peek-foot className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-(--flow-border) bg-(--flow-bg) px-5 py-3.5 leading-[normal]">
-        {card.column === "need" && !editing && <DraftFoot key={card.key} card={card} edit={openEdit} />}
+        {!left && card.column === "need" && !editing && <DraftFoot key={card.key} card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />

@@ -494,3 +494,26 @@ describe("the experiments in the settings search", () => {
     expect(spotOn("labs")("#other")).toBeUndefined();
   });
 });
+
+describe("detailed sessions in the settings search", () => {
+  const found = (detailedSessions?: boolean) => named(settingsToFind({ ...base, detailedSessions }), "Detailed sessions", "Labs");
+
+  it("finds Detailed sessions on Settings → Labs with the fleet's value", () => {
+    expect(found()).toMatchObject({ value: "Off", href: "/settings/labs#detailed-sessions" });
+    expect(found(false)?.value).toBe("Off");
+    expect(found(true)?.value).toBe("On");
+  });
+
+  it("follows the fleet's value through useSettingsToFind", () => {
+    const client = new QueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client }, children);
+    const { result, rerender } = renderHook(({ on }: { on: boolean }) => useSettingsToFind({ machines: [], notify: base.notify, desktop: base.desktop, detailedSessions: on }), { wrapper, initialProps: { on: false } });
+    expect(named(result.current, "Detailed sessions")?.value).toBe("Off");
+    rerender({ on: true });
+    expect(named(result.current, "Detailed sessions")?.value).toBe("On");
+  });
+
+  it("marks its place on the page", () => {
+    expect(spotOn("labs")("#detailed-sessions")).toEqual({ mark: "detailed-sessions", kept: false });
+  });
+});

@@ -1,4 +1,4 @@
-import { MutationObserver, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
+import { MutationObserver, useMutationState, useQuery, useQueryClient, type Mutation } from "@tanstack/react-query";
 import { useContext, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { Dialog } from "radix-ui";
 import { archiveWorkspace, type Blockers, type FileChange } from "./api";
@@ -48,11 +48,17 @@ export function useArchive() {
   );
 }
 
+const underway = (m: Mutation) => m.state.status === "pending" || (m.state.status === "success" && m.state.data === null);
+
 export function useLeaving(workspace: string): boolean {
   const leaving = useMutationState({
-    filters: { mutationKey: archiveOf(workspace).mutationKey, predicate: (m) => m.state.status === "pending" || (m.state.status === "success" && m.state.data === null) },
+    filters: { mutationKey: archiveOf(workspace).mutationKey, predicate: underway },
   });
   return leaving.length > 0;
+}
+
+export function useArchiving(): string[] {
+  return useMutationState({ filters: { mutationKey: archiveKey, predicate: underway }, select: (m) => String(m.options.mutationKey?.[1]) });
 }
 
 export function ArchiveDialog({

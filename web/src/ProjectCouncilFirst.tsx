@@ -14,7 +14,7 @@ export function ProjectCouncilFirst({ project: p, draft }: { project: Project; d
   const help = useId();
   const lock = useId();
   return (
-    <div {...mark.attributes} className={`border-t border-t-(--set-border) px-6 py-4 max-sm:px-0 ${mark.className}`}>
+    <div {...mark.attributes} className={`bg-transparent! outline-0! ${mark.className}`}>
       <div data-testid="council-first" className="text-(--set-text)">
         <div className="flex min-h-[81px] gap-[13px] rounded-lg bg-(--set-raised) pt-[13px] pr-5 pb-6 pl-[17px] max-sm:min-h-[69px] max-sm:rounded-xl max-sm:bg-(--set-card) max-sm:pt-3 max-sm:pr-[15px] max-sm:pb-[17px] max-sm:pl-[15px] max-sm:outline-1 max-sm:outline-offset-[-0.5px] max-sm:outline-(--set-border) max-sm:outline-solid">
           <MembersIcon className="mt-[5px] text-(--set-accent-text) max-sm:hidden" />

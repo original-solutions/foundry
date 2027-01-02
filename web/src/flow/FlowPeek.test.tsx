@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AnyRecord, type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
+import { archiveOf } from "../Archive";
 import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
 import { TerminalActions, useTerminalActions } from "../TerminalMenu";
@@ -128,6 +129,234 @@ describe("flow peek drawer", () => {
   it("is a 540 px drawer on the right over the page with a flow-border left edge and the flow-shadow shadow", async () => {
     const { drawer } = await peek(placed());
     for (const c of ["absolute", "right-0", "w-[540px]", "border-l", "border-(--flow-border)", "shadow-[-12px_0_40px_var(--flow-shadow)]"]) expect(drawer.className).toContain(c);
+  });
+});
+
+describe("the last screen of a session that ends while its row is open in the peek", () => {
+  let swap: (card: Placed, records?: AnyRecord[]) => void = () => {};
+  let client: QueryClient;
+  const machinesOf = (card: Placed): MachineView[] => [{ ...studio, workspaces: card.workspaces.map((w) => w.workspace) }];
+  function Moving({ first }: { first: Placed }) {
+    client = useQueryClient();
+    const [{ card, records }, set] = useState<{ card: Placed; records: AnyRecord[] }>({ card: first, records: [] });
+    swap = (next, rest = []) => act(() => set({ card: next, records: rest }));
+    return withFleet(
+      <Shell.Provider value={noShell}>
+        <FlowPeek key={card.key} card={card} projects={projects} here={ME} onClose={() => {}} />
+      </Shell.Provider>,
+      { connected: true, machines: machinesOf(card), state: { ...emptyState, synced: true, records } },
+    );
+  }
+  const show = (first: Placed) => renderApp(<Moving first={first} />, "/");
+  const gate = view({ id: "w2", name: "fac/42-1-g1", setup: "t2", sessions: [{ id: "s5", model: "opus", name: "gate", state: "working", terminal: "t5" }], shells: [{ id: "t2", name: "setup", state: "running", exitCode: null }] });
+  const gater = sessionRow("working", { terminal: "t5", session: "s5", workspace: "w2" });
+  const setup: FlowTerminal = { ...shellRow("running"), workspace: "w2" };
+  const builder = sessionRow("idle");
+  const own = { workspace: view({ sessions: [{ id: "s1", model: "opus", name: "sonnet", state: "idle", terminal: "t1" }] }), machine: studio };
+  const gating = (extra: Partial<Placed> = {}) =>
+    runCard({ step: "pr-open", gating: true, holds_gate: true }, "gate", { workspaces: [own, { workspace: gate, machine: studio }], terminals: [builder, gater, setup], lead: builder, ...extra });
+  const after = (extra: Partial<Placed> = {}) => gating({ column: "merge", workspaces: [own], terminals: [builder], ...extra });
+  const pane = () => screen.getByTestId("pane").dataset.terminal;
+  const kept = () => (panes.seen.at(-1) as { kept?: unknown }).kept;
+  const openRow = (terminal: string) => {
+    const at = ["t1", "t5", "t2"].indexOf(terminal);
+    fireEvent.click(within(rows()[at]).getAllByRole("button")[0]);
+    expect(pane()).toBe(terminal);
+  };
+
+  it("keeps the row in its place when its terminal and workspace go and the card moves on, and opens no other", async () => {
+    await show(gating());
+    openRow("t5");
+    expect(kept()).toBeUndefined();
+    swap(after());
+    expect(pane()).toBe("t5");
+    expect(kept()).toMatchObject({ workspace: "fac/42-1-g1" });
+    expect(rows()).toHaveLength(2);
+    expect(within(rows()[1]).getByTestId("pane")).toBeDefined();
+    const busy = sessionRow("waiting_for_you", { terminal: "t7", session: "s7" });
+    swap(after({ column: "need", terminals: [busy, builder], lead: busy }));
+    expect(pane()).toBe("t5");
+    swap(after({ column: "merge", workspaces: [], terminals: [], lead: undefined }));
+    expect(pane()).toBe("t5");
+    expect(screen.queryByText("No workspace on this fleet")).toBeNull();
+  });
+
+  it("stays on the row the peek opened with while the lead moves, and through its end", async () => {
+    await show(gating({ lead: gater }));
+    expect(pane()).toBe("t5");
+    const quiet = sessionRow("idle", { terminal: "t5", session: "s5", workspace: "w2" });
+    swap(gating({ terminals: [builder, quiet, setup], lead: builder }));
+    expect(pane()).toBe("t5");
+    expect(kept()).toBeUndefined();
+    const reviewer = sessionRow("working", { terminal: "t8", session: "s8", workspace: "w2" });
+    const reviewed = { ...gate, sessions: [{ ...gate.sessions[0], id: "s8", terminal: "t8" }] };
+    swap(gating({ workspaces: [own, { workspace: reviewed, machine: studio }], terminals: [builder, reviewer, setup], lead: reviewer }));
+    expect(pane()).toBe("t5");
+    expect(kept()).toMatchObject({ workspace: "fac/42-1-g1" });
+    swap(after());
+    expect(pane()).toBe("t5");
+  });
+
+  it("still reads Failed once the terminal of a session that failed is gone", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(gating({ terminals: [builder, sessionRow("failed", { terminal: "t5", session: "s5", workspace: "w2" }), setup] }));
+    expect(within(rows()[1]).getByText("Failed")).toBeDefined();
+    swap(after());
+    expect(pane()).toBe("t5");
+    expect(within(rows()[1]).getByText("Failed")).toBeDefined();
+  });
+
+  it("goes to the lead once a settled row it kept is forgotten or expires", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(after({ terminals: [builder, sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true })] }));
+    expect(pane()).toBe("t5");
+    swap(after());
+    expect(pane()).toBe("t1");
+    expect(kept()).toBeUndefined();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("has one Resume, on the kept row, which tells its last screen to draw none", async () => {
+    await show(gating());
+    openRow("t5");
+    const record = { kind: "session", owner: ME, version: 3, deleted: false, body: { id: "s5", workspace: "w2", terminal: "t5", model: "opus", state: "finished", name: "gate", since: Date.now(), conversation: "c5" } } as AnyRecord;
+    swap(after(), [record]);
+    expect(kept()).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Resume" })).toEqual([within(rows()[1]).getByRole("button", { name: "Resume" })]);
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t5", resumeOnRow: true });
+  });
+
+  it("offers a kept terminal's controls only while it is still listed, and never calls it read-only", async () => {
+    const controls = () => within(rows()[1]).queryByRole("group", { name: "Terminal actions" });
+    const readOnly = () => within(rows()[1]).queryByText("read-only while the gate runs");
+    await show(gating());
+    openRow("t5");
+    expect(readOnly()).not.toBeNull();
+    swap(gating({ terminals: [builder, sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true }), setup] }));
+    expect(kept()).toBeDefined();
+    expect(controls()).not.toBeNull();
+    expect(readOnly()).toBeNull();
+    cleanup();
+    await show(gating());
+    openRow("t5");
+    swap(after());
+    expect(kept()).toBeDefined();
+    expect(controls()).toBeNull();
+  });
+
+  it("hands the kept terminal the same screen on every render", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(after());
+    const first = kept();
+    expect(first).toBeDefined();
+    swap(after());
+    expect(kept()).toBe(first);
+  });
+
+  it("lets the row go once the person opens another", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(after());
+    fireEvent.click(within(rows()[0]).getAllByRole("button")[0]);
+    expect(pane()).toBe("t1");
+    expect(kept()).toBeUndefined();
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("lets the row go when the peek turns to another card", async () => {
+    await show(gating());
+    openRow("t5");
+    swap(after());
+    swap(placed({ key: "other" }));
+    expect(pane()).toBe("t1");
+    swap(after());
+    expect(pane()).toBe("t1");
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("keeps the row of a session with a conversation as it settles, and a settled row opened later keeps nothing", async () => {
+    await show(gating());
+    openRow("t5");
+    const settled = sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true });
+    swap(after({ terminals: [builder, settled] }));
+    expect(pane()).toBe("t5");
+    expect(kept()).toMatchObject({ workspace: "fac/42-1-g1" });
+    expect(rows()).toHaveLength(2);
+    fireEvent.click(within(rows()[0]).getAllByRole("button")[0]);
+    fireEvent.click(within(rows()[1]).getAllByRole("button")[0]);
+    expect(pane()).toBe("t5");
+    expect(kept()).toBeUndefined();
+  });
+
+  it("follows the session into its new terminal when it is resumed", async () => {
+    await show(gating());
+    openRow("t5");
+    const back = sessionRow("working", { terminal: "t9", session: "s5", workspace: "w2" });
+    swap(after({ terminals: [builder, sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true })] }));
+    swap(gating({ terminals: [builder, back] }));
+    expect(pane()).toBe("t9");
+    expect(kept()).toBeUndefined();
+    expect(rows()).toHaveLength(2);
+  });
+
+  it("follows the session into its new terminal while its old row is still listed", async () => {
+    await show(gating());
+    openRow("t5");
+    const old = sessionRow("finished", { terminal: "t5", session: "s5", workspace: "w2", settled: true });
+    swap(after({ terminals: [builder, old] }));
+    expect(pane()).toBe("t5");
+    swap(gating({ terminals: [builder, old, sessionRow("working", { terminal: "t9", session: "s5", workspace: "w2" })] }));
+    expect(pane()).toBe("t9");
+    expect(kept()).toBeUndefined();
+  });
+
+  it("lets the row of a session without a conversation go when its workspace is archived from this page", async () => {
+    await show(gating());
+    openRow("t5");
+    act(() => void client.getMutationCache().build(client, { ...archiveOf("w2"), mutationFn: () => new Promise<null>(() => {}) }).execute(false));
+    swap(after());
+    expect(pane()).toBe("t1");
+    expect(rows()).toHaveLength(1);
+  });
+
+  it("keeps a factory setup terminal, and lets a person's own shell go to the lead", async () => {
+    await show(gating());
+    openRow("t2");
+    swap(after());
+    expect(pane()).toBe("t2");
+    expect(kept()).toMatchObject({ workspace: "fac/42-1-g1" });
+    cleanup();
+    await show(placed({ lead: sessionRow("working") }));
+    fireEvent.click(within(rows()[1]).getAllByRole("button")[0]);
+    expect(pane()).toBe("t2");
+    swap(placed({ terminals: [sessionRow("working")] }));
+    expect(pane()).toBe("t1");
+  });
+
+  it("offers no terminal actions, steps or read-only note on a row whose session is gone", async () => {
+    await show(gating());
+    openRow("t5");
+    expect(screen.getByText("read-only while the gate runs")).toBeDefined();
+    swap(gating({ workspaces: [own], terminals: [builder] }));
+    expect(pane()).toBe("t5");
+    expect(screen.queryByText("read-only while the gate runs")).toBeNull();
+    expect(within(rows()[1]).getAllByRole("button")).toHaveLength(1);
+  });
+
+  it("keeps a shadow council's seat under its council when the council goes", async () => {
+    const seat = sessionRow("working", { terminal: "t8", session: "s8", workspace: "w8" });
+    const shadow = { workspace: "w8", number: 1, seats: [seat] } as FlowShadow;
+    const council = { workspace: view({ id: "w8", name: "shadow" }), machine: studio };
+    await show(gating({ workspaces: [own, council], terminals: [builder], shadows: [shadow] }));
+    fireEvent.click(within(screen.getByRole("list", { name: "Shadow council 1" })).getAllByRole("button")[0]);
+    expect(pane()).toBe("t8");
+    swap(after({ shadows: [] }));
+    expect(pane()).toBe("t8");
+    expect(within(screen.getByRole("list", { name: "Shadow council 1" })).getByTestId("pane")).toBeDefined();
+    expect(rows()).toHaveLength(1);
   });
 });
 

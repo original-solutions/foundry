@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MachineView } from "./fleet";
-import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_FIRST_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
+import { ACCOUNTS_SINCE, AWAY_SINCE, BUILDER_SINCE, COUNCIL_FIRST_SINCE, COUNCIL_GATE_SINCE, COUNCIL_MEMBERS_SINCE, COUNCIL_SETTINGS_SINCE, DETAILED_SESSIONS_SINCE, DIRECTOR_SETTINGS_SINCE, FLEET_LIMITS_SINCE, LEARNINGS_SINCE, LESSONS_SINCE, MACHINE_PAUSE_SINCE, MIN_PROTOCOL, PROJECT_DEFAULTS_SINCE, PROJECT_MODEL_SINCE, REVIEW_PERSONAS_SINCE } from "./generated/limits";
 import { actingCoordinator, FAMILIES, settingAccess, type Family } from "./settingAccess";
 
 const PEER = "machine-2";
@@ -26,6 +26,7 @@ const since: Record<Family, number> = {
   fleet_limits: FLEET_LIMITS_SINCE,
   review_gate: REVIEW_PERSONAS_SINCE,
   project_builder: BUILDER_SINCE,
+  detailed_sessions: DETAILED_SESSIONS_SINCE,
 };
 
 const reason: Record<Family, string> = {
@@ -48,13 +49,14 @@ const reason: Record<Family, string> = {
   fleet_limits: `A limit for every machine can be edited once the acting coordinator speaks protocol ${FLEET_LIMITS_SINCE}`,
   review_gate: `A review gate setting can be edited once the acting coordinator speaks protocol ${REVIEW_PERSONAS_SINCE}`,
   project_builder: `A project's build workflow can be edited once the acting coordinator speaks protocol ${BUILDER_SINCE}`,
+  detailed_sessions: `A detailed sessions setting can be edited once the acting coordinator speaks protocol ${DETAILED_SESSIONS_SINCE}`,
 };
 
 const peer = { machine: PEER, here: false };
 
 describe("settingAccess", () => {
   it("lists each family the daemon gates", () => {
-    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "council_first", "council_gate", "council_members", "director", "factory", "fleet_limits", "host", "learning", "lesson", "pause", "project_builder", "project_defaults", "project_model", "review_gate", "schedule", "skill"]);
+    expect([...FAMILIES].sort()).toEqual(["account", "away", "council", "council_first", "council_gate", "council_members", "detailed_sessions", "director", "factory", "fleet_limits", "host", "learning", "lesson", "pause", "project_builder", "project_defaults", "project_model", "review_gate", "schedule", "skill"]);
   });
 
   describe.each(FAMILIES)("the %s family", (family) => {

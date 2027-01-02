@@ -2166,6 +2166,7 @@ mod skills_hub;
 
 mod person_permissions;
 
+mod detailed_sessions;
 mod scheduled;
 
 pub(super) mod issued_keys;
