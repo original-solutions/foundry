@@ -51,7 +51,7 @@ impl Cards for Buttons {
     }
 }
 
-fn can_seat(provider: Provider) -> AgentHeld {
+pub(super) fn can_seat(provider: Provider) -> AgentHeld {
     AgentHeld {
         provider,
         seat: AgentCan {
@@ -63,7 +63,7 @@ fn can_seat(provider: Provider) -> AgentHeld {
     }
 }
 
-fn can_run(h: &Harness, machine: usize, agents: Vec<AgentHeld>) {
+pub(super) fn can_run(h: &Harness, machine: usize, agents: Vec<AgentHeld>) {
     let daemon = &h.fleet.daemons[machine];
     let mut store = lock(&daemon.store);
     let version = store.own_next_factory_version().unwrap();
@@ -305,7 +305,7 @@ async fn nothing_runs_when_one_member_disagrees() {
     assert_eq!(asked.h.github.labels(ISSUE), Vec::<String>::new());
 }
 
-fn on(provider: Provider, model: &str) -> CouncilSeat {
+pub(super) fn on(provider: Provider, model: &str) -> CouncilSeat {
     CouncilSeat {
         agent: Some(SeatAgent {
             provider,

@@ -19,6 +19,7 @@
 
 mod build;
 mod codex;
+mod council_review;
 mod director_council;
 mod director_message;
 mod director_responses;
@@ -54,7 +55,9 @@ use foundry_proto::units::Bytes;
 use foundryd::api::{self, Api};
 use foundryd::clock::{Clock, FakeClock};
 use foundryd::coordinator::Coordinator;
-use foundryd::factory::github::{Commenting, DirectorPoster, DirectorPosting, Hiding};
+use foundryd::factory::github::{
+    Commenting, CouncilPoster, DirectorPoster, DirectorPosting, Hiding, Poster,
+};
 use foundryd::factory::lease::Lease;
 use foundryd::factory::ledger::Hide;
 use foundryd::factory::messages::Message;
@@ -490,6 +493,27 @@ impl Worker for Recording {
         self.inner.director_state(w, r, c)
     }
 
+    fn start_council(
+        &self,
+        w: WorkspaceId,
+        s: foundryd::factory::worker::CouncilReviewStart,
+    ) -> Result<(), WorkerError> {
+        self.inner.start_council(w, s)
+    }
+
+    fn council_state(
+        &self,
+        w: WorkspaceId,
+        r: &str,
+        h: &str,
+    ) -> Result<foundryd::factory::worker::CouncilReviewRead, WorkerError> {
+        self.inner.council_state(w, r, h)
+    }
+
+    fn stop_council(&self, w: WorkspaceId) -> Result<(), WorkerError> {
+        self.inner.stop_council(w)
+    }
+
     fn send(
         &self,
         session: SessionId,
@@ -592,15 +616,29 @@ impl Host for FleetHost {
     }
 
     fn tracker(&self, watched: &Watched) -> Option<(Arc<dyn Commenting>, ActingAs)> {
-        self.token(&watched.login)?;
+        let token = self.token(&watched.login)?;
+        let login = watched.login.clone();
         let github = self.github.of(&watched.repo);
         let director = github.clone();
+        let council = github.clone();
         let posting = DirectorPosting::new(
             || Ok(()),
             move || Ok(director.clone() as Arc<dyn DirectorPoster>),
         );
         Some((
-            Arc::new(Hiding::new(github, self.hide()).with_director_poster(posting)),
+            Arc::new(
+                Hiding::new(github, self.hide())
+                    .with_poster(Arc::new(move || {
+                        Ok(Poster {
+                            login: login.clone(),
+                            token: token.clone(),
+                        })
+                    }))
+                    .with_council_poster(Arc::new(move |_| {
+                        council.clone() as Arc<dyn CouncilPoster>
+                    }))
+                    .with_director_poster(posting),
+            ),
             ActingAs::Login {
                 login: watched.login.clone(),
             },
