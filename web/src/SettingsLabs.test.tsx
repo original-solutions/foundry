@@ -184,7 +184,7 @@ describe("the Labs page", () => {
 
     it("comes after What this unlocks, off by default", async () => {
       await show();
-      expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["What this unlocks", "Click away to close"]);
+      expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual(["What this unlocks", "Click away to close", "On every machine"]);
       expect(within(away()).getByText("Close a card’s peek by clicking empty space on the board. Esc and the close button still work.")).toBeDefined();
       expect(flip().checked).toBe(false);
       expect(within(away()).getByText("Off by default")).toBeDefined();
@@ -368,8 +368,8 @@ describe("Detailed sessions on the Labs page", () => {
     const line = screen.getByText("Your choice applies only to this browser. Other people and machines keep their own settings.");
     expect(line.compareDocumentPosition(section()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(card().compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(section()).getByRole("heading", { name: "On every machine" })).toBeDefined();
-    expect(within(own()).getByRole("heading", { name: "Detailed sessions" })).toBeDefined();
+    expect(within(section()).getByRole("heading", { level: 3, name: "On every machine" })).toBeDefined();
+    expect(within(own()).getByRole("heading", { level: 4, name: "Detailed sessions" })).toBeDefined();
     expect(within(own()).getByText("Show each command, its output and a summary of Claude’s thinking in session terminals, instead of folding them into one line.")).toBeDefined();
     expect(within(own()).getByText("Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.")).toBeDefined();
     expect(within(section()).queryByText("PREVIEW")).toBeNull();
