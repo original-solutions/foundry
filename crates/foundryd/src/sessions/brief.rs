@@ -982,7 +982,7 @@ mod tests {
                 command,
                 stop("key-two"),
             ]);
-            assert_eq!(served(&brief).to_string().matches("key-two").count(), 5);
+            assert_eq!(served(&brief).to_string().matches("key-two").count(), 6);
             let again: Vec<Mark> = brief
                 .trail
                 .into_iter()
@@ -990,7 +990,7 @@ mod tests {
                 .collect();
             let answer = serde_json::to_string(&again).unwrap();
             assert!(!answer.contains("key-two"), "{answer}");
-            assert_eq!(answer.matches(HIDDEN).count(), 5, "{answer}");
+            assert_eq!(answer.matches(HIDDEN).count(), 6, "{answer}");
         }
 
         #[test]
