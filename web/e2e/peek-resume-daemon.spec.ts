@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 interface Session {
   kind: string;
   deleted?: boolean;
-  body: { id: string; name?: string; terminal: string; conversation?: string; state: string };
+  body: { id: string; name?: string; terminal: string; conversation?: string; resumed_from?: string; state: string };
 }
 
 async function sessionOn(page: Page, terminal: string) {
@@ -70,5 +70,5 @@ test("an ended session's row in the peek resumes it, at desktop and phone width"
   expect(second).not.toBe(first);
   await expect(page.getByTestId(`pane-${second}`).locator(".xterm-rows")).toContainText("fake agent ready");
   const after = await sessionOn(page, second);
-  expect(after).toMatchObject({ id: before!.id, conversation: before!.conversation });
+  expect(after).toMatchObject({ resumed_from: before!.id, conversation: before!.conversation });
 });
