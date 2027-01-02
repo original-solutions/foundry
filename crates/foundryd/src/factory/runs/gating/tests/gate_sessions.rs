@@ -4493,6 +4493,7 @@ mod a_receipt_that_names_none_of_the_criteria {
 
     const RETRIED: &str =
         "gate-session-retried 1 1 1 the receipt names none of the issue's criteria";
+    const FORM: &str = "gate-session-retried 1 1 1 the receipt was rejected only for its form";
     const UNPREFIXED: &str =
         "It mostly works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
     const TWO: &str = "## Acceptance criteria\n\n- [ ] It works.\n- [ ] It runs.\n";
@@ -4621,30 +4622,451 @@ mod a_receipt_that_names_none_of_the_criteria {
     }
 
     #[test]
-    fn a_receipt_that_names_one_of_two_criteria_is_sent_back() {
+    fn a_receipt_that_names_one_of_two_criteria_is_asked_for_again() {
         let (mut rig, run, _hub) = on();
         rig.sim.set_body(TWO);
         placed(&mut rig, &run, 1);
+        rig.worker.on_start_session(Ok(gsession(1)));
         let step = turn(&mut rig, &run, receipt(PASSING));
-        assert_eq!(step, GateStep::SentBack { attempt: 1 });
-        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
-        assert!(!has_step(&rig, &run, "gate-session-retried"));
-        assert_eq!(sends(&rig).len(), 1, "{:?}", calls(&rig));
+        assert_eq!(step, GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert!(!has_step(&rig, &run, RETRIED));
+        assert_eq!(step_count(&rig, &run, FORM), 1, "{:?}", rig.steps(&run));
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
         let events = rig.events(&run);
-        assert_eq!(Log::read(&events).tally(2).review_rounds, 1);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 0);
     }
 
     #[test]
-    fn a_receipt_with_one_named_block_and_one_unnamed_block_is_still_sent_back() {
+    fn a_receipt_with_one_named_block_and_one_unnamed_block_is_asked_for_again() {
         let (mut rig, run, _hub) = on();
         placed(&mut rig, &run, 1);
+        rig.worker.on_start_session(Ok(gsession(1)));
         let step = turn(&mut rig, &run, receipt(&format!("{PASSING}\n{UNPREFIXED}")));
-        assert_eq!(step, GateStep::SentBack { attempt: 1 });
-        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
-        assert!(!has_step(&rig, &run, "gate-session-retried"));
-        assert_eq!(sends(&rig).len(), 1, "{:?}", calls(&rig));
+        assert_eq!(step, GateStep::Running);
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert!(!has_step(&rig, &run, RETRIED));
+        assert_eq!(step_count(&rig, &run, FORM), 1, "{:?}", rig.steps(&run));
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
         let events = rig.events(&run);
-        assert_eq!(Log::read(&events).tally(2).review_rounds, 1);
+        assert_eq!(Log::read(&events).tally(2).review_rounds, 0);
+    }
+}
+
+mod a_receipt_rejected_only_for_its_form {
+    use super::gate_session_in_ci::{
+        FAILING, PASSING, creates_of, gate_machine, gsession, idle, on, placed, receipt, starts,
+    };
+    use super::gate_session_retries_writes_and_waits::{
+        crash, crashed_four_times, ended, stuck_code,
+    };
+    use super::gate_session_stuck_ends_before_finishing::no_receipt;
+    use super::*;
+    use crate::factory::worker::FileRead;
+
+    const ASKED: &str = "gate-session-retried 1 1 1 the receipt was rejected only for its form";
+    const FORM: &str = "the receipt was rejected only for its form";
+    const TWO: &str = "## Acceptance criteria\n\n- [ ] It works.\n- [ ] It runs.\n";
+    const RUNS: &str =
+        "criterion: It runs.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
+    const NO_TEST_LINE: &str = "criterion: It runs.\nimplementation: src/lib.rs\nresult: pass\n";
+    const NO_TEST_LINE_TEXT: &str = "criterion: It runs.\nrejected: the block is malformed: no test line\nblock:\n  criterion: It runs.\n  implementation: src/lib.rs\n  result: pass";
+    const NAMES_NONE: &str =
+        "It mostly works.\ntest: src/it.rs\nimplementation: src/lib.rs\nresult: pass\n";
+
+    fn with(body: &str) -> (Rig, RunId) {
+        let (mut rig, run, _hub) = on();
+        rig.sim.set_body(body);
+        placed(&mut rig, &run, 1);
+        (rig, run)
+    }
+
+    fn turn(rig: &mut Rig, run: &RunId, read: FileRead) -> GateStep {
+        idle(rig, run, 1);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        rig.worker.on_factory_file(Ok(read));
+        go(rig, run)
+    }
+
+    fn bodies(rig: &Rig) -> Vec<String> {
+        starts(rig)
+            .into_iter()
+            .map(|call| match call {
+                Call::StartGateSession { first, .. } => first.body.unwrap_or_default(),
+                other => panic!("expected a gate session in {other:?}"),
+            })
+            .collect()
+    }
+
+    fn missing_runs() -> String {
+        format!("{PASSING}\n{NO_TEST_LINE}")
+    }
+
+    fn asked_again(rig: &mut Rig, run: &RunId, read: FileRead, text: &str) {
+        assert_eq!(turn(rig, run, read), GateStep::Running);
+        assert_eq!(step_count(rig, run, ASKED), 1, "{:?}", rig.steps(run));
+        assert!(!has_step(rig, run, "gate-failing"));
+        assert!(!has_step(rig, run, "gate-receipt-failed"));
+        assert!(!has_step(rig, run, "gate-could-not-run"));
+        assert!(sends(rig).is_empty(), "{:?}", calls(rig));
+        assert!(archived(rig).is_empty());
+        assert_eq!(creates_of(rig).len(), 1);
+        assert!(ended(rig, 1));
+        let [first, second] = &bodies(rig)[..] else {
+            panic!("expected two gate sessions in {:?}", calls(rig));
+        };
+        assert!(!first.contains("rejected"), "{first}");
+        assert!(second.contains(&format!("\n{text}\n")), "{second}");
+        assert!(second.contains("Write the whole file again"), "{second}");
+        assert!(
+            second.contains(
+                "write `result: fail` when what the criterion asks for is missing from the tree"
+            ),
+            "{second}"
+        );
+        let events = rig.events(run);
+        let spent = Log::read(&events).tally(2);
+        assert_eq!((spent.review_rounds, spent.gate_retries), (0, 0));
+    }
+
+    fn sent_back_at_once(rig: &mut Rig, run: &RunId, read: FileRead, says: &[&str]) {
+        assert_eq!(turn(rig, run, read), GateStep::SentBack { attempt: 1 });
+        assert!(has_step(rig, run, "gate-failing 1 receipt"));
+        assert!(!has_step(rig, run, "gate-session-retried"));
+        let sent = format!("{:?}", sends(rig));
+        for text in says {
+            assert!(sent.contains(text), "{text}: {sent}");
+        }
+    }
+
+    #[test]
+    fn a_block_with_no_test_line_is_asked_for_again_and_the_corrected_receipt_passes() {
+        let (mut rig, run) = with(TWO);
+        asked_again(&mut rig, &run, receipt(&missing_runs()), NO_TEST_LINE_TEXT);
+        turn(&mut rig, &run, receipt(&format!("{PASSING}\n{RUNS}")));
+        assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
+        assert!(!has_step(&rig, &run, "gate-failing"));
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+    }
+
+    #[test]
+    fn a_plain_test_path_to_an_ignored_test_is_asked_for_again_and_verified_passes() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        let ignored = |text: &str| FileRead {
+            texts: [(
+                "src/it.rs".to_owned(),
+                "#[test]\n#[ignore]\nfn it() {}\n".to_owned(),
+            )]
+            .into(),
+            ..receipt(text)
+        };
+        asked_again(
+            &mut rig,
+            &run,
+            ignored(PASSING),
+            "criterion: It works.\nrejected: src/it.rs is ignored or skipped. If the criterion asks for tests the suite does not run, write it as `test: verified src/it.rs`. If it asks for a test the suite runs, name a test file with no ignored or skipped test in it.\nblock:\n  criterion: It works.\n  test: src/it.rs\n  implementation: src/lib.rs\n  result: pass",
+        );
+        turn(
+            &mut rig,
+            &run,
+            ignored(&PASSING.replace("test: src", "test: verified src")),
+        );
+        assert!(has_step(&rig, &run, "gate-receipt-passed 1"));
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+    }
+
+    #[test]
+    fn a_criterion_with_no_block_is_asked_for_again() {
+        let (mut rig, run) = with(TWO);
+        asked_again(
+            &mut rig,
+            &run,
+            receipt(PASSING),
+            "criterion: It runs.\nrejected: no block names this criterion",
+        );
+    }
+
+    #[test]
+    fn a_criterion_with_two_blocks_is_asked_for_again() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        asked_again(
+            &mut rig,
+            &run,
+            receipt(&format!("{PASSING}\n{PASSING}")),
+            "criterion: It works.\nrejected: more than one block names this criterion\nblock:\n  criterion: It works.\n  test: src/it.rs\n  implementation: src/lib.rs\n  result: pass",
+        );
+    }
+
+    #[test]
+    fn a_block_that_names_no_criterion_is_asked_for_again() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        asked_again(
+            &mut rig,
+            &run,
+            receipt(&format!("{PASSING}\n{RUNS}")),
+            "rejected: the block names no criterion of the issue\nblock:\n  criterion: It runs.\n  test: src/it.rs\n  implementation: src/lib.rs\n  result: pass",
+        );
+    }
+
+    #[test]
+    fn a_path_that_is_not_in_the_tree_is_asked_for_again() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        asked_again(
+            &mut rig,
+            &run,
+            receipt(&PASSING.replace("src/lib.rs", "src/gone.rs")),
+            "criterion: It works.\nrejected: src/gone.rs is not a file in the git tree\nblock:\n  criterion: It works.\n  test: src/it.rs\n  implementation: src/gone.rs\n  result: pass",
+        );
+    }
+
+    #[test]
+    fn a_test_path_whose_text_was_not_read_is_asked_for_again() {
+        let (mut rig, run, _hub) = on();
+        placed(&mut rig, &run, 1);
+        asked_again(
+            &mut rig,
+            &run,
+            FileRead {
+                texts: Default::default(),
+                ..receipt(PASSING)
+            },
+            "criterion: It works.\nrejected: src/it.rs is not a test the suite has\nblock:\n  criterion: It works.\n  test: src/it.rs\n  implementation: src/lib.rs\n  result: pass",
+        );
+    }
+
+    fn second_is_sent_back(read: FileRead, says: &str) {
+        let (mut rig, run) = with(TWO);
+        asked_again(&mut rig, &run, receipt(&missing_runs()), NO_TEST_LINE_TEXT);
+        assert_eq!(
+            turn(&mut rig, &run, read),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert_eq!(step_count(&rig, &run, "gate-session-retried "), 1);
+        assert!(has_step(&rig, &run, "gate-failing 1 receipt"));
+        assert_eq!(starts(&rig).len(), 2);
+        let sent = sends(&rig);
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(format!("{sent:?}").contains(says), "{sent:?}");
+    }
+
+    #[test]
+    fn a_second_receipt_rejected_for_its_form_is_sent_back_with_its_own_text() {
+        second_is_sent_back(
+            receipt(&format!(
+                "{PASSING}\n{}",
+                RUNS.replace("src/lib.rs", "src/gone.rs")
+            )),
+            "src/gone.rs is not a file in the git tree",
+        );
+    }
+
+    #[test]
+    fn a_second_receipt_that_says_a_criterion_fails_is_sent_back() {
+        second_is_sent_back(
+            receipt(&format!("{FAILING}\n{RUNS}")),
+            "the block says the criterion fails: it breaks",
+        );
+    }
+
+    #[test]
+    fn a_second_receipt_that_names_none_of_the_criteria_is_sent_back() {
+        second_is_sent_back(receipt(NAMES_NONE), "no block names this criterion");
+    }
+
+    #[test]
+    fn a_malformed_block_beside_a_failed_one_is_sent_back_at_once_with_both() {
+        let (mut rig, run) = with(TWO);
+        sent_back_at_once(
+            &mut rig,
+            &run,
+            receipt(&format!("{FAILING}\n{NO_TEST_LINE}")),
+            &[
+                "the block says the criterion fails: it breaks",
+                "the block is malformed: no test line",
+            ],
+        );
+    }
+
+    #[test]
+    fn a_malformed_block_beside_a_file_too_large_to_read_is_sent_back_at_once() {
+        let (mut rig, run) = with(TWO);
+        sent_back_at_once(
+            &mut rig,
+            &run,
+            FileRead {
+                too_large: vec!["src/it.rs".into()],
+                ..receipt(&missing_runs())
+            },
+            &["src/it.rs is too large to read"],
+        );
+    }
+
+    #[test]
+    fn a_malformed_block_beside_a_test_the_suite_did_not_run_is_sent_back_at_once() {
+        use super::local_gate_session::{on, passed_setup, receipt_read};
+
+        let (mut rig, run, _hub) = on();
+        rig.sim.set_body(TWO);
+        passed_setup(
+            &mut rig,
+            &run,
+            "$ cargo test\ntest src/it.rs::it ... ignored\nrunning 3 tests\n",
+        );
+        assert_eq!(
+            receipt_read(&mut rig, &run, &missing_runs()),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert!(!has_step(&rig, &run, "gate-session-retried"));
+        let sent = format!("{:?}", sends(&rig));
+        assert!(
+            sent.contains("src/it.rs was not executed by the suite"),
+            "{sent}"
+        );
+        assert!(
+            sent.contains("the block is malformed: no test line"),
+            "{sent}"
+        );
+    }
+
+    #[test]
+    fn a_local_attempt_asks_again_in_the_session_workspace() {
+        use super::local_gate_session::{on, passed_setup, receipt_read};
+
+        let (mut rig, run, _hub) = on();
+        rig.sim.set_body(TWO);
+        passed_setup(&mut rig, &run, "$ cargo test\nrunning 3 tests\n");
+        rig.worker.on_start_session(Ok(gsession(2)));
+        assert_eq!(
+            receipt_read(&mut rig, &run, &missing_runs()),
+            GateStep::Running
+        );
+        assert_eq!(
+            step_count(
+                &rig,
+                &run,
+                "gate-session-retried 1 2 1 the receipt was rejected only for its form"
+            ),
+            1
+        );
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+        let bodies = bodies(&rig);
+        let last = bodies.last().expect("a second gate session");
+        assert!(last.contains(NO_TEST_LINE_TEXT), "{last}");
+    }
+
+    #[test]
+    fn a_daemon_that_stopped_before_the_second_start_asks_once_and_carries_the_text() {
+        let (mut rig, run) = with(TWO);
+        idle(&mut rig, &run, 1);
+        rig.worker
+            .on_start_session(Err(WorkerError::Unreachable("asleep".into())));
+        rig.worker.on_factory_file(Ok(receipt(&missing_runs())));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        assert_eq!(step_count(&rig, &run, "gate-session-retried "), 1);
+        let bodies = bodies(&rig);
+        assert_eq!(bodies.len(), 3);
+        assert!(bodies[2].contains(NO_TEST_LINE_TEXT), "{}", bodies[2]);
+        assert_eq!(
+            turn(&mut rig, &run, receipt(&missing_runs())),
+            GateStep::SentBack { attempt: 1 }
+        );
+    }
+
+    #[test]
+    fn a_daemon_that_stopped_before_it_recorded_the_ask_asks_once() {
+        let (mut rig, run) = with(TWO);
+        rig.write(
+            &run,
+            Event::GateCleanupFailed {
+                dir: format!("{}-receipt", gate::name(&run, 1)),
+                error: "an earlier pass".into(),
+            },
+        );
+        asked_again(&mut rig, &run, receipt(&missing_runs()), NO_TEST_LINE_TEXT);
+        assert_eq!(
+            turn(&mut rig, &run, receipt(&missing_runs())),
+            GateStep::SentBack { attempt: 1 }
+        );
+    }
+
+    #[test]
+    fn a_crash_of_the_session_asked_again_keeps_the_text_and_does_not_ask_a_second_time() {
+        let (mut rig, run) = with(TWO);
+        asked_again(&mut rig, &run, receipt(&missing_runs()), NO_TEST_LINE_TEXT);
+        rig.worker.on_start_session(Ok(gsession(1)));
+        crash(&mut rig, &run, 1);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        let sent = bodies(&rig);
+        assert!(sent[2].contains(NO_TEST_LINE_TEXT), "{}", sent[2]);
+        assert_eq!(
+            turn(&mut rig, &run, receipt(&missing_runs())),
+            GateStep::SentBack { attempt: 1 }
+        );
+        assert_eq!(step_count(&rig, &run, "gate-session-retried "), 2);
+    }
+
+    #[test]
+    fn a_turn_retried_for_another_reason_leaves_the_one_ask() {
+        for first in [no_receipt(), receipt(NAMES_NONE)] {
+            let (mut rig, run) = with(TWO);
+            assert_eq!(turn(&mut rig, &run, first), GateStep::Running);
+            assert!(!bodies(&rig)[1].contains("rejected only"));
+            assert_eq!(
+                turn(&mut rig, &run, receipt(&missing_runs())),
+                GateStep::Running
+            );
+            assert!(has_step(
+                &rig,
+                &run,
+                &format!("gate-session-retried 1 1 2 {FORM}")
+            ));
+            assert!(bodies(&rig)[2].contains(NO_TEST_LINE_TEXT));
+            assert!(sends(&rig).is_empty());
+        }
+    }
+
+    #[test]
+    fn a_fifth_turn_that_gives_no_answer_sticks_gate_could_not_run() {
+        let (mut rig, run) = with(TWO);
+        crashed_four_times(&mut rig, &run);
+        let step = turn(&mut rig, &run, receipt(&missing_runs()));
+        assert!(matches!(step, GateStep::Stuck { .. }), "{step:?}");
+        assert_eq!(stuck_code(&rig, &run), "gate-could-not-run");
+        assert!(sends(&rig).is_empty(), "{:?}", calls(&rig));
+    }
+
+    #[test]
+    fn a_machine_that_has_not_heard_from_the_coordinator_is_waited_for_before_the_ask() {
+        let (mut rig, run) = with(TWO);
+        let mut held = gate_machine();
+        held.unheard = vec![project_id()];
+        rig.view = super::gate_session_in_ci::built_at(
+            &run,
+            SessionState::Idle,
+            Some((1, SessionState::Idle)),
+            None,
+            1,
+        )
+        .held(machine(), held)
+        .build();
+        for _ in 0..2 {
+            rig.worker.on_factory_file(Ok(receipt(&missing_runs())));
+            let step = go(&rig, &run);
+            assert!(matches!(step, GateStep::Waiting { .. }), "{step:?}");
+        }
+        let recorded = rig
+            .events(&run)
+            .iter()
+            .filter(|event| format!("{event:?}").contains("no test line"))
+            .count();
+        assert_eq!(recorded, 0);
+        asked_again(&mut rig, &run, receipt(&missing_runs()), NO_TEST_LINE_TEXT);
     }
 }
 
