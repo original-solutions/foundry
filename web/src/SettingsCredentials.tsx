@@ -126,6 +126,7 @@ export const SettingsCredentials: FC<PageProps> = ({ state, machines, here }) =>
     setDraft(null);
   };
   const choose = (next: Service) => {
+    if (next === service) return;
     setBook((now) => ({ ...now, kept: undefined }));
     setCurrent(next);
     setSeq(seq + 1);
@@ -282,7 +283,7 @@ function ServiceMenu({ service, counts, disabled, onChoose }: { service: Service
   return (
     <DropdownMenu.Root modal={false}>
       <DropdownMenu.Trigger asChild>
-        <button type="button" disabled={disabled} className="relative flex h-full w-full cursor-pointer rounded-[inherit] px-3 pt-2.5 pr-9 text-left disabled:cursor-default">
+        <button type="button" disabled={disabled} className="relative flex h-full w-full cursor-pointer rounded-[inherit] px-3 pt-2.5 pr-9 text-left disabled:cursor-default disabled:opacity-50">
           <span className="truncate">{service.label}</span>
           <LucideChevronDown className="absolute top-[11px] right-3 size-[17px] text-(--set-muted) [&_path]:fill-current" />
         </button>
@@ -450,7 +451,7 @@ function Chosen({
       </div>
       <ul aria-label="Machine access" className={machineRows}>
         {rows.map((row) => (
-          <AccessRow key={`${account.key} ${row.id}`} row={row} onRetry={() => onOpen([row.id])} onRemove={onRemove && (() => onRemove(row))} />
+          <AccessRow key={`${service.id} ${account.key} ${row.id}`} row={row} onRetry={() => onOpen([row.id])} onRemove={onRemove && (() => onRemove(row))} />
         ))}
       </ul>
       <footer className="max-md:mt-5 md:mt-[7px]">
@@ -527,13 +528,13 @@ function AccessRow({ row, onRetry, onRemove }: { row: StatusRow; onRetry: () => 
           <LucideChevronRight className="size-[18px] [&_path]:fill-current shrink-0 text-(--set-muted)" />
         </span>
       )}
-      {mark === "failed" && row.removal === undefined && (
+      {mark === "failed" && row.removal?.kind !== "failed" && (
         <button type="button" aria-label={`Retry ${row.name}`} className={`${textLink} relative z-10 mt-5 md:w-[41px] md:text-left`} onClick={onRetry}>
           Retry
         </button>
       )}
       {reason && (
-        <p role={mark === "unsure" || row.removal ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
+        <p role={mark === "unsure" || row.removal?.kind === "failed" ? "alert" : undefined} className={`basis-full pb-3 pl-[37px] break-words ${small}`}>
           {reason}
         </p>
       )}

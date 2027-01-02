@@ -163,7 +163,8 @@ export function onStart(book: Book, account: Login, fresh: boolean, run: string[
 }
 
 export function onAnswer(book: Book, key: string, id: string, answer: Answer): Book {
-  return { ...book, transfers: settle(book.transfers, key, id, answer), removals: answer.unsaved.length === 0 ? without(book.removals, at(id, key)) : book.removals };
+  const maybeHeld = answer.unsaved.length === 0 || answer.unsaved.some((one) => one.kind === "unconfirmed");
+  return { ...book, transfers: settle(book.transfers, key, id, answer), removals: maybeHeld ? without(book.removals, at(id, key)) : book.removals };
 }
 
 export const onRemoving = (book: Book, key: string, id: string): Book => ({ ...book, kept: key, removals: new Map(book.removals).set(at(id, key), { kind: "removing" }) });

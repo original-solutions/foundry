@@ -209,6 +209,17 @@ describe("the form of a service", () => {
     expect(calls.at(-1)).toMatchObject({ url: `/api/machines/${OTHER}/secrets`, body: { name: "gitlab:packages" } });
     expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
   });
+
+  it("keeps what was typed when the service already shown is chosen again", async () => {
+    await show();
+    await choose("GitLab");
+    await press("Add account");
+    type("GitLab login", "new-bot");
+    type("Personal access token", TOKEN);
+    await choose("GitLab");
+    expect(screen.getByLabelText<HTMLInputElement>("GitLab login").value).toBe("new-bot");
+    expect(screen.getByLabelText<HTMLInputElement>("Personal access token").value).toBe(TOKEN);
+  });
 });
 
 describe("a machine whose record has no service tokens", () => {
@@ -425,6 +436,99 @@ describe("removing a service's token", () => {
     await answer("studio", "Remove");
     expect(button(/^new-bot/)).toBeTruthy();
     expect(within(row("laptop")).getByText("Token saved")).toBeTruthy();
+  });
+
+  it("does not carry a question to an account of the same name on another service", async () => {
+    const { calls } = await show({ ...fleet, [ME]: holding(["gitlab:build-bot", "bitbucket:build-bot"]) });
+    await choose("GitLab");
+    await ask("studio");
+    expect(row("studio").textContent).toContain("Remove this token");
+    await choose("Bitbucket");
+    expect(screen.getByRole("heading", { name: "build-bot" })).toBeTruthy();
+    expect(removal("studio")).toBeTruthy();
+    expect(row("studio").textContent).not.toContain("Remove this token");
+    expect(calls).toEqual([]);
+  });
+
+  it.each([
+    ["confirmed", 204],
+    ["not confirmed", 504],
+  ])("believes the machine when it reports the token gone before the removal is %s", async (_, status) => {
+    const sent = pending();
+    const { report } = await show(fleet, [sent.promise]);
+    await choose("GitLab");
+    await ask("laptop");
+    await answer("laptop", "Remove");
+    await report({ [OTHER]: holding([]) });
+    await sent.resolve(new Response(null, { status }));
+    expect(within(row("laptop")).getByText("No token")).toBeTruthy();
+    expect(row("laptop").textContent).not.toContain("Remove failed");
+    await report({ [OTHER]: holding(["gitlab:build-bot"]) });
+    expect(within(row("laptop")).getByText("Token stored")).toBeTruthy();
+    expect(removal("laptop")).toBeTruthy();
+  });
+
+  async function saveAgain(name: string) {
+    await press(/^(Add token|Manage tokens)$/);
+    type("Personal access token", TOKEN);
+    for (const other of ["studio", "laptop", "tower"]) {
+      const box = within(choice(other)).getByRole<HTMLInputElement>("checkbox");
+      if ((box.getAttribute("aria-checked") === "true" || box.checked) !== (other === name)) fireEvent.click(box);
+    }
+    await press("Add token on 1 machine");
+  }
+
+  it("offers Retry when a save right after a removal is refused", async () => {
+    const { calls } = await show(fleet, [stored(), json(400, { error: "the keychain is locked" })]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await saveAgain("studio");
+    expect(calls[1]).toMatchObject({ body: { name: "gitlab:build-bot", value: TOKEN } });
+    expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+    expect(within(row("studio")).getByText("the keychain is locked")).toBeTruthy();
+    expect(within(row("studio")).getByRole("button", { name: "Retry studio" })).toBeTruthy();
+    expect(removal("studio")).toBeNull();
+  });
+
+  it("gives the refused save's reason, not the failed removal's before it", async () => {
+    await show(fleet, [json(400, { error: "the keychain is locked" }), json(400, { error: "the disk is full" })]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    expect(within(row("studio")).getByText("Remove failed")).toBeTruthy();
+    await saveAgain("studio");
+    expect(within(row("studio")).getByText("Save failed")).toBeTruthy();
+    expect(within(row("studio")).getByText("the disk is full")).toBeTruthy();
+    expect(row("studio").textContent).not.toContain("the keychain is locked");
+  });
+
+  it("offers the removal again when a save right after one could not be confirmed", async () => {
+    await show(fleet, [stored(), new Response(null, { status: 504 })]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await saveAgain("studio");
+    expect(within(row("studio")).getByText("Not confirmed")).toBeTruthy();
+    expect(removal("studio")).toBeTruthy();
+  });
+
+  it("keeps an emptied account when the service already shown is chosen again", async () => {
+    await show({ [ME]: holding(["gitlab:packages"]), [OTHER]: holding([]) }, [stored()]);
+    await choose("GitLab");
+    await ask("studio");
+    await answer("studio", "Remove");
+    await choose("GitLab");
+    expect(screen.getByRole("heading", { name: "packages" })).toBeTruthy();
+  });
+
+  it("reads and replaces a token whose account matches the machine's GitHub default but for case", async () => {
+    const { calls } = await show({ ...fleet, [ME]: { ...holding(["gitlab:alice"], ["Alice"]), default: "Alice" }, [OTHER]: holding([]) }, [stored()]);
+    await choose("GitLab");
+    expect(within(row("studio")).getByText("Token stored")).toBeTruthy();
+    expect(removal("studio")).toBeTruthy();
+    await saveAgain("studio");
+    expect(calls.map((call) => call.body)).toEqual([{ name: "gitlab:alice", value: TOKEN }]);
   });
 
   it("does not send a token to a machine whose removal is still out", async () => {

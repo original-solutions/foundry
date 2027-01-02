@@ -165,7 +165,14 @@ async function save(page: Page, guard: Guard, theme: Theme, refusing?: Name) {
   return pane;
 }
 
-test.use({ launchOptions: { args: ["--disable-webgl", "--disable-lcd-text"] } });
+test.use({
+  launchOptions: [
+    async ({ launchOptions }, use) => {
+      await use({ ...launchOptions, args: [...(launchOptions.args ?? []), "--disable-lcd-text"] });
+    },
+    { scope: "worker" },
+  ],
+});
 
 for (const theme of themes) {
   test(`${theme}: an account that three machines still need matches its frame`, async ({ page, guard }) => {
