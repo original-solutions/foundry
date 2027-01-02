@@ -862,6 +862,70 @@ describe("the tests that ran", () => {
     unverified(item, /vitest: no evidence/);
   });
 
+  const without = (id, name, ...lines) => {
+    const item = evidence(id);
+    const log = job(item, name).id;
+    for (const line of lines) {
+      assert.ok(item.logs[log].includes(line), `${name} log has ${line}`);
+      item.logs[log] = item.logs[log].replaceAll(line, "hidden");
+    }
+    return item;
+  };
+
+  test("a command hidden in the base, the candidate or both is not taken as unchanged", () => {
+    const [fmt, clippy] = STEPS.lint;
+    for (const [name, lines, missing] of [
+      ["lint", [fmt, clippy], "cargo fmt command"],
+      ["lint", [clippy], "cargo clippy command"],
+      ["e2e", ["cargo test --workspace --doc --locked"], "cargo test command"],
+      ["macos-check", ["cargo clippy -p foundryd --lib --locked -- -D warnings"], "cargo clippy command"],
+      ["web", ["npm --prefix web run check"], "npm run check command"],
+      ["web", ["> tsc --noEmit && eslint . && vitest run"], "script behind npm --prefix web run check"],
+    ]) {
+      const inBase = [without("100", name, ...lines)];
+      const baseReason = new RegExp(`^${name}: base run 100's log does not show its ${missing}$`, "m");
+      const ownReason = new RegExp(`^${name}: its log does not show its ${missing}$`, "m");
+      unverified(evidence("200"), baseReason, inBase);
+      unverified(without("200", name, ...lines), ownReason);
+      unverified(without("200", name, ...lines), baseReason, inBase);
+      unverified(without("200", name, ...lines), ownReason, inBase);
+      unverified(evidence("200"), baseReason, [evidence("101"), ...inBase]);
+      unverified(evidence("200"), baseReason, [...inBase, evidence("101")]);
+    }
+  });
+
+  test("one shown command does not stand for two steps", () => {
+    const build = (item, commands) => {
+      const steps = job(item, "release-cfg (1)").steps;
+      for (const number of [8, 9]) {
+        steps.push({ name: `cargo build ${number}`, status: "completed", conclusion: "success", number });
+      }
+      item.logs[job(item, "release-cfg (1)").id] += stamp(commands.flatMap((command) => group(command))).slice(1);
+      return item;
+    };
+    const both = ["cargo build -p one", "cargo build -p two"];
+    assert.equal(only(judge(build(evidence("200"), both), [build(evidence("100"), both)])).verdict, "met");
+    const one = both.slice(0, 1);
+    unverified(build(evidence("200"), one), /its log does not show its cargo build command/, [build(evidence("100"), one)]);
+  });
+
+  test("a job whose renamed steps hid every command", () => {
+    const hide = (id) => {
+      const item = without(id, "lint", ...STEPS.lint);
+      for (const title of STEPS.lint) step(item, "lint", title).name = `check ${STEPS.lint.indexOf(title)}`;
+      return item;
+    };
+    unverified(hide("200"), /lint: base run 100's log does not show any command it ran/, [hide("100")]);
+  });
+
+  test("a base run without its log is not covered by another base run", () => {
+    const silent = evidence("100");
+    delete silent.logs[job(silent, "lint").id];
+    for (const base of [[silent, evidence("101")], [evidence("101"), silent]]) {
+      unverified(evidence("200"), /lint: base run 100 has no log to compare its commands with/, base);
+    }
+  });
+
   test("a test, step or command only one of two base runs had is still missed", () => {
     const extras = {
       "nextest linux dev/default: 1 base test did not run: foundryd factory::extra": changed((suites) => {

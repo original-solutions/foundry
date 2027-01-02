@@ -576,6 +576,26 @@ function gateCommands(log) {
   });
 }
 
+function commandKind(text) {
+  const script = text.match(/^npm .*\brun (\S+)/)?.[1];
+  return script ? `npm run ${script}` : text.match(/^cargo (fmt|clippy|check|build|test|nextest run)\b/)?.[0];
+}
+
+function hiddenCommands(steps, log) {
+  const kinds = log.sections.map((section) => commandKind(section.command)).filter(Boolean);
+  const wanted = steps.map(commandKind).filter(Boolean);
+  const count = (list, kind) => list.filter((entry) => entry === kind).length;
+  const hidden = unique(wanted)
+    .filter((kind) => count(kinds, kind) < count(wanted, kind))
+    .map((kind) => `its ${kind} command`);
+  for (const section of log.sections) {
+    if (commandKind(section.command)?.startsWith("npm run ") && npmScripts(section).length === 0) {
+      hidden.push(`its script behind ${section.command}`);
+    }
+  }
+  return kinds.length === 0 && hidden.length === 0 ? ["any command it ran"] : hidden;
+}
+
 function assess(item, side, { required: checks, workflow }) {
   const { run } = item;
   const notes = [];
@@ -718,7 +738,7 @@ function compareRun(run, base) {
     const peers = base.flatMap((entry) =>
       entry.jobs
         .filter((other) => baseName(other.name) === baseName(job.name) && entry.kinds[other.name] === "full")
-        .map((other) => ({ steps: workSteps(other), log: entry.logs.get(other.name) })),
+        .map((other) => ({ id: entry.result.id, steps: workSteps(other), log: entry.logs.get(other.name) })),
     );
     if (peers.length === 0) {
       reasons.push(`${job.name}: no base run did this work`);
@@ -730,8 +750,12 @@ function compareRun(run, base) {
     const log = logs.get(job.name);
     if (!STEP_OUTCOME_CHECKS.includes(baseName(job.name)) || !log) continue;
     const commands = new Set(gateCommands(log));
+    for (const hidden of hiddenCommands(workSteps(job), log)) reasons.push(`${job.name}: its log does not show ${hidden}`);
+    for (const { id, steps: done, log: shown } of peers) {
+      if (!shown) reasons.push(`${job.name}: base run ${id} has no log to compare its commands with`);
+      else for (const hidden of hiddenCommands(done, shown)) reasons.push(`${job.name}: base run ${id}'s log does not show ${hidden}`);
+    }
     const baseLogs = peers.flatMap((peer) => peer.log ?? []);
-    if (baseLogs.length === 0) reasons.push(`${job.name}: no base log to compare its commands with`);
     for (const command of unique(baseLogs.flatMap(gateCommands))) {
       if (!commands.has(command)) reasons.push(`${job.name}: command ${command} is not in the log`);
     }

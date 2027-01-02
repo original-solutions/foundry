@@ -124,6 +124,8 @@ New tests are accepted. These make a run `unverified`, even when the totals matc
 - a nextest selection changed: its filter, packages, `RUSTFLAGS` or a variable the filter uses
 - a Playwright selection changed: the step's command, the `e2e` script npm prints, or a `FOUNDRY_` or `PLAYWRIGHT_` variable set on the step. A different number of workers is not a change
 - the e2e log does not show the `playwright test` command
+- a log on either side does not show the `cargo` or `npm run` command behind a passed step, or the script `npm run` started
+- a base run's log is missing for a job whose commands are compared
 - a log is missing, cut short or does not add up
 - there are fewer ignored tests than in the base
 - a browser test that passed is now marked as expected to fail
