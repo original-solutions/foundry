@@ -835,6 +835,7 @@ impl Job {
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
                 account: seat.account.clone(),
+                run: self.start.run.parse().ok(),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {

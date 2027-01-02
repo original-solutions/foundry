@@ -16,6 +16,7 @@ async fn a_gate_begin_where_a_seat_already_runs_starts_the_gate_session_and_neve
         effort: "high".into(),
         account: None,
         added: None,
+        run: None,
     };
     let first = crate::factory::messages::Message {
         line: "Review the change.".into(),
@@ -262,6 +263,7 @@ exec cat
             effort: String::new(),
             account: None,
             added: None,
+            run: None,
         };
         let first = crate::factory::messages::Message {
             line: "Review the change.".into(),
@@ -325,6 +327,7 @@ mod seat_name {
             provider: foundry_proto::factory::Provider::Claude,
             account: None,
             added: None,
+            run: None,
         };
         let first = crate::factory::messages::Message {
             line: "Review the change.".into(),

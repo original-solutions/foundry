@@ -99,6 +99,7 @@ async fn start(f: &Fx, kind: Start) -> Result<SessionId, SessionError> {
                 effort: EFFORT.into(),
                 account: None,
                 added: None,
+                run: None,
             };
             sessions
                 .start_council_session(workspace, tree, seat, line)

@@ -93,6 +93,7 @@ fn launch() -> FactoryLaunch {
         suite_elsewhere: false,
         account: None,
         review: None,
+        gate: None,
     }
 }
 

@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::RunId;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
 use futures::future::BoxFuture;
 use tokio::process::Command;
@@ -555,7 +556,12 @@ async fn run(job: Job) {
         project,
         model: job.model.clone(),
         effort: job.effort.clone(),
-        run: None,
+        run: RunId::new(
+            &job.review.repo,
+            job.review.issue.clone(),
+            job.review.attempt,
+        )
+        .ok(),
     };
     let session = match host
         .start(workspace, gate, first, job.stopped.clone())

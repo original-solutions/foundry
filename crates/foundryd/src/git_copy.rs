@@ -40,6 +40,13 @@ pub(crate) async fn run(command: std::process::Command, what: &str) -> Result<Ve
     }
 }
 
+pub(crate) async fn head(worktree: &Path) -> Result<String, String> {
+    let mut head = git(worktree);
+    head.args(["rev-parse", "--verify", "HEAD^{commit}"]);
+    let out = run(head, "the read of the head").await?;
+    Ok(String::from_utf8_lossy(&out).trim().to_owned())
+}
+
 pub(crate) async fn fill(
     copy: &Path,
     worktree: &Path,

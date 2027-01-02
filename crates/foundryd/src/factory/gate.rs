@@ -48,6 +48,12 @@ pub fn name(run: &RunId, k: u32) -> String {
     format!("{}-g{k}", build_name(run))
 }
 
+pub fn k_of(run: &RunId, name: &str) -> Option<u32> {
+    name.strip_prefix(&format!("{}-g", build_name(run)))?
+        .parse()
+        .ok()
+}
+
 pub fn review_name(run: &RunId, k: u32) -> String {
     format!("{}-v{k}", build_name(run))
 }

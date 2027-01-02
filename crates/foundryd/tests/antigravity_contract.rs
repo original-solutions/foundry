@@ -2402,6 +2402,7 @@ mod seat {
                 effort: String::new(),
                 account: None,
                 added: None,
+                run: None,
             };
             let first = format!("Read the file {BODY_PATH} and do what it says.");
             let message = Message::new(first, prompt.into());

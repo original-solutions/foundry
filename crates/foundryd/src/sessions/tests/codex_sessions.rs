@@ -697,6 +697,7 @@ mod seats {
             effort: "high".into(),
             account,
             added: None,
+            run: None,
         }
     }
 

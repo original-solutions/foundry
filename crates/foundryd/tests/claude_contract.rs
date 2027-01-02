@@ -6617,6 +6617,7 @@ mod council_seat {
                     effort: EFFORT.into(),
                     account: None,
                     added: None,
+                    run: None,
                 },
                 Message::new(FIRST_LINE.into(), body),
             )
@@ -7216,6 +7217,7 @@ mod council_review_seats {
                         effort: EFFORT.into(),
                         account: None,
                         added: None,
+                        run: None,
                     },
                     Message::new(SEAT_LINE.into(), council::brief(lens, 3)),
                 )

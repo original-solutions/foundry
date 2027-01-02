@@ -35,6 +35,7 @@ fn launch(args: FactoryArgs) -> FactoryLaunch {
         run: None,
         suite_elsewhere: false,
         account: None,
+        gate: None,
     }
 }
 

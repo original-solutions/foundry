@@ -35,6 +35,7 @@ pub(super) fn council(project: ProjectId) -> CouncilStart {
         effort: EFFORT.into(),
         account: None,
         added: None,
+        run: None,
     }
 }
 

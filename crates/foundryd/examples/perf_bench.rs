@@ -471,6 +471,7 @@ fn build_heavy_fleet(
                     director_thread: false,
                     cut_off: false,
                     review: None,
+                    gate: None,
                 },
             }));
         }
@@ -973,6 +974,7 @@ async fn bench_s3_api_ws_event_fanout(scale: usize) -> BenchResult {
                     director_thread: false,
                     cut_off: false,
                     review: None,
+                    gate: None,
                 },
             });
             st.apply(&rec, me).expect("apply sentinel");

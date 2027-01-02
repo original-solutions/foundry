@@ -536,6 +536,7 @@ mod named_by_a_council_seat {
             effort: EFFORT.into(),
             account: Some(account),
             added: None,
+            run: None,
         };
         f.sessions
             .start_council_session(WorkspaceId::random(), f.worktree.path(), seat, f.line())
