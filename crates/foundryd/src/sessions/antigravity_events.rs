@@ -296,7 +296,10 @@ impl SeatEvents {
             line.insert("session_id".to_owned(), conversation.into());
         }
         if asks {
-            line.insert("hook_event_name".to_owned(), "StopFailure".into());
+            line.insert(
+                "hook_event_name".to_owned(),
+                Hook::StopFailure.name().into(),
+            );
             line.insert("error".to_owned(), ASKED_IN_A_SEAT.into());
             line.insert("background_tasks".to_owned(), Value::Array(Vec::new()));
             return Some((Hook::StopFailure, line.into()));
