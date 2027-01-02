@@ -1799,7 +1799,7 @@ describe("App", () => {
     });
 
     describe("council", () => {
-      it("opens the Council page at /settings/council from its nav entry, directly after Director, which counts its members, with the gate's entry next", async () => {
+      it("opens the Council page at /settings/council from its nav entry, directly after Director, which counts its members, with the Review Gate's and its own gate's entries next", async () => {
         daemonActions(factoryIs(fleetFactory));
         const r = await open("/settings", { ...live, settings: settings({ council: { members: [{}, { model: "sonnet" }] } }) });
         const nav = await screen.findByRole("navigation", { name: "Settings" });
@@ -1807,7 +1807,9 @@ describe("App", () => {
         expect(links.findIndex((t) => t.startsWith("Council"))).toBe(links.findIndex((t) => t.startsWith("Director")) + 1);
         const council = within(nav).getByRole("link", { name: /^Council(?! Review)/ });
         expect(council.textContent).toContain("2 voting members");
-        expect(links[links.findIndex((t) => t.startsWith("Council")) + 1]).toMatch(/^Council Review GateOff · optional/);
+        const after = links.slice(links.findIndex((t) => t.startsWith("Council")) + 1);
+        expect(after[0]).toMatch(/^Review Gate/);
+        expect(after[1]).toMatch(/^Council Review GateOff · optional/);
         fireEvent.click(council);
         await waitFor(() => expect(pathname(r)).toBe("/settings/council"));
         expect(await screen.findByRole("heading", { name: "Council" })).toBeDefined();

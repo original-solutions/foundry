@@ -1,12 +1,13 @@
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useEffect, useState } from "react";
+import { type ReactNode, useEffect, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { HeldUp, Project, SessionState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { emptyState, SETTLED_FOR, type MachineView, type SessionView, type SettledSession, type WorkspaceView } from "../fleet";
 import type { FleetViewValue } from "../FleetView";
 import { Shell, type ShellValue } from "../pages";
+import { useResume } from "../resume";
 import { TerminalActions } from "../TerminalMenu";
 import { letters } from "../face";
 import { heldUp, ME, settings, waitingIssue } from "../test-fixtures";
@@ -1822,13 +1823,16 @@ describe("resume a scheduled session its limit stopped", () => {
   const fleetWith = (sessions: SettledSession[], extra: Partial<MachineView> = {}) => machineWith([view()], { settled: sessions, ...extra });
   const workspaceCard = (machine: MachineView, items: AttentionItem[]) => placed({ key: "w1", workspaces: [{ workspace: machine.workspaces[0], machine }], items });
 
-  async function show(card: Placed, machine: MachineView) {
+  const OnItsPage = () => <button onClick={useResume("s7", false).start}>On its page</button>;
+
+  async function show(card: Placed, machine: MachineView, beside?: ReactNode) {
     const onOpen = vi.fn();
     await renderApp(
       withFleet(
         <Shell.Provider value={noShell}>
           <TerminalActions onOpen={onOpen} onBeside={() => {}} onSteps={() => {}} onChanges={() => {}} onFind={() => {}} onNewSession={() => {}}>
             <FlowCard card={card} now={NOW} projects={projects} machines={[machine]} typical={undefined} />
+            {beside}
           </TerminalActions>
         </Shell.Provider>,
         { machines: [machine] },
@@ -1875,6 +1879,18 @@ describe("resume a scheduled session its limit stopped", () => {
     expect(onOpen).not.toHaveBeenCalled();
     answer(json(200, { terminal: "t8" }));
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("t8"));
+  });
+
+  it("offers no Resume while the session's own page resumes it, and offers it again once that is refused", async () => {
+    let answer: (r: Response) => void = () => {};
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const machine = fleetWith([settled()]);
+    const { card } = await show(workspaceCard(machine, [over()]), machine, <OnItsPage />);
+    expect(actionsOf(card)).toEqual(["Resume"]);
+    fireEvent.click(screen.getByRole("button", { name: "On its page" }));
+    await waitFor(() => expect(within(card).queryByRole("button", { name: "Resume" })).toBeNull());
+    await act(async () => answer(json(409, { error: "the workspace is gone" })));
+    await waitFor(() => expect(actionsOf(card)).toEqual(["Resume"]));
   });
 
   it("offers Resume again, and names the session, when the daemon refuses", async () => {

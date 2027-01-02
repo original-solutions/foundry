@@ -246,6 +246,7 @@ body {
   --set-dim: var(--flow-dim);
   --set-ok: var(--flow-ok);
   --set-ok-text: var(--flow-ok);
+  --set-ok-track: #1E9A59;
   --set-warn: var(--flow-warn);
   --set-err: var(--flow-err);
   --set-accent: var(--flow-accent);
@@ -295,6 +296,7 @@ body {
   --set-dim: #878E99;
   --set-ok: #1E9A59;
   --set-ok-text: #177748;
+  --set-ok-track: #1E9A59;
   --set-warn: #B5771A;
   --set-err: #D13B36;
   --set-accent: #9DD12A;
