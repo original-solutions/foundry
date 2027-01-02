@@ -131,7 +131,7 @@ pub struct ArbiterStart {
 pub struct CouncilStart {
     pub provider: Provider,
     pub project: ProjectId,
-    pub lens: CouncilLens,
+    pub lens: Option<CouncilLens>,
     pub added: Option<AddedLens>,
     pub label: String,
     pub model: String,
@@ -162,7 +162,7 @@ impl CouncilStart {
                 Self {
                     provider,
                     project,
-                    lens: *lens,
+                    lens: Some(*lens),
                     added: settings
                         .council
                         .lenses
@@ -182,7 +182,7 @@ impl CouncilStart {
     pub fn for_seat(project: ProjectId, lens: CouncilLens, settings: &SharedSettings) -> Self {
         Self::for_seats(project, settings)
             .into_iter()
-            .find(|start| start.lens == lens)
+            .find(|start| start.lens == Some(lens))
             .expect("a seat on the lens")
     }
 }

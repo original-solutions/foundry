@@ -37,10 +37,10 @@ use std::collections::BTreeMap;
 use foundry_proto::factory::{FactoryBody, FactoryRecord};
 use foundry_proto::ids::MachineId;
 use foundry_proto::messages::{
-    ACCOUNTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_SETTLE_SINCE,
-    DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE, DIRECTOR_SINCE,
-    DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE, NEWER_KINDS_SINCE,
-    NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
+    ACCOUNTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE, AWAY_SINCE, COUNCIL_ASK_SINCE,
+    COUNCIL_SETTLE_SINCE, DIRECTOR_ACTS_SINCE, DIRECTOR_COMMENTS_SINCE, DIRECTOR_MESSAGE_SINCE,
+    DIRECTOR_SINCE, DIRECTOR_THREAD_SINCE, FACTORY_RESUME_SINCE, HOST_SESSIONS_SINCE,
+    NEWER_KINDS_SINCE, NewerKinds, PROTOCOL, PeerMessage, QUEUE_RECORD_SINCE, RUN_ANSWER_SINCE,
 };
 use tokio::sync::mpsc::Sender;
 use tokio::time::Instant;
@@ -161,10 +161,12 @@ const HELD_BACK: [(&str, u16); 16] = [
     ("director_action", DIRECTOR_ACTS_SINCE),
 ];
 
-const NEWER_OF_A_KIND: [(&str, u16); 3] = [
+const NEWER_OF_A_KIND: [(&str, u16); 5] = [
     ("director_action", DIRECTOR_COMMENTS_SINCE),
     ("director_action", DIRECTOR_MESSAGE_SINCE),
     ("account", ANTIGRAVITY_ACCOUNTS_SINCE),
+    ("director_action", COUNCIL_ASK_SINCE),
+    ("director_reply", COUNCIL_ASK_SINCE),
 ];
 
 fn kinds_since() -> impl Iterator<Item = (&'static str, u16)> {
@@ -2239,6 +2241,7 @@ mod tests {
                     releases: Vec::new(),
                     result: None,
                     state: DirectorActionState::Asked,
+                    council: None,
                 }),
             }
         }
@@ -2445,21 +2448,25 @@ mod tests {
                 ["director_action"]
             );
             assert_eq!(
-                kinds(DIRECTOR_COMMENTS_SINCE, PROTOCOL),
+                kinds(DIRECTOR_COMMENTS_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE),
                 ["director_action", "account"]
             );
             assert!(kinds(DIRECTOR_MESSAGE_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE - 1).is_empty());
-            assert_eq!(kinds(DIRECTOR_MESSAGE_SINCE, PROTOCOL), ["account"]);
-            assert!(kinds(ANTIGRAVITY_ACCOUNTS_SINCE, PROTOCOL).is_empty());
+            assert_eq!(
+                kinds(DIRECTOR_MESSAGE_SINCE, ANTIGRAVITY_ACCOUNTS_SINCE),
+                ["account"]
+            );
+            assert_eq!(
+                kinds(ANTIGRAVITY_ACCOUNTS_SINCE, PROTOCOL),
+                ["director_action", "director_reply"]
+            );
+            assert!(kinds(COUNCIL_ASK_SINCE, PROTOCOL).is_empty());
         }
 
         #[tokio::test]
         async fn a_catch_up_noted_at_the_newest_kind_asks_for_nothing_from_zero() {
             let (_data, peers) = holding_own(Vec::new());
-            for (done, newer) in [
-                (ANTIGRAVITY_ACCOUNTS_SINCE - 1, true),
-                (ANTIGRAVITY_ACCOUNTS_SINCE, false),
-            ] {
+            for (done, newer) in [(COUNCIL_ASK_SINCE - 1, true), (COUNCIL_ASK_SINCE, false)] {
                 let peer = MachineId::random();
                 lock(&peers.inner.store)
                     .factory_caught_up(peer, done)
@@ -2748,6 +2755,7 @@ mod tests {
                     actions: Vec::new(),
                     left: 0,
                     follow_up: false,
+                    decision: None,
                 }),
                 FactoryBody::DirectorSummary(DirectorSummary {
                     place: place(4),

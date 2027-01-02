@@ -68,7 +68,7 @@ async fn a_restart_ends_the_seats_of_a_built_in_review_and_leaves_a_council_seat
             CouncilStart {
                 provider: Provider::Claude,
                 project,
-                lens: CouncilLens::Correctness,
+                lens: Some(CouncilLens::Correctness),
                 label: "correctness".into(),
                 model: MODEL.into(),
                 effort: EFFORT.into(),

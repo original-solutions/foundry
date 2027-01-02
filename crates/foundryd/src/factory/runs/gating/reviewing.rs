@@ -2278,13 +2278,15 @@ impl RunContext<'_> {
     ) -> Vec<CouncilSeatStart> {
         CouncilStart::for_seats(self.project.id, shared)
             .into_iter()
-            .map(|seat| CouncilSeatStart {
-                provider: seat.provider,
-                lens: seat.lens,
-                model: seat.model,
-                effort: seat.effort,
-                account: seat.account,
-                added: seat.added,
+            .filter_map(|seat| {
+                Some(CouncilSeatStart {
+                    provider: seat.provider,
+                    lens: seat.lens?,
+                    model: seat.model,
+                    effort: seat.effort,
+                    account: seat.account,
+                    added: seat.added,
+                })
             })
             .collect()
     }

@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
@@ -10,7 +10,7 @@ use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::settings::{DaysKept, SharedSettings, Stamp, learning_text};
 use serde::{Deserialize, Serialize};
 
-use super::acts::Results;
+use super::acts::{Due, Results, turns_owed};
 use super::sessions::{
     ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions, ThreadStart, ThreadState,
 };
@@ -322,7 +322,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
         )
     };
     let mut messages: BTreeMap<uuid::Uuid, &DirectorMessage> = BTreeMap::new();
-    let mut settled: BTreeMap<(uuid::Uuid, bool), &DirectorReply> = BTreeMap::new();
+    let mut settled: HashMap<Due, &DirectorReply> = HashMap::new();
     for entry in &thread {
         match entry {
             FactoryBody::DirectorMessage(message) => {
@@ -330,7 +330,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             }
             FactoryBody::DirectorReply(reply) if reply.answer != DirectorAnswer::Unknown => {
                 settled
-                    .entry((reply.message.0, reply.follow_up))
+                    .entry(Due::of(reply))
                     .and_modify(|held| {
                         if settles_before(reply, held) {
                             *held = reply;
@@ -341,19 +341,18 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             _ => {}
         }
     }
+    let owed: HashSet<_> = turns_owed(settled.values().copied().collect(), &results)
+        .into_iter()
+        .map(|due| due.message)
+        .collect();
     let pair_past = |id: &DirectorMessageId| {
-        messages
-            .get(&id.0)
-            .zip(settled.get(&(id.0, false)))
-            .is_some_and(|(message, reply)| {
-                past(&message.at)
-                    && past(&reply.at)
-                    && !results.pending(reply)
-                    && match settled.get(&(id.0, true)) {
-                        Some(follow_up) => past(&follow_up.at) && !results.pending(follow_up),
-                        None => !results.wants_a_turn(reply),
-                    }
-            })
+        messages.get(&id.0).is_some_and(|message| past(&message.at))
+            && settled.contains_key(&Due::plain(*id))
+            && !owed.contains(id)
+            && settled
+                .values()
+                .filter(|reply| reply.message == *id)
+                .all(|reply| past(&reply.at) && !results.pending(reply))
     };
     Ok(thread
         .iter()
@@ -367,7 +366,7 @@ fn due(store: &Arc<Mutex<Store>>, days_kept: DaysKept, now: u64) -> Result<Vec<G
             FactoryBody::DirectorReply(reply)
                 if pair_past(&reply.message)
                     && settled
-                        .get(&(reply.message.0, reply.follow_up))
+                        .get(&Due::of(reply))
                         .is_some_and(|settling| settling.place == reply.place) =>
             {
                 Some(given_reply(reply, messages[&reply.message.0].place))
@@ -709,9 +708,10 @@ mod tests {
 
     use super::HandOff;
     use crate::factory::director_thread::message::{MessageAsk, Told};
+    use crate::factory::director_thread::question::{QuestionAsk, QuestionRead, QuestionStart};
     use crate::factory::director_thread::sessions::{
-        LastMessages, NotPlaced, ThreadFile, ThreadKind, ThreadRead, ThreadSession, ThreadSessions,
-        ThreadStart, ThreadState, ThreadTranscript,
+        LastMessages, NotPlaced, QuestionPlace, ThreadFile, ThreadKind, ThreadRead, ThreadSession,
+        ThreadSessions, ThreadStart, ThreadState, ThreadTranscript,
     };
     use crate::factory::ledger::testing::{T0, hiding, open_store, shown};
     use crate::factory::ledger::{Hide, WallClock, format_ts};
@@ -797,11 +797,14 @@ mod tests {
             actions: Vec::new(),
             left: 0,
             follow_up: false,
+            decision: None,
         })
     }
 
     mod director_acts {
-        use foundry_proto::director_thread::{DirectorAct, DirectorAction, DirectorActionState};
+        use foundry_proto::director_thread::{
+            CouncilAsked, CouncilPlace, DirectorAct, DirectorAction, DirectorActionState,
+        };
         use foundry_proto::factory::RunId;
 
         use super::*;
@@ -849,6 +852,7 @@ mod tests {
                 releases: Vec::new(),
                 result: None,
                 state,
+                council: None,
             })
         }
 
@@ -868,6 +872,79 @@ mod tests {
             );
             assert_eq!(given(&store), 0);
             write(&store, with_a_stop(reply(place(3, ME), 20, 7), true));
+            assert_eq!(given(&store), 3);
+        }
+
+        fn question() -> DirectorAct {
+            DirectorAct::Council {
+                question: "Retry it or close it?".into(),
+                choices: vec!["Retry it".into(), "Close it".into()],
+                leaning: 1,
+                why: "It nearly passed.".into(),
+                issues: Vec::new(),
+                runs: vec![RunId::new("tom/foundry", 12, 1).unwrap()],
+            }
+        }
+
+        fn decided() -> FactoryBody {
+            let FactoryBody::DirectorAction(action) = result(DirectorActionState::Done) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorAction(DirectorAction {
+                act: question(),
+                council: Some(CouncilAsked {
+                    decided: Some(1),
+                    ..CouncilAsked::default()
+                }),
+                ..action
+            })
+        }
+
+        fn acting_on_it(days: u64) -> FactoryBody {
+            let FactoryBody::DirectorReply(acting) = reply(place(3, ME), days, 7) else {
+                unreachable!()
+            };
+            FactoryBody::DirectorReply(DirectorReply {
+                decision: Some(CouncilPlace {
+                    reply: place(2, ME),
+                    index: 0,
+                }),
+                ..acting
+            })
+        }
+
+        fn a_decided_question(store: &Arc<Mutex<Store>>) {
+            write(store, message(place(1, ME), 20, 7));
+            let FactoryBody::DirectorReply(asking) = reply(place(2, ME), 20, 7) else {
+                unreachable!()
+            };
+            write(
+                store,
+                FactoryBody::DirectorReply(DirectorReply {
+                    actions: vec![question()],
+                    ..asking
+                }),
+            );
+            write(store, decided());
+        }
+
+        #[test]
+        fn a_decision_no_turn_has_acted_on_holds_its_question_back() {
+            let (_dir, store) = open_store();
+            a_decided_question(&store);
+            assert_eq!(given(&store), 0);
+        }
+
+        #[test]
+        fn a_question_is_handed_off_with_the_old_reply_that_acted_on_its_decision() {
+            let (_dir, store) = open_store();
+            a_decided_question(&store);
+            write(&store, acting_on_it(1));
+            assert_eq!(given(&store), 0);
+
+            let (_dir, store) = open_store();
+            a_decided_question(&store);
+            write(&store, acting_on_it(20));
             assert_eq!(given(&store), 3);
         }
 
@@ -1011,6 +1088,30 @@ mod tests {
 
         fn message(&self, _: MachineId, _: &MessageAsk) -> Told {
             panic!("a hand-off sends no session a message")
+        }
+
+        fn place_question(&self, _: ProjectId) -> QuestionPlace {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn hold_question(&self, _: Option<MachineId>) {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn ask_council(
+            &self,
+            _: MachineId,
+            _: &QuestionStart,
+        ) -> Result<QuestionRead, WorkerError> {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn council_read(&self, _: MachineId, _: &QuestionAsk) -> Result<QuestionRead, WorkerError> {
+            panic!("a hand-off asks the council nothing")
+        }
+
+        fn council_stop(&self, _: MachineId, _: &QuestionAsk) -> Result<QuestionRead, WorkerError> {
+            panic!("a hand-off asks the council nothing")
         }
     }
 

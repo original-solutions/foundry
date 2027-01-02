@@ -13,8 +13,11 @@ afterEach(() => {
 });
 
 describe("experiments", () => {
-  it("knows one experiment, What this unlocks", () => {
-    expect(experiments.map(({ key, title }) => [key, title])).toEqual([["unlocks", "What this unlocks"]]);
+  it("knows two experiments, What this unlocks and then Click away to close", () => {
+    expect(experiments.map(({ key, title }) => [key, title])).toEqual([
+      ["unlocks", "What this unlocks"],
+      ["clickAway", "Click away to close"],
+    ]);
   });
 
   it("is off in a browser that never chose", () => {
@@ -40,6 +43,16 @@ describe("experiments", () => {
     act(() => setExperiment("unlocks", false));
     expect(result.current).toBe(false);
     expect(unlocks()).toBe(false);
+  });
+
+  it("keeps each choice beside the other", () => {
+    const { result } = renderHook(() => useEnabledExperiments());
+    act(() => setExperiment("clickAway", true));
+    expect(localStorage.getItem("foundry.labs")).toBe('{"clickAway":true}');
+    act(() => setExperiment("unlocks", true));
+    expect(localStorage.getItem("foundry.labs")).toBe('{"unlocks":true,"clickAway":true}');
+    act(() => setExperiment("unlocks", false));
+    expect(result.current).toEqual(["clickAway"]);
   });
 
   it("holds the choice until a reload when the browser refuses storage", () => {

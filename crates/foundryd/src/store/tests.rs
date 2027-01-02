@@ -5841,6 +5841,7 @@ mod thread_revision {
                 actions: Vec::new(),
                 left: 0,
                 follow_up: false,
+                decision: None,
             }),
             FactoryBody::DirectorEvent(DirectorEvent {
                 place,
@@ -5904,6 +5905,7 @@ mod thread_revision {
                     releases: Vec::new(),
                     result: None,
                     state: DirectorActionState::Asked,
+                    council: None,
                 }),
             )
             .unwrap();

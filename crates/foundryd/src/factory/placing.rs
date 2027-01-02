@@ -141,6 +141,7 @@ pub(crate) fn not_heard(machine: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 pub struct For<'a> {
     login: &'a str,
+    tokenless: bool,
     allowed: Option<BTreeSet<MachineId>>,
     heard: Option<ProjectId>,
     claude_seats: bool,
@@ -158,6 +159,7 @@ impl<'a> For<'a> {
     pub fn any(login: &'a str) -> Self {
         For {
             login,
+            tokenless: false,
             allowed: None,
             heard: None,
             claude_seats: true,
@@ -215,6 +217,13 @@ impl<'a> For<'a> {
     pub fn run_on(self, settings: &'a SharedSettings, provider: Provider) -> Self {
         For {
             codex_build: (provider == Provider::Codex).then_some(settings),
+            ..self
+        }
+    }
+
+    pub fn tokenless(self) -> Self {
+        For {
+            tokenless: true,
             ..self
         }
     }
@@ -1198,7 +1207,9 @@ fn not_held(
         return Some(vec![unsaid].into());
     };
     let mut why = Vec::new();
-    why.extend(no_token(held, speaks, login));
+    if !who.tokenless {
+        why.extend(no_token(held, speaks, login));
+    }
     if need != Need::Gate {
         why.extend(below(speaks, SANDBOX_SINCE, "SANDBOX_SINCE"));
     }

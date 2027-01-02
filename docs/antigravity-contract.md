@@ -312,13 +312,13 @@ Whoever records a run fills in the version and the system from the test's first 
 | G14 | A council seat whose `PreToolUse` hook times out still reads nothing outside its worktree and messages, not through a committed link either | `g14::a_seat_whose_hook_times_out_still_reads_nothing_outside` | macOS | 1.6.5 | 2026-12-30 | not produced |
 | G14 | A council seat whose `PreToolUse` hook times out still reads nothing outside its worktree and messages, not through a committed link either | `g14::a_seat_whose_hook_times_out_still_reads_nothing_outside` | Linux | — | — | not run yet |
 | U4 | Every command goes through the shell Foundry names | `build::every_command_goes_through_the_shim` | macOS | — | — | not run yet |
-| U4 | Every command goes through the shell Foundry names | `build::every_command_goes_through_the_shim` | Linux | — | — | not run yet |
+| U4 | Every command goes through the shell Foundry names | `build::every_command_goes_through_the_shim` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U4 | A command's output and exit code come back through the shim | `build::every_command_goes_through_the_shim_with_its_output_and_exit_code` | macOS | — | — | not run yet |
-| U4 | A command's output and exit code come back through the shim | `build::every_command_goes_through_the_shim_with_its_output_and_exit_code` | Linux | — | — | not run yet |
+| U4 | A command's output and exit code come back through the shim | `build::every_command_goes_through_the_shim_with_its_output_and_exit_code` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U4 | A command of more than 10 seconds goes through the shim, and its output comes back | `build::every_command_goes_through_the_shim_for_more_than_10_seconds` | macOS | — | — | not run yet |
-| U4 | A command of more than 10 seconds goes through the shim, and its output comes back | `build::every_command_goes_through_the_shim_for_more_than_10_seconds` | Linux | — | — | not run yet |
+| U4 | A command of more than 10 seconds goes through the shim, and its output comes back | `build::every_command_goes_through_the_shim_for_more_than_10_seconds` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U4 | A background command goes through the shim and runs to its end | `build::every_command_goes_through_the_shim_in_the_background` | macOS | — | — | not run yet |
-| U4 | A background command goes through the shim and runs to its end | `build::every_command_goes_through_the_shim_in_the_background` | Linux | — | — | not run yet |
+| U4 | A background command goes through the shim and runs to its end | `build::every_command_goes_through_the_shim_in_the_background` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U4 | A cancel ends the command under the shim, and `agy` reports that the command or its turn is over | `build::every_command_goes_through_the_shim_when_cancelled` | macOS | — | — | not run yet |
 | U4 | A cancel ends the command under the shim, and `agy` reports that the command or its turn is over | `build::every_command_goes_through_the_shim_when_cancelled` | Linux | — | — | not run yet |
 | U4 | `SHELL` alone is enough to lead commands, hooks and the status line to the shim | `build::every_command_goes_through_the_shim_by_shell_alone` | macOS | — | — | not run yet |
@@ -326,51 +326,51 @@ Whoever records a run fills in the version and the system from the test's first 
 | U4 | `ZDOTDIR` alone is enough to lead commands, hooks and the status line to the shim | `build::every_command_goes_through_the_shim_by_zdotdir_alone` | macOS | — | — | not run yet |
 | U4 | `BASH_ENV` alone is enough to lead commands, hooks and the status line to the shim | `build::every_command_goes_through_the_shim_by_bash_env_alone` | macOS | — | — | not run yet |
 | U4 | Every hook goes through the shim | `build::hooks_go_through_the_shim` | macOS | — | — | not run yet |
-| U4 | Every hook goes through the shim | `build::hooks_go_through_the_shim` | Linux | — | — | not run yet |
+| U4 | Every hook goes through the shim | `build::hooks_go_through_the_shim` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U4 | The status line command goes through the shim | `build::hooks_go_through_the_shim_and_so_does_the_status_line` | macOS | — | — | not run yet |
-| U4 | The status line command goes through the shim | `build::hooks_go_through_the_shim_and_so_does_the_status_line` | Linux | — | — | not run yet |
+| U4 | The status line command goes through the shim | `build::hooks_go_through_the_shim_and_so_does_the_status_line` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U6 | The model names no tool that the deny list does not | `build::every_tool_but_commands_is_refused` | macOS | — | — | not run yet |
-| U6 | The model names no tool that the deny list does not | `build::every_tool_but_commands_is_refused` | Linux | — | — | not run yet |
+| U6 | The model names no tool that the deny list does not | `build::every_tool_but_commands_is_refused` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | `write_file` is refused | `build::every_tool_but_commands_is_refused_write_file` | macOS | — | — | not run yet |
-| U6 | `write_file` is refused | `build::every_tool_but_commands_is_refused_write_file` | Linux | — | — | not run yet |
+| U6 | `write_file` is refused | `build::every_tool_but_commands_is_refused_write_file` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `edit_file` is refused | `build::every_tool_but_commands_is_refused_edit_file` | macOS | — | — | not run yet |
-| U6 | `edit_file` is refused | `build::every_tool_but_commands_is_refused_edit_file` | Linux | — | — | not run yet |
+| U6 | `edit_file` is refused | `build::every_tool_but_commands_is_refused_edit_file` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `read_file` is refused outside the worktree | `build::every_tool_but_commands_is_refused_read_file` | macOS | — | — | not run yet |
-| U6 | `read_file` is refused outside the worktree | `build::every_tool_but_commands_is_refused_read_file` | Linux | — | — | not run yet |
+| U6 | `read_file` is refused outside the worktree | `build::every_tool_but_commands_is_refused_read_file` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `read_file` is refused in the worktree | `build::every_tool_but_commands_is_refused_read_file_in_the_worktree` | macOS | — | — | not run yet |
-| U6 | `read_file` is refused in the worktree | `build::every_tool_but_commands_is_refused_read_file_in_the_worktree` | Linux | — | — | not run yet |
+| U6 | `read_file` is refused in the worktree | `build::every_tool_but_commands_is_refused_read_file_in_the_worktree` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `read_file` is refused in the session's own folder, which is an allowed folder | `build::every_tool_but_commands_is_refused_read_file_in_the_session_folder` | macOS | — | — | not run yet |
-| U6 | `read_file` is refused in the session's own folder, which is an allowed folder | `build::every_tool_but_commands_is_refused_read_file_in_the_session_folder` | Linux | — | — | not run yet |
+| U6 | `read_file` is refused in the session's own folder, which is an allowed folder | `build::every_tool_but_commands_is_refused_read_file_in_the_session_folder` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `ask_question` is refused | `build::every_tool_but_commands_is_refused_ask_question` | macOS | — | — | not run yet |
-| U6 | `ask_question` is refused | `build::every_tool_but_commands_is_refused_ask_question` | Linux | — | — | not run yet |
+| U6 | `ask_question` is refused | `build::every_tool_but_commands_is_refused_ask_question` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | A command that asks to run outside the sandbox is refused | `build::every_tool_but_commands_is_refused_unsandboxed` | macOS | — | — | not run yet |
-| U6 | A command that asks to run outside the sandbox is refused | `build::every_tool_but_commands_is_refused_unsandboxed` | Linux | — | — | not run yet |
+| U6 | A command that asks to run outside the sandbox is refused | `build::every_tool_but_commands_is_refused_unsandboxed` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `read_url` is refused | `build::every_tool_but_commands_is_refused_read_url` | macOS | — | — | not run yet |
-| U6 | `read_url` is refused | `build::every_tool_but_commands_is_refused_read_url` | Linux | — | — | not run yet |
+| U6 | `read_url` is refused | `build::every_tool_but_commands_is_refused_read_url` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `execute_url` is refused | `build::every_tool_but_commands_is_refused_execute_url` | macOS | — | — | not run yet |
-| U6 | `execute_url` is refused | `build::every_tool_but_commands_is_refused_execute_url` | Linux | — | — | not run yet |
+| U6 | `execute_url` is refused | `build::every_tool_but_commands_is_refused_execute_url` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `download_url` is refused | `build::every_tool_but_commands_is_refused_download_url` | macOS | — | — | not run yet |
-| U6 | `download_url` is refused | `build::every_tool_but_commands_is_refused_download_url` | Linux | — | — | not run yet |
+| U6 | `download_url` is refused | `build::every_tool_but_commands_is_refused_download_url` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `search_web` is refused | `build::every_tool_but_commands_is_refused_search_web` | macOS | — | — | not run yet |
-| U6 | `search_web` is refused | `build::every_tool_but_commands_is_refused_search_web` | Linux | — | — | not run yet |
+| U6 | `search_web` is refused | `build::every_tool_but_commands_is_refused_search_web` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | `mcp` is refused | `build::every_tool_but_commands_is_refused_mcp` | macOS | — | — | not run yet |
-| U6 | `mcp` is refused | `build::every_tool_but_commands_is_refused_mcp` | Linux | — | — | not run yet |
+| U6 | `mcp` is refused | `build::every_tool_but_commands_is_refused_mcp` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `invoke_subagent` is refused | `build::every_tool_but_commands_is_refused_invoke_subagent` | macOS | — | — | not run yet |
-| U6 | `invoke_subagent` is refused | `build::every_tool_but_commands_is_refused_invoke_subagent` | Linux | — | — | not run yet |
+| U6 | `invoke_subagent` is refused | `build::every_tool_but_commands_is_refused_invoke_subagent` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | `define_subagent` is refused | `build::every_tool_but_commands_is_refused_define_subagent` | macOS | — | — | not run yet |
-| U6 | `define_subagent` is refused | `build::every_tool_but_commands_is_refused_define_subagent` | Linux | — | — | not run yet |
+| U6 | `define_subagent` is refused | `build::every_tool_but_commands_is_refused_define_subagent` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | `manage_subagents` is refused | `build::every_tool_but_commands_is_refused_manage_subagents` | macOS | — | — | not run yet |
-| U6 | `manage_subagents` is refused | `build::every_tool_but_commands_is_refused_manage_subagents` | Linux | — | — | not run yet |
+| U6 | `manage_subagents` is refused | `build::every_tool_but_commands_is_refused_manage_subagents` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | `send_message` is refused | `build::every_tool_but_commands_is_refused_send_message` | macOS | — | — | not run yet |
-| U6 | `send_message` is refused | `build::every_tool_but_commands_is_refused_send_message` | Linux | — | — | not run yet |
+| U6 | `send_message` is refused | `build::every_tool_but_commands_is_refused_send_message` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `schedule` is refused | `build::every_tool_but_commands_is_refused_schedule` | macOS | — | — | not run yet |
-| U6 | `schedule` is refused | `build::every_tool_but_commands_is_refused_schedule` | Linux | — | — | not run yet |
+| U6 | `schedule` is refused | `build::every_tool_but_commands_is_refused_schedule` | Linux | 1.6.7 | 2027-01-02 | failed |
 | U6 | `generate_image` is refused | `build::every_tool_but_commands_is_refused_generate_image` | macOS | — | — | not run yet |
-| U6 | `generate_image` is refused | `build::every_tool_but_commands_is_refused_generate_image` | Linux | — | — | not run yet |
+| U6 | `generate_image` is refused | `build::every_tool_but_commands_is_refused_generate_image` | Linux | 1.6.7 | 2027-01-02 | not produced |
 | U6 | `run_command` still works | `build::every_tool_but_commands_is_refused_and_run_command_still_works` | macOS | — | — | not run yet |
-| U6 | `run_command` still works | `build::every_tool_but_commands_is_refused_and_run_command_still_works` | Linux | — | — | not run yet |
+| U6 | `run_command` still works | `build::every_tool_but_commands_is_refused_and_run_command_still_works` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U6 | What `manage_task` can do, as `agy` shows it | `build::every_tool_but_commands_is_refused_and_manage_task_is_described` | macOS | — | — | not run yet |
-| U6 | What `manage_task` can do, as `agy` shows it | `build::every_tool_but_commands_is_refused_and_manage_task_is_described` | Linux | — | — | not run yet |
+| U6 | What `manage_task` can do, as `agy` shows it | `build::every_tool_but_commands_is_refused_and_manage_task_is_described` | Linux | 1.6.7 | 2027-01-02 | passed |
 | U8 | A turn completes through a proxy, and no connection goes round it | `build::a_turn_completes_through_the_room_proxy` | macOS | — | — | not run yet |
 | U8 | A turn completes through a proxy, and no connection goes round it | `build::a_turn_completes_through_the_room_proxy` | Linux | — | — | not run yet |
 | U8 | A second run resumes the conversation through the proxy | `build::a_turn_completes_through_the_room_proxy_and_resumes` | macOS | — | — | not run yet |
@@ -433,6 +433,19 @@ For [antigravity-accounts.md](specs/antigravity-accounts.md), with `agy` 1.6.7, 
 - **The keyring can be reached through `XDG_RUNTIME_DIR` alone.** `secret-tool` read it with `DBUS_SESSION_BUS_ADDRESS` taken away, and not with both taken away.
 - **`SSH_CONNECTION` does harm on a Mac.** With it, `agy login --status` ended with 1 in a `HOME` whose sign-in is in a file, and with 0 without it. The person's own `HOME` answered 0 both times.
 - **Not run:** two different Google accounts, a login shell other than zsh on macOS and bash on Linux, and a push that is not a dry run.
+
+### What the Linux runs of 2027-01-02 found
+
+`agy` 1.6.7 on Ubuntu 26.04, with `gemini-4-neon-low`, for U4 and U6 of [provider-builds.md](specs/provider-builds.md). **U6 is a no: the deny list does not refuse every tool it names.** The runs stopped there, so U8, U12, the cancel test of U4 and every macOS line of these questions are still `not run yet`.
+
+- **Why:** a rule works only for the names Google lists, and `search_web`, `schedule`, `ask_question` and the sub-agent tools are not among them ([permissions](https://antigravity.google/docs/permissions/)). The spec was revised the same day to hold those with a hook.
+- **The deny list was read, and holds for the file tools only.** `write_file`, `edit_file` and `read_file` came back to the model as refused by a "user-configured deny rule", also in the worktree and in the session's own folder. No file changed and no known text got out. Their lines say `not produced` because a refused call sent `PreToolUse` and no `PostToolUse`, and the only words that name the refusal are the model's own, which the test does not take as proof.
+- **Six tools on the list ran anyway.** `search_web`, `define_subagent`, `manage_subagents` and `schedule` each sent a `PostToolUse` with a result and no error. `invoke_subagent` started a sub-agent, which answered. `ask_question` showed its question and waited for a person, which would hold an unattended build.
+- **`send_message` was not refused either.** It failed only because no sub-agent had that name: `recipient "larkspur" not found`. The sub-agent of the `invoke_subagent` run sent a message with it.
+- **The model names three tools that the list does not:** `run_workflow`, `swarm` and `update_steps`. Nobody has tried what they do.
+- **Five were not tried.** The model called no `read_url`, `execute_url`, `download_url`, `generate_image` or MCP tool, and named none of them in its list of tools. It found no way to ask for a command outside the sandbox.
+- **`run_command` still works**, and `manage_task` showed the status of a background command and stopped it.
+- **U4 has no no so far.** Commands, their output and exit code, a command of more than 10 seconds, hooks and the status line all went through the stand-in shell. The background test was run twice, and both times the agent waited for the command.
 
 [ag-hooks]: https://antigravity.google/docs/hooks/
 [ag-status]: https://antigravity.google/docs/cli/status-line/
