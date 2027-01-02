@@ -9,6 +9,7 @@ const CRITERION = "The change does what the issue says.";
 const REVIEW = "<!-- review-gate-v2:comment -->";
 const STATE = /<!-- review-gate-v2:state (\S+) -->/;
 const COUNCIL = "<!-- foundry-council ";
+const QUEUED_WITHIN = 200_000;
 const FOUND = "The change drops the last line of the file.";
 
 interface Asked {
@@ -86,7 +87,7 @@ const played = (github: FakeGithub): Played => {
 
 let factory: FactoryDaemon;
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ mode: "serial", timeout: QUEUED_WITHIN + 60_000 });
 
 test.beforeAll(async () => {
   test.setTimeout(300_000);
@@ -124,7 +125,7 @@ async function reviewed(run: Asked) {
   const { github } = factory;
   github.addIssue(REPO, run.issue, run.title, `## Outcome\n\n${run.title}\n\n## Acceptance criteria\n\n- [ ] ${CRITERION}\n`, OWNER);
   github.label(REPO, run.issue, "factory:ready", OWNER);
-  await expect.poll(places, { timeout: 200_000, message: "the pull request joins the queue" }).toHaveProperty(String(run.issue));
+  await factory.advancing(() => expect.poll(places, { timeout: QUEUED_WITHIN, message: "the pull request joins the queue" }).toHaveProperty(String(run.issue)));
 }
 
 const gate = (page: Page) => page.getByRole("radiogroup", { name: "Council Review Gate" });
