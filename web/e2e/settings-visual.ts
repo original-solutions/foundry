@@ -13,12 +13,17 @@ export const MAX_DIFF_PIXELS = 100;
 const SETTINGS_DESIGN = path.resolve(import.meta.dirname, "../../docs/specs/settings-design");
 const renders = path.resolve(import.meta.dirname, "../test-results/settings-visual");
 const WINDOW = { width: 1440, height: 1024 };
+const UNCOLOURED = "data-uncoloured";
+const STYLE = `${TEST_CSS}
+[${UNCOLOURED}] { background-color: #ccc !important }
+[${UNCOLOURED}], [${UNCOLOURED}] * { color: #000 !important }`;
 
 interface Leave<Part> {
   remove?: Part[];
   blank?: Part[];
   unlabel?: Part[];
   unfill?: Part[];
+  uncolour?: Part[];
 }
 
 export interface Comparison {
@@ -58,23 +63,23 @@ export async function openSettings(page: Page, guard: Guard, theme: Theme, addre
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.goto(`${appUrl()}${address}`);
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-  await page.addStyleTag({ content: TEST_CSS });
+  await page.addStyleTag({ content: STYLE });
   await settle(page, guard);
   return page.getByTestId("settings-content");
 }
 
 export async function openReference(page: Page, guard: Guard, theme: Theme, frame: string, layer = "Page"): Promise<Locator> {
   await page.goto(`${REFERENCE}/${frame}-${theme}.html`);
-  await page.addStyleTag({ content: TEST_CSS });
+  await page.addStyleTag({ content: STYLE });
   const found = page.locator(`[data-pencil-name="${layer}"]`);
   await expect(found, `the ${theme} ${frame} reference's ${layer} layer`).toHaveCount(1);
   await settle(page, guard);
   return found;
 }
 
-export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], unfill = [] }: Leave<string>): Promise<string[]> {
+export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], unfill = [], uncolour = [] }: Leave<string>): Promise<string[]> {
   return page.evaluate(
-    ({ remove, blank, unlabel, unfill }) => {
+    ({ remove, blank, unlabel, unfill, uncolour, mark }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
         const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
@@ -96,22 +101,25 @@ export function leaveOut(page: Page, { remove = [], blank = [], unlabel = [], un
       const blanked = blank.map(find);
       const unlabelled = unlabel.map(find);
       const unfilled = unfill.map(find);
+      const uncoloured = uncolour.map(find);
       for (const layer of removed) layer?.remove();
       for (const layer of blanked) layer?.style.setProperty("visibility", "hidden", "important");
       for (const layer of unlabelled) layer?.style.setProperty("color", "transparent", "important");
       for (const layer of unfilled) layer?.style.setProperty("background", "none", "important");
+      for (const layer of uncoloured) layer?.setAttribute(mark, "");
       return wrong;
     },
-    { remove, blank, unlabel, unfill },
+    { remove, blank, unlabel, unfill, uncolour, mark: UNCOLOURED },
   );
 }
 
-async function leaveOutOfApp({ remove = [], blank = [], unlabel = [], unfill = [] }: Leave<Locator>) {
-  for (const part of [...remove, ...blank, ...unlabel, ...unfill]) await expect(part, "a part of the app the test leaves out").toHaveCount(1);
+async function leaveOutOfApp({ remove = [], blank = [], unlabel = [], unfill = [], uncolour = [] }: Leave<Locator>) {
+  for (const part of [...remove, ...blank, ...unlabel, ...unfill, ...uncolour]) await expect(part, "a part of the app the test leaves out").toHaveCount(1);
   for (const part of blank) await part.evaluate((element) => (element as HTMLElement).style.setProperty("visibility", "hidden", "important"));
   for (const part of unlabel) await part.evaluate((element) => (element as HTMLElement).style.setProperty("color", "transparent", "important"));
   for (const part of unfill) await part.evaluate((element) => (element as HTMLElement).style.setProperty("background", "none", "important"));
   for (const part of remove) await part.evaluate((element) => (element as HTMLElement).style.setProperty("display", "none", "important"));
+  for (const part of uncolour) await part.evaluate((element, mark) => element.setAttribute(mark, ""), UNCOLOURED);
 }
 
 export function shownLines(region: Locator, covers = false): Promise<string[]> {
@@ -153,7 +161,7 @@ export function shownLines(region: Locator, covers = false): Promise<string[]> {
   }, covers);
 }
 
-async function fitWindow(page: Page, pane: Locator, wanted: { width: number; height: number }) {
+export async function fitWindow(page: Page, pane: Locator, wanted: { width: number; height: number }) {
   for (let tries = 0; tries < 3; tries++) {
     const box = (await pane.boundingBox())!;
     const [wider, taller] = [Math.round(wanted.width - box.width), Math.round(wanted.height - box.height)];

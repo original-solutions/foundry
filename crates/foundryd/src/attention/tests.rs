@@ -1429,6 +1429,41 @@ fn an_overwritten_limit_left_blank_follows_the_fleet_on_a_machine_and_is_none_fo
     );
 }
 
+mod detailed_sessions {
+    use super::*;
+
+    #[test]
+    fn an_overwritten_switch_says_which_way_was_kept_and_which_was_replaced() {
+        let on = Some(SettingValue::DetailedSessions);
+        for (kept, lost, said) in [
+            (on.clone(), None, "kept on; replaced off"),
+            (None, on.clone(), "kept off; replaced on"),
+        ] {
+            let mut world = World::new();
+            let by = world.me;
+            let lost_stamp = Stamp { seq: 2, by };
+            world.settings.overwritten.insert(
+                SettingKey::DetailedSessions,
+                Overwritten {
+                    kept,
+                    lost,
+                    lost_stamp,
+                },
+            );
+            let items = world.of(Kind::SettingOverwritten);
+            let [item] = &items[..] else {
+                panic!("{items:?}")
+            };
+            assert!(item.what.contains(said), "{}", item.what);
+            assert!(
+                item.what.contains("the detailed sessions setting"),
+                "{}",
+                item.what
+            );
+        }
+    }
+}
+
 mod limit_left_blank {
     use super::*;
     use foundry_proto::settings::Limits;
