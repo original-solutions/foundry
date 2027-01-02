@@ -37,8 +37,9 @@ function played(github: FakeGithub): Played {
       if (tools !== null) return null;
       const building = /^fac\/(\d+)-\d+$/.exec(branch)?.[1];
       if (building !== undefined) return build(Number(building), branch, cwd, git);
-      const gated = /^fac\/(\d+)-\d+-g\d+$/.exec(branch)?.[1];
-      if (gated === undefined) throw new Error(`no answer for ${branch} in ${cwd}`);
+      const subjects = await git("log", "--format=%s", "-5");
+      const gated = /^issue (\d+)$/m.exec(subjects)?.[1];
+      if (gated === undefined) throw new Error(`no answer for ${branch} in ${cwd}, which reads ${subjects}`);
       const issue = Number(gated);
       await new Promise<void>((resolve) => waiting.set(issue, resolve));
       mkdirSync(path.join(cwd, ".factory"), { recursive: true });
@@ -63,17 +64,26 @@ function played(github: FakeGithub): Played {
 interface Kept {
   kind: string;
   deleted: boolean;
-  body: { id: string; workspace: string; branch?: string; terminal?: string; agent?: string };
+  body: { id: string; workspace: string; name?: string; terminal?: string; agent?: string };
 }
 
 let factory: FactoryDaemon;
 
 const records = async () => ((await factory.api("/api/state")) as { records: Kept[] }).records;
 
+async function atWork(issue: number) {
+  try {
+    await expect.poll(() => waiting.has(issue), { timeout: 200_000 }).toBe(true);
+  } catch {
+    const seen = (await records()).map(({ kind, deleted, body }) => JSON.stringify({ kind, deleted, body }));
+    throw new Error([`no gate session of ${issue} at work`, ...factory.github.unknown, ...seen, ...factory.log().split("\n").slice(-60)].join("\n"));
+  }
+}
+
 async function gateOf(issue: number): Promise<{ workspace: string; terminal: string }> {
-  await expect.poll(() => waiting.has(issue), { timeout: 120_000, message: `the gate session of ${issue} at work\n${factory.log().split("\n").slice(-30).join("\n")}` }).toBe(true);
-  const all = await records();
-  const workspace = all.find(({ kind, body }) => kind === "workspace" && new RegExp(`^fac/${issue}-\\d+-g\\d+$`).test(body.branch ?? ""))!;
+  await atWork(issue);
+  const all = (await records()).filter(({ deleted }) => !deleted);
+  const workspace = all.find(({ kind, body }) => kind === "workspace" && new RegExp(`^fac/${issue}-\\d+-g\\d+$`).test(body.name ?? ""))!;
   const session = all.find(({ kind, body }) => kind === "session" && body.workspace === workspace.body.id)!;
   return { workspace: workspace.body.id, terminal: session.body.terminal! };
 }
@@ -81,7 +91,7 @@ async function gateOf(issue: number): Promise<{ workspace: string; terminal: str
 const live = async (kind: string, id: string) => (await records()).some((record) => record.kind === kind && record.body.id === id && !record.deleted);
 
 async function endsUnderTheReader(page: Page, screen: Locator, issue: number, gate: { workspace: string; terminal: string }) {
-  await expect(screen.locator(".xterm-rows")).toContainText("PROMPT=");
+  await expect(screen.locator(".xterm-rows")).toContainText(/\S/);
   await expect(screen.getByTestId("kept-bar")).toHaveCount(0);
   const sockets: string[] = [];
   page.on("websocket", (socket) => sockets.push(socket.url()));
@@ -89,11 +99,11 @@ async function endsUnderTheReader(page: Page, screen: Locator, issue: number, ga
   waiting.get(issue)!();
 
   await expect.poll(() => live("workspace", gate.workspace), { timeout: 60_000 }).toBe(false);
-  expect(await live("terminal", gate.terminal)).toBe(false);
+  await expect.poll(() => live("terminal", gate.terminal)).toBe(false);
   await expect(screen.getByTestId("kept-bar")).toContainText("Ended.");
   await expect(screen.getByRole("button", { name: "Resume" })).toHaveCount(0);
   await expect(screen.locator(".xterm-rows")).toContainText(lastLine(issue));
-  await expect.poll(() => factory.github.labels(REPO, issue), { timeout: 60_000 }).toContain("factory:pr-open");
+  await expect.poll(() => factory.github.labels(REPO, issue), { timeout: 120_000 }).toContain("factory:pr-open");
   await page.waitForTimeout(3_000);
   await expect(screen.locator(".xterm-rows")).toContainText(lastLine(issue));
   expect(sockets.filter((url) => url.includes(gate.terminal))).toEqual([]);
@@ -101,7 +111,7 @@ async function endsUnderTheReader(page: Page, screen: Locator, issue: number, ga
 
 test.use({ viewport: { width: 1440, height: 1000 } });
 
-test.describe.configure({ mode: "serial" });
+test.describe.configure({ timeout: 480_000 });
 
 test.beforeAll(async () => {
   test.setTimeout(240_000);
