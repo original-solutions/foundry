@@ -1041,6 +1041,120 @@ mod tests {
                 assert_eq!(SeatEvents::default().translate(other), None);
             }
         }
+
+        mod asked_for_permission {
+            use super::*;
+
+            const CAUSE: &str = "Antigravity asked for permission, and nobody answers in a seat.";
+
+            fn pending_at(started: Option<u64>) -> Value {
+                let status = json!({
+                    "agent_state": "tool_use",
+                    "session_id": "c1",
+                    "tool_confirmation_pending": true,
+                });
+                at(status, started)
+            }
+
+            fn failed() -> Option<(Hook, Value)> {
+                let line = json!({
+                    "hook_event_name": "StopFailure",
+                    "session_id": "c1",
+                    "error": CAUSE,
+                    "background_tasks": [],
+                });
+                Some((Hook::StopFailure, line))
+            }
+
+            fn in_a_turn(started: Option<u64>) -> SeatEvents {
+                let mut events = SeatEvents::default();
+                events.translate(model_call_at(started)).unwrap();
+                events
+            }
+
+            #[test]
+            fn a_question_that_starts_after_the_turns_model_call_fails_the_turn() {
+                let mut events = in_a_turn(Some(7));
+                assert_eq!(events.translate(pending_at(Some(8))), failed());
+            }
+
+            #[test]
+            fn a_question_fails_the_turn_whatever_else_the_status_says() {
+                for state in [json!("idle"), json!("working"), Value::Null] {
+                    let mut asked = pending_at(Some(8));
+                    asked["agent_state"] = state.clone();
+                    assert_eq!(in_a_turn(Some(7)).translate(asked), failed(), "{state}");
+                }
+            }
+
+            #[test]
+            fn a_question_with_no_turn_running_fails_nothing() {
+                let mut events = SeatEvents::default();
+                assert_eq!(events.translate(pending_at(Some(8))), None);
+
+                events.translate(model_call_at(Some(9))).unwrap();
+                events.translate(payload("Stop")).unwrap();
+                assert_eq!(events.translate(pending_at(Some(10))), None);
+            }
+
+            #[test]
+            fn a_question_from_before_the_turns_latest_model_call_fails_nothing() {
+                let mut events = in_a_turn(Some(3));
+                assert_eq!(events.translate(model_call_at(Some(9))), None);
+                for late in [Some(2), Some(8), Some(9), None] {
+                    assert_eq!(events.translate(pending_at(late)), None, "{late:?}");
+                }
+                assert_eq!(events.translate(pending_at(Some(10))), failed());
+            }
+
+            #[test]
+            fn a_question_in_a_turn_whose_start_is_unknown_fails_nothing() {
+                assert_eq!(in_a_turn(None).translate(pending_at(Some(8))), None);
+            }
+
+            #[test]
+            fn a_status_that_asks_nothing_ends_nothing() {
+                let mut events = in_a_turn(Some(7));
+                for asks in [json!(false), Value::Null, json!("true"), json!(1)] {
+                    let mut status = pending_at(Some(8));
+                    status["tool_confirmation_pending"] = asks.clone();
+                    assert_eq!(events.translate(status), None, "{asks}");
+                }
+                let none = at(json!({"agent_state": "tool_use"}), Some(8));
+                assert_eq!(events.translate(none), None);
+                assert_eq!(events.translate(pending_at(Some(8))), failed());
+            }
+
+            #[test]
+            fn one_turn_fails_once_and_the_next_is_read_as_usual() {
+                let folder = Folder::new();
+                let mut events = in_a_turn(Some(7));
+                assert_eq!(events.translate(pending_at(Some(8))), failed());
+                let late = stop(&folder, "half an answer");
+                let mut in_error = late.clone();
+                in_error["terminationReason"] = json!("ERROR");
+                for more in [
+                    pending_at(Some(8)),
+                    pending_at(Some(9)),
+                    idle_at(Some(10)),
+                    late.clone(),
+                    in_error,
+                    late.clone(),
+                    pending_at(Some(11)),
+                ] {
+                    assert_eq!(events.translate(more.clone()), None, "{more}");
+                }
+
+                let (hook, _) = events.translate(model_call_at(Some(12))).unwrap();
+                assert_eq!(hook, Hook::UserPromptSubmit);
+                let (hook, given) = events.translate(late).unwrap();
+                assert_eq!(hook, Hook::Stop);
+                assert_eq!(given["last_assistant_message"], "half an answer");
+
+                events.translate(model_call_at(Some(13))).unwrap();
+                assert_eq!(events.translate(pending_at(Some(14))), failed());
+            }
+        }
     }
 
     mod reporter {
