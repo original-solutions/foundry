@@ -173,3 +173,72 @@ async fn a_session_that_is_not_of_a_runs_gate_says_no_gate_and_keeps_no_conversa
         assert_eq!((body.folder, body.conversation), (None, None));
     }
 }
+
+mod resumed_by_a_person {
+    use super::super::factory_resume::resume_of;
+    use super::super::review_session::{SCRIPT, after, assert_bounds};
+    use super::*;
+
+    fn of(part: GatePart) -> GateSession {
+        GateSession {
+            run: run(),
+            k: 1,
+            part,
+            head: "a".repeat(40),
+        }
+    }
+
+    fn resumed_as(f: &Fx, part: GatePart) -> SessionId {
+        let held = f.store.lock().unwrap().sessions_of(f.me).unwrap();
+        let is = |body: &Session| body.gate.as_ref().is_some_and(|gate| gate.part == part);
+        held.iter().find(|held| is(&held.body)).unwrap().body.id
+    }
+
+    #[tokio::test]
+    async fn each_part_keeps_its_gate_and_conversation_with_the_read_tools_alone() {
+        let f = Fx::new(SCRIPT).await;
+        let project = ProjectId::random();
+        let workspace = named(&f, project, &gate::resumed_name(&run(), 1));
+        for part in PARTS {
+            let resume = Resume {
+                gate: Some(of(part)),
+                ..resume_of(workspace, SessionId::random())
+            };
+            f.sessions
+                .start_resumed(f.worktree.path(), &resume)
+                .await
+                .unwrap();
+            let id = resumed_as(&f, part);
+            let seen = f.shown(id, |t| t.contains("started")).await;
+            assert_bounds(&f, id, &seen);
+            assert_eq!(after(&args(&seen), "--resume"), Some("conv-a"), "{seen}");
+            let body = bodies(&f, id);
+            assert_eq!(body.gate, Some(of(part)));
+            assert_eq!(body.conversation.as_deref(), Some("conv-a"));
+            assert_eq!(body.run, None);
+            let own = f.sessions.factory_sessions(project);
+            assert!(!own.contains(&id), "{own:?}");
+            assert!(!f.sessions.gate_session_open(workspace).await.unwrap());
+        }
+    }
+
+    #[tokio::test]
+    async fn one_whose_workspace_has_no_record_is_refused() {
+        let f = Fx::new(SCRIPT).await;
+        let resume = Resume {
+            gate: Some(of(GatePart::Criteria)),
+            ..resume_of(WorkspaceId::random(), SessionId::random())
+        };
+
+        let refused = f
+            .sessions
+            .start_resumed(f.worktree.path(), &resume)
+            .await
+            .unwrap_err();
+
+        assert_eq!(
+            refused.to_string(),
+            "this gate session's workspace has no record, so it cannot be resumed."
+        );
+    }
+}

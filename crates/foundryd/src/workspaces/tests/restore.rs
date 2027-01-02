@@ -967,3 +967,49 @@ mod at_the_reviewed_head {
         assert!(!gone.folder.exists());
     }
 }
+
+mod a_gates_workspace {
+    use super::*;
+
+    #[tokio::test]
+    async fn is_made_again_in_its_folder_at_the_gated_head_under_the_new_name() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let gone = archived(&setup, &remote, "gate-7-1-g1").await;
+        let clone = setup.clone_of(remote.project);
+        let head = git(&clone, &["rev-parse", "origin/main"]).trim().to_owned();
+        let folder = Some(gone.folder.to_string_lossy().into_owned());
+
+        let answer = setup
+            .workspaces
+            .restore_at_as(gone.id, folder, head.clone(), "gate #7 · 1-1".into())
+            .await;
+
+        assert_eq!(answer.unwrap(), Restored::Ready);
+        let record = setup.record(gone.id).unwrap();
+        assert!(!record.deleted);
+        assert_eq!(record.body.name, "gate #7 · 1-1");
+        assert_eq!(record.body.branch, gone.record.body.branch);
+        let at = git(&gone.folder, &["rev-parse", "HEAD"]);
+        assert_eq!(at.trim(), head);
+    }
+
+    #[tokio::test]
+    async fn that_is_still_there_keeps_its_name() {
+        let setup = Setup::new();
+        let remote = setup.project(&[("README.md", "hello\n")]);
+        let id = setup.create(&remote, "main", "gate-7-1-g1").await;
+        let folder = setup.folder_of(remote.project, id);
+        let head = git(&folder, &["rev-parse", "HEAD"]).trim().to_owned();
+        let before = setup.record(id).unwrap();
+
+        let at = Some(folder.to_string_lossy().into_owned());
+        let answer = setup
+            .workspaces
+            .restore_at_as(id, at, head, "gate #7 · 1-1".into())
+            .await;
+
+        assert_eq!(answer.unwrap(), Restored::Ready);
+        assert_eq!(setup.record(id).unwrap().body, before.body);
+    }
+}

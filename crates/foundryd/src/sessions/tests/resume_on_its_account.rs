@@ -216,6 +216,7 @@ mod a_seat_past_the_gateway {
                 account: Some(account),
                 provider: Provider::Claude,
                 review: None,
+                gate: None,
             }
         };
 

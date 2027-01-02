@@ -5,7 +5,7 @@ use super::*;
 
 const MODEL: &str = "review-model";
 const TASK: &str = "Look for a lost bin.";
-const SCRIPT: &str = r"
+pub(super) const SCRIPT: &str = r"
 - print_env: GH_TOKEN
 - print_env: GITHUB_TOKEN
 - print_env: FOUNDRY_GIT_TOKEN
@@ -53,12 +53,12 @@ fn recorded(f: &Fx, id: SessionId) -> foundry_proto::record::Session {
     records(f).into_iter().find(|body| body.id == id).unwrap()
 }
 
-fn after<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
+pub(super) fn after<'a>(args: &'a [String], name: &str) -> Option<&'a str> {
     let at = args.iter().position(|arg| arg == name)?;
     args.get(at + 1).map(String::as_str)
 }
 
-fn assert_bounds(f: &Fx, id: SessionId, seen: &str) {
+pub(super) fn assert_bounds(f: &Fx, id: SessionId, seen: &str) {
     let args = args(seen);
     assert_eq!(after(&args, "--tools"), Some("Read,Grep,Glob"), "{args:?}");
     assert_eq!(after(&args, "--setting-sources"), Some(""), "{args:?}");

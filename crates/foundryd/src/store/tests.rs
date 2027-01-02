@@ -6059,3 +6059,39 @@ mod raise_own_versions {
         );
     }
 }
+
+mod sessions_of_a_gate {
+    use foundry_proto::record::{GatePart, GateSession};
+
+    use super::*;
+
+    fn gate() -> GateSession {
+        GateSession {
+            run: "original-solutions__foundry__3001__1".parse().unwrap(),
+            k: 1,
+            part: GatePart::Criteria,
+            head: "a".repeat(40),
+        }
+    }
+
+    #[test]
+    fn a_resumed_one_takes_no_session_slot_and_the_gates_own_does() {
+        for (from, counted) in [(None, 1), (Some(SessionId::random()), 0)] {
+            let (_dir, mut store) = open();
+            let me = MachineId::random();
+            let live = AnyRecord::Session(Record {
+                owner: me,
+                version: 1,
+                deleted: false,
+                body: Session {
+                    state: SessionState::Working,
+                    gate: Some(gate()),
+                    resumed_from: from,
+                    ..Session::fixture()
+                },
+            });
+            store.apply(&live, me).unwrap();
+            assert_eq!(store.live_session_count(me).unwrap(), counted, "{from:?}");
+        }
+    }
+}

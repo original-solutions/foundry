@@ -4824,6 +4824,7 @@ mod sandbox {
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
             review: None,
+            gate: None,
         };
         let error = sessions
             .start_factory_resumed(
@@ -5025,6 +5026,7 @@ mod credential_links {
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
             review: None,
+            gate: None,
         };
         let error = f
             .sessions
@@ -6005,6 +6007,7 @@ mod factory_resume {
             account: None,
             provider: Provider::Claude,
             review: None,
+            gate: None,
         }
     }
 

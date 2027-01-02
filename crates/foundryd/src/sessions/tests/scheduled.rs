@@ -236,6 +236,7 @@ mod permission_requests {
             account: None,
             provider: Provider::Claude,
             review: None,
+            gate: None,
         };
 
         for (start, kind, refuses) in [

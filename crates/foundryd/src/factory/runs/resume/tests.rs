@@ -2726,6 +2726,20 @@ mod foundry {
         }
 
         #[test]
+        fn does_not_list_a_gate_workspace_made_again_for_a_resume() {
+            let (rig, run) = resumed_run();
+            let gate = WorkspaceId(uuid::Uuid::from_u128(0xe03));
+            let view = with_resume_workspace("fac/8-1-r1", None)
+                .workspace(workspace_record(
+                    m1(),
+                    gate,
+                    &crate::factory::gate::resumed_name(&run, 1),
+                ))
+                .build();
+            assert_eq!(orphan_list(&rig, &run, &view), vec![]);
+        }
+
+        #[test]
         fn lists_every_workspace_of_a_run_that_ended() {
             let (rig, run) = resumed_run();
             rig.ledger

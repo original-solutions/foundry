@@ -51,6 +51,7 @@ fn resume() -> Resume {
         transcript: None,
         account: None,
         provider: Provider::Claude,
+        gate: None,
     }
 }
 
