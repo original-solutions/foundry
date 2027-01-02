@@ -136,7 +136,9 @@ The council can answer once it has at least two members on different models, and
 
 **Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
 
-Under it, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` **Shadow review settings** beside it opens [Council Review Gate](#council-review-gate), where you change it.
+**Past votes** lists every question the members voted on, the newest first: the date and time it was asked, in your time zone, the question, and what each member chose. A member that left the choice to you shows `The person`. Each member keeps the agent and model it had when it voted, also after you change or remove it. The section shows once there is a vote.
+
+At the end of the page, a line says whether **Council Review Gate** is off, advises or decides, and names each project whose own setting differs, such as `On shop it advises.` **Shadow review settings** beside it opens [Council Review Gate](#council-review-gate), where you change it.
 
 ## Review Gate
 
@@ -760,8 +762,14 @@ Nothing is sent until these have been saved once. Until then the page says so, a
 
 ## Labs
 
-New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, for this browser only, and you can turn it off at any time. The top of the page says how many are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
+New features you can try before they change Foundry for everyone. Every experiment starts off. Its switch saves at once, and you can turn it off at any time.
+
+The first experiments on the page are for this browser only. The top of the page says how many of them are on, such as `1 of 2 enabled`. If the browser refuses to store the choice, it lasts until you reload the page.
 
 **What this unlocks** names the waiting issues under each blocker on the board, whichever column it is in. A blocker that itself waits on another issue shows only how many wait on it. Without the experiment, **Up next** shows only how many there are. The page has a preview of it. While it is on, **Open the board** takes you to the column with the first names. While it is off, it takes you to **Up next**. [Set what is up next](board.md#set-what-is-up-next) says how to read the names.
 
 **Click away to close** closes a card's peek when you click empty space on the board, such as the gap between two columns. `Esc` and the close button still work. **Open the board** takes you there. The peek stays open while you select text in it, and while it holds text you typed and did not send or a council finding you ticked. [Peek at a card](board.md#peek-at-a-card) has more.
+
+**On every machine** holds the experiments the whole fleet shares. They are not in the count at the top, and a choice here is everyone's.
+
+**Detailed sessions** shows each command, its output and a summary of Claude's thinking in session terminals, instead of folding them into one line. It covers every Claude session Foundry starts on your machines: yours, scheduled ones, factory builds, reviews, council seats and the Director. It applies to sessions started from now on, and a session that is running doesn't change until it is resumed. Codex, Antigravity and Grok sessions, and anything on Vims, stay as they are. When the change can't be saved, the switch goes back and the page says why. While the acting coordinator is too old for the setting, the switch is locked and says so.

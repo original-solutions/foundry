@@ -607,6 +607,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
             SettingKey::Council => "the council setting".to_owned(),
             SettingKey::Away => "the notification settings".to_owned(),
             SettingKey::FleetLimits => "the fleet's default limits".to_owned(),
+            SettingKey::DetailedSessions => "the detailed sessions setting".to_owned(),
             SettingKey::ReviewGate => "the review personas".to_owned(),
             SettingKey::ProjectQueue(id) => {
                 let named = fleet.settings.project(*id);
@@ -623,6 +624,7 @@ pub fn fleet_items(fleet: &Fleet, factory: &FactoryFleet<'_>) -> Vec<Item> {
         let text = |value: Option<&SettingValue>| match (key, value) {
             (SettingKey::Paused(_), None) => "unpaused".to_owned(),
             (SettingKey::Dismissed(_), None) => "restored".to_owned(),
+            (SettingKey::DetailedSessions, None) => "off".to_owned(),
             (SettingKey::Limits(_), Some(SettingValue::Limits(limits))) => {
                 limits_text(limits, "the fleet's")
             }
@@ -1282,6 +1284,7 @@ fn value_text(fleet: &Fleet, value: Option<&SettingValue>) -> String {
         Some(SettingValue::Council(council)) => council_line(council),
         Some(SettingValue::Away(away)) => away_line(away),
         Some(SettingValue::ReviewGate(review_gate)) => review_gate_line(review_gate),
+        Some(SettingValue::DetailedSessions) => "on".to_owned(),
         Some(SettingValue::Learning(learning)) => learning.text.clone(),
     }
 }

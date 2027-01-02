@@ -177,6 +177,7 @@
       "me": "34203e7e-117d-5a87-a912-766ff319f5b6",
       "machines": []
     },
-    "GET /api/council/members": {}
+    "GET /api/council/members": {},
+    "GET /api/council/votes": { "votes": [] }
   }
 }
