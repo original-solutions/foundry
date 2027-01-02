@@ -298,7 +298,7 @@ mod tests {
     fn noted(payloads: &[serde_json::Value]) -> Brief {
         let mut brief = Brief::default();
         for p in payloads {
-            brief.note(p, &["sk-gateway"], 0);
+            brief.note(p, &Known::of(&["sk-gateway"]), 0);
         }
         brief
     }
@@ -554,7 +554,7 @@ mod tests {
             prompt("thanks"),
         ];
         for (at, p) in payloads.iter().enumerate() {
-            brief.note(p, &[], 1000 + at as u64);
+            brief.note(p, &Known::of(&[]), 1000 + at as u64);
         }
         assert_eq!(
             trail(&brief),
@@ -574,12 +574,12 @@ mod tests {
     #[test]
     fn the_trail_hides_secrets_and_keeps_only_the_newest_steps() {
         let mut brief = Brief::default();
-        brief.note(&prompt("use sk-gateway"), &["sk-gateway"], 0);
+        brief.note(&prompt("use sk-gateway"), &Known::of(&["sk-gateway"]), 0);
         assert_eq!(trail(&brief), [(StepKind::Prompt, "use •••")]);
         for n in 0..TRAIL_LONGEST {
             brief.note(
                 &tool_use("Bash", json!({"command": format!("echo {n}")})),
-                &[],
+                &Known::of(&[]),
                 0,
             );
         }
@@ -684,6 +684,350 @@ mod tests {
                 .map(|(_, text)| text.to_owned())
                 .unwrap_or_default();
             assert!(!shown.contains(&key[4..]), "{shown}");
+        }
+    }
+
+    mod readable_steps {
+        use serde_json::{Value, json};
+
+        use super::*;
+
+        fn starts(id: &str, command: &str) -> Value {
+            json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": id,
+                "tool_input": {"command": command}})
+        }
+
+        fn fails(id: &str, tool: &str, error: &str) -> Value {
+            json!({"hook_event_name": "PostToolUseFailure", "tool_name": tool, "tool_use_id": id,
+                "error": error, "is_interrupt": false})
+        }
+
+        fn stopped(id: &str) -> Value {
+            json!({"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+                "tool_use_id": id, "error": "Exit code 137\nkilled", "is_interrupt": true})
+        }
+
+        fn passes(id: &str) -> Value {
+            json!({"hook_event_name": "PostToolUse", "tool_name": "Bash", "tool_use_id": id})
+        }
+
+        fn served(brief: &Brief) -> Value {
+            serde_json::to_value(&brief.trail).unwrap()
+        }
+
+        fn note(brief: &mut Brief, payload: &Value) -> Noted {
+            brief.note(payload, &Known::of(&["sk-gateway"]), 0)
+        }
+
+        #[test]
+        fn only_the_failed_one_of_two_commands_is_marked_whichever_result_comes_first() {
+            let output = "line of output\n".repeat(700);
+            let failure = fails("two", "Bash", &format!("Exit code 3\n{output}the end"));
+            for results in [
+                [passes("one"), failure.clone()],
+                [failure.clone(), passes("one")],
+            ] {
+                let brief = noted(&[
+                    starts("one", "true"),
+                    starts("two", "false"),
+                    results[0].clone(),
+                    results[1].clone(),
+                ]);
+                let steps = served(&brief);
+                assert_eq!(
+                    steps[0],
+                    json!({"kind": "tool", "text": "$ true", "tool": "Bash", "at": 0})
+                );
+                assert_eq!(steps[1]["outcome"], "failed");
+                assert_eq!(steps[1]["code"], 3);
+                let error = steps[1]["error"].as_str().unwrap();
+                assert_eq!(error.chars().count(), 1000);
+                assert!(error.ends_with("line of output\nthe end"), "{error}");
+            }
+        }
+
+        #[test]
+        fn the_code_is_read_only_at_the_very_start_of_the_error() {
+            for (error, code) in [
+                ("Exit code 3", Some(3)),
+                ("Exit code 127\nnot found", Some(127)),
+                (" Exit code 3", None),
+                ("it said Exit code 3", None),
+                ("Exit code three", None),
+                ("Exit code 99999999999999999999", None),
+            ] {
+                let brief = noted(&[starts("one", "x"), fails("one", "Bash", error)]);
+                assert_eq!(brief.trail[0].code, code, "{error}");
+                assert_eq!(brief.trail[0].outcome, Some(StepOutcome::Failed));
+            }
+        }
+
+        #[test]
+        fn a_tool_that_is_not_a_command_keeps_only_that_it_failed_and_its_code() {
+            let edit = json!({"hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "tool_use_id": "one", "tool_input": {"file_path": "/a.rs"}});
+            let brief = noted(&[
+                edit.clone(),
+                fails("one", "Edit", "String not found: let quoted = 1;"),
+            ]);
+            assert_eq!(
+                served(&brief)[0],
+                json!({"kind": "tool", "text": "Edit /a.rs", "tool": "Edit", "at": 0,
+                    "outcome": "failed"})
+            );
+            let brief = noted(&[edit, fails("one", "Edit", "Exit code 2\nquoted")]);
+            assert_eq!(served(&brief)[0]["code"], 2);
+            assert_eq!(served(&brief)[0].get("error"), None);
+        }
+
+        #[test]
+        fn a_failure_that_names_a_command_does_not_give_an_edit_its_error() {
+            let edit = json!({"hook_event_name": "PreToolUse", "tool_name": "Edit",
+                "tool_use_id": "one", "tool_input": {"file_path": "/a.rs"}});
+            let brief = noted(&[edit, fails("one", "Bash", "quoted")]);
+            assert_eq!(served(&brief)[0].get("error"), None);
+        }
+
+        #[test]
+        fn a_command_grok_runs_keeps_its_error() {
+            let start = json!({"hook_event_name": "PreToolUse", "tool_name": "run_terminal_command",
+                "tool_use_id": "one", "tool_input": {"command": "x"}});
+            let brief = noted(&[start, fails("one", "run_terminal_command", "no such shell")]);
+            assert_eq!(served(&brief)[0]["error"], "no such shell");
+        }
+
+        #[test]
+        fn a_failure_with_no_step_to_mark_changes_nothing() {
+            let mut brief = noted(&[
+                starts("one", "x"),
+                fails("one", "Bash", "Exit code 1\nfirst"),
+            ]);
+            let before = brief.clone();
+            let mut no_id = fails("one", "Bash", "Exit code 2\nsecond");
+            no_id.as_object_mut().unwrap().remove("tool_use_id");
+            for payload in [
+                fails("one", "Bash", "Exit code 2\nsecond"),
+                fails("other", "Bash", "Exit code 2\nsecond"),
+                fails("", "Bash", "Exit code 2\nsecond"),
+                stopped("one"),
+                no_id,
+            ] {
+                assert_eq!(note(&mut brief, &payload), Noted::OnlyMarks, "{payload}");
+                assert_eq!(brief, before, "{payload}");
+            }
+        }
+
+        #[test]
+        fn a_step_with_no_id_is_marked_by_no_failure() {
+            let brief = noted(&[
+                tool_use("Bash", json!({"command": "x"})),
+                fails("", "Bash", "Exit code 1"),
+            ]);
+            assert_eq!(brief.trail[0].outcome, None);
+        }
+
+        #[test]
+        fn a_second_start_with_a_known_id_adds_no_step() {
+            let brief = noted(&[starts("one", "x"), starts("two", "y"), starts("one", "x")]);
+            assert_eq!(
+                trail(&brief),
+                [(StepKind::Tool, "$ x"), (StepKind::Tool, "$ y")]
+            );
+            let brief = noted(&[
+                tool_use("Bash", json!({"command": "x"})),
+                tool_use("Bash", json!({"command": "x"})),
+            ]);
+            assert_eq!(brief.trail.len(), 2);
+        }
+
+        #[test]
+        fn a_failure_counts_as_a_result_only_while_its_turn_runs() {
+            let failure = fails("one", "Bash", "Exit code 1");
+            let mut running = noted(&[prompt("go"), starts("one", "x")]);
+            assert_eq!(note(&mut running, &failure), Noted::Counts);
+            for after in [stop("Done."), prompt("next")] {
+                let mut over = noted(&[prompt("go"), starts("one", "x"), after]);
+                assert_eq!(note(&mut over, &failure), Noted::OnlyMarks);
+                assert_eq!(over.trail[1].outcome, Some(StepOutcome::Failed));
+                assert_eq!(over.trail[1].code, Some(1));
+            }
+        }
+
+        #[test]
+        fn an_interrupt_marks_its_step_stopped_with_no_code_and_no_error() {
+            let mut brief = noted(&[prompt("go"), starts("one", "x")]);
+            assert_eq!(note(&mut brief, &stopped("one")), Noted::OnlyMarks);
+            assert_eq!(
+                served(&brief)[1],
+                json!({"kind": "tool", "text": "$ x", "tool": "Bash", "at": 0,
+                    "outcome": "stopped"})
+            );
+        }
+
+        #[test]
+        fn the_end_of_a_turn_keeps_its_message_on_the_trail_with_its_lines() {
+            let brief = noted(&[prompt("go"), stop("One.\n\n\n  Two.\n"), prompt("next")]);
+            assert_eq!(
+                served(&brief)[1],
+                json!({"kind": "done", "text": "", "at": 0, "said": "One.\n\n\n  Two."})
+            );
+            assert_eq!(brief.said, None);
+            let silent = noted(&[
+                prompt("go"),
+                json!({"hook_event_name": "Stop"}),
+                stop(" \n "),
+            ]);
+            for end in [1, 2] {
+                assert_eq!(
+                    served(&silent)[end],
+                    json!({"kind": "done", "text": "", "at": 0})
+                );
+            }
+        }
+
+        #[test]
+        fn a_long_message_keeps_its_first_4000_characters() {
+            let of = |length: usize| {
+                let text: String = "né "
+                    .chars()
+                    .cycle()
+                    .take(length - 1)
+                    .chain(['.'])
+                    .collect();
+                (noted(&[stop(&text)]).trail[0].said.clone().unwrap(), text)
+            };
+            let (whole, text) = of(4000);
+            assert_eq!(whole, text);
+            let (cut, text) = of(4001);
+            let first: String = text.chars().take(4000).collect();
+            assert_eq!(cut, format!("{first}…"));
+        }
+
+        #[test]
+        fn a_failed_model_request_marks_the_end_of_its_turn() {
+            let brief = noted(&[json!({"hook_event_name": "StopFailure",
+                "last_assistant_message": "API Error"})]);
+            assert_eq!(
+                served(&brief)[0],
+                json!({"kind": "done", "text": "", "at": 0, "outcome": "failed",
+                    "said": "API Error"})
+            );
+        }
+
+        #[test]
+        fn colour_codes_and_control_characters_go_and_line_breaks_stay() {
+            let error = "Exit code 1\r\n\u{1b}[31mred\u{1b}[0m\u{7} text\rnext\u{9b}1mbold\u{0}";
+            let brief = noted(&[starts("one", "x"), fails("one", "Bash", error)]);
+            assert_eq!(
+                brief.trail[0].error.as_deref(),
+                Some("Exit code 1\nred text\nnextbold")
+            );
+            let brief = noted(&[
+                prompt("a \u{1b}[1mbold\u{1b}[0m word"),
+                stop("\u{1b}]0;title\u{7}One\u{1b}[0m.\nTwo."),
+            ]);
+            assert_eq!(brief.trail[0].text, "a bold word");
+            assert_eq!(brief.trail[1].said.as_deref(), Some("One.\nTwo."));
+        }
+
+        #[test]
+        fn every_text_of_a_step_hides_live_and_stored_secrets_through_a_colour_code() {
+            let known = Known {
+                live: vec!["sk-gateway".to_owned()],
+                stored: Some(Arc::new(Hider::from_values(&["stored-pass".to_owned()]))),
+            };
+            let text = "a sto\u{1b}[31mred-pass b sk-\u{1b}[0mgateway c";
+            let mut brief = Brief::default();
+            for payload in [
+                prompt(text),
+                json!({"hook_event_name": "PreToolUse", "tool_name": text, "tool_use_id": "one",
+                    "tool_input": {"path": text}}),
+                json!({"hook_event_name": "PreToolUse", "tool_name": "Bash", "tool_use_id": "two",
+                    "tool_input": {"command": text}}),
+                fails("two", "Bash", text),
+                json!({"hook_event_name": "Notification", "message": text}),
+                stop(text),
+            ] {
+                brief.note(&payload, &known, 0);
+            }
+            let hidden = "a *** b ••• c";
+            assert_eq!(brief.title.as_deref(), Some(hidden));
+            assert_eq!(brief.said.as_deref(), Some(hidden));
+            assert_eq!(brief.trail[1].tool.as_deref(), Some(hidden));
+            assert_eq!(brief.trail[2].error.as_deref(), Some(hidden));
+            assert_eq!(brief.trail[4].said.as_deref(), Some(hidden));
+            let all = format!("{} {:?}", served(&brief), brief);
+            assert!(
+                !all.contains("red-pass") && !all.contains("gateway"),
+                "{all}"
+            );
+        }
+
+        #[test]
+        fn a_secret_the_cut_falls_inside_is_hidden_first() {
+            let known = Known {
+                live: Vec::new(),
+                stored: Some(Arc::new(Hider::from_values(&[
+                    "stored pass word".to_owned()
+                ]))),
+            };
+            let error = format!("stored pass word{}", "x ".repeat(495));
+            let mut brief = Brief::default();
+            brief.note(&starts("one", "x"), &known, 0);
+            brief.note(&fails("one", "Bash", &error), &known, 0);
+            brief.note(
+                &stop(&format!("{}stored pass word", "x ".repeat(1995))),
+                &known,
+                0,
+            );
+            let kept = served(&brief).to_string();
+            assert!(!kept.contains("word") && !kept.contains("stored"), "{kept}");
+        }
+
+        #[test]
+        fn an_unreadable_store_keeps_no_text_in_clear() {
+            let known = Known {
+                live: Vec::new(),
+                stored: None,
+            };
+            let mut brief = Brief::default();
+            for payload in [
+                prompt("a stored-pass"),
+                starts("one", "echo stored-pass"),
+                fails("one", "Bash", "Exit code 4\nstored-pass"),
+                stop("stored-pass"),
+            ] {
+                brief.note(&payload, &known, 0);
+            }
+            let placeholder = "[hidden: the secret store could not be read]";
+            assert_eq!(
+                served(&brief),
+                json!([
+                    {"kind": "prompt", "text": placeholder, "at": 0},
+                    {"kind": "tool", "text": placeholder, "tool": placeholder, "at": 0,
+                        "outcome": "failed", "code": 4},
+                    {"kind": "done", "text": "", "at": 0},
+                ])
+            );
+            assert!(!format!("{brief:?}").contains("stored-pass"));
+        }
+
+        #[test]
+        fn the_id_is_kept_as_a_hash_every_build_agrees_on_and_is_never_served() {
+            let brief = noted(&[starts("abc", "x")]);
+            let hash = brief.trail[0].id.unwrap();
+            assert_eq!(hash[..4], [0xba, 0x78, 0x16, 0xbf]);
+            assert_eq!(hash[28..], [0xf2, 0x00, 0x15, 0xad]);
+            assert_eq!(served(&brief)[0].get("id"), None);
+        }
+
+        #[test]
+        fn a_failure_grok_sent_is_known_by_the_event_its_translation_keeps() {
+            let mut failure = fails("one", "run_terminal_command", "no such shell");
+            failure["hook_event_name"] = json!("PostToolUse");
+            failure["event"] = json!("PostToolUseFailure");
+            let brief = noted(&[starts("one", "x"), failure]);
+            assert_eq!(brief.trail[0].outcome, Some(StepOutcome::Failed));
         }
     }
 }
