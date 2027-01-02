@@ -152,6 +152,7 @@ test("a second build that the daemon starts one pass late is caught, after the d
     late += 1;
     onlyReviewGateDecided(alone);
     github.label(REPO, alone.issue, "factory:pr-open", OWNER, false);
+    void github.answer(["issue", "edit", String(alone.issue), "--repo", REPO, "--remove-assignee", BUILDER], "");
     github.label(REPO, alone.issue, "factory:ready", OWNER);
   });
   expect(late).toBe(1);

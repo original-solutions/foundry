@@ -163,7 +163,7 @@ describe("the state read from /api/factory", () => {
 
   it.each<[string, { ready?: unknown[]; runs?: unknown[] }, string[]]>([
     ["nothing for a run that only waits at its open pull request", { runs: [open] }, []],
-    ["an issue that waits to be claimed", { ready: [{ issue: "a/b#2" }] }, ["a/b#2 ready"]],
+    ["an issue that waits to be claimed, and why", { ready: [{ issue: "a/b#2", reason: "no slot" }] }, ["a/b#2 ready: no slot"]],
     ["a run that is being built", { runs: [open, { ...open, run: "a/b#3", step: "building" }] }, ["a/b#3 building"]],
     ["a run whose session holds a slot", { runs: [{ ...open, holds_slot: true }] }, ["a/b#1 pr-open"]],
     ["a run whose gate or review is going on", { runs: [{ ...open, holds_gate: true }] }, ["a/b#1 pr-open"]],

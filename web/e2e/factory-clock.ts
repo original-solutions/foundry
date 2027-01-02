@@ -20,7 +20,7 @@ export function stateOf(answer: unknown, project: string): PassState | null {
   if (!found?.status) return null;
   const { holds, generation, pass, foreign, ready, runs } = found.status;
   const working = runs.filter(({ step, holds_slot, holds_gate, relaunching }) => step !== "pr-open" || holds_slot || holds_gate || relaunching);
-  const busy = [...ready.map(({ issue }) => `${issue} ready`), ...working.map(({ run, step }) => `${run} ${step}`)];
+  const busy = [...ready.map(({ issue, reason }) => `${issue} ready: ${reason}`), ...working.map(({ run, step }) => `${run} ${step}`)];
   return { project, writer: found.writer, holds, generation, pass, titles: foreign.map(({ title }) => title), busy };
 }
 
