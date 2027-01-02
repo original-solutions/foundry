@@ -1,5 +1,7 @@
 import type { AnyRecord, FactoryStatus, LiveRun } from "./api";
 import { readyBlocked, upNext } from "./factory";
+import type { MachineView } from "./fleet";
+import { NO_MAX_SESSIONS } from "./generated/limits";
 import { sessionEnded } from "./labels";
 
 export function runDead(run: LiveRun, records: AnyRecord[], synced: boolean, onHost: boolean): boolean {
@@ -20,20 +22,32 @@ export interface RightNow {
   gates: number;
   building: number;
   buildMinutes: number | undefined;
+  freeing: number;
   waiting: number;
   blocked: number;
 }
 
 export function rightNow(statuses: (FactoryStatus | undefined)[]): RightNow {
-  const building = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true && r.holds_gate !== true);
+  const held = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true && r.holds_gate !== true);
+  const staying = held.filter((r) => r.stop_requested !== true);
   const ready = statuses.flatMap((s) => (s ? upNext(s) : []));
   const blocked = ready.filter(readyBlocked).length;
-  const minutes = building.reduce((sum, r) => sum + r.minutes_used, 0);
+  const minutes = staying.reduce((sum, r) => sum + r.minutes_used, 0);
   return {
     ...slotCounts(statuses),
-    building: building.length,
-    buildMinutes: building.length > 0 ? Math.round(minutes / building.length) : undefined,
+    building: staying.length,
+    buildMinutes: staying.length > 0 ? Math.round(minutes / staying.length) : undefined,
+    freeing: held.length - staying.length,
     waiting: ready.length - blocked,
     blocked,
   };
+}
+
+export function slotRoom(maxRuns: number, machines: Pick<MachineView, "id" | "listed" | "status" | "limits" | "paused">[], statuses: (FactoryStatus | undefined)[], hosted: boolean): number {
+  const online = machines.flatMap((m) => (m.listed && m.status !== "offline" ? [{ id: m.id, cap: m.paused ? 0 : (m.limits?.max_sessions ?? NO_MAX_SESSIONS) }] : []));
+  if (hosted || online.length === 0 || online.some((m) => m.cap === NO_MAX_SESSIONS)) return maxRuns;
+  const held = statuses.flatMap((s) => s?.runs ?? []).filter((r) => r.holds_slot === true);
+  const heldOn = (id: string) => held.filter((r) => r.host === undefined && r.machine === id).length;
+  const heldElsewhere = held.filter((r) => r.host !== undefined || !online.some((m) => m.id === r.machine)).length;
+  return Math.min(maxRuns, online.reduce((sum, m) => sum + Math.max(m.cap, heldOn(m.id)), heldElsewhere));
 }

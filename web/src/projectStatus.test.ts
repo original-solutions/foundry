@@ -19,6 +19,8 @@ describe("a project's status words", () => {
     ["names the first attempt of its only build", { runs: [run(1)] }, "1 building, first attempt", "busy"],
     ["counts a later attempt as a build", { runs: [run(2)] }, "1 building", "busy"],
     ["counts the builds and what is in the gate", { runs: [run(1), run(1), run(1, { holds_gate: true })] }, "2 building · 1 in the gate", "busy"],
+    ["counts a run that is stopping apart from the builds", { runs: [run(1), run(1, { stop_requested: true })] }, "1 building · 1 freeing up", "busy"],
+    ["is busy while its only run is stopping", { runs: [run(1, { stop_requested: true })] }, "1 freeing up", "busy"],
     ["counts the issues that are ready beside a build", { runs: [run(1)], ready: [queued(51), queued(52)] }, "1 building · 2 ready", "busy"],
     ["names what its one blocked issue waits on", { ready: [queued(97, 73)] }, "idle · #97 waits on #73", "quiet"],
     ["names every issue its one blocked issue waits on", { ready: [queued(97, 73, 74)] }, "idle · #97 waits on #73, #74", "quiet"],

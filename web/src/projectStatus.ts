@@ -24,8 +24,8 @@ export const lacksConfig = (shown: Shown | undefined) => problemsOf(shown).some(
 
 function workWords(status: FactoryStatus | undefined): StatusWords {
   if (!status) return { line: "no status yet", tone: "quiet" };
-  const { building, gates, waiting, blocked } = rightNow([status]);
-  const working = building + gates > 0;
+  const { building, freeing, gates, waiting, blocked } = rightNow([status]);
+  const working = building + freeing + gates > 0;
   const held = upNext(status).filter(readyBlocked);
   const review = status.runs.filter(inReview).length;
   const attention = status.held_up.length;
@@ -35,10 +35,11 @@ function workWords(status: FactoryStatus | undefined): StatusWords {
     const on = (first.blocked_by ?? []).map(({ repo, number }) => inRepo(repo, number)).join(", ");
     return { line: blocked === 1 ? `idle · ${issueShown(first.issue)} waits on ${on}` : `idle · ${blocked} blocked`, more, tone: "quiet" };
   }
-  const only = building === 1 && gates + waiting + blocked === 0 ? status.runs.find((run) => run.holds_slot === true) : undefined;
+  const only = building === 1 && freeing + gates + waiting + blocked === 0 ? status.runs.find((run) => run.holds_slot === true) : undefined;
   if (only && runParts(only)?.attempt === 1) return { line: "1 building", detail: "first attempt", more, tone: "busy" };
   const counted: [number, string][] = [
     [building, "building"],
+    [freeing, "freeing up"],
     [gates, "in the gate"],
     [waiting, "ready"],
     [blocked, "blocked"],

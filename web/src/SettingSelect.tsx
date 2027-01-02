@@ -12,6 +12,8 @@ const LOOK: Record<Tone, { box: string; chevron: string }> = {
 
 const memberBox = `rounded-[7px] text-[13px] font-medium outline-1 outline-offset-[-0.5px] outline-solid ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none`;
 
+const drawnBox = `h-8 rounded-md text-xs outline-1 outline-offset-[-0.5px] outline-solid ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>input]:pl-2.5 [&>select]:pl-2.5 [&>select]:outline-none [&>svg]:right-2.5`;
+
 const MEMBER = {
   row: `${memberBox} h-[34px] [&>select]:pt-px`,
   project: `${memberBox} h-[34px] [&>select]:pt-px`,
@@ -19,23 +21,26 @@ const MEMBER = {
   dialog: `${memberBox} h-[34px] max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px]`,
   phone: `${memberBox} h-[49px] rounded-[9px] text-[15px] [&>select]:pl-3.5 [&>svg]:right-[17px] [&>svg]:size-[18px]!`,
   quiet: `rounded-[7px] text-[14px] ${focusRing} has-focus-visible:outline-2 has-focus-visible:outline-(--set-accent-text) [&>select]:outline-none justify-end [&>select]:h-11 [&>select]:pr-0! [&>select]:pl-0! [&>select]:[text-align-last:right] [&>svg]:hidden pr-0! pl-0! min-h-11`,
+  drawn: `${drawnBox} max-md:h-11 max-md:bg-transparent max-md:text-sm max-md:text-(--set-muted) max-md:not-focus-visible:not-has-focus-visible:outline-transparent`,
+  typed: `${drawnBox} max-md:h-11 max-md:text-sm`,
+  field: `${drawnBox} [&>select]:pt-px max-md:[&>select]:pt-0 max-md:h-[49px] max-md:rounded-[9px] max-md:text-[15px] max-md:font-medium max-md:[&>select]:pl-3.5`,
 };
 
-export type MemberLook = keyof typeof MEMBER;
+export type MemberLook = Exclude<keyof typeof MEMBER, "typed">;
 
 const MEMBER_TONE: Record<Tone, string> = {
   plain: "bg-(--set-card) text-(--set-text) outline-(--set-border)",
   override: "bg-(--set-accent-wash) text-(--set-accent-text) outline-(--set-accent-line)",
 };
 
-const MEMBER_CHEVRON: Partial<Record<MemberLook, Record<Tone, string>>> = {
+const MEMBER_CHEVRON: Partial<Record<keyof typeof MEMBER, Record<Tone, string>>> = {
   project: { plain: "[&>svg]:translate-x-px", override: "[&>svg]:-translate-x-px" },
   scope: { plain: "[&>svg]:right-3", override: "" },
 };
 
 const QUIET_TONE: Record<Tone, string> = { plain: "text-(--set-muted)", override: "text-(--set-accent-text)" };
 
-const memberLook = (member: MemberLook, tone: Tone = "plain") => `${MEMBER[member]} ${member === "quiet" ? QUIET_TONE[tone] : MEMBER_TONE[tone]} ${MEMBER_CHEVRON[member]?.[tone] ?? ""}`;
+const memberLook = (member: keyof typeof MEMBER, tone: Tone = "plain") => `${MEMBER[member]} ${member === "quiet" ? QUIET_TONE[tone] : MEMBER_TONE[tone]} ${MEMBER_CHEVRON[member]?.[tone] ?? ""}`;
 
 const settingBox = (tone: Tone = "plain", size = "h-10 text-sm") => `${size} w-full rounded-lg border ${LOOK[tone].box}`;
 
@@ -57,7 +62,7 @@ export function SettingPick({ tone = "plain", member, className = "", children, 
 }
 
 export function SettingInput({ compact = false, member, ...input }: Omit<ComponentProps<"input">, "className"> & { compact?: boolean; member?: MemberLook }) {
-  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${memberLook(member)}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
+  const look = member ? `w-full min-w-0 placeholder:text-(--set-dim) ${memberLook(member === "drawn" ? "typed" : member)}` : `${settingBox("plain", compact ? "h-[34px] text-[13px]" : undefined)} font-mono`;
   return <input autoComplete="off" spellCheck={false} {...input} className={`${look} px-3 disabled:opacity-50`} />;
 }
 
