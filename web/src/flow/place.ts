@@ -35,7 +35,7 @@ export interface FlowInput {
 export type FlowRun = { item: LiveRun; held?: undefined } | { item: HeldUp; held: HeldUp["kind"] };
 
 export type FlowTerminal =
-  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; provider?: Provider; model?: string; machine?: MachineView; workspace: string; relay?: true; settled?: true; seat?: string; council?: string }
+  | { kind: "session"; terminal: string; session: string; state: SessionState; since?: number; provider?: Provider; model?: string; machine?: MachineView; workspace: string; run?: string; relay?: true; settled?: true; seat?: string; council?: string }
   | { kind: "shell"; terminal: string; state: TerminalState; exitCode: number | null; machine?: MachineView; workspace: string };
 
 export interface FlowWorkspace {
@@ -179,6 +179,7 @@ function terminalsOf(workspaces: FlowWorkspace[], relays: FlowTerminal[], versio
           model: s.model,
           machine,
           workspace: workspace.id,
+          ...(s.run !== undefined && { run: s.run }),
           ...(shadowWorkspace(workspace.name) && { seat: s.named || "seat" }),
           ...councilSeat(workspace.name, s.named),
         }),
@@ -419,9 +420,24 @@ function prOf(card: Draft, prs: FlowInput["prs"]): { open: boolean; unlistedOpen
   return { open: ready && !factoryMade, unlistedOpen: ready && factoryMade, shipped };
 }
 
+const HELD_ITEMS = ["run_stuck", "run_needs_info"];
+
+function startedByAPerson(card: Draft): FlowSession[] {
+  const gates = new Set(card.workspaces.filter(({ workspace }) => gateWorkspace(workspace.name)).map(({ workspace }) => workspace.id));
+  return sessionsOf(card).filter((t) => t.run === undefined && !t.settled && !t.relay && !gates.has(t.workspace));
+}
+
+const personWorking = (card: Draft): FlowSession[] => (card.run?.held === undefined ? [] : startedByAPerson(card).filter((t) => ACTIVE.includes(t.state)));
+
+function heldReasons(card: Draft): Set<string> {
+  const items = card.items.filter((item) => HELD_ITEMS.includes(item.kind)).map(itemCard);
+  return new Set(card.run?.held === undefined ? [] : [heldCard(card.run.item), ...items]);
+}
+
 function reasonsOf(card: Draft, prs: FlowInput["prs"]): string[] {
   const keys = card.items.map(itemCard);
   if (card.run?.held !== undefined) keys.push(heldCard(card.run.item));
+  if (personWorking(card).length > 0) keys.push(...waitsOf(startedByAPerson(card)).map(waitKey));
   if (card.kind === "manual") {
     const sessions = sessionsOf(card);
     const { open, shipped } = prOf(card, prs);
@@ -440,7 +456,7 @@ function placeOf(card: Draft, prs: FlowInput["prs"], needs: boolean): Column | u
     return prOf(card, prs).open ? "merge" : undefined;
   }
   const run = card.run as FlowRun;
-  if (run.held !== undefined) return undefined;
+  if (run.held !== undefined) return personWorking(card).length > 0 ? "building" : undefined;
   const stage = stepStage({ step: run.item.step, gating: card.gating });
   return stage && COLUMN_OF[stage];
 }
@@ -513,10 +529,13 @@ export function flowBoard(input: FlowInput): FlowBoard {
   const dismissed: FlowCard[] = [];
   for (const draft of [...runs, ...manual, ...alerts, ...ready]) {
     const all = reasonsOf(draft, input.prs);
-    const reasons = all.filter((key) => !gone.has(key));
+    const open = all.filter((key) => !gone.has(key));
+    const working = personWorking(draft);
+    const held = heldReasons(draft);
+    const reasons = working.length > 0 && open.every((key) => held.has(key)) ? [] : open;
     const hidden = all.filter((key) => gone.has(key));
     const column = placeOf(draft, input.prs, reasons.length > 0);
-    const rest = { ...draft, items: draft.items.filter((item) => !gone.has(itemCard(item))), reasons, ...(hidden.length > 0 && { hidden }), ...(prOf(draft, input.prs).unlistedOpen && { unlistedPrOpen: true as const }) };
+    const rest = { ...draft, items: draft.items.filter((item) => reasons.includes(itemCard(item))), reasons, ...(hidden.length > 0 && { hidden }), ...(prOf(draft, input.prs).unlistedOpen && { unlistedPrOpen: true as const }) };
     delete rest.gating;
     const dismissedWaits = waitsOf(draft.terminals).filter((t) => hidden.includes(waitKey(t)));
     if (hidden.length > 0) {
@@ -528,7 +547,7 @@ export function flowBoard(input: FlowInput): FlowBoard {
       continue;
     }
     const others = rest.terminals.filter((t) => !dismissedWaits.some((wait) => wait === t));
-    const lead = leadOf(others.length > 0 ? others : rest.terminals, input.versions);
+    const lead = leadOf(column === "building" && working.length > 0 ? working : others.length > 0 ? others : rest.terminals, input.versions);
     const live = rest.run?.held === undefined ? rest.run?.item : undefined;
     columns[column].push({ ...rest, column, ...(lead && { lead }), waitsForGateSlot: live?.activity === "gate_slot" });
   }

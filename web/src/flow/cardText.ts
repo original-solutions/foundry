@@ -50,7 +50,7 @@ export function shadowLook(shadow: FlowShadow, card: Placed, now: number): RowLo
 export function rowLook(terminal: FlowTerminal, card: Placed, now: number): RowLook {
   if (terminal.kind === "shell") return { dot: "bg-(--flow-dim)", name: "shell", nameLook: "text-(--flow-muted)", label: SHELL[terminal.state], labelLook: "text-(--flow-muted)" };
   const look = sessionLook(terminal, card, now);
-  return terminal.settled && card.run?.held ? { ...look, label: stuckBuildText(card.run.item) } : look;
+  return terminal.settled && card.run?.held && card.column !== "building" ? { ...look, label: stuckBuildText(card.run.item) } : look;
 }
 
 const ACTIVITY: Record<RunActivity, string | null> = {

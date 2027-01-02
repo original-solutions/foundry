@@ -165,6 +165,7 @@ export interface SessionView {
   name: string;
   state: SessionState;
   terminal: string;
+  run?: string;
   title?: string;
   named?: string;
   now?: Step;
@@ -555,6 +556,7 @@ export function fleet(
           name: sessionNames[i],
           state: s.state,
           terminal: s.terminal,
+          ...(s.run && { run: s.run }),
           title: s.name || (briefs[s.id]?.title ?? undefined),
           ...(s.name && { named: s.name }),
           now: briefs[s.id]?.now ?? undefined,
