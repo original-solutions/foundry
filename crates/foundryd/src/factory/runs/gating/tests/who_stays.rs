@@ -58,7 +58,18 @@ pub(super) fn ends_review_gate(flow: &mut Flow, open: u64) -> GateStep {
             status, score, &head
         ))
     );
-    flow.says(BOT, "Bot", flow.after_now(), &body);
+    let posted = flow.rig.fake.comments_on(REPO, 12);
+    if posted.last().is_some_and(|comment| {
+        comment
+            .body
+            .starts_with(crate::factory::review::POSTED_MARKER)
+    }) {
+        flow.rig
+            .fake
+            .edit_last_comment(REPO, 12, BOT, "2026-10-04T10:00:00Z", &body);
+    } else {
+        flow.says(BOT, "Bot", flow.after_now(), &body);
+    }
     let mut last = GateStep::Running;
     for _ in 0..8 {
         last = flow.go();

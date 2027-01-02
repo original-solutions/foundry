@@ -3322,7 +3322,7 @@ factory:
                     .collect();
                 assert_eq!(listed("MACOS_TESTS"), binaries, "{run}");
             }
-            assert_eq!(runs, 2, "macos-check steps that name test binaries");
+            assert_eq!(runs, 3, "macos-check steps that name test binaries");
         }
 
         #[test]
@@ -3412,6 +3412,17 @@ factory:
 
         const GH: &str = r#"gh() {
             printf '%s\n' "$@" >"$GH_ASKED"
+            if [ -n "${GH_ANSWERS_DIR:-}" ]; then
+                local rest="${2#*commits/}"
+                local sha="${rest%%/*}"
+                local file="$GH_ANSWERS_DIR/$sha"
+                [ -f "$file" ] || return 1
+                local ans
+                ans=$(cat "$file")
+                [ "$ans" = "none" ] && return 1
+                [ -n "$ans" ] && printf '%s\n' "$ans"
+                return 0
+            fi
             [ "$GH_ANSWER" != none ] && printf '%s\n' "$GH_ANSWER"
         }
         "#;
@@ -3440,6 +3451,29 @@ factory:
         }
 
         fn flags_set_on(dir: &Path, event: &Event, checks: &str) -> Vec<&'static str> {
+            run_flags_step(dir, event, Some(checks), None)
+        }
+
+        fn flags_set_by_commit(
+            dir: &Path,
+            event: &Event,
+            answers: &[(&str, &str)],
+        ) -> Vec<&'static str> {
+            let answers_dir = dir.join(".git/gh-answers");
+            let _ = std::fs::remove_dir_all(&answers_dir);
+            std::fs::create_dir_all(&answers_dir).unwrap();
+            for (sha, answer) in answers {
+                std::fs::write(answers_dir.join(sha), answer).unwrap();
+            }
+            run_flags_step(dir, event, None, Some(&answers_dir))
+        }
+
+        fn run_flags_step(
+            dir: &Path,
+            event: &Event,
+            checks: Option<&str>,
+            answers_dir: Option<&Path>,
+        ) -> Vec<&'static str> {
             let step = flags_step();
             assert_eq!(step["shell"].as_str(), Some("bash"));
             let output = dir.join(".git/flags");
@@ -3450,9 +3484,14 @@ factory:
                 .arg(format!("{GH}{}", step["run"].as_str().unwrap()))
                 .current_dir(dir)
                 .env("GH_ASKED", dir.join(".git/asked"))
-                .env("GH_ANSWER", checks)
                 .env("GITHUB_REPOSITORY", "o/r")
                 .env("GITHUB_OUTPUT", &output);
+            if let Some(checks) = checks {
+                script.env("GH_ANSWER", checks);
+            }
+            if let Some(answers_dir) = answers_dir {
+                script.env("GH_ANSWERS_DIR", answers_dir);
+            }
             for (name, value) in step["env"].as_mapping().unwrap() {
                 let value = match value.as_str().unwrap() {
                     "${{ github.event_name }}" => event.name,
@@ -3690,15 +3729,14 @@ factory:
             let head = commit(dir.path(), "docs/specs/a.png");
             git(dir.path(), &["checkout", "-q", "--detach", &fork]);
             let base = commit(dir.path(), "docs/specs/b.png");
-            main_is_at(dir.path(), &base);
             for event in [
                 pull_request(&base, &head),
                 push("refs/heads/foundry-queue/2515-1", &head),
             ] {
                 for (checks, flags) in [
                     (every_check_passed().as_str(), &[][..]),
-                    ("success changes\npending test (1)", &[][..]),
-                    ("success changes", &[][..]),
+                    ("success changes\npending test (1)", &FLAGS[..]),
+                    ("success changes", &FLAGS[..]),
                     ("success lint\nfailure web\npending e2e", &FLAGS[..]),
                     ("timed_out lint\nsuccess web", &FLAGS[..]),
                     ("success lint\ncancelled web", &FLAGS[..]),
@@ -3722,12 +3760,8 @@ factory:
             }
         }
 
-        fn main_is_at(dir: &Path, commit: &str) {
-            git(dir, &["update-ref", "refs/remotes/origin/main", commit]);
-        }
-
         #[test]
-        fn every_flag_is_set_on_the_tip_of_main_until_its_checks_have_finished() {
+        fn every_flag_is_set_when_no_first_parent_has_finished_checks() {
             let (dir, tip) = repo();
             let ahead = commit(dir.path(), "docs/specs/a.png");
             let head = commit(dir.path(), "docs/specs/b.png");
@@ -3744,35 +3778,16 @@ factory:
             for event in [pull_request(&tip, &head), push(candidate, &ahead)] {
                 let flags = |answer: &str| flags_set_on(dir.path(), &event, answer);
                 for answer in &unfinished {
-                    let what = format!("{} on {answer:?}", event.name);
-                    assert_eq!(flags(answer), FLAGS, "{what}: no main to read");
-                    main_is_at(dir.path(), &tip);
-                    assert_eq!(flags(answer), FLAGS, "{what}");
-                    git(
-                        dir.path(),
-                        &["update-ref", "-d", "refs/remotes/origin/main"],
-                    );
+                    assert_eq!(flags(answer), FLAGS, "{} on {answer:?}", event.name);
                 }
-                main_is_at(dir.path(), &tip);
                 assert_eq!(flags(&every_check_passed()), [""; 0], "{}", event.name);
-                git(
-                    dir.path(),
-                    &["update-ref", "-d", "refs/remotes/origin/main"],
-                );
             }
 
             for answer in &unfinished {
-                main_is_at(dir.path(), &tip);
                 assert_eq!(
                     flags_set_on(dir.path(), &push(candidate, &head), answer),
-                    [""; 0],
+                    FLAGS,
                     "a candidate built on the candidate ahead of it, on {answer:?}"
-                );
-                main_is_at(dir.path(), &head);
-                assert_eq!(
-                    flags_set_on(dir.path(), &pull_request(&tip, &ahead), answer),
-                    [""; 0],
-                    "a pull request that main has moved past, on {answer:?}"
                 );
             }
         }
@@ -4049,6 +4064,184 @@ factory:
                 assert_eq!(jobs[id]["runs-on"].as_str(), Some(runner), "{id}");
             }
         }
+
+        mod newest_passing_base_commit {
+            use super::*;
+
+            #[test]
+            fn pull_request_on_untested_commit_includes_its_paths() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "crates/foundryd/src/secrets.rs");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                    FLAGS
+                );
+            }
+
+            #[test]
+            fn pull_request_on_untested_docs_commit_skips_macos_and_release_cfg() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "docs/specs/b.png");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                    ["rust", "web", "e2e"]
+                );
+            }
+
+            #[test]
+            fn deleted_file_on_untested_commit_sets_web_and_e2e() {
+                let (dir, _) = repo();
+                let a = commit(dir.path(), "AGENTS.md");
+                let b = delete(dir.path(), "AGENTS.md");
+                let pr = commit(dir.path(), "crates/foundryd/src/factory/gate.rs");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                    ["rust", "web", "e2e"]
+                );
+            }
+
+            #[test]
+            fn queue_candidate_walks_past_unfinished_parent() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "crates/foundryd/src/secrets.rs");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+                let answers = [(a.as_str(), passed.as_str()), (b.as_str(), "")];
+                assert_eq!(
+                    flags_set_by_commit(
+                        dir.path(),
+                        &push("refs/heads/foundry-queue/2515-1", &pr),
+                        &answers,
+                    ),
+                    FLAGS
+                );
+
+                let (dir2, a2) = repo();
+                let b2 = commit(dir2.path(), "docs/specs/b.png");
+                let pr2 = commit(dir2.path(), "web/a.ts");
+                let pending = every_check_but("test (3)", Some("pending"));
+                for b2_checks in ["", pending.as_str()] {
+                    let answers2 = [(a2.as_str(), passed.as_str()), (b2.as_str(), b2_checks)];
+                    assert_eq!(
+                        flags_set_by_commit(
+                            dir2.path(),
+                            &push("refs/heads/foundry-queue/2515-1", &pr2),
+                            &answers2,
+                        ),
+                        ["rust", "web", "e2e"]
+                    );
+                }
+            }
+
+            #[test]
+            fn walks_first_parent_only_on_merge_commit() {
+                let (dir, root) = repo();
+                let first_parent = commit(dir.path(), "docs/specs/a.png");
+                let untested = commit(dir.path(), "docs/specs/untested.png");
+                git(dir.path(), &["checkout", "-q", "--detach", &root]);
+                let second_parent = commit(dir.path(), "docs/specs/b.png");
+                git(dir.path(), &["checkout", "-q", "--detach", &untested]);
+                git(
+                    dir.path(),
+                    &["merge", "--no-ff", "-q", "-m", "merge", &second_parent],
+                );
+                let merge = git(dir.path(), &["rev-parse", "HEAD"]);
+                let pr = commit(dir.path(), "web/a.ts");
+                let failed = every_check_but("web", Some("failure"));
+                let passed = every_check_passed();
+                let answers = [
+                    (first_parent.as_str(), failed.as_str()),
+                    (untested.as_str(), ""),
+                    (second_parent.as_str(), passed.as_str()),
+                    (merge.as_str(), ""),
+                ];
+                assert_eq!(
+                    flags_set_by_commit(dir.path(), &pull_request(&merge, &pr), &answers),
+                    FLAGS
+                );
+            }
+
+            #[test]
+            fn walks_first_parents_for_each_check_outcome_and_twenty_commit_limit() {
+                let (dir, a) = repo();
+                let b = commit(dir.path(), "docs/specs/b.png");
+                let pr = commit(dir.path(), "web/a.ts");
+                let passed = every_check_passed();
+
+                for outcome in [
+                    every_check_but("test (3)", Some("pending")),
+                    every_check_but("web", Some("cancelled")),
+                    every_check_but("test (3)", None),
+                ] {
+                    let answers = [
+                        (a.as_str(), passed.as_str()),
+                        (b.as_str(), outcome.as_str()),
+                    ];
+                    assert_eq!(
+                        flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                        ["rust", "web", "e2e"],
+                        "walk past {outcome:?}"
+                    );
+                }
+
+                for outcome in [
+                    every_check_but("web", Some("failure")),
+                    every_check_but("lint", Some("timed_out")),
+                    "none".to_string(),
+                ] {
+                    let answers = [
+                        (a.as_str(), passed.as_str()),
+                        (b.as_str(), outcome.as_str()),
+                    ];
+                    assert_eq!(
+                        flags_set_by_commit(dir.path(), &pull_request(&b, &pr), &answers),
+                        FLAGS,
+                        "stop with all suites on {outcome:?}"
+                    );
+                }
+
+                let (dir20, a20) = repo();
+                let mut prev = a20.clone();
+                let mut chain = vec![(a20, passed.clone())];
+                for i in 1..20 {
+                    let c = commit(dir20.path(), &format!("docs/specs/{i}.png"));
+                    chain.push((c.clone(), String::new()));
+                    prev = c;
+                }
+                let pr20 = commit(dir20.path(), "web/a.ts");
+                let refs20: Vec<(&str, &str)> = chain
+                    .iter()
+                    .map(|(s, a)| (s.as_str(), a.as_str()))
+                    .collect();
+                assert_eq!(
+                    flags_set_by_commit(dir20.path(), &pull_request(&prev, &pr20), &refs20),
+                    ["rust", "web", "e2e"],
+                    "passed commit at 20th place"
+                );
+
+                git(dir20.path(), &["checkout", "-q", &prev]);
+                let c20 = commit(dir20.path(), "docs/specs/20.png");
+                let pr21 = commit(dir20.path(), "web/a.ts");
+                chain.push((c20.clone(), String::new()));
+                let refs21: Vec<(&str, &str)> = chain
+                    .iter()
+                    .map(|(s, a)| (s.as_str(), a.as_str()))
+                    .collect();
+                assert_eq!(
+                    flags_set_by_commit(dir20.path(), &pull_request(&c20, &pr21), &refs21),
+                    FLAGS,
+                    "passed commit at 21st place"
+                );
+            }
+        }
     }
 
     mod a_merge_queue_candidate {
@@ -4096,17 +4289,17 @@ factory:
         }
 
         #[test]
-        fn a_push_has_a_group_of_its_ref_and_commit_and_a_pull_request_keeps_its_number() {
+        fn main_shares_one_non_cancelling_group_and_a_pull_request_keeps_its_number() {
             let tree = check();
             assert_eq!(
                 tree["concurrency"]["group"].as_str(),
                 Some(
-                    "check-${{ github.event.pull_request.number || format('{0}-{1}', github.ref, github.sha) }}"
+                    "check-${{ github.event.pull_request.number || (github.ref == 'refs/heads/main' && !startsWith(github.event.head_commit.message, 'chore(release): ') && github.ref) || format('{0}-{1}', github.ref, github.sha) }}"
                 )
             );
             assert_eq!(
-                tree["concurrency"]["cancel-in-progress"].as_bool(),
-                Some(true)
+                tree["concurrency"]["cancel-in-progress"].as_str(),
+                Some("${{ github.event_name == 'pull_request' }}")
             );
         }
 
@@ -4458,6 +4651,395 @@ factory:
             let step = "\n        run: cargo fmt --all --check\n";
             let workflow = mutated(step, &format!("{step}        continue-on-error: false\n"));
             assert_eq!(hidden_failures(&workflow), Vec::<String>::new());
+        }
+    }
+
+    mod macos_check_execution {
+        use super::*;
+        use std::process::Command;
+
+        const CHECK: &str = include_str!("../../../../.github/workflows/check.yml");
+        const WHEN: &str = "needs.changes.outputs.macos == 'true'";
+        const PACKAGES: &str = "-p foundryd -p foundry-holder";
+        const TARGETS: &str = "--lib --bins --test daemon --test cli --test service --test update \
+                               --test holder";
+        const HELPERS: &str = "cargo build -p foundry-holder -p foundry-fake-agent --locked";
+        const FIRST: &str = "cargo test --no-run -p foundryd -p foundry-holder --locked --bins";
+        const FRESH: &str = "cargo nextest list";
+        const SOURCE: &str = "crates/foundryd/src/lib.rs";
+        const PAGE: &str = "web/dist/index.html";
+        const ASSET: &str = "web/dist/assets/app.js";
+        const EMBEDDED: &str = "\u{1}<p>new page</p>\u{2}new script\u{3}";
+        const UNIT: &str = "target/debug/deps/foundryd-1";
+        const DAEMON: &str = "target/debug/deps/daemon-1";
+        const BINARIES: [&str; 5] = [
+            UNIT,
+            DAEMON,
+            "target/debug/foundryd",
+            "target/debug/foundry-holder",
+            "target/debug/foundry-fake-agent",
+        ];
+        const CARGO: &str = "cargo() {\n\
+                             (IFS=$'\\x1f'; printf '%s\\n' \"$*\") >> \"$CALLS\"\n\
+                             [ \"$2\" != list ] || printf '%s' \"$LISTED\"\n\
+                             [ \"$1\" != \"$FAILS\" ]\n\
+                             }\n";
+
+        fn workflow() -> Value {
+            serde_yaml_ng::from_str(CHECK).unwrap()
+        }
+
+        fn steps(tree: &mut Value) -> &mut Vec<Value> {
+            tree["jobs"]["macos-check"]["steps"]
+                .as_sequence_mut()
+                .unwrap()
+        }
+
+        fn at(tree: &mut Value, command: &str) -> usize {
+            let found: Vec<usize> = steps(tree)
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| {
+                    step["run"]
+                        .as_str()
+                        .is_some_and(|run| run.starts_with(command))
+                })
+                .map(|(at, _)| at)
+                .collect();
+            assert_eq!(found.len(), 1, "macos-check steps that run {command}");
+            found[0]
+        }
+
+        fn put(root: &Path, file: &str, text: &str, age: u64) {
+            let path = root.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+            let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(2_000_000 - age);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+        }
+
+        fn fresh_tree(root: &Path) -> String {
+            put(root, SOURCE, "source", 100);
+            put(root, PAGE, "<p>new page</p>", 90);
+            put(root, ASSET, "new script", 90);
+            for binary in BINARIES {
+                put(root, binary, EMBEDDED, 50);
+            }
+            for args in [&["init", "-q"][..], &["add", "crates"]] {
+                let git = Command::new("git").args(args).current_dir(root).status();
+                assert!(git.unwrap().success());
+            }
+            serde_json::json!({
+                "rust-build-meta": { "target-directory": root.join("target") },
+                "rust-binaries": {
+                    "foundryd": { "binary-path": root.join(UNIT) },
+                    "foundryd::daemon": { "binary-path": root.join(DAEMON) },
+                },
+            })
+            .to_string()
+        }
+
+        struct Ran {
+            passed: bool,
+            calls: Vec<Vec<String>>,
+            said: String,
+        }
+
+        fn run_step(tree: &Value, step: &Value, fails: &str, change: impl FnOnce(&Path)) -> Ran {
+            let (root, temp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let listed = fresh_tree(root.path());
+            change(root.path());
+            let calls = temp.path().join("calls");
+            std::fs::write(&calls, "").unwrap();
+            let mut script = Command::new("bash");
+            script.args(["--noprofile", "--norc", "-e", "-c"]);
+            script.arg(format!("{CARGO}{}", step["run"].as_str().unwrap()));
+            for env in [
+                &tree["env"],
+                &tree["jobs"]["macos-check"]["env"],
+                &step["env"],
+            ] {
+                for (name, value) in env.as_mapping().into_iter().flatten() {
+                    script.env(name.as_str().unwrap(), value.as_str().unwrap());
+                }
+            }
+            let ran = script
+                .current_dir(root.path())
+                .env("RUNNER_TEMP", temp.path())
+                .env("CALLS", &calls)
+                .env("FAILS", fails)
+                .env("LISTED", listed)
+                .output()
+                .unwrap();
+            Ran {
+                passed: ran.status.success(),
+                calls: std::fs::read_to_string(calls)
+                    .unwrap()
+                    .lines()
+                    .map(|call| call.split('\u{1f}').map(str::to_string).collect())
+                    .collect(),
+                said: String::from_utf8_lossy(&ran.stderr).into_owned(),
+            }
+        }
+
+        fn words(line: &str) -> Vec<String> {
+            line.split_whitespace().map(str::to_string).collect()
+        }
+
+        fn contract(tree: &Value) -> Result<(), String> {
+            let job = &tree["jobs"]["macos-check"];
+            if job["continue-on-error"] != Value::Null || job["defaults"] != Value::Null {
+                return Err("the job changes how a failed step counts".to_string());
+            }
+            let set: Vec<&str> = [&tree["env"], &job["env"]]
+                .into_iter()
+                .chain(
+                    job["steps"]
+                        .as_sequence()
+                        .unwrap()
+                        .iter()
+                        .map(|s| &s["env"]),
+                )
+                .filter_map(Value::as_mapping)
+                .flat_map(|env| env.keys().filter_map(Value::as_str))
+                .filter(|name| name.starts_with("NEXTEST") || name.starts_with("CARGO_BUILD"))
+                .collect();
+            if !set.is_empty() {
+                return Err(format!("the environment changes the commands: {set:?}"));
+            }
+            let mut calls = Vec::new();
+            for step in job["steps"].as_sequence().unwrap() {
+                let Some(run) = step["run"].as_str().filter(|run| run.contains("cargo")) else {
+                    continue;
+                };
+                if step["if"].as_str() != Some(WHEN) {
+                    return Err(format!("the condition of: {run}"));
+                }
+                if step["continue-on-error"] != Value::Null || step["shell"] != Value::Null {
+                    return Err(format!("a failure may not count in: {run}"));
+                }
+                let ran = run_step(tree, step, "", |_| ());
+                if !ran.passed {
+                    return Err(format!("the step fails when nothing does: {}", ran.said));
+                }
+                for call in ran.calls {
+                    if run_step(tree, step, &call[0], |_| ()).passed {
+                        return Err(format!("the step passes when this fails: {call:?}"));
+                    }
+                    calls.push(call);
+                }
+            }
+            let modules = job["steps"]
+                .as_sequence()
+                .unwrap()
+                .iter()
+                .find_map(|step| step["env"]["MACOS_MODULES"].as_str())
+                .ok_or("no step sets MACOS_MODULES")?;
+            let mut tests = words(&format!("nextest run {PACKAGES} --locked {TARGETS} -E"));
+            tests.push(format!("not binary_id(foundryd) or test(/^({modules})::/)"));
+            let expected = [
+                words(&format!(
+                    "clippy {PACKAGES} {TARGETS} --locked -- -D warnings"
+                )),
+                words(HELPERS.strip_prefix("cargo ").unwrap()),
+                words(FIRST.strip_prefix("cargo ").unwrap()),
+                words(&format!(
+                    "nextest list {PACKAGES} --locked {TARGETS} --list-type binaries-only \
+                     --message-format json"
+                )),
+                tests,
+            ];
+            if calls != expected {
+                return Err(format!("macos-check runs {calls:?}, not {expected:?}"));
+            }
+            Ok(())
+        }
+
+        #[test]
+        fn lints_builds_the_helpers_and_the_library_then_runs_every_selected_test() {
+            contract(&workflow()).unwrap();
+        }
+
+        fn refused(what: &str, change: impl FnOnce(&mut Value)) {
+            let mut tree = workflow();
+            assert_eq!(contract(&tree), Ok(()), "before {what}");
+            change(&mut tree);
+            assert_ne!(tree, workflow(), "{what} changes the workflow");
+            assert!(contract(&tree).is_err(), "the contract accepts {what}");
+        }
+
+        #[test]
+        fn a_lost_or_late_helper_build_is_refused() {
+            for package in ["foundry-holder", "foundry-fake-agent"] {
+                refused(&format!("no build of {package}"), |tree| {
+                    let at = at(tree, HELPERS);
+                    let run = HELPERS.replace(&format!(" -p {package}"), "");
+                    steps(tree)[at]["run"] = run.into();
+                });
+            }
+            refused("no helper build", |tree| {
+                let at = at(tree, HELPERS);
+                steps(tree).remove(at);
+            });
+            refused("a helper build after the tests", |tree| {
+                let at = at(tree, HELPERS);
+                let step = steps(tree).remove(at);
+                steps(tree).push(step);
+            });
+            refused("a helper build that never runs", |tree| {
+                let at = at(tree, HELPERS);
+                steps(tree)[at]["if"] = "false".into();
+            });
+        }
+
+        #[test]
+        fn a_lost_or_late_library_build_is_refused() {
+            refused("no library build", |tree| {
+                let at = at(tree, FIRST);
+                steps(tree).remove(at);
+            });
+            refused("a library build after the tests", |tree| {
+                let at = at(tree, FIRST);
+                let step = steps(tree).remove(at);
+                steps(tree).push(step);
+            });
+        }
+
+        #[test]
+        fn settings_from_the_environment_are_refused() {
+            for name in ["NEXTEST_RETRIES", "CARGO_BUILD_TARGET"] {
+                refused(name, |tree| {
+                    tree["jobs"]["macos-check"]["env"][name] = "2".into();
+                });
+            }
+        }
+
+        #[test]
+        fn the_right_modules_on_a_command_that_runs_no_test_are_refused() {
+            for (from, to) in [
+                ("cargo nextest run", "cargo nextest list"),
+                ("cargo nextest run", "cargo nextest run --no-run"),
+                ("cargo nextest run", "echo cargo nextest run"),
+                ("cargo nextest run", "true || cargo nextest run"),
+                ("cargo nextest run", "cargo nextest run --no-tests=pass"),
+                ("cargo nextest run", "cargo nextest run --retries 2"),
+                (" --lib", ""),
+                (" --test holder", ""),
+                ("$MACOS_MODULES", "secrets"),
+                ("not binary_id(foundryd) or ", ""),
+            ] {
+                refused(&format!("{to:?} for {from:?}"), |tree| {
+                    let at = at(tree, "cargo nextest run");
+                    let run = steps(tree)[at]["run"].as_str().unwrap().replace(from, to);
+                    steps(tree)[at]["run"] = run.into();
+                });
+            }
+        }
+
+        #[test]
+        fn a_failure_that_does_not_fail_the_job_is_refused() {
+            refused("a job with continue-on-error", |tree| {
+                tree["jobs"]["macos-check"]["continue-on-error"] = true.into();
+            });
+            refused("another default shell", |tree| {
+                tree["jobs"]["macos-check"]["defaults"]["run"]["shell"] = "bash {0}".into();
+            });
+            for command in ["cargo clippy", HELPERS, FIRST, FRESH, "cargo nextest run"] {
+                refused(&format!("{command} || true"), |tree| {
+                    let at = at(tree, command);
+                    let run = steps(tree)[at]["run"].as_str().unwrap();
+                    let run = format!("{{ {run}\n}} || true");
+                    steps(tree)[at]["run"] = run.into();
+                });
+                refused(&format!("{command} with continue-on-error"), |tree| {
+                    let at = at(tree, command);
+                    steps(tree)[at]["continue-on-error"] = true.into();
+                });
+                refused(&format!("{command} in another shell"), |tree| {
+                    let at = at(tree, command);
+                    steps(tree)[at]["shell"] = "bash {0}".into();
+                });
+            }
+        }
+
+        fn checks_fresh(change: impl FnOnce(&Path)) -> Ran {
+            let mut tree = workflow();
+            let at = at(&mut tree, FRESH);
+            let step = steps(&mut tree)[at].clone();
+            run_step(&tree, &step, "", change)
+        }
+
+        fn stale(names: &[&str], change: impl FnOnce(&Path)) {
+            let ran = checks_fresh(change);
+            assert!(!ran.passed, "a stale {names:?} passes");
+            for name in names {
+                assert!(ran.said.contains(name), "{name} is not in: {}", ran.said);
+            }
+        }
+
+        #[test]
+        fn binaries_built_from_the_current_sources_and_web_files_pass() {
+            let ran = checks_fresh(|_| ());
+            assert!(ran.passed, "{}", ran.said);
+        }
+
+        #[test]
+        fn a_binary_older_than_a_source_or_web_change_fails_the_job() {
+            for binary in BINARIES {
+                stale(&[binary], |root| put(root, binary, EMBEDDED, 95));
+                stale(&[binary, SOURCE], |root| {
+                    put(root, binary, EMBEDDED, 110);
+                    put(root, PAGE, "<p>new page</p>", 120);
+                    put(root, ASSET, "new script", 120);
+                });
+            }
+            stale(&[SOURCE], |root| put(root, SOURCE, "changed", 10));
+            stale(&[PAGE], |root| put(root, PAGE, "<p>new page</p>", 10));
+            stale(&[ASSET], |root| put(root, ASSET, "new script", 10));
+        }
+
+        #[test]
+        fn a_new_binary_that_embeds_an_old_web_file_fails_the_job() {
+            for binary in [UNIT, "target/debug/foundryd"] {
+                for (file, current) in [(PAGE, "new page"), (ASSET, "new script")] {
+                    stale(&[binary, file], |root| {
+                        put(root, binary, &EMBEDDED.replace(current, "old"), 50);
+                    });
+                }
+            }
+        }
+
+        #[test]
+        fn a_missing_binary_or_web_build_fails_the_job() {
+            for file in BINARIES.into_iter().chain([PAGE]) {
+                stale(&[file], |root| {
+                    std::fs::remove_file(root.join(file)).unwrap()
+                });
+            }
+        }
+
+        #[test]
+        fn a_failed_list_that_leaves_usable_output_is_refused() {
+            refused("a list command whose failure is ignored", |tree| {
+                let at = at(tree, FRESH);
+                let run = steps(tree)[at]["run"].as_str().unwrap();
+                let run = run.replace("binaries.json\"\n", "binaries.json\" || true\n");
+                steps(tree)[at]["run"] = run.into();
+            });
+        }
+
+        #[test]
+        fn a_lost_or_late_freshness_check_is_refused() {
+            refused("no freshness check", |tree| {
+                let at = at(tree, FRESH);
+                steps(tree).remove(at);
+            });
+            refused("a freshness check after the tests", |tree| {
+                let at = at(tree, FRESH);
+                let step = steps(tree).remove(at);
+                steps(tree).push(step);
+            });
         }
     }
 }

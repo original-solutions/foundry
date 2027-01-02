@@ -27,7 +27,7 @@ Tom decided on 2026-12-30 that the wait costs more than it saves. So the queue d
 
 With the queue on `auto`, a factory pull request that passed its gate and its review reaches `main` with no person. It merges on the pass it joins when it is alone and GitHub says it merges cleanly.
 
-**The accepted cost.** Two pull requests that merge cleanly as text can break each other: one renames what the other calls. The queue does not find that. `check.yml` on the default branch finds it after the merge, the column says the branch is red (Q18), and a person or the next pull request repairs it.
+**The accepted cost.** Two pull requests that merge cleanly as text can break each other: one renames what the other calls. The queue does not find that. `check.yml` on the default branch tests the newest commit without cancelling a started run (keeping only the newest waiting commit), so a red run on `main` can cover several merges while the queue continues progressing, the column says the branch is red (Q18), and a person or the next pull request repairs it.
 
 Exit criterion: over two weeks on foundry with `merge_queue: auto`,
 

@@ -732,15 +732,13 @@ impl Store {
         Ok(records)
     }
 
-    /// Live sessions owned by `owner`, as [`Record::is_live`] decides. Only the session rows
-    /// of `owner` are read, by `records_by_owner_kind`.
     pub fn live_session_count(&self, owner: MachineId) -> Result<u32, StoreError> {
         let mut query = self.db.read(LIVE_SESSION_COUNT)?;
         let rows = query.query_map(params![owner.to_string()], |row| row.get::<_, String>(0))?;
         let mut live: usize = 0;
         for json in rows {
             if let AnyRecord::Session(r) = serde_json::from_str(&json?)?
-                && r.is_live()
+                && r.counts_toward_session_limit()
             {
                 live += 1;
             }

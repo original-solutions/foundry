@@ -40,6 +40,21 @@ pub enum Reason {
     NotExecuted(String),
 }
 
+impl Reason {
+    pub fn is_about_form(&self) -> bool {
+        match self {
+            Reason::Missing
+            | Reason::Duplicate
+            | Reason::NotACriterion
+            | Reason::Malformed(_)
+            | Reason::NotABlob(_)
+            | Reason::NoTestText(_)
+            | Reason::Ignored(_) => true,
+            Reason::Failed(_) | Reason::NotExecuted(_) => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NeedsPerson {

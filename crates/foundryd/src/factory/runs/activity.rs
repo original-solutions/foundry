@@ -388,6 +388,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::ReviewSessionRequested { .. }
         | Step::ReviewSessionStarted { .. }
         | Step::ReviewSettlesSent { .. }
+        | Step::ReviewPrompts { .. }
         | Step::CouncilRequested { .. }
         | Step::CouncilBase { .. }
         | Step::CouncilStarted { .. }
@@ -485,6 +486,7 @@ pub fn activity_of(step: &Step) -> Option<RunActivity> {
         | Step::CouncilShadowStarted { .. }
         | Step::CouncilShadowWhy { .. }
         | Step::GateSessionReviewer { .. }
+        | Step::GateSessionBuiltIn { .. }
         | Step::CouncilShadow { .. }
         | Step::Unknown(_) => None,
     }
@@ -582,6 +584,10 @@ mod tests {
             ("review-session-started 4", Some(RunActivity::Reviewing)),
             ("review-settles-sent 4 F1", Some(RunActivity::Reviewing)),
             (
+                "review-prompts 4 shared\nRead.",
+                Some(RunActivity::Reviewing),
+            ),
+            (
                 "council-requested 1 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 00000000-0000-0000-0000-000000000002 00000000-0000-0000-0000-000000000b02 1",
                 Some(RunActivity::Reviewing),
             ),
@@ -608,6 +614,7 @@ mod tests {
             ("council-shadow-started 4", None),
             ("council-shadow-why 4 \"it is full\"", None),
             ("gate-session-reviewer 4 council", None),
+            ("gate-session-built-in 4", None),
             (
                 "council-shadow 4 4f1c2d3e4a5b60718293a4b5c6d7e8f901234567 complete 99",
                 None,

@@ -69,6 +69,7 @@ fn reviewed() -> Reviewed {
         binary: vec!["logo.png".to_owned()],
         earlier: Vec::new(),
         whole: Some("the last reviewed head is gone".to_owned()),
+        ran: String::new(),
         score: 2,
     }
 }
@@ -120,6 +121,7 @@ fn a_report_with_nothing_found_says_the_checker_did_not_run() {
         binary: Vec::new(),
         earlier: Vec::new(),
         whole: None,
+        ran: String::new(),
         score: 5,
     };
 

@@ -1921,6 +1921,15 @@ fn a_start_on_a_machine_that_refuses_sessions_is_503_and_starts_nothing() {
     );
 }
 
+fn worktree_of(pair: &Pair) -> PathBuf {
+    std::fs::read_dir(pair.on_b.data.path().join("worktrees"))
+        .unwrap()
+        .flat_map(|project| std::fs::read_dir(project.unwrap().path()).unwrap())
+        .map(|branch| branch.unwrap().path())
+        .find(|path| path.join(".git").exists())
+        .unwrap()
+}
+
 mod gate_session {
     use super::*;
 
@@ -2001,6 +2010,41 @@ mod gate_session {
             },
         );
     }
+
+    #[test]
+    fn a_new_gate_session_starts_without_the_old_receipt_and_the_same_start_again_keeps_its_own() {
+        isolated(
+            "gate_session::a_new_gate_session_starts_without_the_old_receipt_and_the_same_start_again_keeps_its_own",
+            || async {
+                let pair = Pair::start().await;
+                let (status, text) = pair
+                    .call(
+                        "/api/factory/workspaces",
+                        Some(pair.create("fac/14-1", json!({"kind": "none"}))),
+                    )
+                    .await;
+                assert_eq!(status, 201, "{text}");
+                let workspace = workspace_of(&text);
+                let receipt = worktree_of(&pair).join(".factory/ac-receipt.txt");
+                std::fs::create_dir_all(receipt.parent().unwrap()).unwrap();
+                std::fs::write(&receipt, "an earlier session's").unwrap();
+                let mut start = pair.start_body(LOGIN, "test-model", "high", "/gate demo#14");
+                start.as_object_mut().unwrap().remove("login");
+                let path = format!("/api/workspaces/{workspace}/factory/session");
+
+                let (status, text) = pair.call(&path, Some(start.clone())).await;
+                assert_eq!(status, 201, "{text}");
+                let session = session_of(&text);
+                assert!(!receipt.exists(), "the old receipt is still there");
+
+                std::fs::write(&receipt, "this session's").unwrap();
+                let (status, text) = pair.call(&path, Some(start)).await;
+                assert_eq!(status, 200, "{text}");
+                assert_eq!(session_of(&text), session);
+                assert_eq!(std::fs::read_to_string(&receipt).unwrap(), "this session's");
+            },
+        );
+    }
 }
 
 mod factory_file {
@@ -2013,15 +2057,6 @@ mod factory_file {
             .output()
             .unwrap();
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
-    }
-
-    fn worktree_of(pair: &Pair) -> PathBuf {
-        std::fs::read_dir(pair.on_b.data.path().join("worktrees"))
-            .unwrap()
-            .flat_map(|project| std::fs::read_dir(project.unwrap().path()).unwrap())
-            .map(|branch| branch.unwrap().path())
-            .find(|path| path.join(".git").exists())
-            .unwrap()
     }
 
     async fn made(pair: &Pair, name: &str) -> WorkspaceId {

@@ -611,3 +611,54 @@ mod a_gate_session {
         }
     }
 }
+
+mod the_receipt_an_earlier_gate_session_left {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    const RECEIPT: &str = ".factory/ac-receipt.txt";
+
+    #[tokio::test]
+    async fn is_removed_and_the_rest_of_the_folder_stays() {
+        let tree = tempfile::tempdir().unwrap();
+        fs::create_dir(tree.path().join(".factory")).unwrap();
+        fs::write(tree.path().join(RECEIPT), "criterion: It works.\n").unwrap();
+        fs::write(tree.path().join(".factory/notes.md"), "kept").unwrap();
+        assert!(drop_old_receipt(tree.path()).await.is_ok());
+        assert!(!tree.path().join(RECEIPT).exists());
+        assert!(tree.path().join(".factory/notes.md").exists());
+    }
+
+    #[tokio::test]
+    async fn is_not_needed_for_a_start() {
+        let tree = tempfile::tempdir().unwrap();
+        assert!(drop_old_receipt(tree.path()).await.is_ok());
+        fs::create_dir(tree.path().join(".factory")).unwrap();
+        assert!(drop_old_receipt(tree.path()).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn is_left_alone_behind_a_linked_folder() {
+        let (tree, outside) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let kept = outside.path().join("ac-receipt.txt");
+        fs::write(&kept, "another tree's").unwrap();
+        symlink(outside.path(), tree.path().join(".factory")).unwrap();
+        assert!(drop_old_receipt(tree.path()).await.is_ok());
+        assert!(kept.exists());
+    }
+
+    #[tokio::test]
+    async fn refuses_the_start_when_it_cannot_be_removed() {
+        let tree = tempfile::tempdir().unwrap();
+        fs::create_dir_all(tree.path().join(RECEIPT)).unwrap();
+        let Err(ApiError::Rejected(status, said)) = drop_old_receipt(tree.path()).await else {
+            panic!("a receipt that cannot be removed refuses the start");
+        };
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(
+            said.starts_with(".factory/ac-receipt.txt cannot be removed: "),
+            "{said}"
+        );
+    }
+}

@@ -1,5 +1,5 @@
 import { Link } from "@tanstack/react-router";
-import { type FC, type ReactNode, useContext, useEffect, useId, useRef, useState } from "react";
+import { type FC, type ReactNode, useContext, useId, useRef } from "react";
 import { Refusal } from "./accountParts";
 import type { Project } from "./api";
 import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments } from "./experiments";
@@ -20,6 +20,7 @@ import { LockedReason } from "./SettingsFactory";
 import { detailedSessionsCopy, spotOn } from "./settingSpots";
 import { Page, type PageProps } from "./SettingsRow";
 import { Switch } from "./Switch";
+import { useSaveAtOnce } from "./useSaveAtOnce";
 
 const PERSONAL = "text-(--set-personal)";
 const HEAD = "[&>section>header]:-mt-px [&>section>header]:items-start [&>section>header>div:first-child]:gap-2.5 [&>section>header+div]:mt-0 [&>section>header_h2]:text-[26px] [&>section>header_h2]:font-bold [&>section>header_h2+p]:text-[15px] [&>section>header_h2+p]:leading-[normal] max-[719px]:[&>section>header_h2+p]:text-[14px]";
@@ -265,46 +266,22 @@ function ExperimentCard({ experiment: { key, title, help }, on, projects }: { ex
   );
 }
 
-interface Saving {
-  pressed?: boolean;
-  sent?: { value: boolean; seq: number };
-  error?: string;
-}
-
-function useDetailedSessions(fleet: boolean, seq: number) {
-  const [saving, setSaving] = useState<Saving>({});
-  const latest = useRef(seq);
-  const awaited = useRef<{ value: boolean; since: number; arrived: boolean }>(undefined);
-  useEffect(() => {
-    latest.current = seq;
-    const edit = awaited.current;
-    if (edit && seq > edit.since && fleet === edit.value) edit.arrived = true;
-  }, [fleet, seq]);
-  const choose = async (on: boolean) => {
-    const edit = { value: on, since: seq, arrived: false };
-    awaited.current = edit;
-    setSaving({ sent: saving.sent, pressed: on });
-    try {
-      await setDetailedSessions(on);
-      setSaving(edit.arrived ? {} : { sent: { value: on, seq: latest.current } });
-    } catch (e) {
-      setSaving({ sent: saving.sent, error: e instanceof Error ? e.message : "Detailed sessions was not saved." });
-    }
-  };
-  const sent = saving.sent?.seq === seq ? saving.sent.value : undefined;
-  return { on: saving.pressed ?? sent ?? fleet, pending: saving.pressed !== undefined, error: saving.error, choose };
-}
-
 function EveryMachine({ fleet, seq, access }: { fleet: boolean; seq: number; access: Access }) {
   const id = useId();
-  const { on, pending, error, choose } = useDetailedSessions(fleet, seq);
+  const { on, pending, error, press } = useSaveAtOnce({
+    target: detailedSessionsCopy.key,
+    seq,
+    saved: () => fleet,
+    save: (_, next) => setDetailedSessions(next),
+    unsaved: "Detailed sessions was not saved.",
+  });
   return (
     <section aria-labelledby={id} className="mt-7 flex flex-col gap-4 max-[719px]:mt-4">
       <h3 id={id} className="text-[18px] leading-[normal] font-semibold text-(--set-text)">
         On every machine
       </h3>
       <section aria-labelledby={`${id}-card`} data-land={detailedSessionsCopy.key} data-row="" className={`${CARD} pb-[27px]`}>
-        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h4" disabled={!access.editable} pending={pending} onChange={(next) => void choose(next)} />
+        <CardHead id={`${id}-card`} title={detailedSessionsCopy.label} help={detailedSessionsCopy.help} on={on} heading="h4" disabled={!access.editable} pending={pending} onChange={(next) => void press(next)} />
         <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.</p>
         <LockedReason reason={access.editable ? undefined : access.reason} className="mt-[11px]" />
         {error && <Refusal message={error} className="mt-[11px]" />}

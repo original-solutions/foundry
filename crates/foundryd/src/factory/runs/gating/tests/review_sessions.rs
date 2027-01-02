@@ -1074,7 +1074,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
             working_session(&mut flow);
             flow.rig
                 .step(&flow.run, &format!("gate-receipt-needs-person 1 {ITEMS}"));
-            flow.rig.worker.on_start_session(Ok(gsession(1)));
+            flow.rig.worker.on_start_session(Ok(gsession(2)));
             flow.show(SessionState::Failed);
             assert_eq!(flow.go(), GateStep::Running);
             assert_eq!(

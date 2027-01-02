@@ -28,6 +28,8 @@ pub(in crate::factory::runs) struct Flow {
     pub(super) k: u32,
     pub(super) turn: u64,
     pub(super) head: String,
+    pub(super) held: MachineHeld,
+    pub(super) speaks: u16,
 }
 
 pub(in crate::factory::runs) fn poster() -> crate::factory::github::Posting {
@@ -128,6 +130,8 @@ pub(super) fn begin_attempt(rig: Rig, attempt: u32, review: Review) -> Flow {
         k: 0,
         turn: 1,
         head: HEAD.into(),
+        held: gate_machine(),
+        speaks: foundry_proto::messages::SANDBOX_SINCE,
     }
 }
 
@@ -251,14 +255,16 @@ impl Flow {
     }
 
     pub(super) fn gate_is(&mut self, state: SessionState) {
-        view_at(
-            &mut self.rig,
+        self.rig.view = built_at(
             &self.run,
             SessionState::Idle,
             Some((self.k, state)),
             None,
             self.turn,
-        );
+        )
+        .held(machine(), self.held.clone())
+        .speaks(machine(), self.speaks)
+        .build();
     }
 
     pub(in crate::factory::runs) fn gate_passes(&mut self) -> GateStep {
@@ -399,6 +405,8 @@ impl Flow {
             k: 0,
             turn: 1,
             head: head.into(),
+            held: self.held,
+            speaks: self.speaks,
         };
         flow.gate_is(SessionState::Idle);
         flow

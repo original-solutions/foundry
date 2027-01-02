@@ -427,8 +427,14 @@ pub(super) async fn plain_factory(worktree: &Path) -> Result<(), String> {
 }
 
 pub(super) async fn clear_result(worktree: &Path, path: &str, writing: &str) -> Result<(), String> {
-    remove_stale(worktree, path).await?;
-    remove_stale(worktree, writing).await
+    remove_all(worktree, &[path, writing]).await
+}
+
+pub(super) async fn remove_all(worktree: &Path, paths: &[&str]) -> Result<(), String> {
+    for path in paths {
+        remove_stale(worktree, path).await?;
+    }
+    Ok(())
 }
 
 pub(super) async fn cleared_unless_held<K: Kind>(
@@ -441,6 +447,16 @@ pub(super) async fn cleared_unless_held<K: Kind>(
     }
     clear_result(worktree, K::RESULT_PATH, K::RESULT_WRITING).await?;
     Ok(true)
+}
+
+pub(super) async fn clear_left_over(worktree: &Path, path: &str) -> Result<(), String> {
+    let file = worktree.join(path);
+    match tokio::fs::symlink_metadata(file.parent().unwrap_or(worktree)).await {
+        Ok(folder) if folder.is_dir() => remove_stale(worktree, path).await,
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{path} cannot be removed: {error}")),
+    }
 }
 
 async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {

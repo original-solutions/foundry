@@ -10,7 +10,6 @@ pub const MAX_PROMPT_BYTES: usize = 16 * 1024;
 pub const LAST_ONE: &str = "Keep at least one persona on.";
 pub const NO_PROMPT: &str = "This needs a prompt.";
 pub const TOO_LONG: &str = "A prompt can be 16 KB at most.";
-pub const BUILT_IN_NOT_YET: &str = "The built-in review cannot be turned on in this version yet.";
 
 pub struct Persona {
     pub id: &'static str,
@@ -144,12 +143,6 @@ pub struct Refused {
 }
 
 pub fn refused(held: &ReviewGateSettings, change: &ReviewGateChange) -> Option<Refused> {
-    if change.built_in == Some(true) {
-        return Some(Refused {
-            why: BUILT_IN_NOT_YET,
-            field: "built_in".to_owned(),
-        });
-    }
     let texts = change
         .personas
         .iter()
@@ -397,7 +390,7 @@ mod tests {
     }
 
     #[test]
-    fn the_built_in_review_can_be_turned_off_but_not_yet_on() {
+    fn the_built_in_review_can_be_turned_on_and_off() {
         let change = |built_in| ReviewGateChange {
             built_in: Some(built_in),
             ..ReviewGateChange::default()
@@ -406,7 +399,9 @@ mod tests {
             built_in: true,
             ..ReviewGateSettings::default()
         };
-        assert_eq!(why(&held, &change(true)), Some(BUILT_IN_NOT_YET));
+        let off = ReviewGateSettings::default();
+        assert_eq!(why(&off, &change(true)), None);
+        assert_eq!(folded(&off, &change(true)), held);
         assert_eq!(why(&held, &change(false)), None);
         assert!(folded(&held, &change(false)).is_default());
     }
