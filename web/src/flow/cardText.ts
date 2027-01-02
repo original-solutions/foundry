@@ -3,6 +3,7 @@ import { letters } from "../face";
 import { gateWorkspace, issueShown, shadowWorkspace } from "../factory";
 import { type MachineView, stuckBuildText } from "../fleet";
 import type { Provider, RunActivity } from "../generated/wire";
+import { chipShape } from "../projectTone";
 import { needTitle } from "./needText";
 import { ageText, type FlowCard as Placed, type FlowShadow, type FlowTerminal } from "./place";
 import type { Reach } from "./reach";
@@ -102,5 +103,5 @@ export function titleOf(card: Placed): string {
 export function projectChip(id: string | undefined, projects: Project[]): { project: Project; letters: string; look: string } | undefined {
   const at = projects.findIndex((p) => p.id === id);
   if (at < 0) return undefined;
-  return { project: projects[at], letters: letters(projects[at].name), look: `rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold ${CHIPS[at % CHIPS.length]}` };
+  return { project: projects[at], letters: letters(projects[at].name), look: `${chipShape} ${CHIPS[at % CHIPS.length]}` };
 }
