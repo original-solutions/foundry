@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, test } from "node:test";
@@ -13,6 +13,7 @@ const SCRIPT = path.join(ROOT, "perf/ci-timing.mjs");
 const CONFIG = readFileSync(path.join(ROOT, ".dw/config.yml"), "utf8");
 const WORKFLOW = readFileSync(path.join(ROOT, ".github/workflows/check.yml"), "utf8");
 const REQUIRED = requiredChecks(CONFIG);
+const INSTALL = "Run taiki-e/install-action@63d99c0ffc4fbbca75a8f2c8e6b5ca3e2f6d2a1b";
 const NO_OP = "nothing this job checks changed";
 const CREATED = Date.parse("2027-01-02T00:00:00Z");
 const ALL = { rust: true, web: true, e2e: true, release_cfg: true, macos: true };
@@ -103,7 +104,7 @@ function logLines(name, suites, flags) {
       return group(STEPS["test-build"][0]);
     case "test": {
       const tests = suites.linux[number - 1];
-      const command = `cargo nextest run --archive-file nextest.tar.zst --workspace-remap . --extract-to . --extract-overwrite --partition hash:${number}/4`;
+      const command = `cargo nextest run --archive-file nextest.tar.zst --workspace-remap . --extract-to . --extract-overwrite --partition hash:${number}/${suites.linux.length}`;
       return nextest(command, tests, total - tests.length);
     }
     case "release-cfg":
@@ -155,8 +156,19 @@ function schedule(name, wait, total) {
   return [wait + 4, wait + 6, base === "macos-check" ? total : wait + 40];
 }
 
+const numbered = (kind, count) => Array.from({ length: count }, (_, i) => `${kind} ${i + 1}`);
+
+function supplied(suites, flags) {
+  const named = (kind, selection) => ({ complete: true, selection, executed: numbered(kind, suites[kind]), ignored: [] });
+  return {
+    ...(flags.web && { vitest: named("vitest", "vitest run") }),
+    ...(flags.e2e && { doctest: named("doctest", "--workspace --doc") }),
+  };
+}
+
 function evidence(id, options = {}) {
   const { total = 299, wait = 10, event = "pull_request", branch = "fac/1-1", flags = ALL, suites = SUITES } = options;
+  const { required = REQUIRED, config = CONFIG } = options;
   const sha = id.padStart(40, "a");
   const run = {
     id: Number(id),
@@ -170,7 +182,7 @@ function evidence(id, options = {}) {
     path: ".github/workflows/check.yml",
   };
   const logs = {};
-  const jobs = REQUIRED.map((name, index) => {
+  const jobs = required.map((name, index) => {
     const base = name.split(" (")[0];
     const full = base === "changes" || flags[FLAG[base]];
     const [created, started, completed] = schedule(name, wait, total);
@@ -178,7 +190,8 @@ function evidence(id, options = {}) {
       ["Set up job", "success"],
       ...(base === "changes" ? [] : [[NO_OP, full ? "skipped" : "success"]]),
       ["Run actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09", full ? "success" : "skipped"],
-      ...STEPS[base].map((step) => [step, full ? "success" : "skipped"]),
+      ...(FLAG[base] === "rust" ? [[INSTALL, full ? "success" : "skipped"]] : []),
+      ...STEPS[base].map((step) => [base === "test" ? `${step} --partition hash:${name.match(/\d+/)[0]}/${suites.linux.length}` : step, full ? "success" : "skipped"]),
       ["Complete job", "success"],
     ];
     const jobId = Number(id) * 100 + index;
@@ -202,11 +215,14 @@ function evidence(id, options = {}) {
     dir: id,
     run,
     workflow: WORKFLOW,
+    config,
     attempts: { 1: { run: structuredClone(run), jobs: { total_count: jobs.length, jobs } } },
     logs,
-    results: null,
+    results: { run_id: run.id, run_attempt: 1, head_sha: sha, suites: supplied(suites, flags) },
   };
 }
+
+const bare = (item) => ({ ...item, results: null });
 
 const jobsOf = (item, attempt = 1) => item.attempts[attempt].jobs.jobs;
 const job = (item, name) => jobsOf(item).find((entry) => entry.name === name);
@@ -462,6 +478,28 @@ describe("what is not first-attempt green", () => {
     assert.match(render(judge(item)), /attempt 1: unavailable/);
   });
 
+  test("an error body saved in place of an attempt is unavailable, not failed", () => {
+    const body = () => ({ message: "Not Found", status: "404" });
+    for (const [part, reason] of [
+      ["run", /attempt-1\.json is not attempt 1 of run 200/],
+      ["jobs", /attempt-1-jobs\.json lists no jobs/],
+    ]) {
+      const item = evidence("200");
+      item.attempts[1][part] = body();
+      excluded(item, "missing data", reason);
+      const rerun = evidence("200");
+      rerun.attempts[2] = structuredClone(rerun.attempts[1]);
+      rerun.attempts[2].run.run_attempt = 2;
+      for (const entry of jobsOf(rerun, 2)) entry.run_attempt = 2;
+      rerun.run.run_attempt = 2;
+      rerun.attempts[1][part] = body();
+      excluded(rerun, "rerun", /2 attempts/);
+      const [first] = only(judge(rerun)).attempts;
+      assert.deepEqual([first.inspected, first.outcome], [false, "unavailable"]);
+      assert.match(first.reasons.join("\n"), reason);
+    }
+  });
+
   test("an excluded run is listed and not counted", () => {
     const item = evidence("201", { total: 30 });
     item.run.conclusion = "cancelled";
@@ -566,8 +604,8 @@ describe("the tests that ran", () => {
       ["nextest macos dev/default", "verified"],
       ["playwright main", "verified"],
       ["playwright fresh", "verified"],
-      ["doctest", "counts only"],
-      ["vitest", "counts only"],
+      ["doctest", "verified"],
+      ["vitest", "verified"],
     ]);
     assert.equal(suiteOf(run, "nextest linux dev/default").executed, 6);
     assert.equal(suiteOf(run, "nextest linux dev/default").ignored, 3);
@@ -672,15 +710,15 @@ describe("the tests that ran", () => {
   });
 
   test("a doctest or vitest test that is newly ignored", () => {
-    const base = evidence("100");
-    const item = evidence("200");
+    const base = bare(evidence("100"));
+    const item = bare(evidence("200"));
     editLog(base, "e2e", "0 failed; 0 ignored", "0 failed; 1 ignored");
     editLog(base, "e2e", "running 2 tests", "running 3 tests");
     unverified(item, /doctest: its ignored tests went from 1 to 0/, [base]);
-    const skipped = evidence("200");
+    const skipped = bare(evidence("200"));
     editLog(skipped, "web", "40 passed (40)", "39 passed | 1 skipped (40)");
     assert.equal(suiteOf(only(judge(skipped)), "vitest").ignored, 1);
-    unverified(skipped, /vitest: 39 tests ran, 40 in the base/);
+    unverified(skipped, /vitest: 39 tests ran, 40 in the base/, [bare(evidence("100"))]);
   });
 
   test("a log cut before its summary", () => {
@@ -798,18 +836,136 @@ describe("the tests that ran", () => {
     unverified(item, /playwright main: .*opens now fails as expected/);
   });
 
-  test("vitest and doctests never claim parity", () => {
-    const report = judge(evidence("200"));
+  test("equal counts without names never claim parity", () => {
+    const base = [bare(evidence("100"))];
+    const report = judge(bare(evidence("200")), base);
+    for (const key of ["vitest", "doctest"]) {
+      assert.equal(suiteOf(only(report), key).state, "counts only");
+      const reason = new RegExp(`${key}: no test identities, so parity is unproven`);
+      unverified(bare(evidence("200")), reason, base);
+      unverified(bare(evidence("200")), reason);
+      unverified(evidence("200"), reason, base);
+      const one = evidence("200");
+      delete one.results.suites[key];
+      const { reasons } = only(judge(one));
+      assert.deepEqual(reasons, [`${key}: no test identities, so parity is unproven`]);
+    }
     assert.match(render(report), /vitest: counts only, no parity claim/);
     assert.match(render(report), /lint: step outcome only/);
-    unverified(changed((suites) => (suites.vitest = 39)), /vitest: 39 tests ran, 40 in the base/);
-    unverified(changed((suites) => (suites.doctest = 1)), /doctest: 1 test ran, 2 in the base/);
+    unverified(bare(changed((suites) => (suites.vitest = 39))), /vitest: 39 tests ran, 40 in the base/, base);
+    unverified(bare(changed((suites) => (suites.doctest = 1))), /doctest: 1 test ran, 2 in the base/, base);
   });
 
   test("a wrapper that hid the vitest summary", () => {
-    const item = evidence("200");
+    const item = bare(evidence("200"));
     editLog(item, "web", "      Tests  40 passed (40)", "");
     unverified(item, /vitest: no evidence/);
+  });
+
+  test("a test, step or command only one of two base runs had is still missed", () => {
+    const extras = {
+      "nextest linux dev/default: 1 base test did not run: foundryd factory::extra": changed((suites) => {
+        suites.linux[2].push("foundryd factory::extra");
+      }),
+      "lint: step cargo deny check did not run": evidence("200"),
+      "lint: command cargo check -p extra is not in the log": evidence("200"),
+    };
+    const [, withStep, withCommand] = Object.values(extras);
+    job(withStep, "lint").steps.push({ name: "cargo deny check", status: "completed", conclusion: "success", number: 9 });
+    withCommand.logs[job(withCommand, "lint").id] += stamp(group("cargo check -p extra")).slice(1);
+    for (const [reason, extra] of Object.entries(extras)) {
+      for (const base of [
+        [evidence("100"), extra],
+        [extra, evidence("100")],
+      ]) {
+        const run = only(judge(evidence("300"), base));
+        assert.equal(run.verdict, "unverified");
+        assert.deepEqual(run.reasons, [reason]);
+      }
+    }
+  });
+
+  test("a base no-op run beside a full one does not hide the full one's suites", () => {
+    const noop = evidence("101", { flags: { rust: false, web: true, e2e: true, release_cfg: false, macos: false } });
+    const item = changed((suites) => (suites.linux[1] = ["foundryd factory::other"]));
+    for (const base of [[evidence("100"), noop], [noop, evidence("100")]]) {
+      assert.equal(only(judge(evidence("200"), base)).verdict, "met");
+      unverified(item, /nextest linux dev\/default: 1 base test did not run/, base);
+    }
+  });
+
+  const configOf = (required) => `factory:\n  required_checks: ${JSON.stringify(required)}\n`;
+  const halves = (suites) => {
+    suites.linux = [suites.linux.slice(0, 2).flat(), suites.linux.slice(2).flat()];
+  };
+  const regrouped = (id, edit = () => {}) => {
+    const suites = structuredClone(SUITES);
+    edit(suites);
+    halves(suites);
+    const required = REQUIRED.filter((name) => !["test (3)", "test (4)"].includes(name));
+    return evidence(id, { suites, required, config: configOf(required) });
+  };
+
+  test("the same tests in another number of partitions are compared", () => {
+    for (const [candidate, base] of [
+      [regrouped("200"), evidence("100")],
+      [evidence("200"), regrouped("100")],
+    ]) {
+      const run = only(judge(candidate, [base]));
+      assert.deepEqual(run.reasons, []);
+      assert.equal(run.verdict, "met");
+    }
+    const swapped = regrouped("200", (suites) => (suites.linux[3] = ["foundry-holder protocol::other"]));
+    unverified(swapped, /nextest linux dev\/default: 1 base test did not run/);
+    const short = regrouped("200");
+    removeJob(short, "test (2)");
+    assert.equal(only(judge(short)).status, "missing data");
+  });
+
+  test("tests in one job instead of four partitions are compared", () => {
+    const suites = { ...SUITES, linux: [SUITES.linux.flat()] };
+    const required = REQUIRED.filter((name) => !/^test \([234]\)$/.test(name));
+    const item = evidence("200", { suites, required, config: configOf(required) });
+    assert.equal(only(judge(item)).verdict, "met");
+    item.logs[job(item, "test (1)").id] = item.logs[job(item, "test (1)").id].replaceAll(" --partition hash:1/1", "");
+    assert.equal(only(judge(item)).verdict, "met");
+  });
+
+  test("a check the base required and the candidate does not is flagged", () => {
+    const required = REQUIRED.filter((name) => name !== "lint");
+    const item = evidence("200", { required, config: configOf(required) });
+    const run = only(judge(item));
+    assert.equal(run.verdict, "unverified");
+    assert.deepEqual(run.reasons, ["lint: required in the base and not here"]);
+  });
+
+  test("a run without its own config is read with the checkout's and says so", () => {
+    const item = { ...evidence("200"), config: null };
+    assert.match(render(judge(item)), /config\.yml was not saved/);
+    assert.equal(only(judge(item)).verdict, "met");
+  });
+
+  test("another release of an action is the same step, and an installer is setup", () => {
+    const action = (sha) => ({ name: `Run acme/scan@${sha}`, status: "completed", conclusion: "success", number: 9 });
+    const base = evidence("100");
+    job(base, "lint").steps.push(action("a".repeat(40)));
+    const item = evidence("200");
+    item.attempts[1].jobs.jobs.forEach((entry) => (entry.steps = entry.steps.filter((one) => one.name !== INSTALL)));
+    job(item, "lint").steps.push(action("b".repeat(40)));
+    assert.equal(only(judge(item, [base])).verdict, "met");
+    unverified(evidence("200"), /lint: step Run acme\/scan did not run/, [base]);
+  });
+
+  test("an installer alone is not work", () => {
+    const item = evidence("200");
+    job(item, "lint").steps = job(item, "lint").steps.filter((entry) => !STEPS.lint.includes(entry.name));
+    assert.notEqual(only(judge(item)).verdict, "met");
+  });
+
+  test("an empty saved workflow is read as the checkout's", () => {
+    const item = { ...evidence("200"), workflow: "" };
+    assert.equal(only(judge(item)).verdict, "met");
+    assert.match(render(judge(item)), /check\.yml was not saved/);
   });
 
   test("no base evidence means no comparison", () => {
@@ -821,7 +977,7 @@ describe("the tests that ran", () => {
 
 describe("results supplied beside the logs", () => {
   const supply = (item, suites, over = {}) => {
-    item.results = { run_id: item.run.id, run_attempt: 1, head_sha: item.run.head_sha, suites, ...over };
+    item.results = { run_id: item.run.id, run_attempt: 1, head_sha: item.run.head_sha, suites: { ...item.results.suites, ...suites }, ...over };
     return item;
   };
   const vitest = (...executed) => ({ vitest: { complete: true, selection: "all", executed, ignored: [] } });
@@ -830,19 +986,60 @@ describe("results supplied beside the logs", () => {
 
   test("supplied identities are compared", () => {
     const base = [supply(ran("100", 2), vitest("a", "b"))];
-    assert.equal(suiteOf(only(judge(supply(ran("200", 3), vitest("b", "a", "c")), base)), "vitest").state, "verified");
+    assert.equal(only(judge(supply(ran("200", 3), vitest("b", "a", "c")), base)).verdict, "met");
     unverified(supply(ran("200", 2), vitest("a", "c")), /vitest: 1 base test did not run/, base);
+    const swapped = evidence("200");
+    swapped.results.suites.doctest.executed[0] = "doctest other";
+    unverified(swapped, /doctest: 1 base test did not run/);
   });
 
   test("a supplied ignored contract stays distinct from one that ran", () => {
     const of = (executed, ignored) => ({ vitest: { complete: true, selection: "all", executed, ignored } });
-    const base = [supply(ran("100", 1), of(["a"], ["contract"]))];
+    const skipping = (id) => {
+      const item = ran(id, 1);
+      editLog(item, "web", "1 passed (1)", "1 passed | 1 skipped (2)");
+      return item;
+    };
+    const base = [supply(skipping("100"), of(["a"], ["contract"]))];
+    assert.equal(only(judge(supply(skipping("200"), of(["a"], ["contract"])), base)).verdict, "met");
     unverified(supply(ran("200", 2), of(["a", "contract"], [])), /vitest: ignored test contract ran/, base);
-    unverified(supply(ran("200", 1), of(["a"], ["other"])), /vitest: 1 base ignored test is gone: contract/, base);
+    unverified(supply(skipping("200"), of(["a"], ["other"])), /vitest: 1 base ignored test is gone: contract/, base);
   });
 
   test("results that name fewer tests than the log counted are unverified", () => {
     unverified(supply(ran("200", 3), vitest("a", "b")), /vitest: the supplied results and the log differ/);
+  });
+
+  test("supplied ignored tests must be the ones the log ignored", () => {
+    const differ = (key) => [`${key}: the supplied results and the log differ`];
+    const linux = (ignored) => ({
+      "nextest linux dev/default": { complete: true, selection: "all", executed: SUITES.linux.flat(), ...ignored },
+    });
+    const contracts = { ignored: ["foundryd::a one", "foundryd::a two", "foundryd::b one"] };
+    const linuxBase = [supply(evidence("100"), linux(contracts))];
+    assert.equal(only(judge(supply(evidence("200"), linux(contracts)), linuxBase)).verdict, "met");
+    for (const ignored of [{}, { ignored: [] }, { ignored: contracts.ignored.slice(1) }]) {
+      const { reasons } = only(judge(supply(evidence("200"), linux(ignored)), linuxBase));
+      assert.ok(reasons.includes(differ("nextest linux dev/default")[0]), reasons.join("\n"));
+    }
+
+    const counted = evidence("200");
+    editLog(counted, "web", "40 passed (40)", "40 passed | 1 skipped (41)");
+    assert.ok(only(judge(counted)).reasons.includes(differ("vitest")[0]));
+    counted.results.suites.vitest.ignored = ["vitest skipped"];
+    assert.equal(only(judge(counted)).verdict, "met");
+
+    const skipped = (id, ignored) => {
+      const item = evidence(id);
+      editLog(item, "e2e", "  1 passed (22.2m)", "  -    2 [first-run] › e2e/first-run.spec.ts:9:1 › later\n  1 skipped\n  1 passed (22.2m)");
+      editLog(item, "e2e", "Running 1 tests", "Running 2 tests");
+      const executed = ["[first-run] › e2e/first-run.spec.ts › pairs"];
+      return supply(item, { "playwright fresh": { complete: true, selection: "all", executed, ignored } });
+    };
+    const later = "[first-run] › e2e/first-run.spec.ts › later";
+    const base = [skipped("100", [later])];
+    assert.deepEqual(only(judge(skipped("200", [later]), base)).reasons, []);
+    assert.ok(only(judge(skipped("200", [`${later} on`]), base)).reasons.includes(differ("playwright fresh")[0]));
   });
 
   test("a supplied selection is compared when the log already names the tests", () => {
@@ -853,7 +1050,8 @@ describe("results supplied beside the logs", () => {
     };
     for (const [key, tests] of Object.entries(suites)) {
       const executed = tests.map((name) => name.replace(/:\d+:\d+ ›/, " ›"));
-      const of = (selection) => ({ [key]: { complete: true, selection, executed, ignored: [] } });
+      const ignored = key.startsWith("nextest") ? ["foundryd::a one", "foundryd::a two", "foundryd::b one"] : [];
+      const of = (selection) => ({ [key]: { complete: true, selection, executed, ignored } });
       const base = [supply(evidence("100"), of("all"))];
       const same = suiteOf(only(judge(supply(evidence("200"), of("all")), base)), key);
       assert.equal(same.state, "verified");
@@ -893,7 +1091,13 @@ describe("the command", () => {
     mkdirSync(path.join(dir, "logs"), { recursive: true });
     const json = (name, value) => writeFileSync(path.join(dir, name), JSON.stringify(value));
     json("run.json", item.run);
-    writeFileSync(path.join(dir, "check.yml"), item.workflow);
+    if (item.results) json("results.json", item.results);
+    for (const [name, text] of [
+      ["check.yml", item.workflow],
+      ["config.yml", item.config],
+    ]) {
+      if (text !== null) writeFileSync(path.join(dir, name), text);
+    }
     for (const [n, attempt] of Object.entries(item.attempts)) {
       json(`attempt-${n}.json`, attempt.run);
       json(`attempt-${n}-jobs.json`, attempt.jobs);
@@ -925,6 +1129,31 @@ describe("the command", () => {
       assert.equal(JSON.parse(run("--json").stdout).goal.met, true);
     });
     withSides([evidence("100")], [evidence("200", { total: 300 })], (run) => assert.equal(run().status, 1));
+  });
+
+  test("exits 1 when a test was swapped or its name was not supplied", () => {
+    const swapped = evidence("200");
+    swapped.results.suites.vitest.executed[0] = "vitest other";
+    withSides([evidence("100")], [swapped], (run) => {
+      assert.equal(run().status, 1);
+      assert.match(run().stdout, /vitest: 1 base test did not run/);
+    });
+    withSides([evidence("100")], [bare(evidence("200"))], (run) => {
+      assert.equal(run().status, 1);
+      assert.match(run().stdout, /vitest: no test identities, so parity is unproven/);
+    });
+  });
+
+  test("runs the same when it is started through a symlink", () => {
+    withSides([evidence("100")], [evidence("200")], (_, sides) => {
+      const link = path.join(path.dirname(sides.base), "timing.mjs");
+      symlinkSync(SCRIPT, link);
+      const result = spawnSync(process.execPath, [link, "--base", sides.base, "--candidate", sides.candidate], {
+        encoding: "utf8",
+      });
+      assert.equal(result.status, 0);
+      assert.match(result.stdout, /goal: met/);
+    });
   });
 
   test("exits 2 on evidence it cannot use", () => {

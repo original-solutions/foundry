@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -6,7 +6,7 @@ const GOAL_SECONDS = 300;
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const WORKFLOW_PATH = ".github/workflows/check.yml";
 const NO_OP_STEP = "nothing this job checks changed";
-const SETUP_STEP = /^(Set up |Complete job$|Post |Pre |Run actions\/|Run \.\/\.github\/actions\/)/;
+const SETUP_STEP = /^(Set up |Complete job$|Post |Pre |Run actions\/|Run \.\/\.github\/actions\/|Run taiki-e\/install-action@)/;
 const LANES = ["pull request", "queue", "main", "other"];
 const CLASSES = ["full", "path-selected", "no-op", "unconfirmed"];
 const STEP_OUTCOME_CHECKS = ["lint", "web", "e2e", "release-cfg", "macos-check"];
@@ -29,7 +29,7 @@ const unquote = (text) => text.trim().replace(/^(["'])(.*)\1$/, "$2");
 const withoutComment = (text) => text.replace(/\s+#.*$/, "");
 const PLAYWRIGHT_START = /^Running \d+ tests? using \d+ workers?/;
 const baseName = (check) => check.split(" (")[0];
-const partitionOf = (check) => Number(check.match(/^test \((\d+)\)$/)?.[1] ?? 0);
+const partitionOf = (check) => Number(check.match(/ \((\d+)\)$/)?.[1] ?? 0);
 const plural = (count, noun) => `${count} ${noun}${count === 1 ? "" : "s"}`;
 const unique = (items) => [...new Set(items)];
 const seconds = (from, to) => (Date.parse(to) - Date.parse(from)) / 1000;
@@ -159,18 +159,21 @@ function laneOf(run) {
 
 function judgeAttempt(item, number, required) {
   const saved = item.attempts[number];
-  if (!saved) return { attempt: number, inspected: false, outcome: "unavailable", reasons: [] };
+  if (!saved) return { attempt: number, inspected: false, outcome: "unavailable", reasons: [`attempt ${number} was not saved`] };
   const { run, jobs: listing } = saved;
-  const jobs = Array.isArray(listing?.jobs) ? listing.jobs : [];
+  const unavailable = (reason) => ({ attempt: number, inspected: false, outcome: "unavailable", reasons: [reason] });
+  if (run?.id !== item.run.id || run.run_attempt !== number) {
+    return unavailable(`attempt-${number}.json is not attempt ${number} of run ${item.run.id}`);
+  }
+  if (!Array.isArray(listing?.jobs)) return unavailable(`attempt-${number}-jobs.json lists no jobs`);
+  const { jobs } = listing;
   const pending = [];
   const cancelled = [];
   const failed = [];
   const missing = [];
   const expected = { run_id: item.run.id, run_attempt: number, head_sha: item.run.head_sha };
-  if (run.id !== item.run.id || run.run_attempt !== number || run.head_sha !== item.run.head_sha) {
-    missing.push(`attempt-${number}.json is not attempt ${number} of run ${item.run.id}`);
-  }
-  if (listing?.total_count !== jobs.length) missing.push(`${jobs.length} of ${listing?.total_count} jobs are saved`);
+  if (run.head_sha !== item.run.head_sha) missing.push(`attempt-${number}.json is of another revision`);
+  if (listing.total_count !== jobs.length) missing.push(`${jobs.length} of ${listing.total_count} jobs are saved`);
   if (run.status !== "completed") pending.push(`the run is ${run.status}`);
   else if (run.conclusion === "cancelled") cancelled.push("the run is cancelled");
   else if (run.conclusion !== "success") failed.push(`the run is ${run.conclusion}`);
@@ -273,7 +276,7 @@ function workKind(job) {
 const workSteps = (job) =>
   (job.steps ?? [])
     .filter((step) => step.conclusion === "success" && step.name !== NO_OP_STEP && !SETUP_STEP.test(step.name))
-    .map((step) => step.name);
+    .map((step) => step.name.replace(/^(Run [\w.-]+\/[\w./-]+)@\S+$/, "$1").replace(/ --partition[ =]\S+/, ""));
 
 function classifyWork(jobs, logs, graph, lane) {
   const reasons = [];
@@ -362,10 +365,10 @@ function parseNextest(section, where) {
 }
 
 function nextestSuites(jobs, logs, required, suites, gaps) {
-  const partitions = required.filter((name) => partitionOf(name) > 0);
   const shares = new Map();
   for (const job of jobs) {
     const kind = baseName(job.name);
+    const partitions = required.filter((name) => baseName(name) === kind).length;
     if (!["test", "release-cfg", "macos-check"].includes(kind)) continue;
     const log = logs.get(job.name);
     if (!log) {
@@ -405,24 +408,23 @@ function nextestSuites(jobs, logs, required, suites, gaps) {
       const selection = [archive, section].filter(Boolean).map(normalSelection).join(" | ");
       if (!suite.selections.includes(selection)) suite.selections.push(selection);
       const share = section.command.match(/ --partition[ =](\w+):(\d+)\/(\d+)/);
-      if (kind === "test") {
-        const [, , index, of] = share ?? [];
-        if (Number(index) !== partitionOf(job.name) || Number(of) !== partitions.length) {
-          suite.problems.push(`${job.name} ran partition ${index ?? "none"} of ${of ?? "none"}`);
-        }
-        if (!shares.has(key)) shares.set(key, []);
-        shares.get(key).push({ total: run.total, ran: run.tests.length, method: share?.[1] });
-      } else if (share) suite.problems.push(`${job.name} ran only a partition`);
+      if (kind !== "test" && partitions === 1 && !share) continue;
+      const [, method, index, of] = share ?? [];
+      if ((share || partitions > 1) && (Number(index) !== partitionOf(job.name) || Number(of) !== partitions)) {
+        suite.problems.push(`${job.name} ran partition ${index ?? "none"} of ${of ?? "none"}`);
+      }
+      if (!shares.has(key)) shares.set(key, { kind, partitions, runs: [] });
+      shares.get(key).runs.push({ total: run.total, ran: run.tests.length, method });
     }
     if (!found) gaps.push(`${job.name}: no nextest run in its log`);
   }
-  for (const [key, runs] of shares) {
+  for (const [key, { kind, partitions, runs }] of shares) {
     const suite = suites.get(key);
-    if (runs.length !== partitions.length) {
-      suite.problems.push(`${runs.length} of ${partitions.length} partitions are in the logs`);
+    if (runs.length !== partitions) {
+      suite.problems.push(`${runs.length} of ${partitions} partitions are in the logs`);
     } else if (unique(runs.map((run) => run.total)).length > 1 || unique(runs.map((run) => run.method)).length > 1) {
       suite.problems.push("the partitions disagree on how many tests there are or how they are split");
-    } else suite.ignored = runs[0].total - runs.reduce((sum, run) => sum + run.ran, 0);
+    } else if (kind === "test") suite.ignored = runs[0].total - runs.reduce((sum, run) => sum + run.ran, 0);
   }
 }
 
@@ -500,6 +502,8 @@ function countedSuites(log, job, suites) {
   suites.set("doctest", suite);
 }
 
+const sameNames = (one, other) => one.size === other.size && [...one.keys()].every((name) => other.has(name));
+
 function suppliedSuites(item, suites, gaps) {
   const { results, run } = item;
   if (!results) return;
@@ -523,18 +527,19 @@ function suppliedSuites(item, suites, gaps) {
     if (typeof given.selection === "string" && given.selection.trim()) suite.supplied = given.selection.trim();
     else suite.problems.push("the supplied results give no selection");
     const logged = suites.get(key);
+    const agrees =
+      !logged ||
+      ((logged.count === undefined ? sameNames(logged.executed, suite.executed) : logged.count === suite.executed.size) &&
+        (logged.ignoredNames === null || sameNames(logged.ignoredNames, suite.ignoredNames)) &&
+        (logged.ignored === null || logged.ignored === suite.ignored));
+    if (!agrees) suite.problems.push("the supplied results and the log differ");
     if (logged && logged.count === undefined) {
-      const same = logged.executed.size === suite.executed.size && [...suite.executed.keys()].every((name) => logged.executed.has(name));
-      if (!same) logged.problems.push("the supplied results and the log differ");
       logged.problems.push(...suite.problems);
       logged.ignoredNames ??= suite.ignoredNames;
       logged.supplied = suite.supplied;
       continue;
     }
-    if (logged) {
-      suite.problems.push(...logged.problems);
-      if (logged.count !== suite.executed.size) suite.problems.push("the supplied results and the log differ");
-    }
+    if (logged) suite.problems.push(...logged.problems);
     suites.set(key, suite);
   }
 }
@@ -571,11 +576,13 @@ function gateCommands(log) {
   });
 }
 
-function assess(item, side, required, fallback) {
+function assess(item, side, { required: checks, workflow }) {
   const { run } = item;
   const notes = [];
   if (!item.workflow) notes.push("its check.yml was not saved, so the checkout's gives the prerequisites");
-  const graph = workflowGraph(item.workflow ?? fallback);
+  if (!item.config) notes.push("its config.yml was not saved, so the checkout's names the required checks");
+  const graph = workflowGraph(item.workflow || workflow);
+  const required = item.config ? requiredChecks(item.config) : checks;
   const numbers = Array.from({ length: run.run_attempt }, (_, i) => i + 1);
   const attempts = numbers.map((number) => judgeAttempt(item, number, required));
   const lane = laneOf(run);
@@ -585,6 +592,7 @@ function assess(item, side, required, fallback) {
     sha: run.head_sha,
     branch: run.head_branch,
     lane,
+    required,
     status: null,
     reasons: [],
     notes,
@@ -612,7 +620,7 @@ function assess(item, side, required, fallback) {
     const settled = { cancelled: "cancelled", success: "missing data" }[run.conclusion] ?? "failed";
     result.status = first.inspected && first.outcome !== "green" ? first.outcome : settled;
     if (run.conclusion === "cancelled") result.status = "cancelled";
-    result.reasons = first.inspected ? first.reasons : ["attempt 1 was not saved"];
+    result.reasons = first.reasons;
     if (result.reasons.length === 0) result.reasons = [`run.json says ${run.conclusion}`];
     return internal;
   }
@@ -661,7 +669,8 @@ function compareSuite(suite, baseSuites) {
     const count = suite.count ?? suite.executed.size;
     const most = Math.max(...bases.map((base) => base.count ?? base.executed.size));
     if (count < most) reasons.push(`${plural(count, "test")} ran, ${most} in the base`);
-    return summary(suite, reasons.length > 0 ? "unverified" : "counts only", reasons);
+    const state = reasons.length > 0 ? "unverified" : "counts only";
+    return summary(suite, state, [...reasons, "no test identities, so parity is unproven"]);
   }
   const marks = new Map(bases.flatMap((base) => [...base.executed]));
   const lost = [...marks.keys()].filter((name) => !suite.executed.has(name));
@@ -701,19 +710,27 @@ function compareRun(run, base) {
     result.suites.push(compared);
     reasons.push(...compared.reasons.map((reason) => `${key}: ${reason}`));
   }
+  const names = new Set(result.required.map(baseName));
+  for (const name of unique(base.flatMap((entry) => entry.result.required.map(baseName)))) {
+    if (!names.has(name)) reasons.push(`${name}: required in the base and not here`);
+  }
   for (const job of jobs.filter((entry) => kinds[entry.name] === "full")) {
-    const peers = base.filter((entry) => entry.kinds[job.name] === "full");
+    const peers = base.flatMap((entry) =>
+      entry.jobs
+        .filter((other) => baseName(other.name) === baseName(job.name) && entry.kinds[other.name] === "full")
+        .map((other) => ({ steps: workSteps(other), log: entry.logs.get(other.name) })),
+    );
     if (peers.length === 0) {
       reasons.push(`${job.name}: no base run did this work`);
       continue;
     }
     const ran = new Set(workSteps(job));
-    const steps = unique(peers.flatMap((peer) => workSteps(peer.jobs.find((entry) => entry.name === job.name))));
+    const steps = unique(peers.flatMap((peer) => peer.steps));
     for (const name of steps) if (!ran.has(name)) reasons.push(`${job.name}: step ${name} did not run`);
     const log = logs.get(job.name);
     if (!STEP_OUTCOME_CHECKS.includes(baseName(job.name)) || !log) continue;
     const commands = new Set(gateCommands(log));
-    const baseLogs = peers.flatMap((peer) => peer.logs.get(job.name) ?? []);
+    const baseLogs = peers.flatMap((peer) => peer.log ?? []);
     if (baseLogs.length === 0) reasons.push(`${job.name}: no base log to compare its commands with`);
     for (const command of unique(baseLogs.flatMap(gateCommands))) {
       if (!commands.has(command)) reasons.push(`${job.name}: command ${command} is not in the log`);
@@ -752,7 +769,7 @@ function judgeGoal(runs) {
   return { met: result === "met", result, why: tally };
 }
 
-export function compare({ base, candidate, required, workflow }) {
+export function compare({ base, candidate, ...checkout }) {
   for (const [side, items] of Object.entries({ base, candidate })) {
     if (items.length === 0) throw new EvidenceError(`the ${side} side has no runs`);
     for (const { dir, run } of items) {
@@ -765,8 +782,8 @@ export function compare({ base, candidate, required, workflow }) {
   }
   const shared = base.find((item) => candidate.some((other) => other.dir === item.dir));
   if (shared) throw new EvidenceError(`run ${shared.dir} is on both sides`);
-  const before = base.map((item) => assess(item, "base", required, workflow));
-  const after = candidate.map((item) => assess(item, "candidate", required, workflow));
+  const before = base.map((item) => assess(item, "base", checkout));
+  const after = candidate.map((item) => assess(item, "candidate", checkout));
   const green = (runs) => runs.filter(({ result }) => result.status === "first-attempt green");
   for (const { result, suites, gaps } of green(before)) {
     result.suites = [...suites.values()].map((suite) => {
@@ -779,7 +796,7 @@ export function compare({ base, candidate, required, workflow }) {
   }
   for (const run of green(after)) compareRun(run, green(before));
   const sides = { base: summarise(before.map((run) => run.result)), candidate: summarise(after.map((run) => run.result)) };
-  return { goalSeconds: GOAL_SECONDS, required, ...sides, goal: judgeGoal(sides.candidate.runs) };
+  return { goalSeconds: GOAL_SECONDS, ...sides, goal: judgeGoal(sides.candidate.runs) };
 }
 
 const printable = (text) =>
@@ -862,8 +879,9 @@ export function loadSide(dir) {
     for (const file of existsSync(at("logs")) ? readdirSync(at("logs")) : []) {
       if (/^\d+\.log$/.test(file)) logs[path.parse(file).name] = readFileSync(at(`logs/${file}`), "utf8");
     }
-    const workflow = existsSync(at("check.yml")) ? readFileSync(at("check.yml"), "utf8") : null;
-    return { dir: name, run, workflow, attempts, logs, results: optional("results.json") };
+    const text = (file) => (existsSync(at(file)) ? readFileSync(at(file), "utf8") : null);
+    const [workflow, config] = [text("check.yml"), text("config.yml")];
+    return { dir: name, run, workflow, config, attempts, logs, results: optional("results.json") };
   });
 }
 
@@ -893,7 +911,8 @@ function main() {
   process.exitCode = report.goal.met ? 0 : 1;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const started = process.argv[1];
+if (started && existsSync(started) && import.meta.url === pathToFileURL(realpathSync(started)).href) {
   try {
     main();
   } catch (error) {
