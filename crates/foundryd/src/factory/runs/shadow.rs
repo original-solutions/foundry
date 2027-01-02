@@ -2,6 +2,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::factory::{HostKind, RunEvent, RunId};
 use foundry_proto::ids::{MachineId, WorkspaceId};
 use foundry_proto::settings::{CouncilLens, SharedSettings};
@@ -745,9 +746,15 @@ impl Driver<'_, '_> {
             self.record(shadow, seen, Vec::new(), false, comment)?;
             return self.archive(shadow);
         }
+        let (picked, missing) = if recorded.is_some() {
+            (seats, Vec::new())
+        } else {
+            let split = ctx.seats_split(self.shared, &seats, machine);
+            (split.pick(&seats), ctx.missing_hidden(split.absent))
+        };
         let mut kept = Kept {
             run: shadow.run.clone(),
-            start: self.start(shadow, pr, seen, None, recorded.clone())?,
+            start: self.start(shadow, pr, seen, None, Some(picked))?,
             created: false,
             machine: Some(machine),
             sent: None,
@@ -760,6 +767,7 @@ impl Driver<'_, '_> {
                     kind: CouncilKind::Shadow,
                     k: shadow.k,
                     seats: kept.start.seats.clone(),
+                    missing,
                 },
             )?
         {
@@ -1007,7 +1015,8 @@ impl Driver<'_, '_> {
         let Some(said) = ctx.council_said(done.seats)? else {
             return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         };
-        let started = seats_started(events, shadow.k);
+        let recorded = seats_recorded(events, shadow.k);
+        let (started, missing) = recorded.unzip();
         if !council::all_answered(started.as_deref(), &said.seats) {
             return self.incomplete_as_said(shadow, &seen, SEAT_SILENT);
         }
@@ -1051,11 +1060,13 @@ impl Driver<'_, '_> {
                 .filter_map(|id| after.get(id))
                 .collect();
             let started = started.as_deref().unwrap_or_default();
+            let missing = missing.as_deref().unwrap_or_default();
             let Some(tip) = &tip else {
                 return Ok(council::shadow_text_while_queued(
                     diff_facts.as_deref(),
                     &said.seats,
                     started,
+                    missing,
                     &held,
                     hide,
                 ));
@@ -1073,6 +1084,7 @@ impl Driver<'_, '_> {
                 &facts,
                 &said.seats,
                 started,
+                missing,
                 &held,
                 hide,
             ))
@@ -1237,6 +1249,13 @@ fn ids_kept(seats: usize) -> u64 {
 }
 
 fn seats_started(events: &[RunEvent], review: u32) -> Option<Vec<CouncilSeatStart>> {
+    seats_recorded(events, review).map(|(seats, _)| seats)
+}
+
+fn seats_recorded(
+    events: &[RunEvent],
+    review: u32,
+) -> Option<(Vec<CouncilSeatStart>, Vec<CouncilAbsent>)> {
     events
         .iter()
         .filter_map(step_text)
@@ -1245,7 +1264,8 @@ fn seats_started(events: &[RunEvent], review: u32) -> Option<Vec<CouncilSeatStar
                 kind: CouncilKind::Shadow,
                 k,
                 seats,
-            } if k == review => Some(seats),
+                missing,
+            } if k == review => Some((seats, missing)),
             _ => None,
         })
 }

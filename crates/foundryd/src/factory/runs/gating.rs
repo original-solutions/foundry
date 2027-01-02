@@ -339,6 +339,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 use std::time::Duration;
 
+use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::factory::{IssueKey, Provider, RunEvent, RunId, SessionTurn};
 use foundry_proto::ids::{MachineId, SessionId, WorkspaceId};
 use foundry_proto::settings::SharedSettings;
@@ -1049,6 +1050,7 @@ struct CouncilReq {
     review: u32,
     base: String,
     seats: Option<Vec<CouncilSeatStart>>,
+    missing: Vec<CouncilAbsent>,
     end: Option<CouncilEnd>,
     saved: Option<Vec<String>>,
     posted: Option<u64>,
@@ -2056,6 +2058,7 @@ impl Log {
                         review,
                         base: String::new(),
                         seats: None,
+                        missing: Vec::new(),
                         end: None,
                         saved: None,
                         posted: None,
@@ -2093,9 +2096,11 @@ impl Log {
                 kind: CouncilKind::Review,
                 k,
                 seats,
+                missing,
             } => {
                 if let Some(council) = self.req(Some(k)).and_then(|req| req.council.as_mut()) {
                     council.seats = Some(seats);
+                    council.missing = missing;
                 }
             }
             Step::CouncilBase { k, base } => {

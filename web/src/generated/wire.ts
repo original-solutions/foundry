@@ -50,11 +50,15 @@ export type CloseReason = "duplicate" | "replaced" | "not_needed" | "other";
 
 export type CompactAt = number;
 
-export type CouncilAsked = { turn_at?: string, given_at?: string, given_back?: number, machine?: MachineId, votes?: Array<CouncilVote>, decided?: number, };
+export type CouncilAbsent = { provider: Provider, reason: string, };
+
+export type CouncilAsked = { turn_at?: string, given_at?: string, given_back?: number, machine?: MachineId, members?: Array<CouncilMember>, missing?: Array<CouncilAbsent>, votes?: Array<CouncilVote>, decided?: number, };
 
 export type CouncilGate = "advises" | "decides" | "off";
 
 export type CouncilLens = "correctness" | "shipping_risk" | "intent" | "unknown" | `${string}-${string}`;
+
+export type CouncilMember = { name: string, provider: Provider, model: string, effort: string, account?: IdentityKey, };
 
 export type CouncilPlace = { reply: Stamp, index: number, };
 

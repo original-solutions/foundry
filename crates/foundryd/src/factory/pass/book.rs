@@ -1001,7 +1001,15 @@ impl Book {
             return QuestionPlace::Waits("no gate slot is free".to_owned());
         }
         state.question = Some(Hold::picked(machine));
-        QuestionPlace::On(machine)
+        let split = ready::split_on(&ready::wanted(members), settings, view, machine);
+        if split.absent.is_empty() {
+            return QuestionPlace::On(machine);
+        }
+        QuestionPlace::Partly {
+            machine,
+            members: split.pick(members),
+            missing: split.absent,
+        }
     }
 
     pub(crate) fn hold_question(&self, machine: Option<MachineId>) {

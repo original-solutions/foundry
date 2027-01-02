@@ -1,5 +1,6 @@
 use std::collections::BTreeSet;
 
+use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::factory::{
     AccountRecord, AccountStatus, AgentCan, AgentHeld, FactorySettings, GatewayUrlSource,
     IdentityKey, KeysMode, MachineHeld, Provider,
@@ -8,7 +9,7 @@ use foundry_proto::ids::MachineId;
 use foundry_proto::settings::{CouncilSeat, CouncilSettings, SharedSettings};
 
 use crate::factory::placing::{
-    agent_reason, claude_code_reason, no_factory_account, plan_below, sandbox_reason,
+    agent_reason, claude_code_reason, no_factory_account, paused, plan_below, sandbox_reason,
 };
 use crate::factory::worker::{CouncilSeatStart, FleetView, Target};
 use crate::sessions::account_choice;
@@ -46,6 +47,137 @@ where
     seats.into_iter().map(Wanted::from).collect()
 }
 
+const NOT_REPORTED: &str = "has not reported what it can run";
+const NOT_SIGNED_IN: &str = "not signed in";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Split {
+    pub ran: Vec<usize>,
+    pub absent: Vec<CouncilAbsent>,
+    pub waits: bool,
+}
+
+impl Split {
+    pub fn pick<T: Clone>(&self, list: &[T]) -> Vec<T> {
+        self.ran
+            .iter()
+            .filter_map(|at| list.get(*at).cloned())
+            .collect()
+    }
+}
+
+pub fn told(absent: &CouncilAbsent) -> String {
+    format!("{}: {}", agent_name(absent.provider), absent.reason)
+}
+
+pub fn agent_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Claude => "Claude",
+        Provider::Codex => "Codex",
+        Provider::Grok => "Grok",
+        Provider::Antigravity => "Antigravity",
+        Provider::Unknown => "An agent this version does not know",
+    }
+}
+
+pub fn ran_line(ran: usize, absent: &[CouncilAbsent], called: &str) -> Option<String> {
+    counted(ran, absent, called, told)
+}
+
+pub fn ran_line_for_github(ran: usize, absent: &[CouncilAbsent], called: &str) -> Option<String> {
+    counted(ran, absent, called, |absent| {
+        format!("{}: not available", agent_name(absent.provider))
+    })
+}
+
+fn counted(
+    ran: usize,
+    absent: &[CouncilAbsent],
+    called: &str,
+    said: impl Fn(&CouncilAbsent) -> String,
+) -> Option<String> {
+    if absent.is_empty() {
+        return None;
+    }
+    let reasons = distinct(absent.iter().map(|absent| format!("{}.", said(absent))));
+    Some(format!(
+        "{ran} of {} {called} ran. {}",
+        ran + absent.len(),
+        reasons.join(" ")
+    ))
+}
+
+pub fn split_on(
+    list: &[Wanted],
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+    machine: MachineId,
+) -> Split {
+    let on = On::of(settings, view, machine);
+    let mut split = Split::default();
+    for (at, entry) in list.iter().enumerate() {
+        let missing = on
+            .as_ref()
+            .map_or_else(|| Some(NOT_REPORTED.to_owned()), |on| on.lacks(entry));
+        let at_limit = match missing {
+            None => on.as_ref().and_then(|on| on.at_limit(entry)),
+            Some(_) => None,
+        };
+        split.waits |= at_limit.is_some();
+        match missing.or(at_limit) {
+            None => split.ran.push(at),
+            Some(reason) => split.absent.push(CouncilAbsent {
+                provider: entry.provider,
+                reason: reason.trim_end_matches('.').to_owned(),
+            }),
+        }
+    }
+    split
+}
+
+pub fn can_run_now(
+    list: &[Wanted],
+    called: &str,
+    settings: &SharedSettings,
+    view: &dyn FleetView,
+) -> Option<String> {
+    let paused = paused(settings);
+    let splits: Vec<(MachineId, Split)> = settings
+        .machines
+        .iter()
+        .filter(|listed| !paused.contains(&listed.id))
+        .map(|listed| (listed.id, split_on(list, settings, view, listed.id)))
+        .collect();
+    let most = splits.iter().map(|(_, split)| split.ran.len()).max()?;
+    let (machine, best) = splits.iter().find(|(_, split)| split.ran.len() == most)?;
+    if best.absent.is_empty() {
+        return None;
+    }
+    let signed_in_nowhere = |absent: &CouncilAbsent| {
+        splits
+            .iter()
+            .all(|(_, split)| split.absent.contains(absent))
+    };
+    let reasons = distinct(best.absent.iter().map(|absent| {
+        if absent.reason != NOT_SIGNED_IN {
+            return format!("{}.", told(absent));
+        }
+        let agent = agent_name(absent.provider);
+        match signed_in_nowhere(absent) {
+            true => format!("{agent}: no machine is signed in."),
+            false => format!(
+                "{agent}: {NOT_SIGNED_IN} on {}.",
+                settings.machine_name(*machine)
+            ),
+        }
+    }));
+    Some(format!(
+        "{most} of {} {called} can run now. {}",
+        list.len(),
+        reasons.join(" ")
+    ))
+}
+
 pub fn missing_on(
     list: &[Wanted],
     settings: &SharedSettings,
@@ -54,7 +186,7 @@ pub fn missing_on(
 ) -> Vec<String> {
     match On::of(settings, view, machine) {
         Some(on) => distinct(list.iter().filter_map(|entry| on.missing(entry))),
-        None => vec!["has not reported what it can run".to_owned()],
+        None => vec![NOT_REPORTED.to_owned()],
     }
 }
 
@@ -74,33 +206,39 @@ pub fn not_ready(
     settings: &SharedSettings,
     view: &dyn FleetView,
 ) -> Option<String> {
-    let missing: Vec<(String, Vec<String>)> = settings
+    let missing: Vec<(String, Vec<Option<String>>)> = settings
         .machines
         .iter()
         .map(|listed| {
-            let missing = missing_on(list, settings, view, listed.id);
+            let on = On::of(settings, view, listed.id);
+            let missing = list
+                .iter()
+                .map(|entry| match &on {
+                    Some(on) => on.missing(entry),
+                    None => Some(NOT_REPORTED.to_owned()),
+                })
+                .collect();
             (settings.machine_name(listed.id), missing)
         })
         .collect();
-    if missing.iter().any(|(_, missing)| missing.is_empty()) {
+    if missing
+        .iter()
+        .any(|(_, missing)| missing.iter().any(Option::is_none))
+    {
         return None;
     }
     let Some((_, first)) = missing.first() else {
         return Some("no machine is listed".to_owned());
     };
-    let everywhere: Vec<&str> = first
-        .iter()
-        .filter(|item| missing.iter().all(|(_, missing)| missing.contains(item)))
-        .map(String::as_str)
-        .collect();
-    Some(if everywhere.is_empty() {
+    let said = |missing: &[Option<String>]| distinct(missing.iter().flatten().cloned()).join(", ");
+    Some(if missing.iter().all(|(_, missing)| missing == first) {
+        said(first)
+    } else {
         missing
             .iter()
-            .map(|(name, missing)| format!("{name}: {}", missing.join(", ")))
+            .map(|(name, missing)| format!("{name}: {}", said(missing)))
             .collect::<Vec<_>>()
             .join("; ")
-    } else {
-        everywhere.join(", ")
     })
 }
 
@@ -181,6 +319,20 @@ impl<'a> On<'a> {
             accounts: view.accounts(),
             settings,
         })
+    }
+
+    fn lacks(&self, entry: &Wanted) -> Option<String> {
+        let reason = self.missing(entry)?;
+        let asks_for_any = matches!(entry.provider, Provider::Grok | Provider::Codex)
+            && entry.account.is_none()
+            && self.cannot_run(entry.provider).is_none();
+        Some(
+            if asks_for_any && self.usable(entry.provider).next().is_none() {
+                NOT_SIGNED_IN.to_owned()
+            } else {
+                reason
+            },
+        )
     }
 
     fn missing(&self, entry: &Wanted) -> Option<String> {

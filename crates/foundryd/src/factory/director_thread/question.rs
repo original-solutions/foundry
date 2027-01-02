@@ -1,7 +1,8 @@
 use std::path::Path;
 
+pub use foundry_proto::director_thread::CouncilMember as QuestionMember;
 use foundry_proto::director_thread::CouncilVote;
-use foundry_proto::factory::{IdentityKey, Provider};
+use foundry_proto::factory::Provider;
 use foundry_proto::ids::ProjectId;
 use serde::{Deserialize, Serialize};
 
@@ -15,16 +16,6 @@ pub const WHY_CHARS: usize = 1_000;
 const CHOICE: &str = "CHOICE:";
 const WHY: &str = "WHY:";
 const PERSON: &str = "person";
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct QuestionMember {
-    pub name: String,
-    pub provider: Provider,
-    pub model: String,
-    pub effort: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub account: Option<IdentityKey>,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct QuestionStart {

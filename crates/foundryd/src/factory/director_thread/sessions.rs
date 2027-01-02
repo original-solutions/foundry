@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
+use foundry_proto::director_thread::CouncilAbsent;
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
+use foundry_proto::settings::CouncilSeat;
 use serde::{Deserialize, Serialize};
 
 use super::message::{MessageAsk, MessageRead, Told};
@@ -98,6 +100,11 @@ pub struct NotPlaced {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QuestionPlace {
     On(MachineId),
+    Partly {
+        machine: MachineId,
+        members: Vec<CouncilSeat>,
+        missing: Vec<CouncilAbsent>,
+    },
     Waits(String),
     Never(String),
 }
@@ -407,7 +414,7 @@ impl ThreadSessions for FakeThreads {
             .question_place
             .pop_front()
             .unwrap_or(QuestionPlace::On(self.machine));
-        if let QuestionPlace::On(machine) = place {
+        if let QuestionPlace::On(machine) | QuestionPlace::Partly { machine, .. } = place {
             state.question_hold = Some(machine);
         }
         place

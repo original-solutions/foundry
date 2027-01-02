@@ -18,6 +18,7 @@ use super::conversation::Part;
 use super::message::MESSAGE_LIMIT;
 use super::sessions::ThreadSessions;
 use super::{DirectorThreadError, replies_in_order};
+use crate::factory::council::ready::ran_line_for_github;
 use crate::factory::director_comments::{closing, comment};
 use crate::factory::ledger::events::names::STOP_REQUESTED;
 use crate::factory::ledger::{Hide, WallClock, format_ts};
@@ -618,10 +619,15 @@ fn decided_text(results: &Results, place: CouncilPlace) -> Option<String> {
     else {
         return None;
     };
-    let chosen = asked.council.as_ref()?.decided?;
+    let council = asked.council.as_ref()?;
+    let chosen = council.decided?;
     let choice = choices.get(usize::try_from(chosen).ok()?.checked_sub(1)?)?;
+    let (who, ran) = match ran_line_for_github(council.members.len(), &council.missing, "members") {
+        Some(ran) => ("Every member that ran", format!("\n\n{ran}")),
+        None => ("Every member", String::new()),
+    };
     Some(format!(
-        "The council decided this. It was asked: {question}\n\nEvery member chose {chosen}: {choice}\n\nAn instructor's comment on this issue changes it."
+        "The council decided this. It was asked: {question}\n\n{who} chose {chosen}: {choice}{ran}\n\nAn instructor's comment on this issue changes it."
     ))
 }
 
