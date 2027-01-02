@@ -38,7 +38,7 @@ use crate::factory::github::read::{CheckState, CheckStatus};
 use crate::factory::ledger::events::{CheckRead, Event, ModelOption, cause_reason, causes, names};
 use crate::factory::ledger::read::field;
 pub use crate::factory::ledger::steps::SendTries;
-use crate::factory::ledger::steps::{Reported, RoundKind, Step};
+use crate::factory::ledger::steps::{Reported, RoundKind, Ruled, Step};
 use crate::factory::lifecycle::State;
 use crate::factory::lifecycle::approval::TextCheck;
 use crate::factory::messages::{CANNOT_CONFIRM, CANNOT_VERIFY_DURING_BUILD, CHANGED_DURING_BUILD};
@@ -1160,8 +1160,9 @@ pub fn read_progress(events: &[RunEvent]) -> Seen {
                     {
                         worked.since = Some(ms);
                     }
-                    Step::RulingSaved { k, .. }
-                        if open_rulings.remove(k)
+                    Step::RulingSaved { k, rulings, .. }
+                        if !rulings.iter().any(|ruling| ruling.ruling == Ruled::Unsure)
+                            && open_rulings.remove(k)
                             && working(seen.state)
                             && worked.since.is_none() =>
                     {

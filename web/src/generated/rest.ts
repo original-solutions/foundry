@@ -66,7 +66,7 @@ export type DirectorCount = { decided: number, unchanged: number, };
 
 export type DirectorCounts = { needs_info: DirectorCount, stuck_retry: DirectorCount, };
 
-export type DirectorEventEntry = { stamp: Stamp, at: string, project?: ProjectId, project_name?: string, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: MachineId, };
+export type DirectorEventEntry = { stamp: Stamp, at: string, project?: ProjectId, project_name?: string, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: MachineId, actions?: Array<DirectorActionLine>, };
 
 export type DirectorLearningAdded = { number?: number | null, };
 

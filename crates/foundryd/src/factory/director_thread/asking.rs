@@ -2,11 +2,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use foundry_proto::director_thread::{
-    CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorReply,
+    CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState, DirectorEvent,
+    DirectorMessageId, DirectorReply, in_thread_order,
 };
-use foundry_proto::factory::{FactorySettings, Provider};
+use foundry_proto::factory::{FactoryBody, FactorySettings, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::settings::{CouncilSeat, SharedSettings};
+use foundry_proto::settings::{CouncilSeat, DisputedFindingMode, SharedSettings};
+use uuid::Uuid;
 
 use super::acts::{self, PAUSED, Results};
 use super::body::numbered;
@@ -18,6 +20,7 @@ use super::sessions::{QuestionPlace, ThreadSessions};
 use super::sight::{Eyes, capped, run_name};
 use super::{DirectorThreadError, message, replies_in_order};
 use crate::factory::ledger::{Hide, WallClock, format_ts, parse_ts};
+use crate::factory::runs::ruling;
 use crate::factory::text::{data_block, layout, unverified_block};
 use crate::factory::worker::WorkerError;
 use crate::lock::lock;
@@ -33,6 +36,8 @@ pub const TO_A_PERSON: &str = "The council leaves it to a person.";
 const LOST: &str = "its machine no longer has the question";
 const NEWER_ANSWER: &str = "its machine gave an answer this build does not know";
 const TOO_LONG: &str = "its members did not answer in time";
+pub const TURNED_OFF: &str = "Disputed finding was turned off.";
+pub const RUN_MOVED_ON: &str = "The run no longer waits for this ruling.";
 const NO_PROJECT: &str = "no project of this fleet holds the issues or runs it names";
 
 pub(super) struct Asking {
@@ -109,11 +114,33 @@ impl Asking {
             return Ok(());
         }
         let asked = first.council.clone().unwrap_or_default();
+        if let Some(why) = self.ruling_ended(&settings, &first)? {
+            self.stop_council(threads, &first, &asked);
+            return self.end(threads, first, asked, acts::refused(why));
+        }
         self.ask(threads, &settings, first, asked)?;
         if self.lock().thread_revision()? == revision {
             self.read = Some(revision);
         }
         Ok(())
+    }
+
+    fn ruling_ended(
+        &self,
+        settings: &SharedSettings,
+        action: &DirectorAction,
+    ) -> Result<Option<&'static str>, DirectorThreadError> {
+        let Some(run) = ruling_run(&action.act) else {
+            return Ok(None);
+        };
+        let Some(project) = about(settings, &action.act) else {
+            return Ok(None);
+        };
+        if settings.director_of(project).disputed_finding != DisputedFindingMode::Rule {
+            return Ok(Some(TURNED_OFF));
+        }
+        let events = self.lock().run_events(run)?;
+        Ok((!ruling::waits_on_the_council(&events)).then_some(RUN_MOVED_ON))
     }
 
     fn read_open(&self) -> Result<Vec<DirectorAction>, DirectorThreadError> {
@@ -126,8 +153,20 @@ impl Asking {
             )
         };
         let results = Results::of(actions).among(&thread);
-        let replies = replies_in_order(thread);
         let mut open = Vec::new();
+        for event in thread.iter().filter_map(asking_event) {
+            for (index, act) in (0..).zip(&event.actions) {
+                if !matches!(act, DirectorAct::Council { .. }) {
+                    continue;
+                }
+                match results.held_at(&event.place, index) {
+                    Some(held) if held.state.ended() => {}
+                    Some(held) => open.push(held.clone()),
+                    None => open.push(self.begin_for(event, index, act)?),
+                }
+            }
+        }
+        let replies = replies_in_order(thread);
         for reply in &replies {
             let rest_ended = (0..).zip(&reply.actions).all(|(index, act)| {
                 matches!(
@@ -150,7 +189,30 @@ impl Asking {
                 }
             }
         }
+        open.sort_by(|a, b| in_thread_order(&a.reply, &b.reply).then(a.index.cmp(&b.index)));
         Ok(open)
+    }
+
+    fn begin_for(
+        &self,
+        event: &DirectorEvent,
+        index: u32,
+        act: &DirectorAct,
+    ) -> Result<DirectorAction, DirectorThreadError> {
+        let action = DirectorAction {
+            message: DirectorMessageId(Uuid::nil()),
+            reply: event.place,
+            index,
+            at: format_ts((self.wall)()),
+            act: act.clone(),
+            before: None,
+            releases: Vec::new(),
+            result: None,
+            state: DirectorActionState::Asked,
+            council: None,
+        };
+        self.write(action.clone())?;
+        Ok(action)
     }
 
     fn begin(
@@ -215,7 +277,7 @@ impl Asking {
             {
                 return Ok(());
             }
-            None => match threads.place_question(project) {
+            None => match threads.place_question(project, action.act.since()) {
                 QuestionPlace::On(machine) => {
                     self.holds = true;
                     asked.machine = Some(machine);
@@ -400,6 +462,7 @@ impl Asking {
             choices,
             issues,
             runs,
+            commit,
             ..
         } = act
         else {
@@ -445,6 +508,7 @@ impl Asking {
                 .collect(),
             choices: u32::try_from(choices.len()).unwrap_or(u32::MAX),
             brief: (self.hide)(&fitted(head, rest)),
+            commit: commit.clone(),
         })
     }
 
@@ -507,6 +571,24 @@ fn named_member(number: u32, seat: &CouncilSeat, factory: &FactorySettings) -> Q
         model,
         effort,
         account: seat.account.clone(),
+    }
+}
+
+fn asking_event(body: &FactoryBody) -> Option<&DirectorEvent> {
+    match body {
+        FactoryBody::DirectorEvent(event) if !event.actions.is_empty() => Some(event),
+        _ => None,
+    }
+}
+
+fn ruling_run(act: &DirectorAct) -> Option<&RunId> {
+    match act {
+        DirectorAct::Council {
+            runs,
+            commit: Some(_),
+            ..
+        } => runs.first(),
+        _ => None,
     }
 }
 

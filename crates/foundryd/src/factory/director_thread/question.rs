@@ -33,6 +33,8 @@ pub struct QuestionStart {
     pub members: Vec<QuestionMember>,
     pub choices: u32,
     pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -207,6 +209,7 @@ mod tests {
             ],
             choices: 3,
             brief: "## The question\n\nWhich?".to_owned(),
+            commit: None,
         }
     }
 

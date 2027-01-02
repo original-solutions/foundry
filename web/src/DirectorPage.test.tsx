@@ -806,4 +806,33 @@ describe("DirectorPage council", () => {
     await act(() => vi.advanceTimersByTimeAsync(7000));
     expect(reads.length > before).toBe(fast);
   });
+
+  describe("a disputed finding the Director was unsure about", () => {
+    const ruling = { ...council, question: "Does the finding stand?", choices: ["The finding stands", "The finding is wrong"], leaning: 0, why: "The spec says nothing.", commit: "4f1c2d3e4a5b60718293a4b5c6d7e8f901234567" };
+    const saved = (actions: DirectorReplyEntry["actions"]) => threadOf(event(1, { event: { kind: "ruling_saved" }, actions }));
+
+    it("shows the question, each member's model, choice and reason, and the ruling on the event", async () => {
+      await openPage(saved([{ ...agreed, act: ruling, council: { votes: [{ ...votes[0]!, choice: 2 }], decided: 2 } }]));
+      expect(await screen.findByRole("heading", { name: "Ruling saved" })).toBeDefined();
+      const line = await asking();
+      expect(line.getByText("Does the finding stand?")).toBeDefined();
+      expect(line.getByText("The Director was unsure: The spec says nothing.")).toBeDefined();
+      expect(line.queryByText(/leans to/)).toBeNull();
+      expect(within(line.getByRole("list", { name: "Votes" })).getByRole("listitem").textContent).toBe("Member 01Claude · opus2. The finding is wrongNothing uses it.");
+      expect(line.getByText("The council decided: 2. The finding is wrong")).toBeDefined();
+    });
+
+    it.each([
+      ["votes", [{ act: ruling, state: "asked" as const }], true],
+      ["has decided", [{ ...agreed, act: ruling }], false],
+      ["did not agree", [{ ...split, act: ruling }], false],
+    ] satisfies [string, NonNullable<DirectorReplyEntry["actions"]>, boolean][])("reads the thread every 3 seconds only while the council %s", async (_, actions, fast) => {
+      vi.useFakeTimers({ shouldAdvanceTime: true });
+      const { reads } = await openPage(saved(actions));
+      await asking();
+      const before = reads.length;
+      await act(() => vi.advanceTimersByTimeAsync(7000));
+      expect(reads.length > before).toBe(fast);
+    });
+  });
 });

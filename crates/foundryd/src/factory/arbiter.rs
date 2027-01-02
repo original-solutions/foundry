@@ -239,6 +239,10 @@ pub fn marker(run: &RunId, k: u32, head: &str) -> String {
 }
 
 pub fn comment(run: &RunId, k: u32, head: &str, rulings: &[Ruling]) -> String {
+    comment_noting(run, k, head, rulings, "")
+}
+
+pub fn comment_noting(run: &RunId, k: u32, head: &str, rulings: &[Ruling], note: &str) -> String {
     let lines = |verdict: Verdict, form: &dyn Fn(&str, &str) -> String| -> Vec<String> {
         rulings
             .iter()
@@ -254,6 +258,10 @@ pub fn comment(run: &RunId, k: u32, head: &str, rulings: &[Ruling]) -> String {
         "The Director ruled on findings the build session disputed, on commit {}.",
         short_sha(head)
     );
+    if !note.is_empty() {
+        text.push_str("\n\n");
+        text.push_str(&for_github(note));
+    }
     if !settled.is_empty() {
         text.push_str("\n\n");
         text.push_str(&settled.join("\n"));

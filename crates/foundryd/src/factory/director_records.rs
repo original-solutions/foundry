@@ -1340,6 +1340,7 @@ mod tests {
                     transcript: "/home/f/1.jsonl".into(),
                     turn: None,
                 }),
+                actions: Vec::new(),
             }
         }
 

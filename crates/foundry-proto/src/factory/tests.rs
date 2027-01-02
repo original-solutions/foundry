@@ -3379,6 +3379,7 @@ mod run_activity {
                 RunActivity::WaitingForDirectorToken,
                 "waiting_for_director_token",
             ),
+            (RunActivity::CouncilVoting, "council_voting"),
             (RunActivity::Unknown, "unknown"),
         ] {
             assert_eq!(serde_json::to_value(activity).unwrap(), text);

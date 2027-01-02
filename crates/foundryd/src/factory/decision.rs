@@ -98,6 +98,8 @@ pub struct About {
     pub reasoning: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub objection: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub council: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -274,12 +276,13 @@ pub fn about(rulings: &[Ruling], findings: &[String], said: &str) -> Vec<About> 
                     .unwrap_or_default(),
                 reasoning: ruling.reason.clone(),
                 objection: objection(said, &ruling.id, &ids),
+                council: String::new(),
             }
         })
         .collect()
 }
 
-fn objection(said: &str, id: &str, ids: &[&str]) -> String {
+pub fn objection(said: &str, id: &str, ids: &[&str]) -> String {
     let mut kept: Vec<&str> = Vec::new();
     let mut mine = false;
     for line in said.lines() {
@@ -432,7 +435,7 @@ fn paste_line(id: &str, choice: &Choice) -> String {
     format!("{} {}: {text}", choice.kind.word(), sanitize(id, false))
 }
 
-fn asks(question: &Question) -> String {
+fn asks(question: &Question, council: &str) -> String {
     let choices: Vec<String> = question
         .choices
         .iter()
@@ -443,8 +446,14 @@ fn asks(question: &Question) -> String {
         .iter()
         .map(|choice| code_block(&paste_line(&question.id, choice)))
         .collect();
+    let council: Vec<String> = council.lines().map(for_github).collect();
+    let council = if council.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", council.join("\n"))
+    };
     format!(
-        "{}\n\nThe choices for finding {}:\n\n{}\n\nTo answer, paste one of these lines in a comment on the pull request:\n\n{}",
+        "{}\n\n{council}The choices for finding {}:\n\n{}\n\nTo answer, paste one of these lines in a comment on the pull request:\n\n{}",
         for_github(&question.text),
         for_github(&question.id),
         choices.join("\n"),
@@ -453,7 +462,18 @@ fn asks(question: &Question) -> String {
 }
 
 pub fn comment(asked: &Asked, notes: &[String]) -> String {
-    let mut parts: Vec<String> = asked.questions.iter().map(asks).collect();
+    let mut parts: Vec<String> = asked
+        .questions
+        .iter()
+        .map(|question| {
+            let council = asked
+                .about
+                .iter()
+                .find(|about| about.id == question.id)
+                .map_or("", |about| about.council.as_str());
+            asks(question, council)
+        })
+        .collect();
     let mut how = format!(
         "The pull request to answer on: {}\n\n",
         for_github(&asked.url)

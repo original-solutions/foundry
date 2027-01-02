@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use foundry_proto::director_thread::{
-    CouncilPlace, DirectorAct, DirectorAnswer, DirectorEvent, DirectorEventKind, DirectorMessage,
-    DirectorMessageId, DirectorQuote, DirectorReply, DirectorSummary, DirectorWork,
-    ProposedLearning, in_thread_order,
+    CouncilPlace, DirectorAct, DirectorAction, DirectorAnswer, DirectorEvent, DirectorEventKind,
+    DirectorMessage, DirectorMessageId, DirectorQuote, DirectorReply, DirectorSummary,
+    DirectorWork, ProposedLearning, in_thread_order,
 };
 use foundry_proto::factory::{FactoryBody, IssueKey, RunId};
 use foundry_proto::ids::{MachineId, ProjectId};
@@ -17,7 +17,7 @@ use crate::store::{Applied, Store, StoreError};
 use self::acts::Due;
 
 pub mod acts;
-mod asking;
+pub mod asking;
 pub mod body;
 pub mod conversation;
 pub mod hand_off;
@@ -86,6 +86,7 @@ pub struct Happened {
     pub event: DirectorEventKind,
     pub text: String,
     pub work: Option<DirectorWork>,
+    pub actions: Vec<DirectorAct>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -104,6 +105,10 @@ pub struct DirectorThread {
     wall: WallClock,
 }
 
+pub struct EventActs {
+    pub acts: Vec<(DirectorAct, Option<DirectorAction>)>,
+}
+
 impl DirectorThread {
     pub fn new(store: Arc<Mutex<Store>>, me: MachineId, hide: Hide, wall: WallClock) -> Self {
         Self {
@@ -116,6 +121,35 @@ impl DirectorThread {
 
     pub fn read(&self) -> Result<Vec<FactoryBody>, StoreError> {
         self.lock().director_thread()
+    }
+
+    pub fn asked_by(&self, run: &RunId) -> Result<Option<EventActs>, StoreError> {
+        let (thread, actions) = {
+            let store = self.lock();
+            (store.director_thread()?, store.director_actions()?)
+        };
+        let results = acts::Results::of(actions);
+        Ok(thread
+            .into_iter()
+            .filter_map(|entry| match entry {
+                FactoryBody::DirectorEvent(event)
+                    if event.event == DirectorEventKind::RulingSaved
+                        && event.run.as_ref() == Some(run) =>
+                {
+                    Some(event)
+                }
+                _ => None,
+            })
+            .max_by_key(|event| event.place)
+            .map(|event| EventActs {
+                acts: (0..)
+                    .zip(event.actions)
+                    .map(|(index, act)| {
+                        let held = results.held_at(&event.place, index).cloned();
+                        (act, held)
+                    })
+                    .collect(),
+            }))
     }
 
     pub fn entry(&self, happened: Happened) -> impl FnOnce(Stamp) -> FactoryBody + use<> {
@@ -131,7 +165,12 @@ impl DirectorThread {
             event,
             text,
             work,
+            actions,
         } = happened;
+        let actions = actions
+            .into_iter()
+            .map(|act| acts::hidden(act, &*self.hide))
+            .collect();
         let event = match event {
             DirectorEventKind::ConversationRebuilt { reason } => {
                 DirectorEventKind::ConversationRebuilt {
@@ -152,6 +191,7 @@ impl DirectorThread {
             event,
             text,
             work,
+            actions,
         }
     }
 
@@ -304,8 +344,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use foundry_proto::director_thread::{
-        DirectorAnswer, DirectorEventKind, DirectorMessageId, DirectorQuote, DirectorWork,
-        ProposedLearning,
+        DirectorAct, DirectorAnswer, DirectorEventKind, DirectorMessageId, DirectorQuote,
+        DirectorWork, ProposedLearning,
     };
     use foundry_proto::factory::{FactoryBody, FactoryRecord, RunId};
     use foundry_proto::ids::{MachineId, ProjectId};
@@ -338,6 +378,7 @@ mod tests {
             event: DirectorEventKind::DraftMade,
             text: text.into(),
             work: None,
+            actions: Vec::new(),
         }
     }
 
@@ -501,6 +542,32 @@ mod tests {
             let json = serde_json::to_string(&body).unwrap();
             assert!(!json.contains(SECRET), "{json}");
         }
+    }
+
+    #[test]
+    fn a_known_secret_is_hidden_in_a_question_an_event_asks_the_council() {
+        let (_dir, store) = open_store();
+        let thread =
+            DirectorThread::new(store.clone(), machine(1), hiding(SECRET), ticking(T0, 1000));
+        let leak = format!("the token is {SECRET}");
+        thread
+            .event(Happened {
+                actions: vec![DirectorAct::Council {
+                    question: leak.clone(),
+                    choices: vec![leak.clone(), leak.clone()],
+                    leaning: 0,
+                    why: leak,
+                    issues: vec![],
+                    runs: vec![],
+                    commit: None,
+                }],
+                ..made("ruled")
+            })
+            .unwrap();
+
+        let stored = serde_json::to_string(&thread.read().unwrap()).unwrap();
+        assert!(stored.contains("the token is "), "{stored}");
+        assert!(!stored.contains(SECRET), "{stored}");
     }
 
     #[test]

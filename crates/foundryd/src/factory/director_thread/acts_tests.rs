@@ -873,6 +873,7 @@ mod when_nothing_is_done {
                 event: DirectorEventKind::DraftMade,
                 text: items.clone(),
                 work: None,
+                actions: Vec::new(),
             }),
             FactoryBody::DirectorSummary(DirectorSummary {
                 place: place(51),

@@ -247,6 +247,7 @@ mod in_a_record_a_build_from_before_reads {
                 event: crate::director_thread::DirectorEventKind::DraftMade,
                 text: "t".into(),
                 work: None,
+                actions: Vec::new(),
             })
             .unwrap()
         };

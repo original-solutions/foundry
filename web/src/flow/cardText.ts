@@ -69,6 +69,7 @@ const ACTIVITY: Record<RunActivity, string | null> = {
   waiting_on_machine: "Waiting for machine",
   waiting_for_turn: "Waiting for session turn",
   waiting_for_director_token: null,
+  council_voting: "The council is voting on a disputed finding",
   unknown: null,
 };
 

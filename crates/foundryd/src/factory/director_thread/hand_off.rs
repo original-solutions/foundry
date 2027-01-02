@@ -760,6 +760,7 @@ mod tests {
             event: DirectorEventKind::DraftEdited,
             text: text.into(),
             work: None,
+            actions: Vec::new(),
         })
     }
 
@@ -883,6 +884,7 @@ mod tests {
                 why: "It nearly passed.".into(),
                 issues: Vec::new(),
                 runs: vec![RunId::new("tom/foundry", 12, 1).unwrap()],
+                commit: None,
             }
         }
 
@@ -1090,7 +1092,7 @@ mod tests {
             panic!("a hand-off sends no session a message")
         }
 
-        fn place_question(&self, _: ProjectId) -> QuestionPlace {
+        fn place_question(&self, _: ProjectId, _: u16) -> QuestionPlace {
             panic!("a hand-off asks the council nothing")
         }
 

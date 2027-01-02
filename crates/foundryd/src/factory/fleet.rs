@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::messages::{COUNCIL_ASK_SINCE, DIRECTOR_SIGHT_SINCE};
+use foundry_proto::messages::DIRECTOR_SIGHT_SINCE;
 use foundry_proto::settings::SharedSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -828,6 +828,7 @@ fn speaks_sight(protocols: &BTreeMap<MachineId, u16>, machine: MachineId) -> boo
 fn too_old_to_ask(
     settings: &SharedSettings,
     protocols: &BTreeMap<MachineId, u16>,
+    since: u16,
 ) -> Option<String> {
     let old: Vec<&str> = settings
         .machines
@@ -835,7 +836,7 @@ fn too_old_to_ask(
         .filter(|machine| {
             protocols
                 .get(&machine.id)
-                .is_some_and(|speaks| *speaks < COUNCIL_ASK_SINCE)
+                .is_some_and(|speaks| *speaks < since)
         })
         .map(|machine| machine.name.as_str())
         .collect();
@@ -992,7 +993,7 @@ impl ThreadSessions for FleetThreads {
         }
     }
 
-    fn place_question(&self, project: ProjectId) -> QuestionPlace {
+    fn place_question(&self, project: ProjectId, since: u16) -> QuestionPlace {
         let Reach { store, peers, .. } = &self.worker.reach;
         let me = peers.me();
         let online = peers.online();
@@ -1009,7 +1010,7 @@ impl ThreadSessions for FleetThreads {
                 return QuestionPlace::Waits(redact(&said));
             }
         };
-        if let Some(old) = too_old_to_ask(&settings, &protocols) {
+        if let Some(old) = too_old_to_ask(&settings, &protocols, since) {
             return QuestionPlace::Never(old);
         }
         self.book.place_question(&view, &settings, project)
@@ -3641,6 +3642,8 @@ mod tests {
 
         #[test]
         fn a_listed_machine_known_to_be_too_old_keeps_the_council_from_being_asked() {
+            use foundry_proto::messages::{COUNCIL_ASK_SINCE, RULING_COUNCIL_SINCE};
+
             let (old, new, unknown) = (
                 MachineId::random(),
                 MachineId::random(),
@@ -3663,11 +3666,18 @@ mod tests {
             let protocols =
                 BTreeMap::from([(old, COUNCIL_ASK_SINCE - 1), (new, COUNCIL_ASK_SINCE)]);
             assert_eq!(
-                too_old_to_ask(&settings, &protocols),
+                too_old_to_ask(&settings, &protocols, COUNCIL_ASK_SINCE),
                 Some("mac runs a Foundry too old to ask the council; update it".to_owned())
             );
             settings.machines.remove(0);
-            assert_eq!(too_old_to_ask(&settings, &protocols), None);
+            assert_eq!(
+                too_old_to_ask(&settings, &protocols, COUNCIL_ASK_SINCE),
+                None
+            );
+            assert_eq!(
+                too_old_to_ask(&settings, &protocols, RULING_COUNCIL_SINCE),
+                Some("vps runs a Foundry too old to ask the council; update it".to_owned())
+            );
         }
 
         #[test]

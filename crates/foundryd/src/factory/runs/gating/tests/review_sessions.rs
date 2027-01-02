@@ -4971,6 +4971,817 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                     }
                 }
 
+                mod the_council_is_asked {
+                    use foundry_proto::director_thread::{
+                        CouncilAsked, CouncilVote, DirectorAct, DirectorAction,
+                        DirectorActionState, DirectorEvent, DirectorEventKind, DirectorMessageId,
+                    };
+                    use foundry_proto::factory::{FactoryBody, IssueKey, Provider};
+                    use foundry_proto::settings::{CouncilSeat, SharedSettings};
+
+                    use super::*;
+                    use crate::factory::decision::{Asked, Decided};
+                    use crate::factory::github::{DirectorPoster, DirectorPosting, IssueComment};
+                    use crate::factory::lifecycle::State;
+                    use crate::factory::runs::question::{Told, last};
+                    use crate::factory::runs::ruling_council::{STANDS, WAITS, WRONG};
+
+                    const BOTH: &str = "F1 is wrong: the test already covers it.\nF2 is wrong: the doc says so.\n\nFACTORY-STOP: stuck";
+                    const UNSURE: &str = "ruling F1 unsure: the spec says nothing\n";
+                    const MODELS: [&str; 3] = ["fable", "opus", "sonnet"];
+
+                    type Posted = Arc<Mutex<Vec<String>>>;
+
+                    #[derive(Debug, Clone, Default)]
+                    struct Desk {
+                        posted: Posted,
+                        fails: Arc<Mutex<Option<TrackerError>>>,
+                    }
+
+                    impl DirectorPoster for Desk {
+                        fn login(&self) -> &str {
+                            ARB
+                        }
+
+                        fn post_pr_comment(
+                            &self,
+                            _: &str,
+                            pr: u64,
+                            body: &str,
+                        ) -> Result<String, TrackerError> {
+                            assert_eq!(pr, 12);
+                            if let Some(error) = self.fails.lock().unwrap().clone() {
+                                return Err(error);
+                            }
+                            self.posted.lock().unwrap().push(self.as_posted(body)?);
+                            Ok(RULED.into())
+                        }
+
+                        fn pr_comments(
+                            &self,
+                            _: &str,
+                            pr: u64,
+                        ) -> Result<Vec<IssueComment>, TrackerError> {
+                            assert_eq!(pr, 12);
+                            Ok(self
+                                .posted
+                                .lock()
+                                .unwrap()
+                                .iter()
+                                .zip(1..)
+                                .map(|(body, id)| IssueComment {
+                                    id,
+                                    author: Some(ARB.into()),
+                                    body: body.clone(),
+                                    created_at: "2026-10-04T10:30:00Z".into(),
+                                })
+                                .collect())
+                        }
+
+                        fn post_comment(
+                            &self,
+                            _: &str,
+                            _: IssueKey,
+                            _: &str,
+                        ) -> Result<String, TrackerError> {
+                            panic!("the council's ruling comments on no issue")
+                        }
+
+                        fn issue_comments(
+                            &self,
+                            _: &str,
+                            _: IssueKey,
+                        ) -> Result<Vec<IssueComment>, TrackerError> {
+                            panic!("the council's ruling reads no issue's comments")
+                        }
+
+                        fn move_label(
+                            &self,
+                            _: &str,
+                            _: IssueKey,
+                            _: State,
+                            _: State,
+                        ) -> Result<(), TrackerError> {
+                            panic!("the council's ruling moves no label")
+                        }
+                    }
+
+                    struct Seated {
+                        flow: Flow,
+                        desk: Desk,
+                    }
+
+                    fn seated() -> SharedSettings {
+                        let mut settings = shared();
+                        settings.council.members = MODELS
+                            .iter()
+                            .map(|model| CouncilSeat {
+                                model: Some((*model).to_owned()),
+                                ..CouncilSeat::default()
+                            })
+                            .collect();
+                        settings
+                    }
+
+                    fn with_a_desk(mut flow: Flow) -> Seated {
+                        let desk = Desk::default();
+                        let used = desk.clone();
+                        flow.rig.tracker =
+                            Hiding::new(flow.hub.clone(), Arc::new(|text: &str| text.to_string()))
+                                .with_poster(Arc::new(|| {
+                                    Ok(Poster {
+                                        login: BOT.into(),
+                                        token: TOKEN.into(),
+                                    })
+                                }))
+                                .with_arbiter_poster(Arc::new(|| {
+                                    Ok(Poster {
+                                        login: ARB.into(),
+                                        token: ARB_TOKEN.into(),
+                                    })
+                                }))
+                                .with_director_poster(DirectorPosting::new(
+                                    || Ok(()),
+                                    || {
+                                        panic!(
+                                            "a named Director never posts with the project's own"
+                                        )
+                                    },
+                                ))
+                                .with_ruling_poster(Arc::new(move |poster| {
+                                    assert_eq!(poster.login, ARB);
+                                    Arc::new(used.clone())
+                                }));
+                        Seated { flow, desk }
+                    }
+
+                    fn one() -> Seated {
+                        let mut flow = arbitrated();
+                        placed(&mut flow);
+                        with_a_desk(flow)
+                    }
+
+                    fn two() -> Seated {
+                        let mut flow = arbitrated();
+                        flow.started();
+                        assert_eq!(
+                            flow.finishes(ReviewState::Done, Some(two_found(1))),
+                            sent_back_at(1)
+                        );
+                        let step = stops(&mut flow, BOTH);
+                        let BuildStep::Ruling(Ruling::Ask(asked)) = step else {
+                            panic!("the stop did not ask for a ruling: {step:?}");
+                        };
+                        flow.rig.worker.on_create(Ok(arb_ws(1)));
+                        assert_eq!(rule(&flow, &asked), GateStep::Running);
+                        fleet(&mut flow, 2, &[1], None);
+                        with_a_desk(flow)
+                    }
+
+                    fn waits() -> GateStep {
+                        GateStep::Waiting {
+                            reason: WAITS.into(),
+                        }
+                    }
+
+                    impl Seated {
+                        fn try_pass(
+                            &self,
+                            settings: &SharedSettings,
+                        ) -> Result<GateStep, RunError> {
+                            let BuildStep::Ruling(ruled) =
+                                building::advance(&self.flow.ruled().ctx(), &self.flow.run)
+                                    .unwrap()
+                            else {
+                                panic!("the build pass did not hand the run to the arbiter");
+                            };
+                            ruling::advance(
+                                &self.flow.ruled().ctx(),
+                                &self.flow.run,
+                                settings,
+                                &mut open_slots(),
+                                &Alone,
+                                &ruled,
+                            )
+                        }
+
+                        fn pass(&self) -> GateStep {
+                            self.try_pass(&seated()).unwrap()
+                        }
+
+                        fn rules(&self, lines: &str) -> GateStep {
+                            self.rules_with(lines, &seated())
+                        }
+
+                        fn rules_with(&self, lines: &str, settings: &SharedSettings) -> GateStep {
+                            self.flow.arbiter.on_arbiter_read(Ok(RulingRead {
+                                state: RulingState::Done,
+                                result: Some(lines.into()),
+                                head: HEAD.into(),
+                                status: Vec::new(),
+                                transcript: None,
+                            }));
+                            self.try_pass(settings).unwrap()
+                        }
+
+                        fn events(&self) -> Vec<DirectorEvent> {
+                            self.flow
+                                .rig
+                                .ledger
+                                .director_thread()
+                                .read()
+                                .unwrap()
+                                .into_iter()
+                                .filter_map(|body| match body {
+                                    FactoryBody::DirectorEvent(event) => Some(event),
+                                    _ => None,
+                                })
+                                .collect()
+                        }
+
+                        fn questions(&self) -> Vec<DirectorAct> {
+                            self.events()
+                                .into_iter()
+                                .flat_map(|event| event.actions)
+                                .collect()
+                        }
+
+                        fn ends(
+                            &self,
+                            index: u32,
+                            state: DirectorActionState,
+                            council: Option<CouncilAsked>,
+                        ) {
+                            let event = self
+                                .events()
+                                .into_iter()
+                                .find(|event| !event.actions.is_empty())
+                                .expect("no question was asked");
+                            let act = event.actions[usize::try_from(index).unwrap()].clone();
+                            self.flow.rig.ledger.write_body(FactoryBody::DirectorAction(
+                                DirectorAction {
+                                    message: DirectorMessageId(uuid::Uuid::nil()),
+                                    reply: event.place,
+                                    index,
+                                    at: event.at,
+                                    act,
+                                    before: None,
+                                    releases: Vec::new(),
+                                    result: None,
+                                    state,
+                                    council,
+                                },
+                            ));
+                        }
+
+                        fn votes(&self, index: u32, choices: [Option<u32>; 3]) {
+                            let decided = choices[0]
+                                .filter(|first| choices.iter().all(|it| *it == Some(*first)));
+                            let votes = MODELS
+                                .iter()
+                                .zip(choices)
+                                .map(|(model, choice)| CouncilVote {
+                                    member: (*model).to_owned(),
+                                    provider: Provider::Claude,
+                                    model: (*model).to_owned(),
+                                    choice,
+                                    why: format!("{model} read the test"),
+                                })
+                                .collect();
+                            self.ends(
+                                index,
+                                DirectorActionState::Done,
+                                Some(CouncilAsked {
+                                    votes,
+                                    decided,
+                                    ..CouncilAsked::default()
+                                }),
+                            );
+                        }
+
+                        fn posted(&self) -> Vec<String> {
+                            self.desk.posted.lock().unwrap().clone()
+                        }
+
+                        fn kept(&self) -> Asked {
+                            match last(&self.flow.rig.events(&self.flow.run)) {
+                                Some(Told::Asked(asked)) => asked,
+                                other => panic!("{other:?}"),
+                            }
+                        }
+
+                        fn went_to_the_person(&self, step: &GateStep) -> String {
+                            stuck_as(&self.flow, step, "arbiter-unsure");
+                            assert!(self.posted().is_empty(), "{:?}", self.posted());
+                            never_leaks(&self.flow);
+                            self.flow
+                                .rig
+                                .sim
+                                .comments()
+                                .into_iter()
+                                .find(|comment| comment.contains("foundry-decision"))
+                                .expect("no question to the person")
+                        }
+
+                        fn said_so_far(&self) -> usize {
+                            self.flow.rig.sim.comments().len()
+                        }
+                    }
+
+                    #[test]
+                    fn an_unsure_ruling_is_asked_of_the_council_before_a_person() {
+                        let it = one();
+                        let before = it.said_so_far();
+                        assert_eq!(it.rules(UNSURE), waits());
+                        let asked = it.questions();
+                        let [
+                            DirectorAct::Council {
+                                question,
+                                choices,
+                                leaning,
+                                why,
+                                runs,
+                                commit,
+                                issues,
+                            },
+                        ] = asked.as_slice()
+                        else {
+                            panic!("{asked:?}");
+                        };
+                        assert_eq!(choices, &[STANDS, WRONG]);
+                        assert_eq!(*leaning, 0);
+                        assert_eq!(why, "the spec says nothing");
+                        assert_eq!(runs, std::slice::from_ref(&it.flow.run));
+                        assert_eq!(issues.len(), 1);
+                        assert_eq!(issues[0].issue, it.flow.run.issue());
+                        assert_eq!(commit.as_deref(), Some(HEAD));
+                        assert!(question.contains("finding F1 is disputed"), "{question}");
+                        assert!(
+                            question.contains("the test already covers it"),
+                            "{question}"
+                        );
+                        assert!(!question.contains("the spec says nothing"), "{question}");
+                        assert_eq!(it.said_so_far(), before);
+                        assert!(!has_step(&it.flow.rig, &it.flow.run, "stuck"));
+                        assert!(
+                            it.flow
+                                .rig
+                                .sim
+                                .labels()
+                                .iter()
+                                .all(|it| it != "factory:stuck")
+                        );
+                    }
+
+                    #[test]
+                    fn a_later_pass_waits_and_asks_no_second_time() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        for _ in 0..3 {
+                            assert_eq!(it.pass(), waits());
+                        }
+                        it.ends(0, DirectorActionState::Asked, Some(CouncilAsked::default()));
+                        assert_eq!(it.pass(), waits());
+                        assert_eq!(it.questions().len(), 1);
+                    }
+
+                    #[test]
+                    fn a_council_that_agrees_the_finding_is_wrong_lets_the_run_go_on() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        let posted = it.posted();
+                        assert_eq!(posted.len(), 1);
+                        assert!(
+                            posted[0].contains(
+                                "The council decided F1. An instructor's comment changes it."
+                            ),
+                            "{}",
+                            posted[0]
+                        );
+                        assert!(
+                            posted[0].contains(
+                                "settle F1: The council decided this. fable: fable read the test"
+                            ),
+                            "{}",
+                            posted[0]
+                        );
+                        assert!(!has_step(&it.flow.rig, &it.flow.run, "stuck"));
+                        assert_eq!(last(&it.flow.rig.events(&it.flow.run)), None);
+                        let saved: Vec<String> = it
+                            .events()
+                            .into_iter()
+                            .filter(|event| event.event == DirectorEventKind::RulingSaved)
+                            .map(|event| event.text)
+                            .collect();
+                        assert_eq!(saved.len(), 2);
+                        assert!(saved[1].contains("The council decided this."), "{saved:?}");
+                        never_leaks(&it.flow);
+                    }
+
+                    #[test]
+                    fn a_council_that_agrees_the_finding_stands_sends_it_back() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(1); 3]);
+                        assert_eq!(it.pass(), sent_back_at(1));
+                        let posted = it.posted();
+                        assert_eq!(posted.len(), 1);
+                        assert!(
+                            posted[0].contains("- F1: The council decided this."),
+                            "{}",
+                            posted[0]
+                        );
+                        assert!(!posted[0].contains("settle F1"), "{}", posted[0]);
+                    }
+
+                    #[test]
+                    fn a_split_council_leaves_it_to_the_person_with_each_choice_and_reason() {
+                        for choices in [
+                            [Some(2), Some(2), Some(1)],
+                            [Some(2), None, Some(2)],
+                            [None; 3],
+                        ] {
+                            let it = one();
+                            it.rules(UNSURE);
+                            it.votes(0, choices);
+                            let step = it.pass();
+                            let comment = it.went_to_the_person(&step);
+                            let council = &it.kept().about[0].council;
+                            for (model, choice) in MODELS.iter().zip(choices) {
+                                let chose = match choice {
+                                    Some(1) => format!("1, {STANDS}"),
+                                    Some(_) => format!("2, {WRONG}"),
+                                    None => "the person decides".into(),
+                                };
+                                let line = format!(
+                                    "- {model} chose {chose}. Its reason: {model} read the test"
+                                );
+                                assert!(council.contains(&line), "{line} in {council}");
+                                assert!(comment.contains(&line), "{line} in {comment}");
+                            }
+                            assert!(comment.contains("The council did not agree."), "{comment}");
+                            assert!(comment.contains("the spec says nothing"), "{comment}");
+                        }
+                    }
+
+                    #[test]
+                    fn a_council_that_could_not_run_leaves_it_to_the_person_with_the_reason() {
+                        for state in [
+                            DirectorActionState::Refused {
+                                reason: "no machine took the question".into(),
+                            },
+                            DirectorActionState::Unknown {
+                                reason: "no machine took the question".into(),
+                            },
+                        ] {
+                            let it = one();
+                            it.rules(UNSURE);
+                            it.ends(0, state, None);
+                            let step = it.pass();
+                            let comment = it.went_to_the_person(&step);
+                            assert!(
+                                comment.contains("no machine took the question"),
+                                "{comment}"
+                            );
+                        }
+                    }
+
+                    #[test]
+                    fn too_few_members_ask_no_council_and_the_person_is_told_why() {
+                        let mut alike = seated();
+                        for member in &mut alike.council.members {
+                            member.model = Some("fable".into());
+                        }
+                        let it = one();
+                        let step = it.rules_with(UNSURE, &alike);
+                        let comment = it.went_to_the_person(&step);
+                        assert!(
+                            comment.contains(
+                                "The council was not asked: it needs at least two members on different models."
+                            ),
+                            "{comment}"
+                        );
+                        assert!(it.questions().is_empty());
+                    }
+
+                    #[test]
+                    fn a_sure_ruling_is_never_asked() {
+                        for (word, step) in
+                            [("wrong", GateStep::NotReady), ("stands", sent_back_at(1))]
+                        {
+                            let it = one();
+                            assert_eq!(
+                                it.rules(&format!("comment {RULED}\nruling F1 {word}: it is so\n")),
+                                step
+                            );
+                            assert!(it.questions().is_empty());
+                        }
+                    }
+
+                    #[test]
+                    fn a_finding_the_director_may_not_rule_on_is_never_asked() {
+                        type Change = fn(&mut Flow);
+                        let may_not: [(&str, Change); 3] = [
+                            ("a council's own finding", |flow| {
+                                flow.rig.config.review = crate::factory::config::Review::Council;
+                            }),
+                            ("no review gate", |flow| flow.rig.config.review_gate = false),
+                            ("Disputed finding off", |flow| {
+                                flow.rig.settings.director.disputed_finding =
+                                    DisputedFindingMode::Off;
+                            }),
+                        ];
+                        for (name, change) in may_not {
+                            let mut flow = arbitrated();
+                            flow.started();
+                            assert_eq!(
+                                flow.finishes(ReviewState::Done, Some(two_found(1))),
+                                sent_back_at(1)
+                            );
+                            change(&mut flow);
+                            let step = stops(&mut flow, BOTH);
+                            assert!(!matches!(step, BuildStep::Ruling(_)), "{name}: {step:?}");
+                            let it = with_a_desk(flow);
+                            assert!(it.questions().is_empty(), "{name}");
+                            assert_eq!(arbiter_calls(&it.flow), 0, "{name}");
+                        }
+                    }
+
+                    #[test]
+                    fn a_newer_ruling_of_another_run_leaves_this_runs_votes_alone() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        let mut other = it
+                            .events()
+                            .into_iter()
+                            .find(|event| !event.actions.is_empty())
+                            .expect("no question was asked");
+                        other.run = Some(RunId::new("acme/other", 99, 1).unwrap());
+                        other.place.seq += 1_000;
+                        other.actions.clear();
+                        it.votes(0, [Some(2); 3]);
+                        it.flow
+                            .rig
+                            .ledger
+                            .write_body(FactoryBody::DirectorEvent(other));
+                        it.pass();
+                        assert_eq!(it.posted().len(), 1);
+                    }
+
+                    #[test]
+                    fn the_board_asks_the_person_only_once_the_council_has_ended() {
+                        use crate::factory::runs::activity::decision_now;
+                        let it = one();
+                        it.rules(UNSURE);
+                        assert_eq!(decision_now(&it.flow.rig.events(&it.flow.run)), None);
+                        it.votes(0, [Some(2), Some(1), Some(2)]);
+                        it.pass();
+                        let decision = decision_now(&it.flow.rig.events(&it.flow.run))
+                            .expect("the board asks nothing");
+                        let asks: Vec<&str> =
+                            decision.questions.iter().map(|asked| &*asked.id).collect();
+                        assert_eq!(asks, ["F1"]);
+                    }
+
+                    #[test]
+                    fn each_unsure_finding_is_its_own_question_and_all_must_be_decided() {
+                        let it = two();
+                        it.rules(
+                            "ruling F1 unsure: the spec says nothing\nruling F2 unsure: nor does the doc\n",
+                        );
+                        assert_eq!(it.questions().len(), 2);
+                        it.votes(0, [Some(2); 3]);
+                        assert_eq!(it.pass(), waits());
+                        it.votes(1, [Some(2), Some(2), Some(1)]);
+                        let step = it.pass();
+                        let comment = it.went_to_the_person(&step);
+                        let kept = it.kept();
+                        assert_eq!(kept.questions.len(), 1);
+                        assert_eq!(kept.questions[0].id, "F2");
+                        let [Decided { id, stands, reason }] = kept.decided.as_slice() else {
+                            panic!("{:?}", kept.decided);
+                        };
+                        assert_eq!((id.as_str(), *stands), ("F1", false));
+                        assert!(reason.starts_with("The council decided this."), "{reason}");
+                        assert!(!comment.contains("settle F1"), "{comment}");
+                    }
+
+                    #[test]
+                    fn a_sure_ruling_beside_the_councils_is_posted_with_it() {
+                        let it = two();
+                        it.rules(
+                            "ruling F1 unsure: the spec says nothing\nruling F2 stands: the case is open\n",
+                        );
+                        assert_eq!(it.questions().len(), 1);
+                        it.votes(0, [Some(2); 3]);
+                        assert_eq!(it.pass(), sent_back_at(1));
+                        let posted = it.posted();
+                        assert_eq!(posted.len(), 1);
+                        for line in [
+                            "settle F1: The council",
+                            "- F2: the case is open",
+                            "The council decided F1.",
+                        ] {
+                            assert!(posted[0].contains(line), "{line} in {}", posted[0]);
+                        }
+                    }
+
+                    #[test]
+                    fn a_post_that_got_no_answer_is_tried_again_and_posted_once() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        *it.desk.fails.lock().unwrap() = Some(TrackerError::Timeout {
+                            command: "gh api".into(),
+                            seconds: 60,
+                        });
+                        assert!(it.try_pass(&seated()).is_err());
+                        assert!(!has_step(&it.flow.rig, &it.flow.run, "stuck"));
+                        *it.desk.fails.lock().unwrap() = None;
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        assert_eq!(it.posted().len(), 1);
+                    }
+
+                    #[test]
+                    fn a_ruling_already_posted_is_not_posted_again() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        let ruling = crate::factory::arbiter::Ruling {
+                            id: "F1".into(),
+                            verdict: crate::factory::arbiter::Verdict::Wrong,
+                            reason: "The council decided this.".into(),
+                        };
+                        it.desk.posted.lock().unwrap().push(
+                            crate::factory::arbiter::comment_noting(
+                                &it.flow.run,
+                                1,
+                                HEAD,
+                                &[ruling],
+                                "",
+                            ),
+                        );
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        assert_eq!(it.posted().len(), 1);
+                    }
+
+                    fn ruled_by_a_login_a_build_session_holds() -> Seated {
+                        let mut it = one();
+                        it.flow.rig.project.logins.push(ARB.into());
+                        it.flow.rig.settings.project.director = String::new();
+                        reads_settles(&mut it.flow, 2, &[1]);
+                        it
+                    }
+
+                    fn says_the_council_decided(it: &Seated, reason: &str) -> String {
+                        crate::factory::arbiter::comment_noting(
+                            &it.flow.run,
+                            1,
+                            HEAD,
+                            &[crate::factory::arbiter::Ruling {
+                                id: "F1".into(),
+                                verdict: crate::factory::arbiter::Verdict::Wrong,
+                                reason: reason.into(),
+                            }],
+                            "",
+                        )
+                    }
+
+                    #[test]
+                    fn a_ruling_a_build_session_could_have_posted_is_not_taken_as_the_councils() {
+                        let it = ruled_by_a_login_a_build_session_holds();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        let forged = says_the_council_decided(&it, "The build session says so.");
+                        it.desk.posted.lock().unwrap().push(forged.clone());
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        let posted = it.posted();
+                        assert_eq!(posted.len(), 2, "{posted:?}");
+                        assert_ne!(posted[1], forged);
+                        assert!(posted[1].contains("settle F1"), "{posted:?}");
+                    }
+
+                    #[test]
+                    fn the_councils_own_words_by_a_login_a_build_session_holds_are_posted_once() {
+                        let first = {
+                            let it = one();
+                            it.rules(UNSURE);
+                            it.votes(0, [Some(2); 3]);
+                            it.pass();
+                            it.posted().remove(0)
+                        };
+                        let it = ruled_by_a_login_a_build_session_holds();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.desk
+                            .posted
+                            .lock()
+                            .unwrap()
+                            .push(first.replace('\n', "\r\n"));
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        assert_eq!(it.posted().len(), 1, "{:#?}", it.posted());
+                    }
+
+                    #[test]
+                    fn a_post_that_landed_with_its_answer_lost_is_not_posted_again() {
+                        let first = {
+                            let it = one();
+                            it.rules(UNSURE);
+                            it.votes(0, [Some(2); 3]);
+                            it.pass();
+                            it.posted().remove(0)
+                        };
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.desk.posted.lock().unwrap().push(first);
+                        assert_eq!(it.pass(), GateStep::NotReady);
+                        assert_eq!(it.posted().len(), 1, "{:#?}", it.posted());
+                    }
+
+                    #[test]
+                    fn a_post_github_refuses_leaves_it_to_the_person() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        *it.desk.fails.lock().unwrap() = Some(TrackerError::NotFound {
+                            command: "gh api".into(),
+                            status: 1,
+                            stderr: "HTTP 404".into(),
+                        });
+                        let step = it.pass();
+                        let comment = it.went_to_the_person(&step);
+                        assert!(
+                            comment.contains("The council's decision was not posted: "),
+                            "{comment}"
+                        );
+                        assert_eq!(it.kept().questions.len(), 1);
+                        assert!(it.kept().decided.is_empty());
+                    }
+
+                    #[test]
+                    fn a_head_that_moved_while_the_council_voted_posts_nothing() {
+                        let it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.flow
+                            .hub
+                            .set_pull(12, draft_on("fedcba9876543210fedcba9876543210fedcba98"));
+                        it.pass();
+                        assert!(it.posted().is_empty(), "{:?}", it.posted());
+                    }
+
+                    #[test]
+                    fn disputed_finding_turned_off_ends_the_wait_with_the_person() {
+                        let mut it = one();
+                        it.rules(UNSURE);
+                        it.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        let step = it.pass();
+                        it.went_to_the_person(&step);
+                    }
+
+                    fn goes_to_the_person_undecided(it: &Seated, questions: usize, why: &str) {
+                        let step = it.pass();
+                        let comment = it.went_to_the_person(&step);
+                        assert!(
+                            comment.contains("The council's decision was not posted: "),
+                            "{comment}"
+                        );
+                        assert!(comment.contains(why), "{comment}");
+                        assert_eq!(it.kept().questions.len(), questions);
+                        assert!(it.kept().decided.is_empty(), "{:?}", it.kept().decided);
+                    }
+
+                    #[test]
+                    fn a_decision_made_before_disputed_finding_was_turned_off_is_not_posted() {
+                        let mut it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        goes_to_the_person_undecided(&it, 1, "turned off");
+                    }
+
+                    #[test]
+                    fn a_decision_made_before_the_director_was_paused_is_not_posted() {
+                        let mut it = one();
+                        it.rules(UNSURE);
+                        it.votes(0, [Some(2); 3]);
+                        it.flow.rig.settings.director.paused = true;
+                        goes_to_the_person_undecided(&it, 1, "paused");
+                    }
+
+                    #[test]
+                    fn a_decided_finding_beside_an_unfinished_one_is_asked_too_when_turned_off() {
+                        let mut it = two();
+                        it.rules("ruling F1 unsure: the spec says nothing\nruling F2 unsure: nor does the doc\n");
+                        it.votes(0, [Some(2); 3]);
+                        it.flow.rig.settings.director.disputed_finding = DisputedFindingMode::Off;
+                        goes_to_the_person_undecided(&it, 2, "turned off");
+                    }
+                }
+
                 mod an_earlier_attempts_ruling {
                     use super::*;
                     use crate::factory::arbiter::Verdict;

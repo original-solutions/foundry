@@ -90,6 +90,7 @@ function waitingIn(entries: Entry[] | undefined): Set<string> {
 
 function moves(entries: Entry[] | undefined): boolean {
   if (waitingIn(entries).size > 0) return true;
+  if ((entries ?? []).some((entry) => entry.kind === "event" && entry.actions?.some(({ state }) => state === "asked"))) return true;
   const replies = (entries ?? []).filter((entry) => entry.kind === "reply");
   const told = new Set(replies.filter((reply) => reply.follow_up).map((reply) => reply.message));
   const acted = new Set(replies.flatMap(({ decision }) => (decision ? [placeOf(decision.reply, decision.index)] : [])));
@@ -211,6 +212,7 @@ function ThreadEntry({ entry, entries, machines, open, onToggle, children }: { e
         </time>
       </header>
       {entry.kind === "reply" ? <Reply entry={entry} machines={machines} /> : entry.text && <p className={prose}>{entry.text}</p>}
+      {entry.kind === "event" && <Actions lines={entry.actions} machines={machines} />}
       {children}
       {(entry.kind === "event" || entry.kind === "reply") && entry.work !== undefined && <Work entry={entry} machine={entry.work} machines={machines} open={open} onToggle={onToggle} />}
     </article>
@@ -239,19 +241,24 @@ function Reply({ entry, machines }: { entry: DirectorReplyEntry; machines: Props
         </>
       )}
       {entry.state === "unknown" && <p className={prose}>A newer Foundry wrote this reply, and this one cannot read it.</p>}
-      {!!entry.actions?.length && (
-        <ul aria-label="Actions" className="flex flex-col gap-2 border-l-2 border-neutral-800 pl-3 text-xs">
-          {entry.actions.map((line, at) => (
-            <Action key={at} line={line} machines={machines} />
-          ))}
-        </ul>
-      )}
+      <Actions lines={entry.actions} machines={machines} />
       {!!entry.left && <p className="text-xs text-amber-300">{leftOf(entry.left)}</p>}
     </>
   );
 }
 
 const leftOf = (left: number) => `The Director does the first ${DIRECTOR_MOST_ACTIONS} actions of a message. ${left === 1 ? "1 action is" : `${count.format(left)} actions are`} left.`;
+
+function Actions({ lines, machines }: { lines: DirectorActionLine[] | undefined; machines: Props["machines"] }) {
+  if (!lines?.length) return null;
+  return (
+    <ul aria-label="Actions" className="flex flex-col gap-2 border-l-2 border-neutral-800 pl-3 text-xs">
+      {lines.map((line, at) => (
+        <Action key={at} line={line} machines={machines} />
+      ))}
+    </ul>
+  );
+}
 
 function Action({ line, machines }: { line: DirectorActionLine; machines: Props["machines"] }) {
   const { act } = line;
@@ -303,7 +310,7 @@ function Council({ act, asked }: { act: Extract<DirectorAct, { do: "council" }>;
           <li key={at}>{choiceOf(choices, at + 1)}</li>
         ))}
       </ul>
-      <p className="whitespace-pre-line">{`The Director leans to: ${choices[leaning - 1] ?? choiceOf(choices, leaning)}. ${why}`}</p>
+      <p className="whitespace-pre-line">{leaning === 0 ? `The Director was unsure: ${why}` : `The Director leans to: ${choices[leaning - 1] ?? choiceOf(choices, leaning)}. ${why}`}</p>
       {issues.length + runs.length > 0 && (
         <p className="flex flex-wrap gap-x-2">
           About

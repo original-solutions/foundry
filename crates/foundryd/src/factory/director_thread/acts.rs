@@ -215,6 +215,7 @@ fn act(item: Value) -> DirectorAct {
             why,
             issues,
             runs,
+            commit: _,
         }) => match asked_well(&question, &choices, leaning, &why, &issues, &runs) {
             Err(reason) => refused(name, reason.to_owned()),
             Ok(()) => DirectorAct::Council {
@@ -233,6 +234,7 @@ fn act(item: Value) -> DirectorAct {
                     })
                     .collect(),
                 runs,
+                commit: None,
             },
         },
         Ok(act) => act,
@@ -404,6 +406,7 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
             why,
             issues,
             runs,
+            commit,
         } => DirectorAct::Council {
             question: hide(&question),
             choices: choices.iter().map(|choice| hide(choice)).collect(),
@@ -417,6 +420,7 @@ pub(super) fn hidden(act: DirectorAct, hide: &dyn Fn(&str) -> String) -> Directo
                 })
                 .collect(),
             runs,
+            commit,
         },
         DirectorAct::NotTaken { name, reason } => DirectorAct::NotTaken {
             name: hide(&name),
@@ -515,7 +519,11 @@ impl Results {
     }
 
     pub(super) fn held(&self, reply: &DirectorReply, index: u32) -> Option<&DirectorAction> {
-        self.held.get(&(reply.place, index))
+        self.held_at(&reply.place, index)
+    }
+
+    pub fn held_at(&self, place: &Stamp, index: u32) -> Option<&DirectorAction> {
+        self.held.get(&(*place, index))
     }
 
     pub(super) fn hold(&mut self, action: DirectorAction) {

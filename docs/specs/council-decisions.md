@@ -2,7 +2,7 @@
 
 Product: Foundry. The council's first job is to help make decisions. Reviewing pull requests becomes its second job, off until a person turns it on. This turns [council.md](council.md) round: that spec was written for a council that only reviews.
 
-Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, issue 2 is #2785, issue 3 is #2786, issue 4 is #2787 and issue 6 is #2789, and all five are built. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0213](../adr/0213-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom 2026-12-31 (by merging #2780), version 4, and being built: issue 1 of the [Cut](#cut) is #2784, issue 2 is #2785, issue 3 is #2786, issue 4 is #2787 and issue 6 is #2789, and all five are built. The council on an unsure ruling is Cut 7 of [director-acts.md](director-acts.md) (#2795), and is built. Drafted by Claude on 2026-12-31 from Tom's direction in chat, against `main` at `1cad3d0b7`. Not read by the council. Version 2 called the council a built-in plugin, which Foundry no longer has ([ADR 0213](../adr/0213-foundry-has-no-plugins-in-v1.md)). Version 3 answers a review-gate round on the text of version 2. Version 4 builds the parts that had no frame from frames the board already has. See [docs/specs/README.md](README.md) for build status.
 
 ## Why
 
@@ -51,6 +51,7 @@ Each constant is raised by the issue that makes the thing work, and a setting it
 | `COUNCIL_MEMBERS_SINCE` | issue 1 | saving the members and the added lenses, and storing an account on a seat or a member, the council's gate and a project's gate. A machine at it holds these and passes them on, but does not obey them |
 | `COUNCIL_GATE_SINCE` | issue 2 | turning the gate on, a seat on an added lens, and an account on a seat or a member. Issue 2 obeys all three states, so `decides` needs no constant of its own |
 | `COUNCIL_ASK_SINCE` | issue 6 | no setting, only asking a question. While a listed machine is below it, the question goes to the person |
+| `RULING_COUNCIL_SINCE` | Cut 7 of [director-acts.md](director-acts.md) | no setting, only asking about an `unsure` ruling, at a pull request's commit. While a listed machine is below it, the ruling goes to the person |
 | `COUNCIL_FIRST_SINCE` | issue 7 | CD3's project setting |
 
 The council's settings hold the members, the added lenses and the gate's default. `ProjectFactory` holds the project's own gate value, empty to follow the default, and CD3's switch, which has no default to follow.
@@ -146,7 +147,7 @@ Besides the pixel tests:
 - A built-in lens is neither edited nor removed, an added one in use is not removed, and a name in use is refused. A review started before a lens was edited or removed, and sent again after, keeps its question (CD9).
 - With CD3 on, the council is asked before any draft, and when it does not decide the run waits with no answer sent. With it off, only an unsure Director asks.
 - A project's own value that equals a new default stays its own when the default changes again.
-- For each constant that gates a setting, the edit is refused while a listed machine is below it, and such a machine is not listed while the setting is stored. While a listed machine is below `COUNCIL_ASK_SINCE`, a question goes to the person.
+- For each constant that gates a setting, the edit is refused while a listed machine is below it, and such a machine is not listed while the setting is stored. While a listed machine is below `COUNCIL_ASK_SINCE`, a question goes to the person, and while one is below `RULING_COUNCIL_SINCE`, an `unsure` ruling does.
 - A settings copy from before this spec has no members and the gate `off`, and a save that leaves the members, gate, lenses or CD3's switch out keeps them. One whose seats leave the account field out is refused while a stored seat has an account.
 
 ## Cut

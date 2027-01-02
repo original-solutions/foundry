@@ -68,11 +68,11 @@ export type Day = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 
 export type DaysKept = number;
 
-export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "council", question: string, choices: Array<string>, leaning: number, why: string, issues?: Array<DirectorIssue>, runs?: Array<RunId>, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
+export type DirectorAct = { "do": "retry", run: RunId, } | { "do": "resume", run: RunId, message?: string, } | { "do": "answer", run: RunId, text?: string, answers?: Array<GivenAnswer>, } | { "do": "stop", run: RunId, } | { "do": "label", repo: string, issue: IssueKey, label: string, } | { "do": "comment", repo: string, issue: IssueKey, text: string, } | { "do": "close", repo: string, issue: IssueKey, reason: CloseReason, other?: string, why?: string, } | { "do": "message", session: SessionId, text: string, answer?: boolean, } | { "do": "queue_note", repo: string, note: string, } | { "do": "council", question: string, choices: Array<string>, leaning: number, why: string, issues?: Array<DirectorIssue>, runs?: Array<RunId>, commit?: string, } | { "do": "not_taken", name: string, reason: string, } | { "do": "unknown" };
 
 export type DirectorAction = { message: DirectorMessageId, reply: Stamp, index: number, at: string, act: DirectorAct, before?: string, releases?: Array<string>, result?: string, council?: CouncilAsked, } & ({ "state": "asked" } | { "state": "done" } | { "state": "refused", reason: string, } | { "state": "unknown", reason: string, } | { "state": "later" });
 
-export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, };
+export type DirectorEvent = { place: Stamp, at: string, project?: ProjectId, issue?: IssueKey, run?: RunId, event: DirectorEventKind, text: string, work?: DirectorWork, actions?: Array<DirectorAct>, };
 
 export type DirectorEventKind = { "kind": "draft_made" } | { "kind": "draft_edited" } | { "kind": "draft_sent" } | { "kind": "draft_left" } | { "kind": "draft_refused" } | { "kind": "ruling_asked" } | { "kind": "ruling_saved" } | { "kind": "ruling_ended", answer?: RulingEnd, } | { "kind": "conversation_rebuilt", reason: string, } | { "kind": "unknown" };
 
@@ -266,7 +266,7 @@ export type ReviewSession = { pull_request?: number, round: number, persona: str
 
 export type RulingEnd = "before_post" | "posting" | "finished" | "unknown";
 
-export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "unknown";
+export type RunActivity = "setting_up" | "building" | "gate_running" | "gate_slot" | "gate_session" | "checks" | "reviewing" | "sending_back" | "ruling" | "finishing" | "backing_off" | "archiving" | "waiting_on_machine" | "waiting_for_turn" | "waiting_for_director_token" | "council_voting" | "unknown";
 
 export type RunAnswer = { kind: string, text: string, by: string, };
 

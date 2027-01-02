@@ -899,6 +899,7 @@ impl Desk<'_> {
             event: DirectorEventKind::DraftEdited,
             text: text.clone(),
             work: None,
+            actions: Vec::new(),
         })
     }
 

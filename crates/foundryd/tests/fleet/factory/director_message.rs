@@ -111,7 +111,7 @@ impl Drop for Director {
 }
 
 impl Director {
-    async fn start(h: &Harness) -> Self {
+    pub(super) async fn start(h: &Harness) -> Self {
         Self::start_with(h, Arc::new(NoCards)).await
     }
 

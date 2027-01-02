@@ -4282,6 +4282,7 @@ chmod 755 "$bin/grok"
                         transcript: claude.join("gone.jsonl").to_str().unwrap().into(),
                         turn: None,
                     }),
+                    actions: Vec::new(),
                 });
                 node.store
                     .lock()

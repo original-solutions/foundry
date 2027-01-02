@@ -72,6 +72,7 @@ Before A2 or A5 sets a stuck issue ready, skip any whose factory pull request ha
 
 ### B2a. The question, its choices and the comment
 
+- The council's members vote on an `unsure` finding first, and a person is asked only when they do not decide it ([arbiter.md](arbiter.md), A6).
 - For `unsure`, the Director writes one question and its own choices, each a short sentence tagged `settle` or `fix`. With no usable choices, two plain ones stand in: no change is needed, or send it back with an instruction.
 - Certain rulings made beside an `unsure` one are kept. Only the `unsure` findings are asked about.
 - While a question is open, `factory:ready` alone starts no run. The factory answers with a pointer to the question.

@@ -81,6 +81,7 @@ fn asked() -> Asked {
             title: "The draft is lost.".into(),
             reasoning: "The issue does not say how long.".into(),
             objection: "The issue asks for one day.".into(),
+            council: String::new(),
         }],
         report: "I dispute F1 and F2.".into(),
     }
@@ -360,6 +361,23 @@ fn asked_in(case: &Value) -> Asked {
         report: decision::report(said),
         ..asked()
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_board_shows_what_the_council_said_under_the_directors_reasons() {
+    let fleet = fleet(1, &format!("https://github.com/{REPO}"), directed(DIRECTOR)).await;
+    let mut asked = asked();
+    asked.about[0].council = "The council did not agree.\n- opus: wrong".into();
+    unsure_of(&fleet[0], &asked);
+    let (status, shown) = show(&fleet[0]).await;
+    assert_eq!(status, 200, "{shown}");
+    assert_eq!(
+        shown["questions"][0]["reasoning"],
+        format!(
+            "{}\n\nThe council did not agree.\n- opus: wrong",
+            asked.about[0].reasoning
+        )
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

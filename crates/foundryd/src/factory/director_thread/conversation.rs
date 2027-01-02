@@ -596,6 +596,7 @@ impl Conversation {
             event: DirectorEventKind::ConversationRebuilt { reason },
             text: String::new(),
             work: None,
+            actions: Vec::new(),
         })?;
         self.owed = None;
         Ok(())
@@ -2626,6 +2627,7 @@ mod tests {
                     event: DirectorEventKind::DraftSent,
                     text: "Answered.".into(),
                     work: None,
+                    actions: Vec::new(),
                 })
                 .unwrap();
             rig.pass(8 * 24 * 60 * 60 * 1000);
@@ -3709,6 +3711,7 @@ mod tests {
                     event: DirectorEventKind::DraftSent,
                     text: text.into(),
                     work: None,
+                    actions: Vec::new(),
                 })
                 .unwrap();
         }

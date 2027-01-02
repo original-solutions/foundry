@@ -294,6 +294,16 @@ impl Ledger {
         self.store.lock().unwrap().fail(op, times);
     }
 
+    #[cfg(test)]
+    #[cfg(not(macos_check))]
+    pub(crate) fn write_body(&self, body: FactoryBody) {
+        self.store
+            .lock()
+            .unwrap()
+            .write_own_factory(self.me, body)
+            .unwrap();
+    }
+
     pub fn write_telling(
         &self,
         run: &RunId,

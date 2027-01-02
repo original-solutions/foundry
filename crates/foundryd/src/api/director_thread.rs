@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use foundry_proto::director_thread::{
     CouncilAsked, CouncilPlace, DirectorAct, DirectorActionState, DirectorAnswer, DirectorEvent,
-    DirectorEventKind, DirectorMessageId, DirectorReply, DirectorWork,
+    DirectorEventKind, DirectorMessageId, DirectorWork,
 };
 use foundry_proto::factory::{FactoryBody, IssueKey, Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceId};
@@ -228,6 +228,9 @@ struct DirectorEventEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     work: Option<MachineId>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(optional, as = "Option<Vec<DirectorActionLine>>"))]
+    actions: Vec<DirectorActionLine>,
 }
 
 #[derive(Serialize)]
@@ -286,15 +289,18 @@ fn none_left(left: &u32) -> bool {
     *left == 0
 }
 
-fn action_lines(reply: &DirectorReply, results: &Results) -> Vec<DirectorActionLine> {
-    results
-        .each(reply)
-        .map(|(index, act, state)| DirectorActionLine {
-            act: act.clone(),
-            releases: results.releases(reply, index).to_vec(),
-            result: results.said(reply, index).map(str::to_owned),
-            council: results.council(reply, index).cloned(),
-            state: known(state),
+fn action_lines(place: &Stamp, acts: &[DirectorAct], results: &Results) -> Vec<DirectorActionLine> {
+    (0..)
+        .zip(acts)
+        .map(|(index, act)| {
+            let held = results.held_at(place, index);
+            DirectorActionLine {
+                act: act.clone(),
+                releases: held.map(|held| held.releases.clone()).unwrap_or_default(),
+                result: held.and_then(|held| held.result.clone()),
+                council: held.and_then(|held| held.council.clone()),
+                state: held.map_or(DirectorActionState::Asked, |held| known(&held.state)),
+            }
         })
         .collect()
 }
@@ -392,9 +398,9 @@ fn entries(
     thread
         .into_iter()
         .filter_map(|body| match body {
-            FactoryBody::DirectorEvent(event) => {
-                Some(DirectorThreadEntry::Event(event_entry(event, names)))
-            }
+            FactoryBody::DirectorEvent(event) => Some(DirectorThreadEntry::Event(event_entry(
+                event, names, results,
+            ))),
             FactoryBody::DirectorMessage(message) => {
                 Some(DirectorThreadEntry::Message(DirectorMessageEntry {
                     stamp: message.place,
@@ -405,7 +411,7 @@ fn entries(
             }
             FactoryBody::DirectorReply(reply) => {
                 let asked = asked.get(&reply.message)?.clone();
-                let actions = action_lines(&reply, results);
+                let actions = action_lines(&reply.place, &reply.actions, results);
                 Some(DirectorThreadEntry::Reply(DirectorReplyEntry {
                     stamp: reply.place,
                     at: reply.at,
@@ -449,8 +455,13 @@ fn entries(
         .collect()
 }
 
-fn event_entry(event: DirectorEvent, names: &HashMap<ProjectId, String>) -> DirectorEventEntry {
+fn event_entry(
+    event: DirectorEvent,
+    names: &HashMap<ProjectId, String>,
+    results: &Results,
+) -> DirectorEventEntry {
     DirectorEventEntry {
+        actions: action_lines(&event.place, &event.actions, results),
         stamp: event.place,
         at: event.at,
         project: event.project,
@@ -1009,6 +1020,7 @@ mod tests {
                 event: DirectorEventKind::DraftMade,
                 text: text.into(),
                 work: None,
+                actions: Vec::new(),
             }
         }
 
@@ -1289,6 +1301,7 @@ mod tests {
                     why: "I think so.".into(),
                     issues: Vec::new(),
                     runs: vec![RunId::new("acme/app", 7, 1).unwrap()],
+                    commit: None,
                 };
                 let place = Stamp { seq: 2, by: me };
                 let reply = |place, actions, decision| {
@@ -1353,6 +1366,82 @@ mod tests {
                 assert_eq!(
                     entries[2]["decision"],
                     json!({ "reply": { "seq": place.seq, "by": place.by }, "index": 0 })
+                );
+            }
+        }
+
+        mod a_rulings_question {
+            use foundry_proto::director_thread::{
+                CouncilAsked, CouncilVote, DirectorAct, DirectorAction, DirectorActionState,
+            };
+
+            use super::*;
+
+            #[tokio::test]
+            async fn an_event_shows_its_question_its_votes_and_what_was_decided() {
+                let served = Served::new().await;
+                let me = served.me;
+                let place = Stamp { seq: 1, by: me };
+                let run = RunId::new("acme/app", 7, 1).unwrap();
+                let council = DirectorAct::Council {
+                    question: "Does the finding stand?".into(),
+                    choices: vec!["The finding stands".into(), "The finding is wrong".into()],
+                    leaning: 0,
+                    why: "The spec says nothing.".into(),
+                    issues: Vec::new(),
+                    runs: vec![run.clone()],
+                    commit: Some("4f1c2d3e4a5b60718293a4b5c6d7e8f901234567".into()),
+                };
+                served.own(FactoryBody::DirectorEvent(DirectorEvent {
+                    place,
+                    at: AT.into(),
+                    project: None,
+                    issue: None,
+                    run: Some(run),
+                    event: DirectorEventKind::RulingSaved,
+                    text: "F1 is unsure.".into(),
+                    work: None,
+                    actions: vec![council.clone()],
+                }));
+                let asked = served.entries().await;
+                assert_eq!(asked[0]["actions"][0]["state"], "asked");
+                assert_eq!(asked[0]["actions"][0]["act"]["leaning"], 0);
+                assert_eq!(asked[0]["actions"][0].get("council"), None);
+
+                served.own(FactoryBody::DirectorAction(DirectorAction {
+                    message: message_id(5),
+                    reply: place,
+                    index: 0,
+                    at: AT.into(),
+                    act: council,
+                    before: None,
+                    releases: Vec::new(),
+                    result: None,
+                    council: Some(CouncilAsked {
+                        votes: vec![CouncilVote {
+                            member: "Member 01".into(),
+                            provider: Provider::Claude,
+                            model: "opus".into(),
+                            choice: Some(2),
+                            why: "The test covers it.".into(),
+                        }],
+                        decided: Some(2),
+                        ..CouncilAsked::default()
+                    }),
+                    state: DirectorActionState::Done,
+                }));
+                let ended = served.entries().await;
+                assert_eq!(ended[0]["kind"], "event");
+                assert_eq!(ended[0]["actions"][0]["state"], "done");
+                assert_eq!(
+                    ended[0]["actions"][0]["council"],
+                    json!({
+                        "votes": [{
+                            "member": "Member 01", "provider": "claude", "model": "opus",
+                            "choice": 2, "why": "The test covers it.",
+                        }],
+                        "decided": 2,
+                    })
                 );
             }
         }

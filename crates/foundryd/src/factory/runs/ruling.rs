@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use foundry_proto::director_thread::{DirectorEventKind, DirectorWork, RulingEnd};
+use foundry_proto::director_thread::{DirectorAct, DirectorEventKind, DirectorWork, RulingEnd};
 use foundry_proto::factory::{Provider, RunEvent, RunId};
 use foundry_proto::ids::SessionId;
 use foundry_proto::messages::{
@@ -13,15 +13,17 @@ use super::super::ledger::steps::{QueuedKind, Ruled, Ruling as StepRuling, Step}
 use super::gating::{GateStep, UNSEEN_PASSES};
 use super::progress::{Seen, read_progress, resume_interrupted, step_text};
 use super::round::stuck_step;
+use super::ruling_council::{self, Answer, Council, Disputed};
 use super::stuck::StuckCode;
 use super::{
     RunContext, RunError, Stop, go_stuck, progress_from, question, recorded_reason, session_id,
 };
 use crate::factory::arbiter::{self, Failure, Posted, Verdict};
+use crate::factory::council::ready;
 use crate::factory::decision::{self, Question};
 use crate::factory::director_thread::Happened;
 use crate::factory::gate;
-use crate::factory::github::{NoPoster, Poster, newest_opening};
+use crate::factory::github::{NoPoster, Poster, TrackerError, newest_opening};
 use crate::factory::job_failure::JobFailure;
 use crate::factory::ledger::events::{Cause, CauseStep, Event, cause_label, causes, names};
 use crate::factory::lifecycle::State;
@@ -519,6 +521,19 @@ pub fn owns(events: &[RunEvent]) -> bool {
     Log::read(events).owned().is_some()
 }
 
+pub fn waits_on_the_council(events: &[RunEvent]) -> bool {
+    let log = Log::read(events);
+    !read_progress(events).finished
+        && log
+            .owned()
+            .and_then(|ask| log.saved.get(&ask.k))
+            .is_some_and(|(_, rulings)| {
+                rulings
+                    .iter()
+                    .any(|ruling| to_ruling(ruling).verdict == Verdict::Unsure)
+            })
+}
+
 pub fn queued(
     events: &[RunEvent],
     gated: Option<(u32, QueuedKind, u64)>,
@@ -717,6 +732,18 @@ fn ended(ctx: &RunContext<'_>) -> Option<&'static str> {
     }
 }
 
+pub(super) fn unforgeable(
+    ctx: &RunContext<'_>,
+    run: &RunId,
+    login: &str,
+) -> Result<bool, RunError> {
+    if ctx.project.identity().is_own_login(login) {
+        return Ok(false);
+    }
+    let built_as = read_progress(&ctx.ledger.read(run)?).github_user;
+    Ok(!built_as.is_some_and(|built_as| built_as.eq_ignore_ascii_case(login)))
+}
+
 pub(super) fn refusal(ctx: &RunContext<'_>) -> Option<String> {
     super::directing::refusal(
         &ctx.settings.project.director,
@@ -789,6 +816,7 @@ pub fn advance(
         turn,
         pr: last.pr,
         url: last.url,
+        shared,
     };
     match (owned, ruling) {
         (Some(ask), _) if ask.is_found() => {
@@ -807,6 +835,7 @@ struct Arbiter<'c, 'a> {
     turn: u64,
     pr: u64,
     url: String,
+    shared: &'c SharedSettings,
 }
 
 impl Arbiter<'_, '_> {
@@ -925,11 +954,7 @@ impl Arbiter<'_, '_> {
     }
 
     fn unforgeable(&self, login: &str) -> Result<bool, RunError> {
-        if self.ctx.project.identity().is_own_login(login) {
-            return Ok(false);
-        }
-        let built_as = read_progress(&self.ctx.ledger.read(self.run)?).github_user;
-        Ok(!built_as.is_some_and(|built_as| built_as.eq_ignore_ascii_case(login)))
+        unforgeable(self.ctx, self.run, login)
     }
 
     fn workspace(&self, k: u32) -> Option<foundry_proto::ids::WorkspaceId> {
@@ -1755,6 +1780,7 @@ impl Arbiter<'_, '_> {
             event,
             text,
             work,
+            actions: Vec::new(),
         }
     }
 
@@ -1897,8 +1923,178 @@ impl Arbiter<'_, '_> {
             };
         }
         let whole = log.whole(ask, comment.as_deref(), &rulings);
-        self.ask_person(ask, &whole.rulings, questions)?;
-        self.save(log, ask, comment, rulings, work)
+        let (acts, notes) = match stopping {
+            Some(_) => (Vec::new(), BTreeMap::new()),
+            None => self.council_asked(ask, &rulings)?,
+        };
+        self.ask_person(ask, &whole.rulings, questions, &notes)?;
+        self.save_asking(log, ask, comment, rulings, work, acts)
+    }
+
+    fn council_asked(
+        &self,
+        ask: &Ask,
+        rulings: &[arbiter::Ruling],
+    ) -> Result<(Vec<DirectorAct>, BTreeMap<String, String>), RunError> {
+        let unsure: Vec<&arbiter::Ruling> = rulings
+            .iter()
+            .filter(|ruling| ruling.verdict == Verdict::Unsure)
+            .collect();
+        if unsure.is_empty() || ended(self.ctx).is_some() {
+            return Ok((Vec::new(), BTreeMap::new()));
+        }
+        if let Some(why) =
+            ready::cannot_answer(&self.shared.council.members, self.shared, self.ctx.view)
+        {
+            let note = format!("The council was not asked: {why}.");
+            return Ok((
+                Vec::new(),
+                unsure
+                    .into_iter()
+                    .map(|ruling| (ruling.id.clone(), note.clone()))
+                    .collect(),
+            ));
+        }
+        let ids: Vec<String> = rulings.iter().map(|ruling| ruling.id.clone()).collect();
+        let said = self.ctx.hide(&self.said()?.unwrap_or_default());
+        let disputed = Disputed {
+            run: self.run,
+            repo: self.ctx.repo(),
+            url: &self.url,
+            head: &ask.head,
+            said: &said,
+        };
+        Ok((
+            ruling_council::acts(&disputed, rulings, &self.findings(&ids)?),
+            BTreeMap::new(),
+        ))
+    }
+
+    fn council(
+        &self,
+        ask: &Ask,
+        rulings: &[arbiter::Ruling],
+        gave_up: Option<&str>,
+    ) -> Result<Council, RunError> {
+        let event = self.ctx.ledger.director_thread().asked_by(self.run)?;
+        Ok(ruling_council::read(
+            event.as_ref(),
+            &ask.head,
+            rulings,
+            gave_up,
+        ))
+    }
+
+    fn head_moved(&self, ask: &Ask) -> Result<bool, RunError> {
+        Ok(self
+            .ctx
+            .tracker()?
+            .pull_request(self.ctx.repo(), self.pr)?
+            .is_some_and(|pull| !pull.head_sha.eq_ignore_ascii_case(&ask.head)))
+    }
+
+    fn post_decided(
+        &self,
+        ask: &Ask,
+        rulings: &[arbiter::Ruling],
+        ids: &[String],
+    ) -> Result<Result<Option<String>, String>, RunError> {
+        let owed = question::Owed {
+            k: ask.k,
+            head: &ask.head,
+            pr: self.pr,
+            url: &self.url,
+            rulings,
+            note: &ruling_council::decided_note(ids),
+        };
+        match question::post(self.ctx, self.shared, self.run, &owed, true) {
+            Err(RunError::Tracker(error))
+                if error.refused() || matches!(error, TrackerError::Auth { .. }) =>
+            {
+                Ok(Err(self.ctx.hide(&error.to_string())))
+            }
+            posted => posted,
+        }
+    }
+
+    fn council_ends(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        comment: Option<&str>,
+        rulings: &[arbiter::Ruling],
+        answers: Vec<Answer>,
+        gave_up: Option<&str>,
+    ) -> Result<GateStep, RunError> {
+        let mut settled = rulings.to_vec();
+        let mut ids = Vec::new();
+        let mut notes = BTreeMap::new();
+        for answer in answers {
+            notes.insert(answer.id.clone(), self.ctx.hide(&answer.said));
+            if let Some(decided) = answer.decided
+                && let Some(ruling) = settled.iter_mut().find(|ruling| ruling.id == answer.id)
+            {
+                ruling.verdict = decided.verdict;
+                ruling.reason = self.ctx.hide(&decided.reason);
+                ids.push(answer.id);
+            }
+        }
+        if gave_up.is_none() && arbiter::end(&settled) == arbiter::End::Stuck {
+            return self.to_a_person(log, ask, comment, &settled, &notes);
+        }
+        let cannot = match gave_up {
+            Some(why) => why.to_owned(),
+            None if self.head_moved(ask)? => {
+                return self.asked_could_not_rule(
+                    log,
+                    ask.k,
+                    None,
+                    &Failure::HeadMoved,
+                    None,
+                    None,
+                );
+            }
+            None => match self.post_decided(ask, &settled, &ids)? {
+                Ok(posted) => return self.save(log, ask, posted, settled, None),
+                Err(why) => why,
+            },
+        };
+        for id in &ids {
+            if let Some(note) = notes.get_mut(id) {
+                note.push_str(&format!(
+                    "\nThe council's decision was not posted: {cannot}"
+                ));
+            }
+        }
+        self.to_a_person(log, ask, comment, rulings, &notes)
+    }
+
+    fn to_a_person(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        comment: Option<&str>,
+        rulings: &[arbiter::Ruling],
+        notes: &BTreeMap<String, String>,
+    ) -> Result<GateStep, RunError> {
+        let whole = log.whole(ask, comment, rulings);
+        let asks = self.ask_person(ask, &whole.rulings, Vec::new(), notes)?;
+        let said = self.said()?.unwrap_or_default();
+        let (reason, session_text) = if asks {
+            (arbiter::asks_text(&whole.rulings), prepared(&said))
+        } else {
+            let rulings = arbiter::unsure_text(&whole.rulings);
+            (
+                UNSURE_REASON.into(),
+                prepared(&format!("{said}\n\n{rulings}")),
+            )
+        };
+        let stop = Stop {
+            reason,
+            session_text,
+            ..Stop::default()
+        };
+        self.stuck(arbiter::Stuck::Unsure.into(), stop)
     }
 
     fn question(&self, rest: &str) -> Option<Question> {
@@ -1915,20 +2111,31 @@ impl Arbiter<'_, '_> {
         ask: &Ask,
         rulings: &[arbiter::Ruling],
         questions: Vec<Question>,
+        council: &BTreeMap<String, String>,
     ) -> Result<bool, RunError> {
+        let kept = match question::last(&self.ctx.ledger.read(self.run)?) {
+            Some(question::Told::Asked(kept)) if kept.k == ask.k => Some(kept),
+            _ => None,
+        };
+        let questions = match &kept {
+            Some(kept) => kept.questions.clone(),
+            None => questions,
+        };
         let questions = decision::complete(questions, rulings);
         if questions.is_empty() {
             return Ok(false);
         }
-        let kept = matches!(
-            question::last(&self.ctx.ledger.read(self.run)?),
-            Some(question::Told::Asked(kept)) if kept.k == ask.k
-        );
-        if kept {
+        if kept.is_some() && council.is_empty() {
             return Ok(true);
         }
         let ids: Vec<String> = rulings.iter().map(|ruling| ruling.id.clone()).collect();
         let said = self.ctx.hide(&self.said()?.unwrap_or_default());
+        let mut about = decision::about(rulings, &self.findings(&ids)?, &said);
+        for about in &mut about {
+            if let Some(note) = council.get(&about.id) {
+                about.council.clone_from(note);
+            }
+        }
         let asked = decision::Asked {
             k: ask.k,
             head: ask.head.clone(),
@@ -1936,9 +2143,12 @@ impl Arbiter<'_, '_> {
             url: self.url.clone(),
             questions,
             decided: decision::decided(rulings),
-            about: decision::about(rulings, &self.findings(&ids)?, &said),
+            about,
             report: decision::report(&said),
         };
+        if kept.as_ref() == Some(&asked) {
+            return Ok(true);
+        }
         let asked =
             serde_json::to_string(&asked).map_err(|error| RunError::Invalid(error.to_string()))?;
         self.write(&Step::DirectorAsked { asked }, "director-asked")?;
@@ -2022,6 +2232,18 @@ impl Arbiter<'_, '_> {
         rulings: Vec<arbiter::Ruling>,
         work: Option<DirectorWork>,
     ) -> Result<GateStep, RunError> {
+        self.save_asking(log, ask, comment, rulings, work, Vec::new())
+    }
+
+    fn save_asking(
+        &self,
+        log: &Log,
+        ask: &Ask,
+        comment: Option<String>,
+        rulings: Vec<arbiter::Ruling>,
+        work: Option<DirectorWork>,
+        actions: Vec<DirectorAct>,
+    ) -> Result<GateStep, RunError> {
         self.ctx.write_step_telling(
             self.run,
             &Step::RulingSaved {
@@ -2030,7 +2252,10 @@ impl Arbiter<'_, '_> {
                 rulings: rulings.iter().map(to_step).collect(),
             },
             &self.cause("ruling-saved"),
-            self.happened(DirectorEventKind::RulingSaved, ruled_text(&rulings), work),
+            Happened {
+                actions,
+                ..self.happened(DirectorEventKind::RulingSaved, ruled_text(&rulings), work)
+            },
         )?;
         self.ends(log, ask, comment.as_deref(), &rulings)
     }
@@ -2053,23 +2278,18 @@ impl Arbiter<'_, '_> {
         let whole = log.whole(ask, comment, rulings);
         match arbiter::end(&whole.rulings) {
             arbiter::End::Stuck => {
-                let asks = self.ask_person(ask, &whole.rulings, Vec::new())?;
-                let said = self.said()?.unwrap_or_default();
-                let (reason, session_text) = if asks {
-                    (arbiter::asks_text(&whole.rulings), prepared(&said))
-                } else {
-                    let rulings = arbiter::unsure_text(&whole.rulings);
-                    (
-                        UNSURE_REASON.into(),
-                        prepared(&format!("{said}\n\n{rulings}")),
-                    )
-                };
-                let stop = Stop {
-                    reason,
-                    session_text,
-                    ..Stop::default()
-                };
-                self.stuck(arbiter::Stuck::Unsure.into(), stop)
+                let gave_up = ended(self.ctx);
+                match self.council(ask, rulings, gave_up)? {
+                    Council::Waits => Ok(GateStep::Waiting {
+                        reason: ruling_council::WAITS.into(),
+                    }),
+                    Council::Ended(answers) => {
+                        self.council_ends(log, ask, comment, rulings, answers, gave_up)
+                    }
+                    Council::NotAsked => {
+                        self.to_a_person(log, ask, comment, rulings, &BTreeMap::new())
+                    }
+                }
             }
             arbiter::End::SendBack => {
                 self.archive(ask.k)?;

@@ -142,6 +142,9 @@ pub fn activity_now(events: &[RunEvent]) -> (Option<RunActivity>, Option<u64>) {
             Step::ChecksSpent { .. } | Step::ChecksWaiting { .. } if !live_reviews.is_empty() => {
                 Some(RunActivity::Reviewing)
             }
+            Step::RulingSaved { .. } if ruling::waits_on_the_council(events) => {
+                Some(RunActivity::CouncilVoting)
+            }
             Step::GatePassed { .. } => {
                 ci_pending = false;
                 if !live_reviews.is_empty() {
@@ -241,7 +244,11 @@ pub fn ruling_now(events: &[RunEvent]) -> Option<RunRuling> {
 }
 
 pub fn decision_now(events: &[RunEvent]) -> Option<RunDecision> {
-    let (asked, answers) = match question::last(events)? {
+    let last = question::last(events)?;
+    if matches!(last, question::Told::Asked(_)) && ruling::waits_on_the_council(events) {
+        return None;
+    }
+    let (asked, answers) = match last {
         question::Told::Asked(asked) => (asked, Vec::new()),
         question::Told::Answered(answered) => (answered.asked, answered.answers),
     };
@@ -1193,6 +1200,50 @@ mod arbiter_ruling {
                 step(20, &Step::RulingSecretHeld { k: 1 }),
             ];
             assert_eq!(activity_now(&events), (Some(RunActivity::Ruling), Some(20)));
+        }
+    }
+
+    mod the_council_votes {
+        use super::*;
+        use crate::factory::runs::activity::activity_now;
+
+        fn ruled(ruling: Ruled) -> [RunEvent; 2] {
+            [
+                step(
+                    10,
+                    &Step::RulingRequested {
+                        k: 1,
+                        head: HEAD.into(),
+                        machine: uuid::Uuid::from_u128(1).to_string(),
+                        ids: vec!["F1".into()],
+                    },
+                ),
+                step(
+                    20,
+                    &Step::RulingSaved {
+                        k: 1,
+                        comment: None,
+                        rulings: vec![Ruling {
+                            id: "F1".into(),
+                            ruling,
+                            reason: "the spec says nothing".into(),
+                        }],
+                    },
+                ),
+            ]
+        }
+
+        #[test]
+        fn an_unsure_ruling_reads_as_the_council_voting_from_when_it_was_saved() {
+            assert_eq!(
+                activity_now(&ruled(Ruled::Unsure)),
+                (Some(RunActivity::CouncilVoting), Some(20))
+            );
+        }
+
+        #[test]
+        fn a_sure_ruling_does_not() {
+            assert_eq!(activity_now(&ruled(Ruled::Stands)), (None, None));
         }
     }
 
