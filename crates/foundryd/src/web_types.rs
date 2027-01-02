@@ -6,7 +6,9 @@ use ts_rs::{Config, TS, TypeVisitor};
 
 use crate::api::accounts::SignInStarted;
 use crate::api::away_settings::AwaySaved;
-use crate::api::council_settings::{CouncilMembers, CouncilReviewSeats, CouncilSaved};
+use crate::api::council_settings::{
+    CouncilMembers, CouncilReviewSeats, CouncilSaved, CouncilVotes,
+};
 use crate::api::director_save::DirectorProposalSaved;
 use crate::api::director_settings::{
     DirectorCounts, DirectorLearningAdded, DirectorLearningSaved, DirectorLearnings, DirectorSaved,
@@ -115,6 +117,7 @@ fn collected(cfg: &Config) -> Collect<'_> {
     collect.visit::<DirectorSaved>();
     collect.visit::<CouncilSaved>();
     collect.visit::<CouncilMembers>();
+    collect.visit::<CouncilVotes>();
     collect.visit::<CouncilReviewSeats>();
     collect.visit::<ReviewGateView>();
     collect.visit::<AwaySaved>();

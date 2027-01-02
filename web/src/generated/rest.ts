@@ -44,6 +44,8 @@ export type CouncilReviewSeats = { missing?: string, };
 
 export type CouncilSaved = { settings: CouncilSettings, };
 
+export type CouncilVotes = { votes: Array<PastVote>, };
+
 export type Digest = { from: EpochMs, needs_you: Array<DigestNeed>, wedged_runs: Array<DigestRun>, wedged_slots: Array<DigestWedgedSlot>, ready: Array<DigestRun>, merged: Array<DigestRun>, merged_by_factory: Array<DigestRun>, held: Array<DigestHeld>, ended: Array<DigestRun>, scheduled: Array<DigestSlot>, };
 
 export type DigestHeld = { project: ProjectId, project_name: string, issue: IssueKey, title: string, reason: string, };
@@ -149,6 +151,10 @@ export type OpenChoice = { kind: AnswerKind, text: string, needs_text: boolean, 
 export type OpenDecision = { issue: IssueKey, issue_url?: string, pr: number, pr_url: string, questions: Array<OpenQuestion>, decided: Array<RunRulingFinding>, report?: string, given?: GivenDecision, cannot_post?: string, };
 
 export type OpenQuestion = { id: string, question: string, site?: string, title?: string, reasoning?: string, objection?: string, choices: Array<OpenChoice>, lines: Array<string>, };
+
+export type PastChoice = { provider: Provider, model: string, choice?: string, };
+
+export type PastVote = { at: string, question: string, votes: Array<PastChoice>, };
 
 export type PersonaView = { id: string, name: string, on: boolean, default_prompt: string, prompt: string, edited: boolean, };
 

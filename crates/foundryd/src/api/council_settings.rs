@@ -39,6 +39,7 @@ pub fn router(coordinator: Arc<Coordinator>, store: Arc<Mutex<Store>>) -> Router
     Router::new()
         .route("/api/council/settings", post(save))
         .route("/api/council/members", get(members))
+        .route("/api/council/votes", get(votes))
         .route("/api/council/seats", get(seats))
         .with_state(Arc::new(Held { coordinator, store }))
 }
@@ -77,6 +78,70 @@ struct CouncilQuestion {
     decided: Option<u32>,
     #[serde(flatten)]
     state: DirectorActionState,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub(crate) struct CouncilVotes {
+    votes: Vec<PastVote>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct PastVote {
+    at: String,
+    question: String,
+    votes: Vec<PastChoice>,
+}
+
+#[derive(Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+struct PastChoice {
+    provider: Provider,
+    model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    choice: Option<String>,
+}
+
+fn past_votes(results: &Results) -> Vec<PastVote> {
+    let mut past: Vec<_> = results
+        .records()
+        .filter_map(|held| {
+            let DirectorAct::Council {
+                question, choices, ..
+            } = &held.act
+            else {
+                return None;
+            };
+            let votes = &held.council.as_ref()?.votes;
+            (!votes.is_empty()).then(|| PastVote {
+                at: held.at.clone(),
+                question: question.clone(),
+                votes: votes
+                    .iter()
+                    .map(|vote| past_choice(vote, choices))
+                    .collect(),
+            })
+        })
+        .collect();
+    past.reverse();
+    past
+}
+
+fn past_choice(vote: &CouncilVote, choices: &[String]) -> PastChoice {
+    let text = |choice: u32| {
+        (choice as usize)
+            .checked_sub(1)
+            .and_then(|at| choices.get(at))
+            .cloned()
+            .unwrap_or_else(|| "a choice that was not offered".to_owned())
+    };
+    PastChoice {
+        provider: vote.provider,
+        model: vote.model.clone(),
+        choice: vote.choice.map(text),
+    }
 }
 
 fn newest_question(results: &Results, settings: &SharedSettings) -> Option<CouncilQuestion> {
@@ -666,6 +731,14 @@ async fn members(State(held): State<Arc<Held>>) -> Result<Json<CouncilMembers>, 
     })
     .await?;
     Ok(Json(answer))
+}
+
+async fn votes(State(held): State<Arc<Held>>) -> Result<Json<CouncilVotes>, ApiError> {
+    let votes = on_store(&held.store, |store| {
+        Ok(past_votes(&Results::of(store.director_actions()?)))
+    })
+    .await?;
+    Ok(Json(CouncilVotes { votes }))
 }
 
 async fn seats(State(held): State<Arc<Held>>) -> Result<Json<CouncilReviewSeats>, ApiError> {
