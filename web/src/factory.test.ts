@@ -3,7 +3,7 @@ import { renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryStatus, ProjectFactory } from "./api";
-import { atBuildingStep, branchIssue, buildingNow, byIssue, gateWorkspace, inRepo, inReview, issueNumber, issueShown, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, shadowWorkspace, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
+import { atBuildingStep, branchIssue, buildingNow, byIssue, gateMadeAgain, gateWorkspace, inRepo, inReview, issueNumber, issueShown, issueUrl, keepAnswer, namesRun, parseRun, PR_OPEN, projectLine, readyBlocked, runParts, runWorkspace, settingsLine, shadowWorkspace, stepStage, upNext, stillKept, tally, useFactoryOverview } from "./factory";
 import { browserZone, slotText } from "./scheduleApi";
 import { json, mockFetch } from "./test-utils";
 import { factoryStatus, heldUp, liveRun, waitingIssue } from "./test-fixtures";
@@ -403,5 +403,18 @@ describe("useFactoryOverview", () => {
     await waitFor(() => expect(reads(calls)).toBe(2));
     view.rerender({ statuses: {}, seq: 2 });
     await waitFor(() => expect(reads(calls)).toBe(3));
+  });
+});
+
+describe("a gate's workspace made again for a Resume", () => {
+  it.each([
+    ["gate #3001 · 1-1", true],
+    ["gate ENG-7 · 2-3", true],
+    ["fac/3001-1-g1", false],
+    ["gate #3001", false],
+    ["my gate #3001 · 1-1", false],
+    ["gate #3001 · 1-1 notes", false],
+  ])("%s: %s", (name, made) => {
+    expect(gateMadeAgain(name)).toBe(made);
   });
 });

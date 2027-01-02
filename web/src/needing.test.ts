@@ -37,6 +37,14 @@ describe("needing", () => {
   });
 });
 
+describe("needing and a gate's workspace made again for a Resume", () => {
+  it("lists nothing of it, and still lists a person's workspace", () => {
+    const waiting = (id: string, name: string) => [workspace(ME, id, name), terminal(ME, `t-${id}`, id), session(ME, `s-${id}`, id, `t-${id}`, "waiting_for_you")];
+    const both = fleet([sample(ME, 1), ...waiting("w1", "gate #3001 · 1-1"), ...waiting("w2", "gate work")], settings({ machines: [] }));
+    expect(needing(both).map((n) => n.workspace)).toEqual(["gate work"]);
+  });
+});
+
 describe("needing and the factory", () => {
   const records = [
     sample(ME, 1),

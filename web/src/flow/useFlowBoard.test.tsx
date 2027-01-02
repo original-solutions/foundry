@@ -42,7 +42,7 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-async function open(path: string) {
+async function open(path: string, records = state.records) {
   const router = createRouter({ routeTree, history: createMemoryHistory({ initialEntries: [path] }) });
   await router.load();
   const client = new QueryClient();
@@ -54,7 +54,7 @@ async function open(path: string) {
   );
   const events = FakeSocket.all.filter((s) => s.url.split("?")[0].endsWith("/api/events")).at(-1)!;
   act(() => events.open());
-  act(() => events.deliver(JSON.stringify(state)));
+  act(() => events.deliver(JSON.stringify({ ...state, records })));
   return events;
 }
 
@@ -78,6 +78,15 @@ describe("the flow board", () => {
     act(() => events.deliver(JSON.stringify({ type: "settings", protocol: 1, settings: settings({ seq: 2, projects: [{ id: "p1", name: "renamed", repo: "/tmp/demo.git" }] }) })));
     await settle();
     expect(placed() - before).toBe(1);
+  });
+
+  it("gives a gate's workspace made again for a Resume no card and reads no pull request for it", async () => {
+    await open("/", [...state.records, workspace(ME, "w9", "gate #3001 · 1-1"), terminal(ME, "t9", "w9", "running"), session(ME, "s9", "w9", "t9", "working")]);
+    await waitFor(columnsShown);
+    await waitFor(() => expect(daemon.reads.some((r) => r.url.endsWith("/api/workspaces/w1/pr"))).toBe(true));
+    await settle();
+    expect(daemon.reads.some((r) => r.url.endsWith("/api/workspaces/w9/pr"))).toBe(false);
+    expect(screen.queryByText("gate #3001 · 1-1")).toBeNull();
   });
 
   it("shows its columns at a path no route names", async () => {
