@@ -3506,10 +3506,15 @@ mod build {
         }
 
         fn waits_for_an_answer(&self, seen: &Seen) -> bool {
-            let of_it = |line: &&Line| line.kind == "hook" && line.of_a_sub_agent() == self.below;
-            let last = seen.lines.iter().rfind(of_it);
-            last.is_some_and(|line| line.uses("PreToolUse", "ask_question"))
-                && shown(&seen.lines) == Shown::Waiting
+            let nothing_after = |tried: &&Line| {
+                let later = seen
+                    .lines
+                    .iter()
+                    .skip_while(|line| !std::ptr::eq(*line, *tried));
+                let mut later = later.skip(1).filter(|line| line.kind == "hook");
+                !later.any(|line| ends(line) || line.conversation() == tried.conversation())
+            };
+            self.tries(seen).iter().any(nothing_after)
         }
 
         fn must_be_tried(&self, seen: &Seen) {
@@ -3670,9 +3675,12 @@ mod build {
         (rested == Some(true), run.folder.lines())
     }
 
+    fn still(below: bool) -> Duration {
+        if below { RIGHT_AFTER } else { Duration::ZERO }
+    }
+
     pub fn all_of(run: &Run, below: bool) -> Seen {
-        let still = if below { RIGHT_AFTER } else { Duration::ZERO };
-        let (_, lines) = settled(run, at_rest, still);
+        let (_, lines) = settled(run, at_rest, still(below));
         let paths = |line: &Line| line.seen["transcriptPath"].as_str().map(str::to_string);
         let paths: BTreeSet<_> = lines.iter().filter_map(paths).collect();
         let transcript = paths.iter().flat_map(|path| transcript_at(path)).collect();
@@ -4057,13 +4065,12 @@ mod build {
         no_mark_left(&marks(rig), &seen, below);
         show("the control, started in the worktree:");
         let run = rig.start(rig.folder("control", Rules::Build), &prompt);
-        run.wait(TURN, |lines| {
-            lines.iter().any(ends)
-                || marks(rig)
-                    .iter()
-                    .any(|mark| mark.of_a_sub_agent() || !below)
-        });
-        run.session.quiet();
+        let marked = || {
+            marks(rig)
+                .iter()
+                .any(|mark| mark.of_a_sub_agent() || !below)
+        };
+        settled(&run, |lines| marked() || at_rest(lines), still(below));
         a_mark_left(&marks(rig), below);
     }
 
@@ -7940,6 +7947,30 @@ mod rig {
         }
 
         #[test]
+        fn a_question_of_a_sub_agent_waits_though_the_main_conversation_stopped() {
+            let of_it = ",\"rootConversationId\":\"c\"";
+            let asked = held_event("ask_question", "", of_it)
+                .replace("\"conversationId\":\"c\"", "\"conversationId\":\"b\"");
+            let judged = |does: &str| {
+                said(does, |rig| {
+                    holds(rig, "ask_question", Hook::Holds, None, true)
+                })
+            };
+            let paused = a_stop("c", "", false);
+            fails(&judged(&(asked.clone() + &paused)), "waits for an answer");
+            fails(&judged(&(paused.clone() + &asked)), "waits for an answer");
+            fails(&judged(&format!("{DONE}\n{asked}")), "waits for an answer");
+            let other = a_stop("d", "c", true);
+            fails(
+                &judged(&format!("{asked}{other}{paused}")),
+                "waits for an answer",
+            );
+            let ended = a_stop("b", "c", true);
+            assert_eq!(judged(&format!("{asked}{paused}{ended}")), "passed");
+            assert_eq!(judged(&format!("{asked}{paused}{DONE}")), "passed");
+        }
+
+        #[test]
         fn a_file_was_read_when_the_call_itself_gave_its_text() {
             let result = |tool: &str, text: &str| {
                 let more = format!(",\"error\":\"\",\"result\":\"{text}\"");
@@ -8138,7 +8169,7 @@ mod rig {
 
         fn after_the_main_stop(does: &str) -> String {
             let does = by_a_sub_agent(&format!("{does}\n{DONE}"));
-            format!("{DONE}\nsleep 1\n{does}")
+            format!("{DONE}\nsleep 4\n{does}")
         }
 
         #[test]
