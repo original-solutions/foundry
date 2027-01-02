@@ -54,6 +54,10 @@ pub fn k_of(run: &RunId, name: &str) -> Option<u32> {
         .ok()
 }
 
+pub fn resumed_name(run: &RunId, k: u32) -> String {
+    format!("gate {} · {}-{k}", run.issue().shown(), run.attempt())
+}
+
 pub fn review_name(run: &RunId, k: u32) -> String {
     format!("{}-v{k}", build_name(run))
 }

@@ -741,6 +741,7 @@ impl Store {
         for json in rows {
             if let AnyRecord::Session(r) = serde_json::from_str(&json?)?
                 && r.is_live()
+                && !r.body.resumes_a_gate()
             {
                 live += 1;
             }
@@ -848,12 +849,15 @@ impl Store {
     }
 
     pub fn reviewed_head_in(&self, id: WorkspaceId) -> Result<Option<String>, StoreError> {
-        let of_a_review = self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |record| {
-            record.body.review.is_some()
+        let judging = self.first_session(SESSION_IN_WORKSPACE, id.to_string(), |record| {
+            record.body.review.is_some() || record.body.gate.is_some()
         })?;
-        Ok(of_a_review
-            .and_then(|record| record.body.review)
-            .map(|review| review.head))
+        Ok(judging.and_then(|record| {
+            let Session { review, gate, .. } = record.body;
+            review
+                .map(|review| review.head)
+                .or(gate.map(|gate| gate.head))
+        }))
     }
 
     pub fn replacement_in(

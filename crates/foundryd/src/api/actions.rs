@@ -10,13 +10,14 @@ use foundry_proto::ids::{MachineId, ProjectId, SessionId, TerminalId, WorkspaceI
 use foundry_proto::messages::SCHEDULED_CREATE_SINCE;
 use foundry_proto::record::Origin;
 use foundry_proto::settings::{OnLimit, Schedule};
+use foundry_proto::state::TerminalState;
 use futures::FutureExt;
 use serde::{Deserialize, Serialize};
 
 use crate::factory::vims::relay::ending;
 use crate::placement::{Created, Refusal, Scheduling, Started, Want};
 use crate::secrets::redact;
-use crate::sessions::{ANTIGRAVITY_ACCOUNTS_SHUT, Forgot, StartChoice, Unsettled};
+use crate::sessions::{ANTIGRAVITY_ACCOUNTS_SHUT, Forgot, Judged, StartChoice, Unsettled};
 use crate::sync::call::CallError;
 use crate::workspaces::{PrHead, WorkspaceError};
 
@@ -969,29 +970,76 @@ pub(crate) struct Resumed {
     terminal: TerminalId,
 }
 
+impl Api {
+    async fn gate_ended(&self, workspace: WorkspaceId) -> Result<(), ApiError> {
+        let setting_up = on_store(&self.store, move |store| {
+            let Some(setup) = store
+                .workspace(workspace)?
+                .and_then(|record| record.body.setup)
+            else {
+                return Ok(false);
+            };
+            Ok(store.terminal(setup)?.is_some_and(|terminal| {
+                !terminal.deleted && terminal.body.state == TerminalState::Running
+            }))
+        })
+        .await?;
+        if setting_up
+            || self.rounds.at_work(workspace)
+            || self.councils.at_work(workspace)
+            || self.sessions.gate_session_open(workspace).await?
+        {
+            return Err(conflict(
+                "its gate is still running; it can be resumed once the gate has ended".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn unsettle_session(
     State(api): State<Api>,
     Path(id): Path<String>,
 ) -> Result<Response, ApiError> {
     let id = parse_id(&id, "session", SessionId)?;
     let (sessions, workspaces) = (Arc::clone(&api.sessions), api.workspaces.clone());
+    let gates = api.clone();
     let unsettled = tokio::spawn(async move {
         let starting = Arc::clone(&sessions);
         let restoring = workspaces.clone();
-        let reviewed = sessions.reviewed_head(id).await?;
+        let judged = sessions.judged(id).await?;
+        if let Some(Judged::Gate { workspace, .. }) = &judged {
+            gates.gate_ended(*workspace).await?;
+        }
         sessions
             .unsettle(
                 id,
                 move |workspace, folder| async move {
-                    let restored = match reviewed {
-                        Some(head) => restoring.restore_at(workspace, folder, head).await?,
-                        None => restoring.restore(workspace, folder).await?,
+                    let restored = match judged {
+                        Some(Judged::Review { head }) => {
+                            restoring.restore_at(workspace, folder, head).await?
+                        }
+                        Some(Judged::Gate {
+                            head: Some(head),
+                            name,
+                            ..
+                        }) => {
+                            restoring
+                                .restore_at_as(workspace, folder, head, name)
+                                .await?
+                        }
+                        Some(Judged::Gate { head: None, .. }) | None => {
+                            restoring.restore(workspace, folder).await?
+                        }
                     };
                     Ok::<_, ApiError>(restored.ready())
                 },
                 move |resume| async move {
                     workspaces
                         .start_in(resume.workspace, move |worktree| async move {
+                            if resume.gate.is_some() {
+                                gates.gate_ended(resume.workspace).await?;
+                            }
                             Ok::<_, ApiError>(starting.start_resumed(&worktree, &resume).await?)
                         })
                         .await

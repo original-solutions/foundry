@@ -379,6 +379,14 @@ impl Rounds {
         self.jobs.stop(workspace)
     }
 
+    pub(crate) fn at_work(&self, workspace: WorkspaceId) -> bool {
+        self.jobs
+            .with(workspace, |_, progress| {
+                lock(progress).phase.state() == ReviewState::Running
+            })
+            .unwrap_or(false)
+    }
+
     pub(crate) fn holds(&self, workspace: WorkspaceId, commit: &str) -> bool {
         self.jobs
             .with(workspace, |(head, _), _| head == commit)

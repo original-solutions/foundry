@@ -205,10 +205,11 @@ pub(super) enum MarkKind {
     HandOff,
     Conversation,
     ReleaseManager,
+    ResumedGate,
 }
 
 impl MarkKind {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::Build,
         Self::Gate,
         Self::Review,
@@ -217,6 +218,7 @@ impl MarkKind {
         Self::HandOff,
         Self::Conversation,
         Self::ReleaseManager,
+        Self::ResumedGate,
     ];
 
     fn word(self) -> &'static str {
@@ -229,6 +231,7 @@ impl MarkKind {
             Self::HandOff => "hand-off",
             Self::Conversation => "conversation",
             Self::ReleaseManager => "release-manager",
+            Self::ResumedGate => "resumed-gate",
         }
     }
 }
@@ -281,7 +284,11 @@ impl Mark {
                 MarkKind::Draft | MarkKind::Ruling | MarkKind::HandOff | MarkKind::Conversation,
             ) => true,
             Some(
-                MarkKind::Build | MarkKind::Gate | MarkKind::Review | MarkKind::ReleaseManager,
+                MarkKind::Build
+                | MarkKind::Gate
+                | MarkKind::Review
+                | MarkKind::ReleaseManager
+                | MarkKind::ResumedGate,
             )
             | None => false,
         }
@@ -1668,6 +1675,9 @@ pub(super) async fn resumed_seat(
     if let Some(review) = &resume.review {
         return resumed_review(inner, worktree, resume.workspace, review.clone()).await;
     }
+    if let (Provider::Claude, Some(gate)) = (resume.provider, &resume.gate) {
+        return resumed_gate(inner, worktree, resume.workspace, gate.clone()).await;
+    }
     let Some(account) = &resume.account else {
         return Ok(None);
     };
@@ -1718,8 +1728,37 @@ pub(super) async fn resumed_seat(
                 "this council seat's workspace has no record, so it cannot be resumed.".into(),
             )
         })?;
-    let seat = GateKind::council(resume.provider, project, None);
-    Ok(Some(seat.launch(effort, generation, None, None)))
+    let mut seat = GateKind::council(resume.provider, project, None);
+    if resume.gate.is_some() {
+        seat.mark = Mark::of(project, MarkKind::ResumedGate);
+    }
+    let mut launch = seat.launch(effort, generation, None, None);
+    launch.gate.clone_from(&resume.gate);
+    Ok(Some(launch))
+}
+
+async fn resumed_gate(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    workspace: WorkspaceId,
+    gate: GateSession,
+) -> Result<Option<FactoryLaunch>, SessionError> {
+    let generation = inner.ends_so_far(workspace);
+    may_start(inner, worktree, None).await?;
+    let project = inner
+        .on_store(move |store| store.workspace(workspace))
+        .await?
+        .map(|record| record.body.project)
+        .ok_or_else(|| {
+            SessionError::Refused(
+                "this gate session's workspace has no record, so it cannot be resumed.".into(),
+            )
+        })?;
+    let mut seat = GateKind::council(Provider::Claude, project, None);
+    seat.mark = Mark::of(project, MarkKind::ResumedGate);
+    let mut launch = seat.launch(REVIEW_EFFORT.to_owned(), generation, None, None);
+    launch.gate = Some(gate);
+    Ok(Some(launch))
 }
 
 async fn gate_judged(
@@ -2417,7 +2456,9 @@ impl Sessions {
 
     /// The factory sessions of `project` that still run, sorted.
     pub fn factory_sessions(&self, project: ProjectId) -> Vec<SessionId> {
-        self.factory_sessions_of(|mark| mark.project() == Some(project))
+        self.factory_sessions_of(|mark| {
+            mark.project() == Some(project) && mark.kind != Some(MarkKind::ResumedGate)
+        })
     }
 
     pub fn factory_sessions_but_seats(&self, project: ProjectId) -> Vec<SessionId> {
@@ -2426,6 +2467,30 @@ impl Sessions {
             .into_iter()
             .filter(|id| !seats.contains(id))
             .collect()
+    }
+
+    pub async fn gate_session_open(&self, workspace: WorkspaceId) -> Result<bool, SessionError> {
+        let open: Vec<SessionId> = {
+            let state = lock(&self.inner.factory);
+            state
+                .marks
+                .keys()
+                .filter(|id| state.workspaces.get(id) == Some(&workspace))
+                .filter(|id| self.inner.live(**id).is_some())
+                .copied()
+                .collect()
+        };
+        self.inner
+            .on_store(move |store| {
+                for id in open {
+                    let record = store.session(id)?;
+                    if record.is_none_or(|record| record.body.resumed_from.is_none()) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
     }
 
     /// The factory sessions of every project that still run, sorted. A start names its project

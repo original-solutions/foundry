@@ -563,6 +563,10 @@ impl Councils {
         self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
 
+    pub(crate) fn at_work(&self, workspace: WorkspaceId) -> bool {
+        super::session_job::at_work(&self.jobs, workspace)
+    }
+
     pub(crate) fn running(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
         session_job::at_work_on(&self.jobs, workspace, Some(run), head)
     }

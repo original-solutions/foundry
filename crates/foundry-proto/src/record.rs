@@ -168,6 +168,12 @@ pub struct SessionAccount {
     pub past_gateway: bool,
 }
 
+impl Session {
+    pub fn resumes_a_gate(&self) -> bool {
+        self.gate.is_some() && self.resumed_from.is_some()
+    }
+}
+
 impl Record<Session> {
     pub fn is_live(&self) -> bool {
         !self.deleted && !self.body.state.is_ended()

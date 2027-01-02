@@ -6,7 +6,9 @@ use std::sync::{Arc, Mutex};
 
 use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::{AnyRecord, Record, ReviewSession, Session, SessionAccount};
+use foundry_proto::record::{
+    AnyRecord, GateSession, Record, ReviewSession, Session, SessionAccount,
+};
 
 use super::expiry::{cleared, past_window, settled};
 use super::{
@@ -30,6 +32,7 @@ pub struct Resume {
     pub account: Option<SessionAccount>,
     pub provider: Provider,
     pub review: Option<ReviewSession>,
+    pub gate: Option<GateSession>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -153,6 +156,7 @@ impl Sessions {
             account: old.account.clone(),
             provider: old.provider,
             review: old.review.clone(),
+            gate: old.gate.clone(),
         })
         .await?;
         self.hand_over(old, found.terminal_there).await?;
@@ -209,6 +213,7 @@ impl Sessions {
             account: old.account.clone(),
             provider: old.provider,
             review: old.review.clone(),
+            gate: old.gate.clone(),
         })
         .await?;
         if let Err(error) = self.hand_over(old, found.terminal_there).await {

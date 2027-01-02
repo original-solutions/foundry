@@ -89,6 +89,7 @@ mod unsettle;
 mod walk;
 mod whole_suite;
 
+pub(crate) use reviews::Judged;
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 pub(crate) use walk::Walk;
 

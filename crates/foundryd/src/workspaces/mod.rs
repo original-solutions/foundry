@@ -501,7 +501,7 @@ pub enum WorkspaceError {
     MovedOn { branch: String, head: String },
     #[error("its worktree is not on branch {0} with every commit on a remote")]
     OffUpstream(String),
-    #[error("its worktree is no longer at {0}, the commit its review read")]
+    #[error("its worktree is no longer at {0}, the commit its sessions read")]
     OffReview(String),
     #[error("GitHub could not say whether branch {0} has a pull request")]
     PullRequestUnknown(String),
@@ -1343,8 +1343,11 @@ impl Workspaces {
         folder: Option<String>,
     ) -> Result<Restored, WorkspaceError> {
         let inner = self.inner.clone();
-        self.locked(id, async move { inner.restore(id, folder, None).await })
-            .await
+        self.locked(
+            id,
+            async move { inner.restore(id, folder, None, None).await },
+        )
+        .await
     }
 
     pub async fn restore_at(
@@ -1354,10 +1357,23 @@ impl Workspaces {
         head: String,
     ) -> Result<Restored, WorkspaceError> {
         let inner = self.inner.clone();
-        self.locked(
-            id,
-            async move { inner.restore(id, folder, Some(&head)).await },
-        )
+        self.locked(id, async move {
+            inner.restore(id, folder, Some(&head), None).await
+        })
+        .await
+    }
+
+    pub async fn restore_at_as(
+        &self,
+        id: WorkspaceId,
+        folder: Option<String>,
+        head: String,
+        name: String,
+    ) -> Result<Restored, WorkspaceError> {
+        let inner = self.inner.clone();
+        self.locked(id, async move {
+            inner.restore(id, folder, Some(&head), Some(name)).await
+        })
         .await
     }
 

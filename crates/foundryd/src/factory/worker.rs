@@ -1306,7 +1306,7 @@ impl FleetView for StoreView {
         let chosen = self
             .sessions
             .iter()
-            .filter(|r| !r.deleted && r.body.workspace == workspace)
+            .filter(|r| !r.deleted && r.body.workspace == workspace && !r.body.resumes_a_gate())
             .max_by_key(|r| {
                 let ended = r.body.state.is_ended();
                 (self.turns.contains_key(&r.body.id), !ended, r.version)

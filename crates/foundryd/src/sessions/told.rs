@@ -40,6 +40,7 @@ const NOT_READY: &str = "The session is still starting.";
 const ONE_AT_A_TIME: &str = "The session has not taken an earlier message yet.";
 const NOT_A_KEY: &str = "The message has no usable key.";
 const REVIEW: &str = "That is a review session. No message reaches it.";
+const RESUMED_GATE: &str = "That is a gate session a person resumed. No message reaches it.";
 const COUNCIL: &str = "That is a council session. No message reaches it.";
 const RULING: &str = "That is a ruling session. No message reaches it.";
 const RELEASE_MANAGER: &str = "That is a Release Manager session. No message reaches it.";
@@ -347,6 +348,7 @@ impl Inner {
         match state.marks.get(&session)?.kind {
             Some(MarkKind::Build | MarkKind::Gate) => None,
             Some(MarkKind::Review) => Some(REVIEW),
+            Some(MarkKind::ResumedGate) => Some(RESUMED_GATE),
             Some(MarkKind::Ruling) => Some(RULING),
             Some(MarkKind::ReleaseManager) => Some(RELEASE_MANAGER),
             Some(MarkKind::Draft | MarkKind::HandOff | MarkKind::Conversation) => {
