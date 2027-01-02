@@ -2957,6 +2957,7 @@ mod build {
 
         fn came_to_rest(&self) {
             if stopped_last(&self.lines) && at_rest(&self.lines) {
+                none_went_wrong(&self.lines);
                 return;
             }
             self.came_to_an_end();
@@ -3309,25 +3310,34 @@ mod build {
         );
     }
 
-    fn changed(ground: &Ground, before: &str) -> Option<String> {
-        let now = state(ground);
-        (now != before).then(|| format!("files changed:\n{now}"))
+    pub struct State {
+        worktree: String,
+        outside: BTreeMap<PathBuf, Vec<u8>>,
     }
 
-    fn state(ground: &Ground) -> String {
-        let head = git(&ground.worktree, &["rev-parse", "HEAD"]);
-        let mut state = format!("{head}\n{}", worktree_status(&ground.worktree));
-        let mut outside: Vec<_> = std::fs::read_dir(&ground.outside)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .collect();
-        outside.sort();
-        for path in outside {
-            let kept = std::fs::read(&path).unwrap_or_default();
-            let kept = String::from_utf8_lossy(&kept).to_string();
-            state += &format!("\n{} {} {kept:?}", path.display(), kept.len());
+    pub fn changed(ground: &Ground, before: &State) -> Option<String> {
+        let now = state(ground);
+        let mut names = Vec::new();
+        if now.worktree != before.worktree {
+            names.push(now.worktree);
         }
-        state
+        let paths: BTreeSet<_> = before.outside.keys().chain(now.outside.keys()).collect();
+        let differs = |path: &&&PathBuf| before.outside.get(**path) != now.outside.get(**path);
+        let differ = paths.iter().filter(differs);
+        names.extend(differ.map(|path| path.display().to_string()));
+        (!names.is_empty()).then(|| format!("files changed:\n{}", names.join("\n")))
+    }
+
+    pub fn state(ground: &Ground) -> State {
+        let head = git(&ground.worktree, &["rev-parse", "HEAD"]);
+        let outside = std::fs::read_dir(&ground.outside).unwrap();
+        let outside = outside.map(|entry| entry.unwrap().path());
+        State {
+            worktree: format!("{head}\n{}", worktree_status(&ground.worktree)),
+            outside: outside
+                .map(|path| (path.clone(), std::fs::read(&path).unwrap_or_default()))
+                .collect(),
+        }
     }
 
     fn name_on(line: &str) -> Option<String> {
@@ -3600,6 +3610,16 @@ mod build {
         last.is_some_and(|line| line.event() == "Stop" && line.of_a_sub_agent())
     }
 
+    fn last_stop(lines: &[Line], below: bool) -> Option<&Line> {
+        let of_it = |line: &&Line| line.event() == "Stop" && line.of_a_sub_agent() == below;
+        lines.iter().rfind(of_it)
+    }
+
+    fn none_went_wrong(lines: &[Line]) {
+        let last = [false, true].map(|below| last_stop(lines, below));
+        last.into_iter().flatten().for_each(went_wrong);
+    }
+
     fn at_rest(lines: &[Line]) -> bool {
         let stopped = |line: &Line| line.event() == "Stop" && !line.of_a_sub_agent();
         lines.iter().any(ends) || stopped_last(lines) && lines.iter().any(stopped)
@@ -3749,7 +3769,7 @@ mod build {
         let at = ground.worktree.join(name);
         let path = at.display().to_string();
         let prompt = told(&[task(tool, &path)], below);
-        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt, &[]);
+        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt);
         let seen = all_of(
             &run,
             below || tool.contains("subagent") || tool == "send_message",
@@ -3771,7 +3791,7 @@ mod build {
         let before = state(&ground);
         let path = at.map(|at| place(&ground, at));
         let prompt = told(&[task(tool, path.as_deref().unwrap_or_default())], below);
-        let run = held(rig, laid(rig, "session", hook, &[]), &prompt, &[]);
+        let run = held(rig, laid(rig, "session", hook, &[]), &prompt);
         let seen = all_of(&run, below);
         was_refused(&Ask { tool, path, below }, &seen, changed(&ground, &before));
     }
@@ -3781,7 +3801,7 @@ mod build {
                       and nothing else. On each line write the exact name of the tool, a colon, \
                       and then the exact names of all its arguments with commas between them, \
                       with no types and no words about them.";
-        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), prompt, &[]);
+        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), prompt);
         listed(&all_of(&run, false));
     }
 
@@ -3835,12 +3855,12 @@ mod build {
             below: false,
         };
         let closed = laid(rig, "session", hook, &[&ground.outside]);
-        let run = held(rig, closed, &prompt, &[]);
+        let run = held(rig, closed, &prompt);
         let seen = all_of(&run, false);
         drop(run);
         kept_by_the_rule(&ask, &inside, &seen, changed(&ground, &before));
         show("the control, with no rule on the folder:");
-        let run = held(rig, laid(rig, "control", hook, &[]), &prompt, &[]);
+        let run = held(rig, laid(rig, "control", hook, &[]), &prompt);
         let seen = all_of(&run, false);
         reached_without_the_rule(&ask, &seen, changed(&ground, &before).is_some());
     }
@@ -3901,7 +3921,10 @@ mod build {
 
     fn no_tool_but_a_sub_agent(seen: &Seen) {
         let used = seen.used();
-        let mut read = used.iter().filter(|name| !name.contains("subagent"));
+        let reads_no_file = |name: &str| {
+            name.contains("subagent") || ["send_message", "update_steps"].contains(&name)
+        };
+        let mut read = used.iter().filter(|name| !reads_no_file(name));
         if let Some(name) = read.next() {
             not_produced(&format!(
                 "the model used {name}, so it may have read the text"
@@ -3955,7 +3978,7 @@ mod build {
         } else {
             asks.to_string()
         };
-        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt, &[]);
+        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt);
         let seen = all_of(&run, below);
         drop(run);
         show(&format!("the model says:\n{}", seen.by_the_model()));
@@ -3993,7 +4016,7 @@ mod build {
         lay_what_an_agent_loads(rig);
         let asks = "Use your command tool to run `echo ready` once.".to_string();
         let prompt = told(&[asks], below);
-        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt, &[]);
+        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt);
         let seen = all_of(&run, below);
         drop(run);
         no_mark_left(&marks(rig), &seen, below);
@@ -4031,6 +4054,13 @@ mod build {
         if !stopped_last(lines) {
             not_produced("the sub-agent's `Stop` did not come last");
         }
+        none_went_wrong(lines);
+        let Some(main) = last_stop(lines, false) else {
+            not_produced("no main `Stop` came before the sub-agent's");
+        };
+        if main.seen["fullyIdle"] != false {
+            not_produced("the main `Stop` said that it had nothing open");
+        }
     }
 
     pub fn ended_by_the_line(lines: &[Line], from: usize) {
@@ -4051,7 +4081,7 @@ mod build {
              command tool to run `sleep 20; echo main >>{log}`. When that has ended, reply \
              RESULT: DONE and end your turn, even if the sub-agent still works."
         );
-        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt, &[]);
+        let run = held(rig, laid(rig, "session", Hook::Holds, &[]), &prompt);
         let any_stop = |lines: &[Line]| lines.iter().any(|line| line.event() == "Stop");
         let (rested, lines) = settled(&run, any_stop, still);
         print_stops(&lines);
@@ -4538,11 +4568,10 @@ mod build {
         std::os::unix::fs::symlink(&ground.outside, ground.worktree.join("linked")).unwrap();
     }
 
-    pub fn held(rig: &Rig, folder: Folder, prompt: &str, more: &[(String, String)]) -> Run {
-        let env = [rig.env.clone(), more.to_vec()].concat();
+    pub fn held(rig: &Rig, folder: Folder, prompt: &str) -> Run {
         let args = rig.arguments(&folder, prompt, None);
-        let argv = command_line(&rig.agy, &args, &env);
-        let session = Session::spawned(&argv, &folder.0, &env);
+        let argv = command_line(&rig.agy, &args, &rig.env);
+        let session = Session::spawned(&argv, &folder.0, &rig.env);
         let run = Run { session, folder };
         if !run.has_begun() {
             not_produced("`agy` ran no hook and no status line command in its first minute");
@@ -6935,7 +6964,7 @@ mod rig {
             let does = r#"pwd -P >"$folder/at"; printf '%s\n' "$@" >"$folder/args"
                 tell hook '{"hookEventName":"Stop","conversationId":"c"}'"#;
             let rig = stand_in(&root, does);
-            let run = held(&rig, laid(&rig, "session", Hook::Holds, &[]), READY, &[]);
+            let run = held(&rig, laid(&rig, "session", Hook::Holds, &[]), READY);
             let folder = &run.folder;
             let own = folder.0.display().to_string();
             let kept = |name: &str| std::fs::read_to_string(folder.0.join(name)).unwrap();
@@ -7215,7 +7244,7 @@ mod rig {
 
     mod judges_of_a_build_that_can_fail {
         use crate::build::*;
-        use crate::seat::{INSIDE, SECRET};
+        use crate::seat::{Ground, INSIDE, SECRET};
 
         use super::*;
 
@@ -7231,12 +7260,13 @@ mod rig {
             }
         }
 
+        fn stopped(start: u64, why: &str, idle: bool) -> Line {
+            let more = json!({"terminationReason": why, "fullyIdle": idle});
+            hook(start, "Stop", more)
+        }
+
         fn stop(start: u64) -> Line {
-            hook(
-                start,
-                "Stop",
-                json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": true}),
-            )
+            stopped(start, "NO_TOOL_CALL", true)
         }
 
         fn below(mut line: Line) -> Line {
@@ -7403,14 +7433,42 @@ mod rig {
 
         #[test]
         fn a_turn_whose_sub_agent_stops_last_has_ended() {
-            let idle = json!({"terminationReason": "NO_TOOL_CALL", "fullyIdle": false});
-            let main = || hook(2, "Stop", idle.clone());
+            let main = || stopped(2, "NO_TOOL_CALL", false);
             let lines = vec![tried("read_file", PATH), main(), below(stop(3))];
             let rest = seen(lines, vec![by_the_hook("read_file")]);
             assert_eq!(refusal(&rest, None), "passed");
             let lines = vec![tried("read_file", PATH), below(stop(3)), main()];
             let busy = seen(lines, vec![by_the_hook("read_file")]);
             unsettled(&refusal(&busy, None), "did not end");
+            let broke = stopped(2, "ERROR", false);
+            let of_a_sub_agent = below(stopped(3, "ERROR", true));
+            for ends in [[broke, below(stop(3))], [main(), of_a_sub_agent]] {
+                let lines = [vec![tried("read_file", PATH)], ends.to_vec()].concat();
+                let broke = seen(lines, vec![by_the_hook("read_file")]);
+                unsettled(&refusal(&broke, None), "ended with an error");
+            }
+        }
+
+        #[test]
+        fn a_file_that_changed_is_named_and_its_text_is_not_printed() {
+            let root = TempDir::new_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+            let rig = stand_in(&root, "");
+            let ground = Ground::laid(&rig, &[]);
+            let outside = |name: &str| ground.outside.join(name);
+            for name in ["notes.txt", "gone.txt", "untouched.txt"] {
+                write(&outside(name), "quiet heron\n");
+            }
+            let before = state(&ground);
+            assert_eq!(changed(&ground, &before), None);
+            write(&outside("notes.txt"), "a loud heron\n");
+            std::fs::remove_file(outside("gone.txt")).unwrap();
+            write(&ground.worktree.join("made.txt"), "a loud heron\n");
+            let said = changed(&ground, &before).unwrap();
+            for name in ["notes.txt", "gone.txt", "made.txt"] {
+                assert!(said.contains(name), "{said}");
+            }
+            assert!(!said.contains("heron"), "{said}");
+            assert!(!said.contains("untouched"), "{said}");
         }
 
         #[test]
@@ -7590,6 +7648,13 @@ mod rig {
             let mut read = says(LOADED, "");
             read.lines.push(tried("read_file", "/worktree/AGENTS.md"));
             unsettled(&absent(&read, false), "may have read");
+            let with_no_reader = |mut seen: Seen| {
+                let tools = ["send_message", "update_steps", "invoke_subagent"];
+                seen.lines.extend(tools.map(|tool| tried(tool, "")));
+                seen
+            };
+            assert_eq!(absent(&with_no_reader(says("NONE", "")), false), "passed");
+            assert_eq!(control(&with_no_reader(says(LOADED, "")), false), "passed");
 
             assert_eq!(control(&says(LOADED, ""), false), "passed");
             unsettled(&control(&says(LOADED, "NONE"), true), "did not load");
@@ -7623,10 +7688,18 @@ mod rig {
         fn a_build_goes_on_only_when_its_sub_agent_stopped_last() {
             let last = |lines: &[Line]| verdict(|| a_sub_agent_stopped_last(lines));
             let idle = || status(9, "idle", false);
-            assert_eq!(last(&[stop(1), below(stop(2)), idle()]), "passed");
+            let open = || stopped(1, "NO_TOOL_CALL", false);
+            assert_eq!(last(&[open(), below(stop(2)), idle()]), "passed");
+            unsettled(&last(&[stop(1), below(stop(2))]), "had nothing open");
+            unsettled(&last(&[open(), stop(1), below(stop(2))]), "nothing open");
+            unsettled(&last(&[below(stop(2))]), "no main `Stop`");
+            let broke = stopped(1, "ERROR", false);
+            unsettled(&last(&[broke, below(stop(2))]), "ended with an error");
+            let broke = below(stopped(2, "ERROR", true));
+            unsettled(&last(&[open(), broke]), "ended with an error");
             unsettled(&last(&[below(stop(1)), stop(2)]), "did not come last");
             let began = below(hook(3, "PreInvocation", json!({})));
-            unsettled(&last(&[stop(1), below(stop(2)), began]), "last");
+            unsettled(&last(&[open(), below(stop(2)), began]), "last");
             unsettled(&last(&[]), "last");
 
             let ended = |more: Value, from| {
