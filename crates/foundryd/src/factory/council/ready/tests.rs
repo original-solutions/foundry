@@ -93,14 +93,26 @@ impl Fleet {
     }
 
     fn ready(&self, list: &[CouncilSeat]) -> Vec<MachineId> {
-        ready_on(&wanted(list), &self.settings, &self.view())
-            .into_iter()
-            .collect()
+        lacking_nothing(list, &self.settings, &self.view())
     }
 
     fn answers(&self, members: &[CouncilSeat]) -> bool {
         cannot_answer(members, &self.settings, &self.view()).is_none()
     }
+}
+
+fn lacking_nothing(
+    list: &[CouncilSeat],
+    settings: &SharedSettings,
+    view: &StoreView,
+) -> Vec<MachineId> {
+    let list = wanted(list);
+    settings
+        .machines
+        .iter()
+        .map(|listed| listed.id)
+        .filter(|id| missing_on(&list, settings, view, *id).is_empty())
+        .collect()
 }
 
 fn can(provider: Provider) -> AgentHeld {
@@ -722,8 +734,8 @@ mod readiness {
             }
         }
         assert_eq!(
-            ready_on(&wanted(&[claude("opus")]), &fleet.settings, &view.build()),
-            BTreeSet::from([busy, paused, offline])
+            lacking_nothing(&[claude("opus")], &fleet.settings, &view.build()),
+            [busy, paused, offline]
         );
     }
 }

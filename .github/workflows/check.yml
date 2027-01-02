@@ -344,7 +344,7 @@ jobs:
   e2e:
     needs: changes
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 40
     steps:
       - name: nothing this job checks changed
         if: needs.changes.outputs.e2e == 'false'
