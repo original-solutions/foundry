@@ -2828,6 +2828,7 @@ pub struct ProjectFactory {
     pub follows: Follows,
     pub council_gate: Option<CouncilGate>,
     pub director_responses: DirectorResponses,
+    pub council_first: bool,
     pub legacy_login: bool,
     pub plain: bool,
 }
@@ -2856,6 +2857,7 @@ impl PartialEq for ProjectFactory {
             follows,
             council_gate,
             director_responses,
+            council_first,
             legacy_login: _,
             plain: _,
         } = self;
@@ -2874,6 +2876,7 @@ impl PartialEq for ProjectFactory {
             && *follows == other.follows
             && *council_gate == other.council_gate
             && *director_responses == other.director_responses
+            && *council_first == other.council_first
     }
 }
 
@@ -2881,6 +2884,7 @@ impl ProjectFactory {
     pub const MERGE_QUEUE: &'static str = "merge_queue";
     pub const RELEASE_MANAGER: &'static str = "release_manager";
     pub const BUILDER: &'static str = "builder";
+    pub const COUNCIL_FIRST: &'static str = "council_first";
     const KNOWN_NEEDS: [&'static str; 1] = [Self::BUILDER];
     pub const RESPONSE_NEEDS_INFO: &'static str = "director_responses.needs_info";
     pub const RESPONSE_STUCK_RETRY: &'static str = "director_responses.stuck_retry";
@@ -2932,6 +2936,14 @@ impl ProjectFactory {
             needs_info: from(Self::RESPONSE_NEEDS_INFO).needs_info,
             stuck_retry: from(Self::RESPONSE_STUCK_RETRY).stuck_retry,
             disputed_finding: from(Self::RESPONSE_DISPUTED_FINDING).disputed_finding,
+        }
+    }
+
+    pub fn council_first_with(&self, sent: &ProjectFactory, fields: &[String]) -> bool {
+        if fields.iter().any(|field| field == Self::COUNCIL_FIRST) {
+            sent.council_first
+        } else {
+            self.council_first
         }
     }
 
@@ -3002,6 +3014,7 @@ struct ProjectFactoryRead {
     needs: Option<Needs>,
     council_gate: Option<CouncilGate>,
     director_responses: DirectorResponses,
+    council_first: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -3073,6 +3086,9 @@ struct ProjectFactoryWrite<'a> {
         ts(optional, as = "Option<DirectorResponses>")
     )]
     director_responses: DirectorResponses,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional, as = "Option<bool>"))]
+    council_first: bool,
 }
 
 fn is_any_machine(machines: &&BTreeSet<MachineId>) -> bool {
@@ -3110,6 +3126,7 @@ impl From<ProjectFactoryRead> for ProjectFactory {
             },
             council_gate: read.council_gate,
             director_responses: read.director_responses,
+            council_first: read.council_first,
             legacy_login: false,
             plain: false,
         }
@@ -3157,6 +3174,7 @@ impl Serialize for ProjectFactory {
             needs,
             council_gate: self.council_gate,
             director_responses: self.director_responses,
+            council_first: self.council_first,
         }
         .serialize(serializer)
     }

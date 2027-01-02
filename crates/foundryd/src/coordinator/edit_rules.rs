@@ -8,8 +8,8 @@ use foundry_proto::factory::{
 use foundry_proto::ids::{MachineId, ProjectId};
 use foundry_proto::messages::{
     AGENT_PROVIDERS_SINCE, ALLOWED_MACHINES_SINCE, AWAY_SINCE, BUILDER_SINCE,
-    CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_GATE_SINCE, COUNCIL_LIST_SINCE,
-    COUNCIL_MEMBERS_SINCE, DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE,
+    CODEX_BUILDS_OPEN_SINCE, CODEX_SEATS_OPEN_SINCE, COUNCIL_FIRST_SINCE, COUNCIL_GATE_SINCE,
+    COUNCIL_LIST_SINCE, COUNCIL_MEMBERS_SINCE, DIRECTOR_RESPONSES_SINCE, DIRECTOR_SETTINGS_SINCE,
     GROK_SEATS_OPEN_SINCE, LESSONS_SINCE, MERGE_QUEUE_SINCE, MULTI_PROVIDER_SEATS_SINCE,
     OVERFLOW_SINCE, POOL_SINCE, PROJECT_DEFAULTS_SINCE, PROJECT_LOGIN_SINCE, PROJECT_MODEL_SINCE,
     QUEUE_RECORD_SINCE, RELAY_TURNS_SINCE, REVIEW_PERSONAS_SINCE, SCHEDULE_CHANGES_SINCE,
@@ -157,6 +157,9 @@ pub(super) fn breaks(
         return Ok(verdict);
     }
     if let Some(verdict) = responses_verdict(held, edit, facts) {
+        return Ok(verdict);
+    }
+    if let Some(verdict) = council_first_verdict(held, edit, facts) {
         return Ok(verdict);
     }
     if let Some(refusal) = listing_refusal(store, held, edit)? {
@@ -383,6 +386,37 @@ pub(crate) fn responses_wait(behind: &[String], project: &str) -> Option<String>
     ))
 }
 
+fn council_first_verdict(held: &SharedSettings, edit: &Edit, facts: &Facts) -> Option<Verdict> {
+    let Edit::SetProjectFactory {
+        project,
+        factory,
+        fields,
+        ..
+    } = edit
+    else {
+        return None;
+    };
+    let stored = held.project_factory.get(project).cloned();
+    let stored = stored.unwrap_or_default();
+    if stored.council_first || !stored.council_first_with(factory, fields) {
+        return None;
+    }
+    let behind = held.names_behind(facts.me, &facts.protocols, COUNCIL_FIRST_SINCE);
+    let named = held.project(*project);
+    let named = named.map_or_else(|| project.to_string(), |known| known.name.clone());
+    let why = council_first_wait(&behind, &named)?;
+    let refusal = Refusal::of(why, Some(field::COUNCIL_FIRST));
+    Some(Verdict::Breaks(refusal))
+}
+
+pub(crate) fn council_first_wait(behind: &[String], project: &str) -> Option<String> {
+    let waits = entry::waits_for(behind)?;
+    let waits = waits.trim_end_matches('.');
+    Some(format!(
+        "{waits} before {project} can have its council asked before answering."
+    ))
+}
+
 fn listing_refusal(
     store: &Store,
     held: &SharedSettings,
@@ -416,8 +450,13 @@ pub(super) fn codex_listing_refusal(
         .project_factory
         .iter()
         .any(|(id, factory)| held.project(*id).is_some() && !factory.director_responses.is_empty());
+    let council_first = held
+        .project_factory
+        .iter()
+        .any(|(id, factory)| held.project(*id).is_some() && factory.council_first);
     let needs = [
         gate.then_some(COUNCIL_GATE_SINCE),
+        council_first.then_some(COUNCIL_FIRST_SINCE),
         responses.then_some(DIRECTOR_RESPONSES_SINCE),
         extra.then_some(COUNCIL_MEMBERS_SINCE),
         list.then_some(COUNCIL_LIST_SINCE),
@@ -430,6 +469,7 @@ pub(super) fn codex_listing_refusal(
     .fold(AGENT_PROVIDERS_SINCE, u16::max);
     if protocol.is_some_and(|speaks| speaks >= needs)
         || !(responses
+            || council_first
             || extra
             || list
             || agent.is_some()
@@ -1082,6 +1122,23 @@ pub(super) fn held_back_for_responses(edit: &Edit, speaks: u16, held: Held) -> b
         && speaks >= edit.key().setting().since()
 }
 
+pub(super) fn turns_council_first(edit: &Edit, held: Held) -> bool {
+    let Edit::SetProjectFactory {
+        factory, fields, ..
+    } = edit
+    else {
+        return false;
+    };
+    let stored = held.project.cloned().unwrap_or_default();
+    stored.council_first_with(factory, fields) != stored.council_first
+}
+
+pub(super) fn held_back_for_council_first(edit: &Edit, speaks: u16, held: Held) -> bool {
+    turns_council_first(edit, held)
+        && speaks < COUNCIL_FIRST_SINCE
+        && speaks >= edit.key().setting().since()
+}
+
 pub(super) fn changes_schedule(edit: &Edit) -> bool {
     matches!(edit, Edit::ChangeSchedule { .. })
 }
@@ -1189,11 +1246,16 @@ pub(super) fn keep_unnamed(
         if speaks < DIRECTOR_RESPONSES_SINCE {
             fields.retain(|name| !ProjectFactory::RESPONSES.contains(&name.as_str()));
         }
+        if speaks < COUNCIL_FIRST_SINCE {
+            fields.retain(|name| name != ProjectFactory::COUNCIL_FIRST);
+        }
     }
     let sent = factory.clone();
     fill_unnamed(held, project, factory, keeps);
     let stored = held.project_factory.get(project).cloned();
-    factory.director_responses = stored.unwrap_or_default().responses_with(&sent, fields);
+    let stored = stored.unwrap_or_default();
+    factory.director_responses = stored.responses_with(&sent, fields);
+    factory.council_first = stored.council_first_with(&sent, fields);
     if let Some(why) = taken_default_refusal(held, project, &sent, factory) {
         return Err(why);
     }
@@ -1519,6 +1581,13 @@ pub(super) fn passed_on_refusal_of(
             "cannot pass a project's Director responses on to {acting}, the acting coordinator, \
              which speaks protocol {speaks}: a project's Director responses need protocol \
              {DIRECTOR_RESPONSES_SINCE}"
+        );
+    }
+    if held_back_for_council_first(edit, speaks, held) {
+        return format!(
+            "cannot pass a project's Ask Council before answering on to {acting}, the acting \
+             coordinator, which speaks protocol {speaks}: that switch needs protocol \
+             {COUNCIL_FIRST_SINCE}"
         );
     }
     if held_back_for_schedule_change(edit, speaks) {

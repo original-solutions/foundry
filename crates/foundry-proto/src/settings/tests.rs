@@ -4615,3 +4615,28 @@ mod project_login {
         assert_eq!(serde_json::to_string(&project).unwrap(), WITH);
     }
 }
+
+mod council_first {
+    use uuid::Uuid;
+
+    use super::*;
+
+    #[test]
+    fn a_project_asks_first_only_when_its_own_switch_is_on() {
+        let project = ProjectId(Uuid::from_u128(7));
+        let other = ProjectId(Uuid::from_u128(8));
+        let mut settings = SharedSettings::default();
+        assert!(!settings.council_first(project));
+        settings
+            .project_factory
+            .insert(project, ProjectFactory::default());
+        assert!(!settings.council_first(project));
+        settings
+            .project_factory
+            .entry(project)
+            .or_default()
+            .council_first = true;
+        assert!(settings.council_first(project));
+        assert!(!settings.council_first(other));
+    }
+}

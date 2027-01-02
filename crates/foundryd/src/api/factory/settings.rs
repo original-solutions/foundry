@@ -11,7 +11,9 @@ use foundry_proto::factory::{
     ProjectHost, VimsOptions, VimsSettings,
 };
 use foundry_proto::ids::{MachineId, ProjectId};
-use foundry_proto::messages::{BUILDER_SINCE, DIRECTOR_RESPONSES_SINCE, MERGE_QUEUE_SINCE};
+use foundry_proto::messages::{
+    BUILDER_SINCE, COUNCIL_FIRST_SINCE, DIRECTOR_RESPONSES_SINCE, MERGE_QUEUE_SINCE,
+};
 use foundry_proto::settings::{
     CouncilGate, DirectorResponses, EFFORTS, Edit, KeptFactory, SettingKey, StampKey, is_effort,
 };
@@ -25,7 +27,7 @@ use super::{
 use crate::api::council_settings::refuse_until_ready;
 use crate::api::hidden::all_unreadable;
 use crate::api::{ApiError, blocking, on_store, parse_id, unprocessable, unprocessable_field};
-use crate::coordinator::{fill_unnamed, responses_wait};
+use crate::coordinator::{council_first_wait, fill_unnamed, responses_wait};
 use crate::factory::config::{self, DirectorRefusal, director_refusal};
 use crate::factory::queue::entry;
 use crate::factory::vims::rules;
@@ -278,6 +280,9 @@ pub(crate) struct ProjectEdit {
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     director_responses: Option<ResponsesEdit>,
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    council_first: Option<bool>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -411,6 +416,7 @@ impl ProjectEdit {
                 self.release_manager.is_some(),
                 ProjectFactory::RELEASE_MANAGER,
             ),
+            (self.council_first.is_some(), ProjectFactory::COUNCIL_FIRST),
         ];
         let named = named.into_iter().filter(|(named, _)| *named);
         named.map(|(_, field)| field.to_owned()).collect()
@@ -645,6 +651,7 @@ pub(super) async fn project_factory(
         follows,
         council_gate,
         director_responses,
+        council_first: edit.council_first.unwrap_or_default(),
         ..ProjectFactory::default()
     };
     if default_login.is_some() && defaults.is_some_and(|defaults| defaults.login.is_empty()) {
@@ -672,6 +679,13 @@ pub(super) async fn project_factory(
         let behind = waits_for(&view, DIRECTOR_RESPONSES_SINCE).await?;
         if let Some(why) = responses_wait(&behind, &held_project.name) {
             return Err(unprocessable_field(why, rules::field::DIRECTOR_RESPONSES));
+        }
+    }
+    factory.council_first = held.council_first_with(&factory, &fields);
+    if factory.council_first && !held.council_first {
+        let behind = waits_for(&view, COUNCIL_FIRST_SINCE).await?;
+        if let Some(why) = council_first_wait(&behind, &held_project.name) {
+            return Err(unprocessable_field(why, rules::field::COUNCIL_FIRST));
         }
     }
     if !factory.merge_queue.is_off() && factory.merge_queue != held.merge_queue {
@@ -790,6 +804,7 @@ pub(super) async fn project_factory(
         let ours = ours.unwrap_or_default();
         let queue = ours.queue_with(&factory, &fields);
         factory.director_responses = ours.responses_with(&factory, &fields);
+        factory.council_first = ours.council_first_with(&factory, &fields);
         factory = factory.with_queue(queue);
     }
     let default_login = default_login.filter(|login| secrets::is_login(login));

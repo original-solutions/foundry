@@ -5763,6 +5763,7 @@ mod queue_note {
 
 mod council_first {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn the_council_first_switch_is_off_when_absent_and_is_written_only_when_on() {
@@ -5777,7 +5778,10 @@ mod council_first {
         assert_ne!(on, off);
         let written = serde_json::to_value(&on).unwrap();
         assert_eq!(written["council_first"], true);
-        assert_eq!(serde_json::from_value::<ProjectFactory>(written).unwrap(), on);
+        assert_eq!(
+            serde_json::from_value::<ProjectFactory>(written).unwrap(),
+            on
+        );
     }
 
     #[test]

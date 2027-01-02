@@ -28,6 +28,7 @@ export const MACHINE_PAUSE_SINCE = 37;
 export const COUNCIL_SETTINGS_SINCE = 39;
 export const COUNCIL_MEMBERS_SINCE = 86;
 export const COUNCIL_GATE_SINCE = 95;
+export const COUNCIL_FIRST_SINCE = 102;
 export const AWAY_SINCE = 42;
 export const STORAGE_SINCE = 47;
 export const AGENT_PROVIDERS_SINCE = 53;
