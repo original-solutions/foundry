@@ -976,7 +976,12 @@ mod tests {
             let tool = json!({"hook_event_name": "PreToolUse", "tool_name": "key-two",
                 "tool_use_id": "one", "tool_input": {"path": "key-two"}});
             let command = fails("two", "Bash", "Exit code 1\nkey-two");
-            let brief = noted(&[tool, starts("two", "echo key-two"), command, stop("key-two")]);
+            let brief = noted(&[
+                tool,
+                starts("two", "echo key-two"),
+                command,
+                stop("key-two"),
+            ]);
             assert_eq!(served(&brief).to_string().matches("key-two").count(), 5);
             let again: Vec<Mark> = brief
                 .trail
