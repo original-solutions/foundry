@@ -563,11 +563,11 @@ describe("the tests that ran", () => {
     assert.deepEqual(run.suites.map((suite) => [suite.key, suite.state]), [
       ["nextest linux dev/default", "verified"],
       ["nextest linux release-cfg/default", "verified"],
+      ["nextest macos dev/default", "verified"],
       ["playwright main", "verified"],
       ["playwright fresh", "verified"],
       ["doctest", "counts only"],
       ["vitest", "counts only"],
-      ["nextest macos dev/default", "verified"],
     ]);
     assert.equal(suiteOf(run, "nextest linux dev/default").executed, 6);
     assert.equal(suiteOf(run, "nextest linux dev/default").ignored, 3);
@@ -651,8 +651,28 @@ describe("the tests that ran", () => {
 
   test("a log that lost a line", () => {
     const item = evidence("200");
-    editLog(item, "test (1)", "PASS", "PA");
+    editLog(item, "test (1)", "PASS", "~");
     unverified(item, /test \(1\): 1 of 2 tests are in the log/);
+  });
+
+  test("a hole in the base's own evidence is shown and is not compared with", () => {
+    const base = evidence("100");
+    editLog(base, "test (1)", "PASS", "~");
+    const report = judge(evidence("200"), [base]);
+    assert.match(report.base.runs[0].reasons.join("\n"), /nextest linux dev\/default: test \(1\): 1 of 2 tests/);
+    assert.match(only(report).reasons.join("\n"), /nextest linux dev\/default: no base run has complete evidence/);
+  });
+
+  test("a doctest or vitest test that is newly ignored", () => {
+    const base = evidence("100");
+    const item = evidence("200");
+    editLog(base, "e2e", "0 failed; 0 ignored", "0 failed; 1 ignored");
+    editLog(base, "e2e", "running 2 tests", "running 3 tests");
+    unverified(item, /doctest: its ignored tests went from 1 to 0/, [base]);
+    const skipped = evidence("200");
+    editLog(skipped, "web", "40 passed (40)", "39 passed | 1 skipped (40)");
+    assert.equal(suiteOf(only(judge(skipped)), "vitest").ignored, 1);
+    unverified(skipped, /vitest: 39 tests ran, 40 in the base/);
   });
 
   test("a log cut before its summary", () => {
@@ -761,16 +781,23 @@ describe("results supplied beside the logs", () => {
   };
   const vitest = (...executed) => ({ vitest: { complete: true, selection: "all", executed, ignored: [] } });
 
+  const ran = (id, count) => evidence(id, { suites: { ...SUITES, vitest: count } });
+
   test("supplied identities are compared", () => {
-    const base = [supply(evidence("100"), vitest("a", "b"))];
-    assert.equal(suiteOf(only(judge(supply(evidence("200"), vitest("b", "a", "c")), base)), "vitest").state, "verified");
-    unverified(supply(evidence("200"), vitest("a", "c")), /vitest: 1 base test did not run/, base);
+    const base = [supply(ran("100", 2), vitest("a", "b"))];
+    assert.equal(suiteOf(only(judge(supply(ran("200", 3), vitest("b", "a", "c")), base)), "vitest").state, "verified");
+    unverified(supply(ran("200", 2), vitest("a", "c")), /vitest: 1 base test did not run/, base);
   });
 
   test("a supplied ignored contract stays distinct from one that ran", () => {
     const of = (executed, ignored) => ({ vitest: { complete: true, selection: "all", executed, ignored } });
-    const base = [supply(evidence("100"), of(["a"], ["contract"]))];
-    unverified(supply(evidence("200"), of(["a", "contract"], [])), /vitest: ignored test contract ran/, base);
+    const base = [supply(ran("100", 1), of(["a"], ["contract"]))];
+    unverified(supply(ran("200", 2), of(["a", "contract"], [])), /vitest: ignored test contract ran/, base);
+    unverified(supply(ran("200", 1), of(["a"], ["other"])), /vitest: 1 base ignored test is gone: contract/, base);
+  });
+
+  test("results that name fewer tests than the log counted are unverified", () => {
+    unverified(supply(ran("200", 3), vitest("a", "b")), /vitest: the supplied results and the log differ/);
   });
 
   test("results of another run, attempt or revision are refused", () => {
