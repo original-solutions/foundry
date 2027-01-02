@@ -182,6 +182,26 @@ async fn a_rerun_is_recorded_then_asked_for_the_failed_runs_of_the_gated_head_on
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rerun_is_refused_while_another_job_of_the_failed_run_is_going() {
+    let fleet = red(1).await;
+    let holder = &fleet[0];
+    let job = |name: &str, state: CheckState| CheckStatus {
+        name: name.into(),
+        state,
+        conclusion: String::new(),
+        url: Some(link(RED_RUN)),
+    };
+    let jobs = vec![
+        job("lint", CheckState::Failed),
+        job("slow", CheckState::Pending),
+    ];
+    holder.hub.put_actions_checks(REPO, HEAD, jobs);
+    let answer = holder.post(&path("rerun-checks"), None).await;
+    let why = "the workflow run of a failed check has not ended yet";
+    refused(holder, answer, why);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_rerun_github_refuses_answers_with_its_reason() {
     let fleet = red(1).await;
     let holder = &fleet[0];

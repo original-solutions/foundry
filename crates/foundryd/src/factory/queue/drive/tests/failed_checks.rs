@@ -180,6 +180,28 @@ fn nothing_happens_by_itself_under_press_or_when_the_pull_request_cannot_be_repa
 }
 
 #[test]
+fn a_failed_check_is_run_again_only_when_the_rest_of_its_workflow_run_has_ended() {
+    let queue = red(12);
+    let job = |name: &str, state: CheckState| CheckStatus {
+        name: name.into(),
+        state,
+        conclusion: String::new(),
+        url: Some(lint(12)),
+    };
+    let says = |other: CheckState| {
+        let jobs = vec![job("lint", CheckState::Failed), job("slow", other)];
+        queue.rig.fake.put_actions_checks(REPO, &head(12), jobs);
+    };
+    says(CheckState::Pending);
+    let board = minutes(&queue, 4);
+    assert!(queue.card(&board, 12).checks_failed);
+    assert_eq!((reruns(&queue), asks(&queue, 12)), (0, 0));
+    says(CheckState::Passed);
+    minutes(&queue, 1);
+    assert_eq!((reruns(&queue), asks(&queue, 12)), (1, 0));
+}
+
+#[test]
 fn a_check_that_is_still_running_or_missing_is_not_a_failed_one() {
     for state in [CheckState::Pending, CheckState::Missing] {
         let queue = red(12);
