@@ -3752,8 +3752,10 @@ impl HostSource for VimsView {
         self.sessions.get(&session).map(|seen| seen.state)
     }
 
-    fn session_since(&self, session: SessionId) -> Option<u64> {
-        self.sessions.get(&session)?.record.body.since
+    fn session_unread(&self, session: SessionId) -> bool {
+        self.sessions
+            .get(&session)
+            .is_some_and(|seen| seen.state == SessionState::Working && !seen.alive)
     }
 
     fn session_turn(&self, session: SessionId) -> Option<&SessionTurn> {

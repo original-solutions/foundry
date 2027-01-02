@@ -144,7 +144,13 @@ fn stops_a_run_with_no_session_thread_with_the_plain_reason() {
 }
 
 mod a_stop_says_what_its_session_was_doing {
+    use foundry_proto::factory::HostKind;
+    use foundry_proto::ids::{ProjectId, TerminalId};
+    use foundry_proto::record::{Record, Workspace};
+    use foundry_proto::state::TerminalState;
+
     use super::*;
+    use crate::factory::worker::{HostSource, HostedView};
 
     const STOP: u64 = 300 * MINUTE;
     const STILL_WORKING: &str =
@@ -339,6 +345,61 @@ mod a_stop_says_what_its_session_was_doing {
             )
             .build();
         says(&rig, &run, &cell, TIME_LIMIT);
+    }
+
+    struct WorkingOnAHost {
+        unread: bool,
+    }
+
+    impl HostSource for WorkingOnAHost {
+        fn workspaces_named(&self, _: ProjectId, _: &str) -> Vec<&Record<Workspace>> {
+            Vec::new()
+        }
+        fn terminal(&self, _: TerminalId) -> Option<(TerminalState, Option<i32>)> {
+            None
+        }
+        fn online(&self) -> bool {
+            true
+        }
+        fn unreachable_for(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn session_state(&self, asked: SessionId) -> Option<SessionState> {
+            (asked == session()).then_some(SessionState::Working)
+        }
+        fn session_unread(&self, asked: SessionId) -> bool {
+            self.unread && asked == session()
+        }
+    }
+
+    #[test]
+    fn a_hosted_session_was_still_working_only_when_its_host_could_read_it() {
+        for (unread, reason) in [(false, STILL_WORKING), (true, TIME_LIMIT)] {
+            let (rig, run, cell) = timed_built();
+            clock_to(&cell, STOP);
+            let host = WorkingOnAHost { unread };
+            let view = HostedView {
+                fleet: &rig.view,
+                host: Some((HostKind::Vims, &host)),
+            };
+            let ctx = RunContext {
+                view: &view,
+                ..rig.ctx()
+            };
+            assert_eq!(
+                time_limit_at(&ctx, &run, T0 + STOP, &[]).unwrap(),
+                stopped(reason)
+            );
+            let events = rig.events(&run);
+            let stuck = events.iter().find(|e| e.event == "stuck").unwrap();
+            assert_eq!(stuck.data["reason"], reason);
+            assert!(
+                rig.sim
+                    .comments()
+                    .iter()
+                    .any(|comment| comment.contains(reason))
+            );
+        }
     }
 }
 

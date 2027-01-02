@@ -317,6 +317,10 @@ impl Owner {
         (shown && !self.unwritten).then_some(&self.session)
     }
 
+    pub fn heard(&self) -> bool {
+        self.schedule.heard()
+    }
+
     pub fn waiting(&self) -> Option<&str> {
         self.waiting.as_deref()
     }

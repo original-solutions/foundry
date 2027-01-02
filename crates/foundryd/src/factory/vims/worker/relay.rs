@@ -129,11 +129,16 @@ impl VimsView {
                     if let Some(read) = read.as_mut().filter(|_| shown) {
                         read.state = SessionState::Idle;
                     }
-                    (read, sent, turn)
+                    let alive = self.online
+                        && owner.heard()
+                        && owner.record().is_some_and(|record| {
+                            record.state == SessionState::Working && record.power == Power::Running
+                        });
+                    (read, sent, turn, alive)
                 });
-                let (reading, prompts, turn) = match read {
-                    Some((Some(reading), sent, turn)) => (reading, sent, turn),
-                    Some((None, sent, turn)) => (
+                let (reading, prompts, turn, alive) = match read {
+                    Some((Some(reading), sent, turn, alive)) => (reading, sent, turn, alive),
+                    Some((None, sent, turn, alive)) => (
                         Reading {
                             state: SessionState::Starting,
                             question: false,
@@ -141,6 +146,7 @@ impl VimsView {
                         },
                         sent,
                         turn,
+                        alive,
                     ),
                     None => {
                         if relay.standing(session).is_none() {
@@ -161,6 +167,7 @@ impl VimsView {
                             },
                             0,
                             0,
+                            false,
                         )
                     }
                 };
@@ -179,6 +186,7 @@ impl VimsView {
                             question: reading.question,
                         },
                         refused: reading.refused,
+                        alive,
                         record: Record {
                             owner: me,
                             version: host.generation,

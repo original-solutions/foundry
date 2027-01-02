@@ -64,9 +64,9 @@
 //!   the session shows.
 //!   The reason says what the view's record of the session shows ([`last_activity`]): still
 //!   working, or quiet and for how long. It is the plain [`messages::TIME_LIMIT`] when that is
-//!   unknown. The runner's cases about a thread archived or unreadable, and a run of another
-//!   repo (`WrongRepoError`), have no counterpart. The branch in the stop is the launch
-//!   line's, `Stop::branch` prepared as the stuck path's other texts are.
+//!   unknown: a hosted session that could not be read, or a quiet one, as a host keeps no quiet
+//!   time. A thread archived or unreadable, and a run of another repo (`WrongRepoError`), have
+//!   no counterpart. The stop's branch is the launch line's, prepared as the stuck path's is.
 //! - A reminder is a keyed send (`result-line-reminder <n>`) through the shared `send_once`, so a
 //!   forward and a reminder each wait while the other may have typed (one message at a time
 //!   per session). `result-line-reminding <n>`, `turn-read <n>` and `result-line-reminded` are
@@ -1385,6 +1385,7 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
 fn last_activity(ctx: &RunContext<'_>, seen: &Seen, now_ms: u64) -> Option<LastActivity> {
     let session = session_id(seen.thread_id.as_deref()?).ok()?;
     let silent_before = match ctx.view.session_state(session)? {
+        SessionState::Working if ctx.view.session_unread(session) => return None,
         SessionState::Working => return Some(LastActivity::Working),
         SessionState::Stuck => STUCK_AFTER,
         SessionState::Idle | SessionState::WaitingForYou => Duration::ZERO,

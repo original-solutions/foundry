@@ -5001,3 +5001,100 @@ mod end_not_running {
         refused_with_nothing_recorded(&relayed, &worker);
     }
 }
+
+mod a_working_session_whose_owner_did_not_hear_it {
+    use super::*;
+
+    fn online(relayed: &Relayed) -> VimsView {
+        relayed.rig.fake.on("github", Reply::ok(tom()));
+        let runs = relayed.rig.worker().snapshot().to_vec();
+        VimsView::read(
+            Some(relayed.rig.spy.as_ref()),
+            &relayed.rig.state,
+            &runs,
+            project(),
+            me(),
+            Duration::ZERO,
+        )
+        .with_relay(&relayed.relay, &runs, project(), me())
+    }
+
+    fn is_unread(view: &VimsView) -> bool {
+        assert_eq!(view.session_state(session()), Some(SessionState::Working));
+        HostSource::session_unread(view, session())
+    }
+
+    fn working() -> Relayed {
+        let relayed = Relayed::new();
+        relayed.started();
+        relayed.append(&marked(1));
+        relayed.ticks(2);
+        relayed
+    }
+
+    #[test]
+    fn is_read_while_its_owner_hears_it() {
+        assert!(!is_unread(&online(&working())));
+    }
+
+    #[test]
+    fn is_unread_while_vims_does_not_answer() {
+        let relayed = working();
+        assert!(is_unread(&relayed.view(&relayed.relay)));
+    }
+
+    #[test]
+    fn is_unread_after_a_read_that_failed_until_one_is_heard() {
+        let relayed = working();
+        relayed
+            .rig
+            .fake
+            .when("exec", "foundry-relay-read", Reply::timeout());
+        relayed.ticks(1);
+        assert!(is_unread(&online(&relayed)));
+        relayed.ticks(2);
+        assert!(!is_unread(&online(&relayed)));
+    }
+
+    #[test]
+    fn is_unread_when_its_workspace_sleeps() {
+        let relayed = working();
+        relayed
+            .relay
+            .with(session(), |owner, ctx| owner.set_power(Power::Asleep, ctx))
+            .unwrap();
+        assert!(is_unread(&online(&relayed)));
+    }
+
+    #[test]
+    fn is_unread_when_its_launch_was_refused() {
+        let relayed = Relayed::new();
+        relayed.rig.fake.when(
+            "exec",
+            "foundry-relay-launch",
+            Reply::ok(json!({"id": "op_launch", "status": "succeeded", "exitCode": 1}).to_string()),
+        );
+        relayed.rig.fake.on(
+            "operation logs",
+            Reply::ok("no such file: claude\n".to_owned()),
+        );
+        relayed
+            .worker()
+            .start_session(build_id(), start(), first())
+            .unwrap();
+        relayed.ticks(10);
+        let view = online(&relayed);
+        assert!(view.session_refused(session()).is_some());
+        assert!(is_unread(&view));
+    }
+
+    #[test]
+    fn is_not_one_that_finished_its_turn() {
+        let relayed = working();
+        relayed.append(&stopped("one done"));
+        relayed.ticks(2);
+        let view = online(&relayed);
+        assert_eq!(view.session_state(session()), Some(SessionState::Idle));
+        assert!(!HostSource::session_unread(&view, session()));
+    }
+}

@@ -1235,6 +1235,11 @@ pub trait FleetView: Send + Sync {
         false
     }
 
+    fn session_unread(&self, session: SessionId) -> bool {
+        let _ = session;
+        false
+    }
+
     /// Whether `target` has been heard from.
     fn online(&self, target: Target) -> bool;
 
@@ -1822,6 +1827,11 @@ pub trait HostSource: Send + Sync {
         let _ = session;
         false
     }
+
+    fn session_unread(&self, session: SessionId) -> bool {
+        let _ = session;
+        false
+    }
 }
 
 /// What a pass reads when its project may be on a host: the fleet's [`StoreView`] and, for a
@@ -1900,6 +1910,11 @@ impl FleetView for HostedView<'_> {
         self.host
             .and_then(|(_, host)| host.session_turn(session))
             .or_else(|| self.fleet.session_turn(session))
+    }
+
+    fn session_unread(&self, session: SessionId) -> bool {
+        self.host
+            .is_some_and(|(_, host)| host.session_unread(session))
     }
 
     fn session_refused(&self, session: SessionId) -> Option<String> {
@@ -5181,6 +5196,9 @@ mod tests {
         fn session_refused(&self, session: SessionId) -> Option<String> {
             (session == self.session).then(|| "the script said no".to_owned())
         }
+        fn session_unread(&self, session: SessionId) -> bool {
+            session == self.session
+        }
     }
 
     #[test]
@@ -5265,6 +5283,25 @@ mod tests {
             Some(SessionState::Working)
         );
         assert_eq!(hosted.session_refused(SessionId(id(40))), None);
+    }
+
+    #[test]
+    fn only_a_host_says_a_session_of_its_own_could_not_be_read() {
+        let fleet = StoreView::builder().online(machine(1)).build();
+        let host = SessionSource::new();
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &host)),
+        };
+        assert!(hosted.session_unread(SessionId(id(77))));
+        assert!(!hosted.session_unread(SessionId(id(40))));
+        assert!(!fleet.session_unread(SessionId(id(77))));
+        let plain = the_source(true);
+        let hosted = HostedView {
+            fleet: &fleet,
+            host: Some((VIMS, &plain)),
+        };
+        assert!(!hosted.session_unread(SessionId(id(77))));
     }
 
     mod when_a_session_last_changed_state {
