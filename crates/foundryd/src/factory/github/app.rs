@@ -130,6 +130,7 @@ struct Held {
     app: u64,
     /// Whether the installation is on all the owner's repos (`repository_selection: all`).
     all_repos: bool,
+    writes_actions: Option<bool>,
     token: AppToken,
 }
 
@@ -313,6 +314,7 @@ impl AppTokens {
         Ok(Held {
             app: mark,
             all_repos: installation.repository_selection == "all",
+            writes_actions: minted.writes_actions(),
             token: AppToken {
                 token: minted.token,
                 expires_at,
@@ -324,6 +326,14 @@ impl AppTokens {
 
     pub(in crate::factory) fn held_mark(&self, owner: &str) -> Result<u64, MintError> {
         self.app(owner).map(|app| fingerprint(&app))
+    }
+
+    pub(in crate::factory) fn writes_actions(&self, owner: &str) -> Option<bool> {
+        let mark = self.held_mark(owner).ok()?;
+        let held = lock(&self.held);
+        held.get(owner)
+            .filter(|held| held.app == mark)?
+            .writes_actions
     }
 
     pub(in crate::factory) fn kept_slug(&self, mark: u64) -> Option<String> {
@@ -506,6 +516,16 @@ struct Account {
 struct Minted {
     token: String,
     expires_at: String,
+    #[serde(default)]
+    permissions: Option<serde_json::Value>,
+}
+
+impl Minted {
+    fn writes_actions(&self) -> Option<bool> {
+        let permissions = self.permissions.as_ref()?.as_object()?;
+        let actions = permissions.get("actions").and_then(|held| held.as_str());
+        Some(actions == Some("write"))
+    }
 }
 
 /// The part of a page of `GET /installation/repositories` the minter reads.

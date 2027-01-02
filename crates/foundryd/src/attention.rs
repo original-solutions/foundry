@@ -78,9 +78,9 @@ use std::time::Duration;
 
 use foundry_proto::away::{TrailEvent, TrailState};
 use foundry_proto::factory::{
-    AccountRecord, FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings, IdentityKey,
-    Keyboard, ManualWorkspace, MergeQueue, NotHolding, Priority, ProjectDefaults, RunId,
-    SessionTask, StuckCode,
+    AccountRecord, ActingAs, FactoryStatus, HeldUpKind, HostOptions, HostSession, HostSettings,
+    IdentityKey, Keyboard, ManualWorkspace, MergeQueue, NotHolding, Priority, ProjectDefaults,
+    RunId, SessionTask, StuckCode,
 };
 use foundry_proto::ids::{MachineId, ProjectId, ScheduleId, SessionId, TerminalId, WorkspaceId};
 use foundry_proto::messages::EDITED_SEND_SINCE;
@@ -911,6 +911,24 @@ fn factory_items(
                     .to_owned(),
             );
             item.issue_url = issue_url(run);
+            item.project = Some(project.id);
+            items.push(item);
+        }
+        if status.app_lacks_actions
+            && let Some(ActingAs::App { slug }) = &status.credential
+        {
+            let repo =
+                crate::factory::github_repo(&project.repo).unwrap_or_else(|| redact(&project.repo));
+            let mut item = fleet.item_detailed(
+                Kind::AppLacksActions,
+                project.id,
+                writer,
+                "GitHub App cannot stop CI runs".to_owned(),
+                format!("{slug} may not write to Actions on {repo}"),
+                "Set the App's repository permission Actions to Read and write on GitHub, then \
+                 have the owner of the installation accept the change"
+                    .to_owned(),
+            );
             item.project = Some(project.id);
             items.push(item);
         }

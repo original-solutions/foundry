@@ -1737,6 +1737,7 @@ fn status_body(project: ProjectId, pass: u64, generation: u64) -> FactoryStatus 
         app_to_install: None,
         runs_unlisted: false,
         config_missing: false,
+        app_lacks_actions: false,
         queue: None,
     }
 }

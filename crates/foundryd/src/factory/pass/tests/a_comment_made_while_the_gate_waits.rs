@@ -96,6 +96,7 @@ pub(super) fn pass_with(rig: &mut Rig, tracker: &Honouring) -> PassReport {
         director: "",
         credential: None,
         app_to_install: None,
+        app_lacks_actions: false,
         project: &rig.project,
         lease: &rig.lease,
         guard: rig.guard.as_ref(),

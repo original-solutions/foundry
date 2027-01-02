@@ -450,6 +450,7 @@ pub(crate) fn status() -> FactoryStatus {
         app_to_install: None,
         runs_unlisted: false,
         config_missing: false,
+        app_lacks_actions: false,
         queue: None,
     }
 }
@@ -2199,6 +2200,7 @@ fn a_factory_record_reads_from_its_wire_form() {
                     app_to_install: None,
                     runs_unlisted: false,
                     config_missing: false,
+                    app_lacks_actions: false,
                     queue: None,
                 }),
             },

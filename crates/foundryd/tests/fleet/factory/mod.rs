@@ -626,6 +626,10 @@ impl Host for FleetHost {
         None
     }
 
+    fn app_lacks_actions(&self, _: &Watched) -> bool {
+        false
+    }
+
     fn lease(&self, watched: &Watched) -> Arc<dyn Leasing> {
         let auth = GitAuth::for_login(&*self.secrets, &watched.login, &self.data).ok();
         Arc::new(Lease::new(
