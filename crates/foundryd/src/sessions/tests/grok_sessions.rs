@@ -779,6 +779,51 @@ mod hooks {
     }
 
     #[tokio::test]
+    async fn a_failure_while_a_subagent_waits_marks_its_step_and_leaves_a_stuck_session_stuck() {
+        let grok = Grok::new(PROMPTED).await;
+        let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;
+        let call = json!({
+            "tool_name": "run_terminal_command",
+            "tool_use_id": "one",
+            "tool_input": {"command": "cargo test"},
+        });
+        let question = json!({
+            "session_id": "conv-child",
+            "subagentType": "explore",
+            "tool_name": "ask_user_question",
+        });
+        for payload in [
+            prompted(&conversation, "p2"),
+            event("PreToolUse", &conversation, call.clone()),
+            with(event("PreToolUse", &conversation, json!({})), question),
+        ] {
+            assert_eq!(grok.send(id, &payload).await, 204);
+        }
+        grok.f.until_state(id, SessionState::WaitingForYou).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let inner = &grok.f.sessions.inner;
+        let live = inner.live(id).unwrap();
+        let works = Event::Journal {
+            state: SessionState::Working,
+            new_lines: true,
+        };
+        for silence in [works, Event::Stalled] {
+            inner.event(&live, silence).await.unwrap();
+        }
+        let before = grok.f.record(id).unwrap();
+        assert_eq!(before.body.state, SessionState::Stuck);
+
+        let failure = with(call, json!({"error": "Exit code 1"}));
+        let failure = event("PostToolUseFailure", &conversation, failure);
+        assert_eq!(grok.send(id, &failure).await, 204);
+
+        let trail = grok.f.sessions.trail(id).unwrap();
+        let step = trail.iter().find(|step| step.text == "$ cargo test");
+        assert_eq!(step.unwrap().code, Some(1));
+        assert_eq!(grok.f.record(id).unwrap(), before);
+    }
+
+    #[tokio::test]
     async fn a_failed_command_marks_its_step_and_a_late_one_leaves_the_session_idle() {
         let grok = Grok::new(PROMPTED).await;
         let (_, id, conversation) = grok.at_work(AccountStatus::Ready).await;

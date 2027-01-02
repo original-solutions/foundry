@@ -76,6 +76,8 @@ pub struct Mark {
     pub id: Option<IdHash>,
     #[serde(skip)]
     runs_a_command: bool,
+    #[serde(skip)]
+    only_pauses: bool,
 }
 
 pub type IdHash = [u8; 32];
@@ -273,6 +275,7 @@ impl Brief {
                 id: id.filter(|_| kind == StepKind::Tool),
                 runs_a_command: kind == StepKind::Tool
                     && field("tool_name").is_some_and(runs_a_command),
+                only_pauses: Hook::from_payload(payload) == Some(Hook::StopAwaitingBackground),
             });
         }
         Noted::Counts
@@ -285,11 +288,10 @@ impl Brief {
         else {
             return Noted::OnlyMarks;
         };
-        let turn_is_over = self
-            .trail
-            .iter()
-            .skip(place)
-            .any(|mark| matches!(mark.kind, StepKind::Done | StepKind::Prompt));
+        let turn_is_over = self.trail.iter().skip(place).any(|mark| match mark.kind {
+            StepKind::Done => !mark.only_pauses,
+            kind => kind == StepKind::Prompt,
+        });
         let mark = &mut self.trail[place];
         if is_an_interrupt(payload) {
             mark.outcome = Some(StepOutcome::Stopped);
@@ -1064,6 +1066,21 @@ mod tests {
                 assert_eq!(note(&mut over, &failure), Noted::OnlyMarks);
                 assert_eq!(over.trail[1].outcome, Some(StepOutcome::Failed));
                 assert_eq!(over.trail[1].code, Some(1));
+            }
+        }
+
+        #[test]
+        fn a_stop_that_waits_for_a_background_agent_does_not_end_the_turn_of_a_failure() {
+            let paused = |status: &str| {
+                json!({"hook_event_name": "Stop", "last_assistant_message": "It runs.",
+                    "background_tasks": [{"type": "subagent", "status": status}]})
+            };
+            for (status, noted_as) in [("running", Noted::Counts), ("completed", Noted::OnlyMarks)]
+            {
+                let mut brief = noted(&[prompt("go"), starts("one", "x"), paused(status)]);
+                let failure = fails("one", "Bash", "Exit code 1");
+                assert_eq!(note(&mut brief, &failure), noted_as, "{status}");
+                assert_eq!(brief.trail[1].outcome, Some(StepOutcome::Failed));
             }
         }
 
