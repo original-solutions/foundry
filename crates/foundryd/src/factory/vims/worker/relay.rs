@@ -202,6 +202,7 @@ impl VimsView {
                                 origin: None,
                                 director_thread: false,
                                 cut_off: false,
+                                review: None,
                             },
                         },
                     },

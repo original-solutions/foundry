@@ -448,6 +448,7 @@ pub(super) fn read_session(
                 origin: None,
                 director_thread: false,
                 cut_off: false,
+                review: None,
             },
         },
     })

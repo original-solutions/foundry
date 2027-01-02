@@ -85,7 +85,7 @@ Eight public journeys cover every public value of every choice at least once, no
 | J7 | PD | Mac and Linux | off | local | off | off | web | 3 |
 | J8 | PE | one Linux | off | local | off | off | CLI | 4 |
 
-J6 and J7 cover manual sessions only, and factory builds with an OpenAI API key, once step 3 of [agent-providers.md](agent-providers.md) has landed (OP-Q2). J7 runs with the Director off, because the Director stays on Claude ([agent-providers.md](agent-providers.md#out), Out).
+J6 and J7 cover manual sessions, and factory builds on a ChatGPT plan or an OpenAI API key, once step 3 of [agent-providers.md](agent-providers.md) has landed (OP-Q2). J7 runs with the Director off, because the Director stays on Claude ([agent-providers.md](agent-providers.md#out), Out).
 
 **Tom's runbook, not a public journey.** PA on a Mac and a Linux machine, the gateway on CLIProxyAPI, local builds with Overflow to Vims, review on, the Director on, web. It covers Tom's own fleet and lives outside this repo, which is public. It is not published as a journey: routing a Claude subscription through a gateway service is what Anthropic's Usage Policy prohibits ([ai-accounts.md](ai-accounts.md), A12), and Vims is not offered outside Trilogy (OP-Q4).
 
@@ -158,7 +158,7 @@ This phase is step 2 of `optional-gateway.md`. Its spec is [agent-providers.md](
 - names Codex's source of session state, amending the AGENTS.md invariant that state comes from Claude Code's hooks;
 - signs in through Codex's own flow, one config directory per account, as ADR 0112 does for Claude;
 - maps session permissions (SP1 to SP4) onto Codex's own sandbox;
-- decides, from OpenAI's terms, whether factory work may run on a ChatGPT plan or needs an API key: it needs a key (AP24).
+- decides, from OpenAI's terms, whether factory work may run on a ChatGPT plan or needs an API key: it may run on a plan (AP24). Tom decided on 2027-01-01: "any account that we connect should be able to run builds".
 
 Manual sessions ship first. The Director stays on Claude, and so does review-gate, whose reviewers run `claude` (P2b, R8). Council seats can be Codex sessions once the Codex launcher has a read-only start that matches [council.md](council.md) CN2 (council.md, Out): that is how PD gets review. The phase starts after `session-permissions.md` is approved, so the Codex spec copies a settled shape.
 
@@ -189,7 +189,7 @@ J8 passes.
 ## Open questions
 
 - **OP-Q1. review-gate outside Trilogy.** Answered by [council.md](council.md): review-gate stays private, and the journeys use `review: council` once every machine is at `COUNCIL_REVIEW_SINCE` and its shadow run has met CN11's exit criteria.
-- **OP-Q2. Factory work on a ChatGPT plan.** Answered by [agent-providers.md](agent-providers.md) (AP-Q1, AP24): manual sessions run on a plan, and factory work needs an OpenAI API key. The sign-in screen says so.
+- **OP-Q2. Factory work on a ChatGPT plan.** Answered by [agent-providers.md](agent-providers.md) (AP-Q1, AP24): manual sessions, factory builds and council seats all run on a plan. Tom decided on 2027-01-01: "any account that we connect should be able to run builds". OpenAI recommends an API key for automated work, and its plan exception is for private repositories and one job at a time. The sign-in screen says so, and Foundry does not enforce it.
 - **OP-Q3. The Director needs a second GitHub login.** Answered (#2099): it does not. Answers and retries post through the project's own GitHub connection ([director.md](director.md), D10), so J3 and J4 need no second account for them. Rulings on review-gate findings need none either: they post under a Director login only when the project names one ([arbiter.md](arbiter.md), A12), and they go away with review-gate.
 - **OP-Q4. Vims and CLIProxyAPI outside Trilogy.** Vims is Care Vicinity's platform, reached as Tom's login, and a Vims run's model calls use Vims's own proxy, not the machine's gateway ([P2c-vims-host.md](P2c-vims-host.md), V3; [pool-pressure.md](pool-pressure.md), PP7). CLIProxyAPI pools subscriptions, which Anthropic's Usage Policy prohibits for a service. Decided: both stay in Tom's runbook and out of the public journeys, as review-gate does.
 

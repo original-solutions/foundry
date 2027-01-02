@@ -131,14 +131,14 @@ function useForget(session: string, leave: () => void) {
   return { forget, asking, setAsking, send, failed };
 }
 
-function ForgetConfirm({ name, provider, forget }: { name: string; provider?: string; forget: ReturnType<typeof useForget> }) {
+function ForgetConfirm({ name, provider, review, forget }: { name: string; provider?: string; review?: true; forget: ReturnType<typeof useForget> }) {
   const pending = forget.forget.isPending;
   return (
     <Modal
       open={forget.asking}
       onOpenChange={(open) => !pending && forget.setAsking(open)}
       title={`Forget ${name}?`}
-      description={`Foundry stops listing it, and Resume can no longer open it. ${agentLabel(provider)} keeps its transcript.`}
+      description={`Foundry stops listing it, and Resume can no longer open it. ${review ? "Its transcript is deleted." : `${agentLabel(provider)} keeps its transcript.`}`}
     >
       <div className="mt-4 flex justify-end gap-2">
         <Dialog.Close className={button} disabled={pending}>
@@ -219,7 +219,7 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
             >
               Forget
             </button>
-            <ForgetConfirm name={session.name} provider={session.provider} forget={forget} />
+            <ForgetConfirm name={session.name} provider={session.provider} review={session.review} forget={forget} />
           </>
         )}
       </div>

@@ -87,7 +87,7 @@ fn change(f: &Fixture, change: impl FnOnce(&mut foundry_proto::settings::Provide
     store.apply_settings(settings).unwrap();
 }
 
-fn put_first(f: &Fixture, record: &AccountRecord) {
+pub(super) fn put_first(f: &Fixture, record: &AccountRecord) {
     change(f, |held| held.order = vec![record.identity.clone()]);
 }
 
