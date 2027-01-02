@@ -1,15 +1,18 @@
-import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useLocation } from "@tanstack/react-router";
 import type { FactoryWaiting, Project } from "./api";
 import { forgetExperiments } from "./experiments";
-import { emptyState } from "./fleet";
+import { emptyState, type MachineView } from "./fleet";
 import { forgetColumn, inView } from "./flow/columnInView";
+import { DETAILED_SESSIONS_SINCE } from "./generated/limits";
 import { clearFlowFilter, setFlowFilter } from "./flow/filter";
 import { COLUMNS, type FlowBoard, type FlowCard } from "./flow/place";
 import { FlowBoardContext } from "./flow/useFlowBoard";
 import { filledLinkButton, linkButton } from "./Modal";
 import { SettingsLabs } from "./SettingsLabs";
+import type { PageProps } from "./SettingsRow";
 import { pageProps, renderApp } from "./test-utils";
 
 const Path = () => <output aria-label="path">{useLocation().pathname}</output>;
@@ -77,7 +80,7 @@ describe("the Labs page", () => {
     await show();
     const page = screen.getByRole("region", { name: "Labs" });
     expect(within(page).getByRole("heading", { level: 2 }).textContent).toBe("Labs");
-    expect(within(page).getByText("Try new features in this browser. Every experiment starts off and can be turned off at any time.")).toBeDefined();
+    expect(within(page).getByText("Try new features before they change Foundry for everyone. Every experiment starts off and can be turned off at any time.")).toBeDefined();
     expect(within(page).getByText("0 of 1 enabled")).toBeDefined();
     expect(within(page).getByText("Your choice applies only to this browser. Other people and machines keep their own settings.")).toBeDefined();
   });
@@ -222,5 +225,131 @@ describe("the Labs page", () => {
       await showWith([entry(7), entry(8, [7]), entry(9, [], {}, "p2"), entry(10, [9], {}, "p2")]);
       says(under(9));
     });
+  });
+});
+
+describe("Detailed sessions on the Labs page", () => {
+  const SEQ = 7;
+  const WHY = `A detailed sessions setting can be edited once the acting coordinator speaks protocol ${DETAILED_SESSIONS_SINCE}`;
+  const coordinator = { id: "m2", name: "studio", listed: true, status: "online", acting: true, workspaces: [] } as unknown as MachineView;
+  const fleet = (on: boolean | undefined, seq = SEQ, speaks = DETAILED_SESSIONS_SINCE) =>
+    pageProps({
+      here: "m1",
+      machines: [coordinator],
+      state: { ...emptyState, synced: true, protocols: { m2: speaks }, settings: { ...emptyState.settings, seq, ...(on !== undefined && { detailed_sessions: on }) } },
+    });
+  const section = () => screen.getByRole("region", { name: "On every machine" });
+  const own = () => screen.getByRole("region", { name: "Detailed sessions" });
+  const detailed = () => screen.getByRole<HTMLInputElement>("switch", { name: "Detailed sessions" });
+  const answering = (status: number, body?: unknown) => {
+    const fetched = vi.fn<typeof fetch>(async () => new Response(body === undefined ? null : JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
+    vi.stubGlobal("fetch", fetched);
+    return fetched;
+  };
+  const bodies = (fetched: ReturnType<typeof answering>) => fetched.mock.calls.map(([url, init]) => [url, init?.method, JSON.parse(String(init?.body))]);
+
+  it("stands in its own section under the browser experiments and the line about this browser", async () => {
+    await renderApp(<SettingsLabs {...fleet(undefined)} />, "/settings/labs");
+    const line = screen.getByText("Your choice applies only to this browser. Other people and machines keep their own settings.");
+    expect(line.compareDocumentPosition(section()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(card().compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(section()).getByRole("heading", { name: "On every machine" })).toBeDefined();
+    expect(within(own()).getByRole("heading", { name: "Detailed sessions" })).toBeDefined();
+    expect(within(own()).getByText("Show each command, its output and a summary of Claude’s thinking in session terminals, instead of folding them into one line.")).toBeDefined();
+    expect(within(own()).getByText("Applies to every machine and to Claude sessions started from now on. Sessions already running don’t change.")).toBeDefined();
+    expect(within(section()).queryByText("PREVIEW")).toBeNull();
+    expect(within(section()).queryByRole("link")).toBeNull();
+    expect(within(section()).queryByRole("button")).toBeNull();
+  });
+
+  it("shows the fleet's value and leaves the count to the browser experiments", async () => {
+    await renderApp(<SettingsLabs {...fleet(undefined)} />, "/settings/labs");
+    expect(detailed().checked).toBe(false);
+    expect(within(own()).getByText("Off")).toBeDefined();
+    cleanup();
+    await renderApp(<SettingsLabs {...fleet(true)} />, "/settings/labs");
+    expect(detailed().checked).toBe(true);
+    expect(within(own()).getByText("On")).toBeDefined();
+    expect(screen.getByText("0 of 1 enabled")).toBeDefined();
+  });
+
+  it("saves at once for the fleet and keeps nothing in the browser", async () => {
+    const fetched = answering(204);
+    await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs");
+    fireEvent.click(detailed());
+    expect(detailed().checked).toBe(true);
+    expect(within(own()).getByText("On")).toBeDefined();
+    await waitFor(() => expect(bodies(fetched)).toEqual([["/api/labs/detailed-sessions", "POST", { on: true }]]));
+    await act(() => new Promise((done) => setTimeout(done)));
+    expect(detailed().checked).toBe(true);
+    fireEvent.click(detailed());
+    await waitFor(() => expect(bodies(fetched)).toEqual([expect.anything(), ["/api/labs/detailed-sessions", "POST", { on: false }]]));
+    expect(detailed().checked).toBe(false);
+    expect(localStorage.length).toBe(0);
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it("keeps the focus and takes no second change while the first is being saved", async () => {
+    let answer: (response: Response) => void = () => {};
+    const fetched = vi.fn<typeof fetch>(() => new Promise((resolve) => (answer = resolve)));
+    vi.stubGlobal("fetch", fetched);
+    await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs");
+    detailed().focus();
+    fireEvent.click(detailed());
+    fireEvent.click(detailed());
+    expect(fetched).toHaveBeenCalledTimes(1);
+    expect(detailed().checked).toBe(true);
+    expect(document.activeElement).toBe(detailed());
+    expect(detailed().disabled).toBe(false);
+    await act(async () => answer(new Response(null, { status: 204 })));
+  });
+
+  it("follows a change made in another browser, also after a change of its own", async () => {
+    answering(204);
+    const shown = () => detailed().checked;
+    let push: (props: PageProps) => void = () => {};
+    const Driven = () => {
+      const [props, setProps] = useState(() => fleet(false));
+      push = setProps;
+      return <SettingsLabs {...props} />;
+    };
+    await renderApp(<Driven />, "/settings/labs");
+    expect(shown()).toBe(false);
+    act(() => push(fleet(true, SEQ + 1)));
+    expect(shown()).toBe(true);
+    fireEvent.click(detailed());
+    await waitFor(() => expect(shown()).toBe(false));
+    act(() => push(fleet(false, SEQ + 2)));
+    expect(shown()).toBe(false);
+    act(() => push(fleet(true, SEQ + 3)));
+    await waitFor(() => expect(shown()).toBe(true));
+  });
+
+  it("goes back to the fleet's value and says why when the save is refused", async () => {
+    answering(503, { error: "no coordinator is online" });
+    await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs");
+    fireEvent.click(detailed());
+    expect((await within(own()).findByRole("alert")).textContent).toBe("no coordinator is online");
+    expect(detailed().checked).toBe(false);
+    expect(within(own()).getByText("Off")).toBeDefined();
+    answering(204);
+    fireEvent.click(detailed());
+    await waitFor(() => expect(within(own()).queryByRole("alert")).toBeNull());
+    expect(detailed().checked).toBe(true);
+  });
+
+  it("is locked with the reason while the acting coordinator is too old", async () => {
+    await renderApp(<SettingsLabs {...fleet(false, SEQ, DETAILED_SESSIONS_SINCE - 1)} />, "/settings/labs");
+    expect(detailed().disabled).toBe(true);
+    expect(within(own()).getByText(WHY)).toBeDefined();
+    cleanup();
+    await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs");
+    expect(detailed().disabled).toBe(false);
+    expect(within(own()).queryByText(WHY)).toBeNull();
+  });
+
+  it("lands on its switch from Jump to", async () => {
+    await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs#detailed-sessions");
+    await waitFor(() => expect(document.activeElement).toBe(detailed()));
   });
 });
