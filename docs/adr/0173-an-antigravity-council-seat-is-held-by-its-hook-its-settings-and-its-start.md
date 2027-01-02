@@ -21,6 +21,7 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 - A seat is not resumed on Antigravity. A seat whose process ended has lost its turn, and the council says so. A file in the session's own Antigravity folder (`agy/<session id>`) marks it as a seat and lasts as long as the session's record: the seat's session folder goes when its workspace is archived, and a resume after that would open an ordinary session with no sandbox.
 - A seat does not start when `agy`'s version cannot be read, since what holds the seat was tested for a version. A person's session still starts.
 - A failed turn ends the council with its cause. `agy` gives the cause in `Stop`, and a person needs it to tell a network fault from a used-up account. It is untrusted text, so it is redacted, put on one line and cut to 200 bytes before anything keeps it. It is written before the turn's own file, so a reader that sees the turn sees the cause.
+- A seat that is asked for permission fails its turn at once, with a cause of Foundry's own: "Antigravity asked for permission, and nobody answers in a seat." `agy` asks when its settings neither allow nor refuse a tool and the hook gave no answer, and then it sends no `Stop`, so the council would wait for the turn's 20 minute limit. The question is read from the status line's `tool_confirmation_pending`. It counts only when that status started after the turn's latest model call, as an idle status does. A turn fails once: a `Stop` or an idle status of the same turn that comes later says nothing more. A person's own session that asks is still Waiting for you. The G14 read cases count the question as a refusal for the same reason.
 - `ANTIGRAVITY_SEATS_OPEN` is `false` until every G13 and G14 line has passed on macOS and on Linux.
 
 ## Consequences
@@ -34,7 +35,7 @@ A Codex seat's failed turn is reported without the vendor's message, which [166]
 
 - `crates/foundry-proto/src/factory.rs`: `ANTIGRAVITY_SEATS_OPEN`
 - `crates/foundryd/src/sessions/antigravity.rs`: `SeatParts`, `mark_seat`, `is_a_seats`, `WORKSPACE_FOLDERS`, `RUN_BY_AGY`, `INSTRUCTION_FILES`, `GEMINI_FOLDER`, `instructs`, `runs_nothing_of_its_own`, `stamped_post`
-- `crates/foundryd/src/sessions/antigravity_events.rs`: `SeatEvents`, `started_command`, `error_of`, `ERROR_AT_MOST`
+- `crates/foundryd/src/sessions/antigravity_events.rs`: `SeatEvents`, `ASKED_IN_A_SEAT`, `started_command`, `error_of`, `ERROR_AT_MOST`
 - `crates/foundryd/src/sessions/factory.rs`: `SeatFiles`, `resumed_seat`
 - `crates/foundryd/src/sessions/mod.rs`: `antigravity_seat_env`, `seat_files`
 - `crates/foundryd/src/sessions/turns.rs`: `prepare`
