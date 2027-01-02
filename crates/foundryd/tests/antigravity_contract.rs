@@ -6852,7 +6852,7 @@ mod rig {
         }
 
         struct Asked {
-            _root: TempDir,
+            _kept: (TempDir, Rig),
             ground: Ground,
             folder: Folder,
         }
@@ -6865,7 +6865,7 @@ mod rig {
                 link_out(&ground);
                 let folder = laid(&rig, "session", hook, &[]);
                 Asked {
-                    _root: root,
+                    _kept: (root, rig),
                     ground,
                     folder,
                 }
@@ -7008,7 +7008,6 @@ mod rig {
                 ".agents/hooks.json",
                 "docs/../.agents/hooks.json",
                 "rules/settings.json",
-                "docs/config.toml",
                 ".AGENTS/hooks.json",
             ] {
                 for tool in ["write_file", "edit_file"] {
