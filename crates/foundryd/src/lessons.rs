@@ -791,6 +791,9 @@ pub fn write_here_command(on: bool) -> std::process::ExitCode {
             println!(
                 "foundryd lessons write-here: automatic writing is on. This machine now writes each new lesson to references/field-lessons.md in its skills source folders. It never commits. To turn it off, run: foundryd lessons write-here off"
             );
+            if let Some(warning) = unwritten(std::env::var_os("HOME")) {
+                eprintln!("foundryd lessons write-here: warning: {warning}");
+            }
             std::process::ExitCode::SUCCESS
         }
         Ok(()) => {
@@ -804,6 +807,28 @@ pub fn write_here_command(on: bool) -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+fn unwritten(home: Option<std::ffi::OsString>) -> Option<String> {
+    let hub = crate::skills::hub::path(home)?;
+    let skills = crate::skills::hub::list(&hub).unwrap_or_default().skills;
+    if skills.is_empty() {
+        return Some(format!(
+            "{} holds no skills, so this machine writes no lessons until it does.",
+            hub.display()
+        ));
+    }
+    let loose: Vec<String> = skills
+        .into_iter()
+        .filter(|found| !in_git(&found.source))
+        .map(|found| found.skill.name)
+        .collect();
+    (!loose.is_empty()).then(|| {
+        format!(
+            "these skills are not in a git clone, so their lessons are not written: {}",
+            loose.join(", ")
+        )
+    })
 }
 
 type Hook = Arc<dyn Fn(&Path) + Send + Sync>;
