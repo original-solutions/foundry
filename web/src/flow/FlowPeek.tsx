@@ -54,6 +54,7 @@ import { recordViewed, useRecent } from "./recent";
 import { Stage, StageDot } from "./RecentStrip";
 import { Linked, RunMessage } from "./RunMessage";
 import { StepsPart } from "./StepsPart";
+import { type KeptRow, useOpenRow } from "./openRow";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
 import { needOf, TONE } from "./needText";
 
@@ -157,12 +158,13 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
-function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
+function TerminalRows({ card, terminals, label, here, gating, open, kept, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; kept: KeptRow | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
   return (
     <ul aria-label={label} className="flex w-full flex-col gap-2.5">
       {terminals.map((terminal) => {
-        const look = rowLook(terminal, card, now);
+        const still = kept?.terminal === terminal.terminal ? kept : undefined;
+        const look = { ...rowLook(terminal, card, now), ...(still && { name: still.name, model: still.model }) };
         const expanded = terminal.terminal === open;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
@@ -179,9 +181,9 @@ function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { 
             </button>
             {expanded && (
               <>
-                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
-                {terminal.kind === "session" && !terminal.settled && <StepsPart key={terminal.session} session={terminal.session} state={terminal.state} />}
-                <TerminalControls id={terminal.terminal} gating={gating} />
+                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} kept={still && { name: still.name, workspace: still.workspace }} />
+                {terminal.kind === "session" && !terminal.settled && !still && <StepsPart key={terminal.session} session={terminal.session} state={terminal.state} />}
+                {!still?.gone && <TerminalControls id={terminal.terminal} gating={gating && !still} />}
               </>
             )}
           </li>
@@ -571,10 +573,8 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const first = card.workspaces[0];
   const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
-  const [chosen, setChosen] = useState<string>();
-  const seats = card.shadows?.flatMap((shadow) => shadow.seats) ?? [];
   const ownRows = shownRows.filter((t) => t.kind === "shell" || t.seat === undefined);
-  const open = [...shownRows, ...seats].some((t) => t.terminal === chosen) ? chosen : lead;
+  const { open, kept, rows: listed, shadows, choose } = useOpenRow(card, ownRows);
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
@@ -661,20 +661,20 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
           )}
         </div>
         <WorkspaceActions card={card} />
-        {!first && shownRows.length === 0 ? (
+        {listed.length > 0 ? (
+          <TerminalRows card={card} terminals={listed} label="Terminals" here={here} gating={live?.gating === true} open={open} kept={kept} onOpen={choose} />
+        ) : !first && shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
-        ) : shownRows.length === 0 ? (
-          <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          ownRows.length > 0 && <TerminalRows card={card} terminals={ownRows} label="Terminals" here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+          shownRows.length === 0 && <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         )}
-        {card.shadows?.map((shadow) => (
+        {shadows.map((shadow) => (
           <section key={shadow.workspace} className="flex flex-col gap-2.5">
             <div className="flex items-center gap-2 leading-[normal]">
               <h3 className="text-[14px] font-semibold text-(--flow-text)">{`Shadow council ${shadow.number}`}</h3>
               <span className="font-flow-mono text-[11px] text-(--flow-dim)">decides nothing</span>
             </div>
-            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} kept={kept} onOpen={choose} />
           </section>
         ))}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}

@@ -4,7 +4,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type ILink } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { agentLabel } from "./accounts";
 import { SCROLLBACK_LINES } from "./generated/limits";
 import { ApiError, forgetSession, MAX_FILE, sendFile, unsettleSession, type AnyRecord, type FileChange } from "./api";
@@ -32,6 +32,8 @@ const NOT_HERE_AFTER = 10_000;
 const STEADY_AFTER = 10_000;
 const FILES_FRESH = 5_000;
 const NAMES_FILE = /[\w-]\.[A-Za-z0-9]{1,10}\b/;
+const STILL = "\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1006l\x1b[?25l";
+const SCROLLS = new Set(["PageUp", "PageDown", "Home", "End"]);
 const FLOW_ROW_PX = 18;
 const FLOW_MAX_ROWS = 12;
 const sizedByPeek = new Set<string>();
@@ -54,7 +56,13 @@ type PaneProps = {
   machine?: string;
   onEnded?: () => void;
   statusLine?: boolean;
+  kept?: KeptScreen;
 };
+
+export interface KeptScreen {
+  name: string;
+  workspace: string;
+}
 
 export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
   const { state, now } = useFleetView();
@@ -72,9 +80,14 @@ export const TerminalPane = memo(function TerminalPane(props: PaneProps) {
     [],
   );
   const settled = settledSessions(state.records, now).find((s) => s.terminal === props.id);
-  if (settled?.run) return <RunEndedPane session={settled} flow={props.look === "flow"} />;
-  if (settled) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
-  return <LivePane {...props} {...callbacks} renaming={renaming} />;
+  const [replaced, setReplaced] = useState(false);
+  const kept = replaced ? undefined : props.kept;
+  if (settled?.run && (!kept || stuckBuild(state.records, state.factory, props.id))) {
+    if (kept) setReplaced(true);
+    return <RunEndedPane session={settled} flow={props.look === "flow"} />;
+  }
+  if (settled && !kept) return <SettledPane session={settled} flow={props.look === "flow"} active={props.active ?? true} />;
+  return <LivePane {...props} {...callbacks} renaming={renaming} kept={kept} settled={kept && !settled?.run ? settled : undefined} />;
 });
 
 function workspaceOf(records: AnyRecord[], session: string): string | undefined {
@@ -167,16 +180,66 @@ function RunEndedPane({ session, flow }: { session: SettledRecord; flow: boolean
   );
 }
 
-function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
+function useSettledEnd(session: SettledRecord) {
   const { machines, link } = useFleetView();
   const { resume, failed, leave } = useResume(session.id, true);
   const forget = useForget(session.id, leave);
-  const stuck = failed instanceof ApiError && failed.status === 409;
   const ended = sessionEnded(session.state);
   const until = settledUntil(session);
   const unreachable = machines.find((m) => m.id === session.owner)?.status === "offline";
+  return {
+    resume,
+    failed,
+    forget,
+    unreachable,
+    stuck: failed instanceof ApiError && failed.status === 409,
+    text: !ended ? undefined : until === undefined ? "Ended." : `Ended. You can resume it until ${untilText(until)}.`,
+    shut: !ended || unreachable || link.lostAt !== undefined || resume.isPending,
+  };
+}
+
+function SettledActions({ session, end, resumeButton, bar = false }: { session: SettledRecord; end: ReturnType<typeof useSettledEnd>; resumeButton?: Ref<HTMLButtonElement>; bar?: boolean }) {
+  const { resume, failed, forget, unreachable, stuck, shut } = end;
+  return (
+    <>
+      <button
+        ref={resumeButton}
+        type="button"
+        onClick={() => {
+          forget.forget.reset();
+          resume.mutate();
+        }}
+        disabled={shut}
+        title={unreachable ? "Its machine is unreachable" : undefined}
+        className={`${button} ${bar ? "" : "mt-3"} text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
+      >
+        {resume.isPending ? "Resuming…" : "Resume"}
+      </button>
+      {failed !== undefined && (
+        <p role="alert" className={`${bar ? "min-w-0 wrap-anywhere" : "mt-2"} text-xs text-red-400`}>
+          {stuck && forget.failed !== undefined ? reasonOf(forget.failed, "forget it") : reasonOf(failed)}
+        </p>
+      )}
+      {stuck && (
+        <>
+          <button
+            type="button"
+            onClick={() => forget.setAsking(true)}
+            className={`${button} ${bar ? "" : "mt-2"} text-neutral-100 pointer-coarse:min-h-10 pointer-coarse:px-5`}
+          >
+            Forget
+          </button>
+          <ForgetConfirm name={session.name} provider={session.provider} review={session.review} forget={forget} />
+        </>
+      )}
+    </>
+  );
+}
+
+function SettledPane({ session, flow, active }: { session: SettledRecord; flow: boolean; active: boolean }) {
+  const end = useSettledEnd(session);
+  const { shut, text } = end;
   const resumeButton = useRef<HTMLButtonElement>(null);
-  const shut = !ended || unreachable || link.lostAt !== undefined || resume.isPending;
   useEffect(() => {
     if (flow || !active || shut) return;
     const focus = () => {
@@ -191,39 +254,37 @@ function SettledPane({ session, flow, active }: { session: SettledRecord; flow: 
       <div className="m-auto flex max-w-md flex-col items-center gap-1 p-6 text-center">
         <h2 className={`text-base font-medium ${flow ? "text-(--flow-term-text)" : "text-neutral-100"}`}>{session.name}</h2>
         <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-400"}`}>{session.workspace}</p>
-        {ended && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{until === undefined ? "Ended." : `Ended. You can resume it until ${untilText(until)}.`}</p>}
-        <button
-          ref={resumeButton}
-          type="button"
-          onClick={() => {
-            forget.forget.reset();
-            resume.mutate();
-          }}
-          disabled={shut}
-          title={unreachable ? "Its machine is unreachable" : undefined}
-          className={`${button} mt-3 text-neutral-100 disabled:cursor-not-allowed pointer-coarse:min-h-10 pointer-coarse:px-5`}
-        >
-          {resume.isPending ? "Resuming…" : "Resume"}
-        </button>
-        {failed !== undefined && (
-          <p role="alert" className="mt-2 text-xs text-red-400">
-            {stuck && forget.failed !== undefined ? reasonOf(forget.failed, "forget it") : reasonOf(failed)}
-          </p>
-        )}
-        {stuck && (
-          <>
-            <button
-              type="button"
-              onClick={() => forget.setAsking(true)}
-              className={`${button} mt-2 text-neutral-100 pointer-coarse:min-h-10 pointer-coarse:px-5`}
-            >
-              Forget
-            </button>
-            <ForgetConfirm name={session.name} provider={session.provider} review={session.review} forget={forget} />
-          </>
-        )}
+        {text && <p className={`text-sm ${flow ? "text-(--flow-term-dim)" : "text-neutral-300"}`}>{text}</p>}
+        <SettledActions session={session} end={end} resumeButton={resumeButton} />
       </div>
     </div>
+  );
+}
+
+function KeptBar({ kept, flow, children }: { kept: KeptScreen; flow: boolean; children: ReactNode }) {
+  return (
+    <div
+      data-testid="kept-bar"
+      className={`flex shrink-0 flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-neutral-800 px-3 py-2 text-xs ${flow ? "text-(--flow-term-dim)" : "bg-neutral-950 text-neutral-300"}`}
+    >
+      {!flow && (
+        <span className="flex max-w-full min-w-0 gap-2">
+          <span className="truncate font-medium text-neutral-100">{kept.name}</span>
+          <span className="truncate text-neutral-400">{kept.workspace}</span>
+        </span>
+      )}
+      {children}
+    </div>
+  );
+}
+
+function SettledBar({ session, kept, flow }: { session: SettledRecord; kept: KeptScreen; flow: boolean }) {
+  const end = useSettledEnd(session);
+  return (
+    <KeptBar kept={{ ...kept, name: session.name }} flow={flow}>
+      {end.text && <span>{end.text}</span>}
+      <SettledActions session={session} end={end} bar />
+    </KeptBar>
   );
 }
 
@@ -309,16 +370,26 @@ const LivePane = memo(function LivePane({
   onEnded,
   statusLine = true,
   renaming,
-}: PaneProps & { onFindClose: () => void; renaming: boolean }) {
+  kept,
+  settled,
+}: PaneProps & { onFindClose: () => void; renaming: boolean; settled?: SettledRecord }) {
   const host = useRef<HTMLDivElement>(null);
-  const shown = useRef<{ term: Terminal; size: () => void; send: () => void } | null>(null);
+  const shown = useRef<{ term: Terminal; size: () => void; send: () => void; hold: (still: boolean) => void } | null>(null);
   const flow = look === "flow";
-  const reading = useRef(readOnly);
+  const still = kept !== undefined;
+  const mute = readOnly || still;
+  const reading = useRef(mute);
   useEffect(() => {
-    reading.current = readOnly;
+    reading.current = mute;
     const term = shown.current?.term;
-    if (term) term.options.disableStdin = readOnly;
-  }, [readOnly]);
+    if (term) term.options.disableStdin = mute;
+  }, [mute]);
+  const stillNow = useRef(still);
+  useEffect(() => {
+    if (stillNow.current === still) return;
+    stillNow.current = still;
+    shown.current?.hold(still);
+  }, [still]);
   const termNow = useCallback(() => shown.current?.term, []);
   const [status, setStatus] = useState<{ text: string; ended?: true } | null>(null);
   const runningNow = useRef(running);
@@ -353,7 +424,7 @@ const LivePane = memo(function LivePane({
       term.loadAddon(webgl);
     } catch {
     }
-    const size = flow ? () => tail(term, fit, host.current!) : () => fit.fit();
+    const size = flow ? () => tail(term, fit, host.current!, stillNow.current) : () => void (stillNow.current || fit.fit());
     size();
 
     const links = term.registerLinkProvider({
@@ -397,7 +468,6 @@ const LivePane = memo(function LivePane({
       socket.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
       if (flow) sizedByPeek.add(id);
     };
-    shown.current = { term, size, send: sendSize };
     const gone = () => {
       if (runningNow.current !== false) return false;
       setStatus({ text: "This terminal is no longer running" });
@@ -406,6 +476,7 @@ const LivePane = memo(function LivePane({
     const again = (wait: number) => {
       timer = setTimeout(() => !stopped && !gone() && attach(), wait);
     };
+    let painted = false;
 
     const attach = () => {
       const ws = new WebSocket(socketUrl(socketPath(term.cols, term.rows)));
@@ -431,14 +502,16 @@ const LivePane = memo(function LivePane({
           return;
         }
         if (first) {
+          if (stillNow.current && painted) return;
           term.reset();
           first = false;
+          painted = true;
         }
         if (flow) term.write(new Uint8Array(event.data as ArrayBuffer), size);
         else term.write(new Uint8Array(event.data as ArrayBuffer));
       };
       ws.onclose = (event) => {
-        if (stopped) return;
+        if (stopped || stillNow.current) return;
         if (opened && event.code === 1000) {
           setStatus({ text: "Ended", ended: true });
           return ended();
@@ -456,6 +529,24 @@ const LivePane = memo(function LivePane({
       };
     };
 
+    const hold = (still: boolean) => {
+      clearTimeout(timer);
+      if (!still) {
+        term.attachCustomKeyEventHandler(() => true);
+        term.attachCustomWheelEventHandler(() => true);
+        size();
+        if (socket?.readyState !== WebSocket.OPEN) attach();
+        return;
+      }
+      if (socket?.readyState === WebSocket.CONNECTING) socket.close();
+      term.write(STILL);
+      term.attachCustomKeyEventHandler((event) => event.shiftKey && SCROLLS.has(event.key));
+      term.attachCustomWheelEventHandler(() => term.buffer.active.type === "normal");
+      const frame = host.current?.parentElement;
+      if (frame && !flow) frame.scrollTop = frame.scrollHeight;
+    };
+    shown.current = { term, size, send: sendSize, hold };
+
     const typed = term.onData((data) => {
       if (reading.current) return;
       if (socket?.readyState === WebSocket.OPEN) socket.send(encoder.encode(data));
@@ -463,7 +554,7 @@ const LivePane = memo(function LivePane({
     const resized = term.onResize(sendSize);
     const observer = new ResizeObserver(size);
     observer.observe(host.current!);
-    attach();
+    if (!stillNow.current) attach();
 
     return () => {
       stopped = true;
@@ -483,7 +574,7 @@ const LivePane = memo(function LivePane({
   const [dragging, setDragging] = useState<number | null>(null);
   const [sending, setSending] = useState<string[] | null>(null);
   const [trouble, setTrouble] = useState<string | null>(null);
-  const refusal = !here ? "Files go only to terminals on this machine" : running === false ? "This terminal is no longer running" : readOnly ? "This terminal is read-only while the gate runs" : null;
+  const refusal = !here ? "Files go only to terminals on this machine" : still || running === false ? "This terminal is no longer running" : readOnly ? "This terminal is read-only while the gate runs" : null;
   const hand = async (files: File[]) => {
     if (files.length === 0 || refusal) return;
     const big = files.find((f) => f.size > MAX_FILE);
@@ -575,14 +666,14 @@ const LivePane = memo(function LivePane({
         void hand(files);
       }}
     >
-      <div className={flow ? "relative px-3 py-2.5" : "relative min-h-0 flex-1 p-2"}>
+      <div className={flow ? "relative px-3 py-2.5" : `relative min-h-0 flex-1 p-2 ${still ? "overflow-auto" : ""}`}>
         <div ref={host} className={flow ? "overflow-hidden" : "h-full"} />
         {finding > 0 && <FindBar key={id} term={termNow} name={name ?? "terminal"} ask={finding} onClose={onFindClose} />}
         {dragging !== null && <DropOverlay name={name ?? "terminal"} count={dragging} refusal={refusal} />}
         {sending && <SendingChip names={sending} />}
         {peek && <LinkPeek peek={peek} />}
       </div>
-      {running !== false && !flow && (
+      {running !== false && !still && !flow && (
         <KeyBar
           name={name ?? "terminal"}
           command={command}
@@ -602,12 +693,13 @@ const LivePane = memo(function LivePane({
           </button>
         </div>
       )}
-      {status && !status.ended && (
+      {status && !status.ended && !still && (
         <div className={statusRow(flow)}>
           <span className="min-w-0 truncate">{status.text}</span>
         </div>
       )}
-      {status?.ended && statusLine && <EndedFooter id={id} text={status.text} flow={flow} />}
+      {status?.ended && statusLine && !still && <EndedFooter id={id} text={status.text} flow={flow} />}
+      {kept && (settled ? <SettledBar session={settled} kept={kept} flow={flow} /> : <KeptBar kept={kept} flow={flow}>Ended.</KeptBar>)}
     </div>
   );
 });
@@ -637,10 +729,10 @@ function flowFace(box: HTMLElement) {
   return { fontFamily: token("--font-flow-mono"), theme: { foreground: token("--flow-term-text"), background: token("--flow-term") } };
 }
 
-function tail(term: Terminal, fit: FitAddon, box: HTMLElement) {
+function tail(term: Terminal, fit: FitAddon, box: HTMLElement, still: boolean) {
   rowHeight(term);
   const cols = fit.proposeDimensions()?.cols ?? term.cols;
-  if (cols !== term.cols || term.rows !== FLOW_MAX_ROWS) term.resize(cols, FLOW_MAX_ROWS);
+  if (!still && (cols !== term.cols || term.rows !== FLOW_MAX_ROWS)) term.resize(cols, FLOW_MAX_ROWS);
   box.style.height = `${written(term) * FLOW_ROW_PX}px`;
 }
 
