@@ -54,8 +54,8 @@ test.describe("on a phone", () => {
 
   test.use({ viewport: { width: 390, height: 844 } });
 
-  const places = async (page: Page, scope: ReturnType<Page["locator"]>) => {
-    const boxes = [];
+  const places = async (scope: ReturnType<Page["locator"]>) => {
+    const boxes: { x: number; y: number; width: number; height: number }[] = [];
     for (const line of LINES) {
       const box = await scope.getByText(line, { exact: true }).filter({ visible: true }).first().boundingBox();
       expect(box, line).not.toBeNull();
@@ -67,10 +67,10 @@ test.describe("on a phone", () => {
   for (const theme of themes) {
     test(`${theme}: the panel follows mobile-director-council with no sideways scroll`, async ({ page, guard }) => {
       await openReference(page, guard, theme, "mobile-director-council", "Page");
-      const drawn = await places(page, page.locator("body"));
+      const drawn = await places(page.locator("body"));
       const panel = await openPanel(page, guard, theme);
       await panel.scrollIntoViewIfNeeded();
-      const shown = await places(page, panel);
+      const shown = await places(panel);
       LINES.forEach((line, at) => {
         expect.soft(Math.abs(shown[at]!.x - drawn[at]!.x), `${line}: across ${shown[at]!.x} for ${drawn[at]!.x}`).toBeLessThanOrEqual(SLACK);
         expect.soft(Math.abs(shown[at]!.y - drawn[at]!.y), `${line}: down ${shown[at]!.y} for ${drawn[at]!.y}`).toBeLessThanOrEqual(SLACK);
