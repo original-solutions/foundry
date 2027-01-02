@@ -280,7 +280,7 @@ describe("flow peek Resume on a terminal's row (#3018)", () => {
     ["has no conversation", record({ conversation: "" }), "finished"],
     ["is past its 7 days", record({ since: Date.now() - 8 * DAY }), "finished"],
     ["is a factory build session", record({ run: "o__r__42__1" }), "finished"],
-  ] as [string, AnyRecord, SessionState][])("has no Resume when the session %s", async (_, session, state) => {
+  ] as [string, AnyRecord, SessionState][])("has no Resume when the session %s", async (_name, session, state) => {
     fakeDaemon({});
     await show(session, { state });
     expect(rows()).toHaveLength(2);
@@ -288,7 +288,7 @@ describe("flow peek Resume on a terminal's row (#3018)", () => {
   });
 
   it("reads Resuming… and is disabled until the call answers, leaves the row as it is, then opens the new terminal", async () => {
-    let answer = (_: Response) => {};
+    let answer: (response: Response) => void = () => {};
     const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
     const { router } = await show(record());
     fireEvent.click(opener(rows()[1]));

@@ -1,6 +1,6 @@
 import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, type MouseEvent, useRef, useState } from "react";
+import { type ComponentType, type MouseEvent, type ReactNode, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
@@ -8,12 +8,13 @@ import type { HeldDraft } from "../generated/wire";
 import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
-import { branchOf, locate } from "../fleet";
+import { branchOf, locate, resumesHere } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
+import { reasonOf, resumableOn, useResume } from "../resume";
 import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
@@ -53,7 +54,6 @@ import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable 
 import { recordViewed, useRecent } from "./recent";
 import { Stage, StageDot } from "./RecentStrip";
 import { Linked, RunMessage } from "./RunMessage";
-import { StepsPart } from "./StepsPart";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
 import { needOf, TONE } from "./needText";
 
@@ -62,6 +62,8 @@ const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap ro
 const OUTLINE = `${BUTTON} outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
 
 const OUTLINED = `${OUTLINE} disabled:opacity-60 disabled:hover:outline-(--flow-border) max-md:h-10`;
+
+const NONE_RESUMING: ReadonlyMap<string, string> = new Map();
 
 const ACT_ICONS: Record<string, { name: string; Icon: ComponentType<{ className?: string }> }> = {
   changes: { name: "file-diff", Icon: LucideFileDiff },
@@ -157,8 +159,43 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
+function RowHead({ resumable, children }: { resumable: string | undefined; children: ReactNode }) {
+  return resumable === undefined ? <div className="flex items-center">{children}</div> : <ResumableHead session={resumable}>{children}</ResumableHead>;
+}
+
+function ResumableHead({ session, children }: { session: string; children: ReactNode }) {
+  const { state, machines, link } = useFleetView();
+  const resuming = useTerminalActions()?.resuming ?? NONE_RESUMING;
+  const { resume, failed } = useResume(session, false);
+  const owner = state.records.find((r) => r.kind === "session" && r.body.id === session)?.owner;
+  const unreachable = machines.find((m) => m.id === owner)?.status === "offline";
+  const waits = resume.isPending || resuming.has(session);
+  return (
+    <>
+      <div className="flex items-center pr-3">
+        {children}
+        <button
+          type="button"
+          onClick={() => resume.mutate()}
+          disabled={waits || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
+          title={unreachable ? "Its machine is unreachable" : undefined}
+          className={`${OUTLINED} text-(--flow-text)`}
+        >
+          {waits ? "Resuming…" : "Resume"}
+        </button>
+      </div>
+      {failed !== undefined && (
+        <p role="alert" className={`px-3 pb-2.5 text-xs ${TONE.err}`}>
+          {reasonOf(failed)}
+        </p>
+      )}
+    </>
+  );
+}
+
 function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
+  const { state } = useFleetView();
   return (
     <ul aria-label={label} className="flex w-full flex-col gap-2.5">
       {terminals.map((terminal) => {
@@ -166,21 +203,22 @@ function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { 
         const expanded = terminal.terminal === open;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
-            <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
-              <RowIcon terminal={terminal} />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex items-center gap-2">
-                  <span className="text-[13px] font-semibold text-(--flow-text)">{look.name}</span>
-                  {look.model && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{look.model}</span>}
+            <RowHead resumable={resumableOn(state.records, terminal.terminal, now)}>
+              <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
+                <RowIcon terminal={terminal} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center gap-2">
+                    <span className="text-[13px] font-semibold text-(--flow-text)">{look.name}</span>
+                    {look.model && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{look.model}</span>}
+                  </span>
+                  <span className={`font-flow-mono text-[11px] ${look.labelLook}`}>{look.label}</span>
                 </span>
-                <span className={`font-flow-mono text-[11px] ${look.labelLook}`}>{look.label}</span>
-              </span>
-              {look.age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{look.age}</span>}
-            </button>
+                {look.age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{look.age}</span>}
+              </button>
+            </RowHead>
             {expanded && (
               <>
                 <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
-                {terminal.kind === "session" && !terminal.settled && <StepsPart key={terminal.session} session={terminal.session} state={terminal.state} />}
                 <TerminalControls id={terminal.terminal} gating={gating} />
               </>
             )}
