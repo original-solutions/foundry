@@ -132,7 +132,7 @@ Each member is a row you can change in place, and the trash can at the end of th
 
 On a phone, tap a member to open **Edit member**. What you change there is saved only when you press **Save member**; **Cancel**, or closing the dialog, drops it. **Remove member** removes the member at once.
 
-The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing and names the agent, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: no Grok account is signed in.` You can save a list that is not ready yet.
+The council can answer once it has at least two members on different models, and one machine can run all of them. Until then the page says what is missing, which can be an agent or, for Codex, the account that cannot be used, such as `The council cannot answer questions: it needs at least two members on different models.` or `The council cannot answer questions: no Grok account is signed in.` You can save a list that is not ready yet.
 
 **Newest decision** shows the last question the council decided: the question, each member's model, choice and reason, and the result. If it has decided none, the last question it was asked stands there. Before the first question, **Example vote** shows what an answer will look like. It is not a real question. After you add or change a member, `Claude will vote on the next question sent to Council.` stands in its place until you remove a member or open the page again.
 
@@ -172,7 +172,7 @@ The gate starts off. Its switch moves it between off and advising, and saves at 
 
 It can be turned on only while the council can answer and one of your machines can run every seat. Until then the page says what is missing. With no voting members it reads **Set up Council first**, and **Set up Council** opens [Council](#council). You can always turn the gate off.
 
-A gate that is on stays on when something it needs goes missing. The page then says so, with the agent that is missing:
+A gate that is on stays on when something it needs goes missing. The page then says so, with what is missing, which can be an agent or, for Codex, the account that cannot be used:
 
 - `Council cannot answer questions. This gate stays on until you turn it off.`
 - `No machine can run these seats, so no review can start.`
