@@ -2,7 +2,7 @@
 
 Product: Foundry. A change to [director-thread.md](director-thread.md) S1 and T6. A message to the Director can ask for work, and the Director does it: it retries, resumes, answers, labels, comments, closes and messages sessions, over every project. Before this it could only reply with text.
 
-Status: approved by Tom on 2026-12-31, version 2, built: Cut 1, what the Director sees (#2791), Cut 2, acting on runs (#2783), Cut 3, issues (#2792), Cut 4, messaging a session (#2793), Cut 5, the merge queue (#2794), and Cut 6, the council on a question (#2789). The council on the Director's drafts and rulings ("The Director's other work") is issue 7 of [council-decisions.md](council-decisions.md)'s Cut and is not built. Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
+Status: approved by Tom on 2026-12-31, version 2, built: Cut 1, what the Director sees (#2791), Cut 2, acting on runs (#2783), Cut 3, issues (#2792), Cut 4, messaging a session (#2793), Cut 5, the merge queue (#2794), Cut 6, the council on a question (#2789), and Cut 7, the council on rulings (#2795). The council on the Director's `needs_info` drafts ("The Director's other work") is issue 7 of [council-decisions.md](council-decisions.md)'s Cut and is not built. Version 2: an unsure Director asks the council first (DA5, DA18 to DA21). Drafted by Claude on 2026-12-30 from Tom's brief in chat, against `main` at `43670263f`. Not read by the council. See [docs/specs/README.md](README.md) for build status.
 
 ## The brief
 
@@ -89,7 +89,7 @@ The council reviews pull requests ([council.md](council.md)) and answers the Dir
 | DA20 | Tom can see it and undo it | The thread shows the question, each member's model, choice and reason, and what was done. A decision that alters a build is also a comment on its issue, which says the council decided it and that an instructor's comment changes it. Under a merge queue on `auto` that comment holds nothing, so the pull request can merge before Tom has seen the decision ([ADR 0181](../adr/0181-a-merge-queue-on-automatic-asks-nobody.md)). To see each one first, Tom sets the project's queue to `press`, or puts `queue:out` on the pull request |
 | DA21 | Limits | At least two members must run on different models. If not, the question goes to Tom with that reason, because one model agreeing with itself is no second opinion. Three questions for one message, and related ones go in one question. Each question is asked once. One council runs at a time, and it gives way to pull request reviews. A member's turn ends after 20 minutes (CN6). A question names at most ten issues and runs. It waits at most 60 minutes from its turn for a machine or an account, and its members have 50 minutes (CD10). The Director answers other messages while it waits |
 
-**The Director's other work.** The same council serves its drafts and rulings. A `needs_info` draft that would end `person` because the issue does not rank the options (D6) is asked of the council, and its choice becomes the draft, which a person still sends. A ruling of `unsure` on a disputed finding is asked too, and an agreed choice is the ruling. The other reasons in D6 still go to a person.
+**The Director's other work.** The same council serves its drafts and rulings. A `needs_info` draft that would end `person` because the issue does not rank the options (D6) is asked of the council, and its choice becomes the draft, which a person still sends. A ruling of `unsure` on a disputed finding is asked too, and an agreed choice is the ruling ([arbiter.md](arbiter.md), A6). Its choices are always that the finding stands and that it is wrong. Foundry writes its brief from the finding and the build session's objection, and the members are not told that the Director was unsure, or why. The ruling's entry in the thread shows each question with its votes. The comment DA20 asks for is the ruling's own comment on the pull request. The other reasons in D6 still go to a person.
 
 ## What the Director sees
 
@@ -140,6 +140,6 @@ With the build: Out and CN2 in [council.md](council.md), D6 in [director.md](dir
 4. **Sessions.** `message` (DA13). After 2.
 5. **The queue.** `queue_note` (DA14). After 2.
 6. **The council on a question.** `council`, its brief, its two turns and its place in the thread (DA18 to DA21). [council-decisions.md](council-decisions.md) says who answers: members, not the review seats. It is built as issue 6 of that spec's Cut (#2789).
-7. **The council on rulings.** After 6. The council on `needs_info` drafts is issue 7 of the Cut of [council-decisions.md](council-decisions.md).
+7. **The council on rulings.** After 6 (#2795). The council on `needs_info` drafts is issue 7 of the Cut of [council-decisions.md](council-decisions.md).
 
 A person's step before 6 is used: in Settings → Council, add at least two members on different models.
