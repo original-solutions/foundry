@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useId, useRef, type ComponentProps, type ReactNode } from "react";
 import { AccessSwitch, accessLines, antigravityLines, useGrokLines, type AccessLine, type GrokLine } from "./accessRows";
-import { focusRing, outlined, usePhone } from "./AccountDialog";
+import { focusRing, insetRing, outlined, usePhone } from "./AccountDialog";
 import { mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
 import { PhoneAccess } from "./AccountPhone";
 import { providerLabel } from "./accounts";
@@ -82,7 +82,7 @@ function AccountRow({ accounts, line }: { accounts: Accounts; line: AccessLine }
           {on ? (
             <span className="relative has-[[aria-disabled=true]]:opacity-50">
               <span aria-hidden="true">⠿</span>
-              <ReorderGrip id={identity.identity} name={identity.email} label="Drag to reorder" reorder={ordered.reorder} pending={accounts.held} className={`absolute inset-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default ${focusRing}`} />
+              <ReorderGrip id={identity.identity} name={identity.email} label="Drag to reorder" reorder={ordered.reorder} pending={accounts.held} className={`absolute inset-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default ${insetRing}`} />
             </span>
           ) : (
             <span className="invisible">⠿</span>

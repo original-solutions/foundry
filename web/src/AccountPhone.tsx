@@ -4,7 +4,7 @@ import { useId, useRef, type ReactNode } from "react";
 import { AccessSwitch, accessLines, antigravityLines, machinesOf, useGrokLines, type AccessLine } from "./accessRows";
 import { accountRows, antigravityRow, problemOf, type AccountCell, type TableRow } from "./accountCells";
 import { EffortSegments, ModelControl, ProviderControl } from "./AccountDefaults";
-import { focusRing } from "./AccountDialog";
+import { focusRing, insetRing } from "./AccountDialog";
 import { PlusIcon } from "./accountIcons";
 import { asksSignIn, MenuContent, ProblemLines, Retry, RowItems, signInTo } from "./accountMenu";
 import { eachMachine, menuItem, Refusal, type Accounts, type Ordered } from "./accountParts";
@@ -83,7 +83,7 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
       )}
       <DropdownMenu.Root modal={false}>
         <DropdownMenu.Trigger asChild>
-          <button ref={from} type="button" data-landing={identity?.identity} className={`flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-2.5 text-left ${focusRing}`}>
+          <button ref={from} type="button" data-landing={identity?.identity} className={`flex h-full min-w-0 flex-1 items-center gap-2 pr-3 pl-2.5 text-left ${insetRing}`}>
             <span className="flex min-w-0 flex-1 flex-col gap-1">
               <span data-testid="account-email" title={row.name} className="truncate text-[15px] text-(--set-text)">
                 {row.name}

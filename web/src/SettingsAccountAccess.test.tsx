@@ -159,6 +159,15 @@ describe("Account access", () => {
     expect(reads).toHaveLength(0);
   });
 
+  it("holds the grips while the coordinator is older, and an arrow key on one sends nothing", async () => {
+    const reads = mockFetch();
+    await page([record("claude", "w4", "work"), record("claude", "w4", "home")], { shared: claudeOrder(["work", "home"]), machines: [machine("w4"), { ...machine("w5"), acting: true }], protocols: { w5: ACCOUNTS_SINCE - 1 } });
+    const grips = screen.getAllByRole("button", { name: "Drag to reorder" });
+    expect(grips.map((grip) => [grip.getAttribute("aria-disabled"), grip.getAttribute("draggable")])).toEqual([["true", "false"], ["true", "false"]]);
+    fireEvent.keyDown(grips[1], { key: "ArrowUp" });
+    expect(reads).toHaveLength(0);
+  });
+
   it("turns an account off with Enter on its switch", async () => {
     const reads = mockFetch(json(200, {}));
     await page([record("claude", "w4", "work")]);

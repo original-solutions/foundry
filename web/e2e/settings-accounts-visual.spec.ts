@@ -222,6 +222,43 @@ for (const theme of themes) {
   });
 }
 
+const clippedRings = (pane: Locator) =>
+  pane.getByTestId("settings-main").evaluate((main) => {
+    const controls = [...main.querySelectorAll<HTMLElement>("button, a, input")].filter((one) => one.checkVisibility());
+    const clipped: string[] = [];
+    let drawn = 0;
+    for (const one of controls) {
+      one.focus();
+      const look = getComputedStyle(one);
+      if (look.outlineStyle === "none" || !one.matches(":focus-visible")) continue;
+      drawn++;
+      const out = parseFloat(look.outlineWidth) + parseFloat(look.outlineOffset);
+      const box = one.getBoundingClientRect();
+      for (let up = one.parentElement; up && main.contains(up); up = up.parentElement) {
+        const { overflowX, overflowY } = getComputedStyle(up);
+        const edge = up.getBoundingClientRect();
+        const across = overflowX === "hidden" && (box.left - out < edge.left - 0.5 || box.right + out > edge.right + 0.5);
+        const down = overflowY === "hidden" && (box.top - out < edge.top - 0.5 || box.bottom + out > edge.bottom + 0.5);
+        if (across || down) clipped.push(one.getAttribute("aria-label") ?? one.textContent ?? "");
+      }
+    }
+    return { clipped, drawn };
+  });
+
+for (const [where, width] of [["on a phone", 390], ["on a desktop", 1440]] as const) {
+  for (const [name, route, run] of [["AI accounts", ACCOUNTS, test], ["Account access", ACCESS, access]] as const) {
+    run(`${where} no focus ring on ${name} is cut off`, async ({ page, guard }) => {
+      await page.setViewportSize({ width, height: 1620 });
+      const pane = await openSettings(page, guard, "light", route);
+      await expect(pane.getByRole("heading", { name, exact: true })).toBeVisible();
+      await page.keyboard.press("Tab");
+      const { clipped, drawn } = await clippedRings(pane);
+      expect(drawn).toBeGreaterThan(5);
+      expect(clipped).toEqual([]);
+    });
+  }
+}
+
 wide("with 12 machines the table scrolls inside its card, and Provider and Account stay", async ({ page, guard }) => {
   const pane = await openSettings(page, guard, "light", ACCOUNTS);
   const table = pane.getByTestId("account-table");

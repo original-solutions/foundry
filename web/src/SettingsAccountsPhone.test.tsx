@@ -71,6 +71,12 @@ describe("AI accounts on a phone", () => {
     for (const link of links) expect(link.className).toContain("focus-visible:after:-outline-offset-2");
   });
 
+  it("draws each account row's focus ring inside the card", async () => {
+    await page(SettingsAccounts, [record("claude", "w4", "home"), record("codex", "w4", "team")], undefined, INSTALL_CLI_SINCE, signedOutAgy);
+    for (const name of ["Claude accounts", "Codex accounts", "Antigravity accounts"])
+      for (const row of rows(name)) expect(within(row).getByTestId("account-email").closest("button")!.className).toContain("focus-visible:-outline-offset-2");
+  });
+
   it("keeps a phone's margins and lets a long account name shorten", async () => {
     const long = `${"a".repeat(50)}@acme.dev`;
     await page(SettingsAccounts, [record("claude", "w4", long)]);
