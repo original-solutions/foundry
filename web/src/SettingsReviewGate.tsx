@@ -27,6 +27,9 @@ const TEXTS = [
   { key: "checker", name: "Checker", says: "Joins duplicate findings and drops the ones it can show are wrong." },
 ] as const;
 
+const UNREAD = "These settings could not be read again. Press Try again at the top of the page before you save.";
+const READING = "Reading these settings again…";
+
 const CONFIG_KEPT_MS = 5 * 60_000;
 
 const card = `overflow-hidden rounded-[10px] bg-(--set-card) ${outlined}`;
@@ -47,7 +50,7 @@ export function SettingsReviewGate({ state, machines, here }: PageProps) {
             </div>
           )}
           {read.view ? (
-            <Gate view={read.view} settings={state.settings} access={access} />
+            <Gate view={read.view} settings={state.settings} access={access} behind={read.behind ? (read.error ? UNREAD : READING) : undefined} />
           ) : (
             !read.error && (
               <p role="status" className="text-[13px] leading-[18px] text-(--set-muted)">
@@ -61,7 +64,7 @@ export function SettingsReviewGate({ state, machines, here }: PageProps) {
   );
 }
 
-function Gate({ view, settings, access }: { view: ReviewGateView; settings: SharedSettings; access: Access }) {
+function Gate({ view, settings, access, behind }: { view: ReviewGateView; settings: SharedSettings; access: Access; behind?: string }) {
   const queries = useQueryClient();
   const title = useId();
   const why = useId();
@@ -167,7 +170,7 @@ function Gate({ view, settings, access }: { view: ReviewGateView; settings: Shar
           </div>
         ))}
       </div>
-      <ReviewBar changes={changes} onSave={save} onDiscard={draft.discard} stale={stale} onLook={draft.look} access={access} />
+      <ReviewBar changes={changes} onSave={save} onDiscard={draft.discard} stale={stale} onLook={draft.look} access={access.editable && behind ? { editable: false, reason: behind } : access} />
     </>
   );
 }
@@ -290,7 +293,7 @@ function ReplacedByCouncil({ settings }: { settings: SharedSettings }) {
   const projects = settings.projects.filter((one) => onGithub(one.repo) && factoryWatched(settings, one.id));
   const reads = useQueries({
     queries: projects.map(({ id }) => ({
-      queryKey: ["review-in-effect", id, settings.project_factory?.[id]?.council_gate],
+      queryKey: ["review-in-effect", id, settings.project_factory?.[id]?.council_gate ?? settings.council?.gate],
       queryFn: () => readFactoryConfig(id),
       retry: false,
       staleTime: CONFIG_KEPT_MS,
@@ -302,11 +305,11 @@ function ReplacedByCouncil({ settings }: { settings: SharedSettings }) {
   const replaced: Project[] = [];
   const unknown: Project[] = [];
   projects.forEach((project, i) => {
-    const { data, isPending } = reads[i]!;
+    const { data, isPending, isError } = reads[i]!;
     const stored = settings.project_factory?.[project.id]?.council_gate;
     if (isPending) return;
     if (data?.review !== undefined ? data.review === "council" : stored === "decides") replaced.push(project);
-    else if (data?.review === undefined && stored === undefined) unknown.push(project);
+    else if (isError && data === undefined && stored === undefined) unknown.push(project);
   });
   return (
     <>

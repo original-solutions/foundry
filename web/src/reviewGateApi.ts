@@ -18,10 +18,10 @@ function viewOf(json: Record<string, unknown>): ReviewGateView {
 export const readReviewGate = async (): Promise<ReviewGateView> => viewOf(await get(path));
 
 export function useReviewGate(seq: number) {
-  const { data, error, refetch } = useQuery({ queryKey: [...reviewGateKey, seq], queryFn: readReviewGate, retry: false, placeholderData: (previous) => previous });
+  const { data, error, isPlaceholderData, refetch } = useQuery({ queryKey: [...reviewGateKey, seq], queryFn: readReviewGate, retry: false, placeholderData: (previous) => previous });
   const [last, setLast] = useState(data);
   if (data && data !== last) setLast(data);
-  return { view: data ?? last, error, refetch };
+  return { view: data ?? last, behind: error !== null || data === undefined || isPlaceholderData, error, refetch };
 }
 
 export const personasOn = (view: ReviewGateView) => view.personas.filter((one) => one.on).length;
