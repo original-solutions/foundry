@@ -104,11 +104,11 @@ describe("the machines an agent runs on", () => {
     expect(on("0.9.9")).toBe("No machine can run Claude now.");
   });
 
-  it("names a machine whose first Codex account is a plan only when its protocol takes a plan's seat", () => {
+  it("names a machine whose first Codex account is a plan unless its known protocol is too old for a plan's seat", () => {
     const on = (kind: string | undefined, protocols?: Record<string, number>) =>
       runsOn("codex", { ...fleet({ ant: seat("codex") }, [{ ...signin("codex", "ant"), kind }]), protocols }, ant);
-    expect(on("subscription")).toBe("No machine can run Codex now.");
-    expect(on("subscription", { "id-bee": CODEX_PLANS_SINCE })).toBe("No machine can run Codex now.");
+    expect(on("subscription")).toBe("Runs on ant.");
+    expect(on("subscription", { "id-bee": CODEX_PLANS_SINCE - 1 })).toBe("Runs on ant.");
     expect(on("subscription", { "id-ant": CODEX_PLANS_SINCE - 1 })).toBe("No machine can run Codex now.");
     expect(on(undefined, { "id-ant": CODEX_PLANS_SINCE - 1 })).toBe("No machine can run Codex now.");
     expect(on("subscription", { "id-ant": CODEX_PLANS_SINCE })).toBe("Runs on ant.");

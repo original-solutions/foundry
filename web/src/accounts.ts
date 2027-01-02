@@ -292,7 +292,7 @@ export const enabledOn = (records: AccountRecord[] | undefined, settings: Accoun
 
 export const codexAccounts = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] => enabledOn(records, settings, machine, "codex");
 
-export const signedIn = ({ status }: AccountRecord): boolean => status !== "signed_out" && status !== "failed";
+const signedIn = ({ status }: AccountRecord): boolean => status !== "signed_out" && status !== "failed";
 
 export const startableCodex = (machine: string, records: AccountRecord[] | undefined, settings: AccountSettings | undefined): AccountRecord[] =>
   codexAccounts(machine, records, settings).filter(signedIn);

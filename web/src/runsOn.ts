@@ -15,10 +15,10 @@ function runsClaude({ claude }: Partial<MachineHeld>): boolean {
 
 const startableOn = (state: FleetState, machine: string, provider: SessionProvider) => enabledOn(state.accounts, state.settings.accounts, machine, provider).filter((account) => account.kind !== "unknown");
 
-const signedIn = ({ status }: AccountRecord) => status === "ready" || status === "at_limit";
+const readyOrAtLimit = ({ status }: AccountRecord) => status === "ready" || status === "at_limit";
 
 const takesKind = ({ kind }: AccountRecord, state: FleetState, machine: string) =>
-  (kind ?? "subscription") !== "subscription" || (state.protocols?.[machine] ?? 0) >= CODEX_PLANS_SINCE;
+  (kind ?? "subscription") !== "subscription" || (state.protocols?.[machine] ?? CODEX_PLANS_SINCE) >= CODEX_PLANS_SINCE;
 
 function canRun(provider: SessionProvider, state: FleetState, machine: string): boolean {
   const held = state.held[machine];
@@ -27,12 +27,12 @@ function canRun(provider: SessionProvider, state: FleetState, machine: string): 
   const first = accounts[0];
   if (provider === "claude") {
     const lastResort = !first || (isKey(first.kind ?? "subscription") && !state.settings.accounts?.providers?.claude?.order?.includes(first.identity));
-    return runsClaude(held) && (hasGateway(held) || (held.claude_unnamed === true && lastResort) || (!!first && signedIn(first)));
+    return runsClaude(held) && (hasGateway(held) || (held.claude_unnamed === true && lastResort) || (!!first && readyOrAtLimit(first)));
   }
   const seat = held.agents?.find((agent) => agent.provider === provider)?.seat;
   if (!seat?.can && !seat?.account_only) return false;
   if (provider === "antigravity") return true;
-  return provider === "grok" ? accounts.some(signedIn) : !!first && signedIn(first) && takesKind(first, state, machine);
+  return provider === "grok" ? accounts.some(readyOrAtLimit) : !!first && readyOrAtLimit(first) && takesKind(first, state, machine);
 }
 
 export function runsOn(provider: SessionProvider, state: FleetState, machines: MachineView[]): string {
