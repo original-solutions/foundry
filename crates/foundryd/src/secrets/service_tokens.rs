@@ -17,8 +17,6 @@ const BITBUCKET_USER: &str = "x-bitbucket-api-token-auth";
 pub(crate) const ACCOUNT_MAX: usize = 255;
 pub(crate) const HOST_MAX: usize = 253;
 pub(crate) const LABEL_MAX: usize = 63;
-pub(crate) const ACCOUNT_RULE: &str = "letters, digits, -, _ and ., at most 255 characters";
-pub(crate) const HOST_RULE: &str = "letters, digits and -, in parts joined by dots that neither start nor end with -, at most 63 characters a part and 253 in all, and not github.com, gitlab.com or bitbucket.org";
 
 fn is_account(account: &str) -> bool {
     (1..=ACCOUNT_MAX).contains(&account.len())

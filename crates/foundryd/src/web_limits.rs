@@ -23,8 +23,8 @@ use crate::factory::director_thread::acts::MOST_ACTIONS;
 use crate::factory::pass::NO_SLOT;
 use crate::machine::SAMPLE_EVERY;
 use crate::secrets::service_tokens::{
-    ACCOUNT_MAX, ACCOUNT_RULE, BITBUCKET_HOST, GITHUB_HOST, GITLAB_HOST, GITLAB_PREFIX, HOST_MAX,
-    HOST_RULE, LABEL_MAX, SERVICE_PREFIX, is_service_token,
+    ACCOUNT_MAX, BITBUCKET_HOST, GITHUB_HOST, GITLAB_HOST, GITLAB_PREFIX, HOST_MAX, LABEL_MAX,
+    SERVICE_PREFIX, is_service_token,
 };
 use crate::secrets::{LOGIN_MAX, LOGIN_RULE, is_login};
 use crate::sessions::STUCK_AFTER;
@@ -64,9 +64,9 @@ fn build() -> String {
             None,
             json!(service_account_pattern()),
         ),
-        ("SERVICE_ACCOUNT_RULE", None, json!(ACCOUNT_RULE)),
+        ("SERVICE_ACCOUNT_RULE", None, json!(service_account_rule())),
         ("SERVICE_HOST_PATTERN", None, json!(service_host_pattern())),
-        ("SERVICE_HOST_RULE", None, json!(HOST_RULE)),
+        ("SERVICE_HOST_RULE", None, json!(service_host_rule())),
         ("NO_RUN_SLOT", None, json!(NO_SLOT)),
         (
             "NO_MAX_LOAD_PER_CORE",
@@ -176,6 +176,16 @@ fn build() -> String {
         text.push_str(&format!("export const {name}{of} = {value};\n"));
     }
     text
+}
+
+fn service_account_rule() -> String {
+    format!("letters, digits, -, _ and ., at most {ACCOUNT_MAX} characters")
+}
+
+fn service_host_rule() -> String {
+    format!(
+        "letters, digits and -, in parts joined by dots that neither start nor end with -, at most {LABEL_MAX} characters a part and {HOST_MAX} in all, and not {GITHUB_HOST}, {GITLAB_HOST} or {BITBUCKET_HOST}"
+    )
 }
 
 fn service_account_pattern() -> String {
