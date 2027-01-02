@@ -37,9 +37,10 @@ describe("the trigger of a Select", () => {
   });
 
   it("is faded while it is disabled with a choice", () => {
-    const { trigger, field } = machineSelect({ shown: "foundry-w4", disabled: true });
+    const { trigger, field, words } = machineSelect({ shown: "foundry-w4", disabled: true });
     expect(trigger.disabled).toBe(true);
     expect(field).toEqual(expect.arrayContaining(["bg-(--set-bg)", "disabled:opacity-50"]));
+    expect(words).not.toContain(dimWords);
   });
 
   it.each([{}, { shown: "foundry-w4" }, { disabled: true }, { shown: "foundry-w4", disabled: true }])("shows a hand only while it is enabled: %o", (state) => {
