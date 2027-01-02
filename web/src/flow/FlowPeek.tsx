@@ -1,6 +1,6 @@
-import { type MutationFilters, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { type MutationFilters, useIsMutating, useMutation, useMutationState, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useSearch } from "@tanstack/react-router";
-import { type ComponentType, type MouseEvent, useRef, useState } from "react";
+import { type ComponentType, type MouseEvent, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ApiError, type Project, runFindings, settleFindings } from "../api";
 import { retryable } from "../attention/attention";
 import { issueShown } from "../factory";
@@ -9,12 +9,13 @@ import { totals } from "../changes";
 import { changesQuery, GLANCE_EVERY } from "../changesRead";
 import { ended } from "../ends";
 import { useExperiment } from "../experiments";
-import { branchOf, locate } from "../fleet";
+import { branchOf, locate, resumesHere } from "../fleet";
 import { plural } from "../labels";
 import { addLearning, directorCountsKey, directorLearningsKey } from "../directorApi";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
 import { newId } from "../projectApi";
+import { reasonOf, resumableOn, useResume } from "../resume";
 import { actingCoordinator } from "../settingAccess";
 import { useNow } from "../StepsPanel";
 import { type Act, actsFor, shellKey, useTerminalActions } from "../TerminalMenu";
@@ -44,17 +45,19 @@ import {
   LucideX,
 } from "./icons";
 import { look } from "./look";
+import { forgetNow, forgetUnheld, keepRefused, succeeded, useForgetRefused } from "./forgetRefused";
 import { decidable, DraftFoot, draftHead, draftKind, NeedActions, useEditedSend, useShownDraft } from "./NeedYou";
 import type { RunAhead } from "./ahead";
 import { GatePart, showsGate } from "./GatePart";
 import { MergeBrief } from "./MergeBrief";
+import { keepPeekDraft, peekDraft, usePeekDraft } from "./peekDraft";
 import { PeekStages } from "./PeekStages";
 import { onThis, PeekTerminal } from "./PeekTerminal";
 import { type FlowCard as Placed, type FlowTerminal, liveOf, relayed, stoppable } from "./place";
 import { recordViewed, useRecent } from "./recent";
 import { Stage, StageDot } from "./RecentStrip";
 import { Linked, RunMessage } from "./RunMessage";
-import { StepsPart } from "./StepsPart";
+import { type KeptRow, useOpenRow } from "./openRow";
 import { directorTokenWait, leadOf, rowLook, titleOf } from "./cardText";
 import { needOf, TONE } from "./needText";
 import { usePeekClickAway } from "./usePeekClickAway";
@@ -64,6 +67,8 @@ const BUTTON = "flex h-[30px] shrink-0 items-center gap-1.5 whitespace-nowrap ro
 const OUTLINE = `${BUTTON} outline-1 outline-offset-[-0.5px] outline-(--flow-border) outline-solid hover:outline-(--flow-muted)`;
 
 const OUTLINED = `${OUTLINE} disabled:opacity-60 disabled:hover:outline-(--flow-border) max-md:h-10`;
+
+const NONE_RESUMING: ReadonlyMap<string, string> = new Map();
 
 const ACT_ICONS: Record<string, { name: string; Icon: ComponentType<{ className?: string }> }> = {
   changes: { name: "file-diff", Icon: LucideFileDiff },
@@ -159,31 +164,74 @@ function RowIcon({ terminal }: { terminal: FlowTerminal }) {
   );
 }
 
-function TerminalRows({ card, terminals, label, here, gating, open, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; onOpen: (terminal: string) => void }) {
+function RowHead({ terminal, now, children }: { terminal: FlowTerminal; now: number; children: ReactNode }) {
+  if (terminal.kind === "shell") return <div className="flex items-center">{children}</div>;
+  return (
+    <SessionHead session={terminal.session} terminal={terminal.terminal} now={now}>
+      {children}
+    </SessionHead>
+  );
+}
+
+function SessionHead({ session, terminal, now, children }: { session: string; terminal: string; now: number; children: ReactNode }) {
+  const { state, machines, link } = useFleetView();
+  const resuming = useTerminalActions()?.resuming ?? NONE_RESUMING;
+  const { start, pending, failed } = useResume(session, false);
+  const resumable = resumableOn(state.records, terminal, now) === session;
+  const owner = state.records.find((r) => r.kind === "session" && r.body.id === session)?.owner;
+  const unreachable = machines.find((m) => m.id === owner)?.status === "offline";
+  return (
+    <>
+      <div className={`flex items-center ${resumable ? "pr-3" : ""}`}>
+        {children}
+        {resumable && (
+          <button
+            type="button"
+            onClick={start}
+            disabled={pending || link.lostAt !== undefined || !resumesHere({ id: session }, unreachable, resuming)}
+            title={unreachable ? "Its machine is unreachable" : undefined}
+            className={`${OUTLINED} text-(--flow-text)`}
+          >
+            {pending ? "Resuming…" : "Resume"}
+          </button>
+        )}
+      </div>
+      {failed !== undefined && (
+        <p role="alert" className={`px-3 pb-2.5 text-xs ${TONE.err}`}>
+          {reasonOf(failed)}
+        </p>
+      )}
+    </>
+  );
+}
+
+function TerminalRows({ card, terminals, label, here, gating, open, kept, onOpen }: { card: Placed; terminals: FlowTerminal[]; label: string; here: string | undefined; gating: boolean; open: string | undefined; kept: KeptRow | undefined; onOpen: (terminal: string) => void }) {
   const now = useNow(30_000);
   return (
     <ul aria-label={label} className="flex w-full flex-col gap-2.5">
       {terminals.map((terminal) => {
-        const look = rowLook(terminal, card, now);
+        const still = kept?.terminal === terminal.terminal ? kept : undefined;
+        const look = { ...rowLook(terminal, card, now), ...(still && { name: still.name, model: still.model }) };
         const expanded = terminal.terminal === open;
         return (
           <li key={terminal.terminal} className="flex flex-col overflow-hidden rounded-lg bg-(--flow-card) outline-1 outline-offset-[-0.5px] outline-(--flow-accent-line) outline-solid">
-            <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex w-full min-w-0 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
-              <RowIcon terminal={terminal} />
-              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                <span className="flex items-center gap-2">
-                  <span className="text-[13px] font-semibold text-(--flow-text)">{look.name}</span>
-                  {look.model && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{look.model}</span>}
+            <RowHead terminal={terminal} now={now}>
+              <button type="button" aria-expanded={expanded} onClick={() => onOpen(terminal.terminal)} className="flex min-w-0 flex-1 items-center gap-2.5 px-3 py-2.5 text-left leading-[normal]">
+                <RowIcon terminal={terminal} />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex items-center gap-2">
+                    <span className="text-[13px] font-semibold text-(--flow-text)">{look.name}</span>
+                    {look.model && <span className="font-flow-mono text-[10px] text-(--flow-dim)">{look.model}</span>}
+                  </span>
+                  <span className={`font-flow-mono text-[11px] ${look.labelLook}`}>{look.label}</span>
                 </span>
-                <span className={`font-flow-mono text-[11px] ${look.labelLook}`}>{look.label}</span>
-              </span>
-              {look.age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{look.age}</span>}
-            </button>
+                {look.age && <span className="shrink-0 font-flow-mono text-[11px] text-(--flow-muted)">{look.age}</span>}
+              </button>
+            </RowHead>
             {expanded && (
               <>
-                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} />
-                {terminal.kind === "session" && !terminal.settled && <StepsPart key={terminal.session} session={terminal.session} state={terminal.state} />}
-                <TerminalControls id={terminal.terminal} gating={gating} />
+                <PeekTerminal terminal={terminal} name={look.name} here={here} readOnly={gating} kept={still} resumeOnRow />
+                {!still?.gone && <TerminalControls id={terminal.terminal} gating={gating && !still} />}
               </>
             )}
           </li>
@@ -244,6 +292,7 @@ function Glance({ card, projects, changes }: { card: Placed; projects: Project[]
 
 interface Editing {
   text: string;
+  opened: boolean;
   change: (text: string) => void;
   cancel: () => void;
   sent: () => void;
@@ -273,7 +322,7 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
       <DirectorPeek card={card} edit={edit} />
       <DecisionPart card={card} />
       {card.run?.held === "stuck" && <CouncilFindings run={card.run.item.run} retry={card.items.some(retryable)} />}
-      <NeedActions card={card} now={now} drafts={false} />
+      <NeedActions card={card} now={now} drafts={false} inPeek />
     </div>
   );
 }
@@ -281,19 +330,26 @@ function NeedPart({ card, edit }: { card: Placed; edit: Editing | null }) {
 function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
   const client = useQueryClient();
   const { state, machines, here } = useFleetView();
-  const [picked, setPicked] = useState<string[]>([]);
-  const [reason, setReason] = useState("");
+  const { picked = [], reason = "" } = usePeekDraft(run);
   const [listed, setListed] = useState(false);
   const queryKey = ["run-findings", run];
+  const mutationKey = ["run-settle", run];
+  const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, error: m.state.error }) }).at(-1);
+  const sending = last?.status === "pending";
   const read = useQuery({ queryKey, queryFn: () => runFindings(run), retry: false });
   const settling = useMutation({
+    mutationKey,
     mutationFn: (asked: { ids: string[]; reason: string }) => settleFindings(run, asked.ids, asked.reason),
+    onMutate: () => forgetNow(client, mutationKey),
     onSuccess: (answer) => {
+      forgetUnheld(client, mutationKey);
       client.setQueryData(queryKey, answer);
-      setPicked([]);
-      setReason("");
+      keepPeekDraft(run, { picked: undefined, reason: undefined });
     },
-    onError: () => client.invalidateQueries({ queryKey }),
+    onError: () => {
+      keepRefused(client, mutationKey);
+      return client.invalidateQueries({ queryKey });
+    },
   });
   if (read.data === undefined) {
     if (!read.error || (read.error instanceof ApiError && read.error.status === 404)) return null;
@@ -332,8 +388,8 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                     <input
                       type="checkbox"
                       checked={picked.includes(f.id)}
-                      disabled={settling.isPending}
-                      onChange={(event) => setPicked(event.target.checked ? [...picked, f.id] : picked.filter((id) => id !== f.id))}
+                      disabled={sending}
+                      onChange={(event) => keepPeekDraft(run, { picked: event.target.checked ? [...picked, f.id] : picked.filter((id) => id !== f.id) })}
                       className="mt-0.5 size-3.5 shrink-0 cursor-pointer accent-(--flow-accent)"
                     />
                   )}
@@ -356,21 +412,21 @@ function CouncilFindings({ run, retry }: { run: string; retry: boolean }) {
                 aria-label="Reason"
                 rows={2}
                 value={reason}
-                disabled={settling.isPending}
+                disabled={sending}
                 placeholder="Why these findings need no fix."
-                onChange={(event) => setReason(event.target.value)}
+                onChange={(event) => keepPeekDraft(run, { reason: event.target.value })}
                 className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
               />
-              {settling.error && (
+              {last?.error && (
                 <p role="alert" className={`text-xs ${TONE.err}`}>
-                  {settling.error.message}
+                  {last.error.message}
                 </p>
               )}
               <div className="flex flex-wrap gap-1.5 max-md:gap-2">
                 <button
                   type="button"
-                  disabled={settling.isPending || ids.length === 0 || typed === ""}
-                  aria-busy={settling.isPending || undefined}
+                  disabled={sending || ids.length === 0 || typed === ""}
+                  aria-busy={sending || undefined}
                   onClick={() => settling.mutate({ ids, reason: typed })}
                   className={`${look(true)} disabled:opacity-60`}
                   data-primary
@@ -410,9 +466,10 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
     <div data-edit className="flex flex-col gap-2">
       <textarea
         aria-label="Edited answer"
-        autoFocus
+        autoFocus={edit.opened}
         rows={6}
         value={edit.text}
+        disabled={sender.doing}
         onChange={(event) => edit.change(event.target.value)}
         className="w-full resize-y rounded-md border border-(--flow-accent) bg-(--flow-raised) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none"
       />
@@ -429,7 +486,10 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
         >
           Send edited answer
         </button>
-        <button type="button" onClick={edit.cancel} className={look(false)}>
+        <button type="button" disabled={sender.doing} onClick={() => {
+            sender.drop();
+            edit.cancel();
+          }} className={`${look(false)} disabled:opacity-60`}>
           Cancel
         </button>
       </div>
@@ -437,29 +497,49 @@ function EditField({ card, edit, draft }: { card: Placed; edit: Editing; draft: 
   );
 }
 
-function LearningBlock({ project, onSkip }: { project: string; onSkip: () => void }) {
+const learningKey = (card: Placed) => (card.issue === undefined ? card.key : `${card.project} ${card.issue}`);
+
+function LearningBlock({ project, draft, onSkip }: { project: string; draft: string; onSkip: () => void }) {
   const client = useQueryClient();
-  const [text, setText] = useState("");
-  const attempt = useRef<{ text: string; id: string } | undefined>(undefined);
+  const text = usePeekDraft(draft).learning ?? "";
+  const mutationKey = ["director-learning", draft];
+  const last = useMutationState({ filters: { mutationKey, exact: true }, select: (m) => ({ status: m.state.status, data: m.state.data as number | undefined, error: m.state.error }) }).at(-1);
+  const sending = last?.status === "pending";
+  const [joined] = useState(sending);
+  useForgetRefused(mutationKey, succeeded);
   const adding = useMutation({
+    mutationKey,
     mutationFn: (typed: string) => {
-      if (attempt.current?.text !== typed) attempt.current = { text: typed, id: newId() };
-      return addLearning(project, typed, attempt.current.id);
+      const before = peekDraft(draft).attempt;
+      const attempt = before?.text === typed ? before : { text: typed, id: newId() };
+      keepPeekDraft(draft, { attempt });
+      return addLearning(project, typed, attempt.id);
     },
+    onMutate: () => forgetNow(client, mutationKey),
+    onSuccess: () => {
+      forgetUnheld(client, mutationKey);
+      keepPeekDraft(draft, { learning: undefined, attempt: undefined });
+    },
+    onError: () => keepRefused(client, mutationKey),
     onSettled: async () => {
       await client.invalidateQueries({ queryKey: directorLearningsKey });
       await client.invalidateQueries({ queryKey: directorCountsKey });
     },
   });
-  const added = adding.isSuccess;
+  const { status, data } = joined && last && adding.isIdle ? last : adding;
+  const error = last?.error;
+  const skip = () => {
+    forgetNow(client, mutationKey);
+    onSkip();
+  };
   return (
     <section aria-labelledby="flow-learning-head" data-learning className="flex flex-col gap-1.5 rounded-md border border-(--flow-border) bg-(--flow-raised) px-3 py-2.5">
       <h3 id="flow-learning-head" className="text-xs font-semibold text-(--flow-text)">
         Add a learning from this correction?
       </h3>
-      {added ? (
+      {status === "success" ? (
         <p role="status" className="text-xs text-(--flow-muted)">
-          {adding.data === undefined ? "Learning added" : `Learning ${adding.data} added`}
+          {data === undefined ? "Learning added" : `Learning ${data} added`}
         </p>
       ) : (
         <>
@@ -467,22 +547,22 @@ function LearningBlock({ project, onSkip }: { project: string; onSkip: () => voi
             aria-label="Learning"
             rows={2}
             value={text}
-            disabled={adding.isPending}
+            disabled={sending}
             placeholder="Type what the Director should know next time, or skip."
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => keepPeekDraft(draft, { learning: event.target.value })}
             className="w-full resize-y rounded-md border border-(--flow-border) bg-(--flow-bg) px-2.5 py-2 text-xs leading-[17px] text-(--flow-text) outline-none placeholder:text-(--flow-dim) focus:border-(--flow-muted)"
           />
           <p className="font-flow-mono text-[10px] leading-[normal] text-(--flow-dim)">only you write learnings</p>
-          {adding.error && (
+          {error && (
             <p role="alert" className={`text-xs ${TONE.err}`}>
-              {adding.error.message}
+              {error.message}
             </p>
           )}
           <div className="flex flex-wrap gap-1.5 max-md:gap-2">
             <button
               type="button"
-              disabled={adding.isPending}
-              aria-busy={adding.isPending || undefined}
+              disabled={sending}
+              aria-busy={sending || undefined}
               onClick={() => {
                 const typed = text.trim();
                 if (typed !== "") adding.mutate(typed);
@@ -492,7 +572,7 @@ function LearningBlock({ project, onSkip }: { project: string; onSkip: () => voi
             >
               Add learning
             </button>
-            <button type="button" disabled={adding.isPending} onClick={onSkip} className={`${look(false)} disabled:opacity-60`}>
+            <button type="button" disabled={sending} onClick={skip} className={`${look(false)} disabled:opacity-60`}>
               Skip
             </button>
           </div>
@@ -564,7 +644,7 @@ function StagePill({ card }: { card: Placed }) {
   );
 }
 
-export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Placed; projects: Project[]; here: string | undefined; ahead?: RunAhead; onClose: (held: boolean) => void }) {
+export function FlowPeek({ card, left = false, projects, here, ahead, onHold, onClose }: { card: Placed; left?: boolean; projects: Project[]; here: string | undefined; ahead?: RunAhead; onHold?: (holds: boolean) => void; onClose: (held: boolean) => void }) {
   const panel = useRef<HTMLElement>(null);
   const close = () => onClose(panel.current?.contains(document.activeElement) ?? false);
   const { connected, machines } = useFleetView();
@@ -573,16 +653,25 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
   const first = card.workspaces[0];
   const shownRows = first ? card.terminals : card.terminals.filter((t) => t.kind === "session" && t.settled);
   const lead = leadOf(card);
-  const [chosen, setChosen] = useState<string>();
-  const seats = card.shadows?.flatMap((shadow) => shadow.seats) ?? [];
   const ownRows = shownRows.filter((t) => t.kind === "shell" || t.seat === undefined);
-  const open = [...shownRows, ...seats].some((t) => t.terminal === chosen) ? chosen : lead;
+  const { open, holds, kept, rows: listed, shadows, choose } = useOpenRow(card, ownRows);
+  useLayoutEffect(() => {
+    onHold?.(holds);
+    return () => onHold?.(false);
+  }, [holds, onHold]);
 
   usePeekEscape(panel, close);
   const shown = useShownDraft(card);
   const editable = editedBody(shown);
   const [edited, setEdited] = useState<string | null>(null);
-  const [learning, setLearning] = useState(false);
+  const typed = usePeekDraft(card.key).answer;
+  const learned = learningKey(card);
+  const [learning, setLearning] = useState(() => (peekDraft(learned).learning ?? "").trim() !== "");
+  const offered = usePeekDraft(learned).offered === true;
+  if (offered && !learning) setLearning(true);
+  useEffect(() => {
+    if (offered) keepPeekDraft(learned, { offered: undefined });
+  }, [offered, learned]);
   const [run, setRun] = useState(card.key);
   if (run !== card.key) {
     setRun(card.key);
@@ -600,19 +689,30 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
     setSeen(asked);
     if (asked === card.key) openEdit();
   }
-  const editing = edited !== null && editable !== undefined && card.column === "need";
-  usePeekClickAway(useExperiment("clickAway"), panel, editing && edited !== editable, () => onClose(false));
+  const endEdit = () => {
+    setEdited(null);
+    keepPeekDraft(card.key, { answer: undefined });
+  };
+  const text = typed ?? edited;
+  const editing = text !== null && editable !== undefined && card.column === "need";
+  usePeekClickAway(useExperiment("clickAway"), panel, editing && text !== editable, () => onClose(false));
   const edit: Editing | null = editing
     ? {
-        text: edited,
-        change: setEdited,
-        cancel: () => setEdited(null),
+        text,
+        opened: edited !== null,
+        change: (answer) => keepPeekDraft(card.key, { answer }),
+        cancel: endEdit,
         sent: () => {
-          setEdited(null);
-          setLearning(true);
+          endEdit();
+          keepPeekDraft(learned, { offered: true });
         },
       }
     : null;
+
+  const skipLearning = () => {
+    setLearning(false);
+    keepPeekDraft(learned, { learning: undefined, attempt: undefined });
+  };
 
   const title = titleOf(card);
   const opening = (event: MouseEvent) => {
@@ -629,7 +729,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         <div className="flex items-center gap-2 leading-[normal]">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1.5">
             <Head card={card} projects={projects} machines={machines} peek />
-            <StagePill card={card} />
+            {!left && <StagePill card={card} />}
           </div>
           <span className="font-flow-mono text-[10px] text-(--flow-dim)">esc</span>
           <button type="button" aria-label="Close peek" title="Close (Esc)" onClick={close} className="grid size-4 place-items-center rounded-sm text-(--flow-muted) hover:text-(--flow-text)">
@@ -640,10 +740,10 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {card.kind === "run" && live && <PeekStages card={card} live={live} ahead={ahead} project={projects.find((p) => p.id === card.project)?.name ?? "This project"} />}
       </div>
       <div className="flex flex-1 flex-col gap-2.5 px-5 py-4">
-        {card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
-        {learning && card.project ? <LearningBlock project={card.project} onSkip={() => setLearning(false)} /> : null}
-        <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />
-        {mergeable(card) && <MergeBrief card={card} projects={projects} />}
+        {!left && card.column === "need" && <NeedPart key={`need ${card.key}`} card={card} edit={edit} />}
+        {learning && card.project ? <LearningBlock project={card.project} draft={learned} onSkip={skipLearning} /> : null}
+        {!left && <MergeActions key={`merge ${card.key}`} card={card} projects={projects} peek />}
+        {!left && mergeable(card) && <MergeBrief card={card} projects={projects} />}
         {live && showsGate(card) && <GatePart key={live.run} card={card} live={live} machines={machines} />}
         <div className="flex items-center justify-between gap-2 leading-[normal]">
           <div className="flex min-w-0 items-center gap-2">
@@ -664,20 +764,20 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
           )}
         </div>
         <WorkspaceActions card={card} />
-        {!first && shownRows.length === 0 ? (
+        {listed.length > 0 ? (
+          <TerminalRows card={card} terminals={listed} label="Terminals" here={here} gating={live?.gating === true} open={open} kept={kept} onOpen={choose} />
+        ) : !first && shownRows.length === 0 ? (
           <p className="text-xs text-(--flow-dim)">No workspace on this fleet</p>
-        ) : shownRows.length === 0 ? (
-          <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         ) : (
-          ownRows.length > 0 && <TerminalRows card={card} terminals={ownRows} label="Terminals" here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+          shownRows.length === 0 && <p className="text-xs text-(--flow-dim)">No terminals in this workspace</p>
         )}
-        {card.shadows?.map((shadow) => (
+        {shadows.map((shadow) => (
           <section key={shadow.workspace} className="flex flex-col gap-2.5">
             <div className="flex items-center gap-2 leading-[normal]">
               <h3 className="text-[14px] font-semibold text-(--flow-text)">{`Shadow council ${shadow.number}`}</h3>
               <span className="font-flow-mono text-[11px] text-(--flow-dim)">decides nothing</span>
             </div>
-            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} onOpen={setChosen} />
+            <TerminalRows card={card} terminals={shadow.seats} label={`Shadow council ${shadow.number}`} here={here} gating={live?.gating === true} open={open} kept={kept} onOpen={choose} />
           </section>
         ))}
         {live?.activity === "waiting_for_director_token" && <p className="text-xs text-(--flow-warn)">{directorTokenWait(machines)}</p>}
@@ -685,7 +785,7 @@ export function FlowPeek({ card, projects, here, ahead, onClose }: { card: Place
         {live?.ruling && <ArbiterPart ruling={live.ruling} />}
       </div>
       <div data-peek-foot className="sticky bottom-0 z-10 flex items-center gap-2 border-t border-(--flow-border) bg-(--flow-bg) px-5 py-3.5 leading-[normal]">
-        {card.column === "need" && !editing && <DraftFoot key={card.key} card={card} edit={openEdit} />}
+        {!left && card.column === "need" && !editing && <DraftFoot key={card.key} card={card} edit={openEdit} />}
         {lead !== undefined && (
           <Link to="/terminals/$terminalId" params={{ terminalId: lead }} className={`${BUTTON} bg-(--flow-accent) text-(--flow-on-accent)`}>
             <LucideMaximize2 className="size-[13px]" />

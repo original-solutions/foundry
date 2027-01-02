@@ -1,7 +1,8 @@
 import { useMutation, useMutationState, useQueryClient } from "@tanstack/react-query";
-import { type MouseEvent, type ReactNode, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useContext, useRef, useState } from "react";
 import { mergeRun, type Project } from "../api";
 import type { IssueRef } from "../generated/wire";
+import { useExperiment } from "../experiments";
 import { inRepo, inReview, issueShown, prNumber } from "../factory";
 import { NO_RUN_SLOT } from "../generated/limits";
 import { offlineNamed, type MachineView } from "../fleet";
@@ -27,6 +28,8 @@ import { ageText, attemptOf, type FlowCard as Placed, type FlowEnded, type FlowT
 import { needOf, TONE } from "./needText";
 import { idOf, lookAt } from "./changes";
 import { activityText, lastKnown, projectChip, rowLook, sessionLook, shadowLook, titleOf } from "./cardText";
+import { Names, namesOf, Unlocks } from "./Unlocked";
+import { FlowBoardContext } from "./useFlowBoard";
 
 function Row({ dot, name, nameLook = "text-(--flow-text)", label, labelLook, model, age }: { dot: string; name: string; nameLook?: string; label: string; labelLook: string; model?: string; age?: string }) {
   return (
@@ -378,7 +381,7 @@ export function FlowCard({
   machines: MachineView[];
   typical: number | undefined;
   selected?: boolean;
-  onPick?: (event: MouseEvent) => void;
+  onPick?: (event: MouseEvent, keep?: boolean) => void;
   reach?: Reach;
   stranded?: { cards: Placed[]; since: number | undefined; onGo: (card: Placed) => void };
 }) {
@@ -391,8 +394,12 @@ export function FlowCard({
   const need = card.column === "need" ? needOf(card) : undefined;
   const clamps = card.kind === "run" || card.kind === "manual";
   const openMenu = menu ? setMenuAt : undefined;
+  const naming = useExperiment("unlocks");
+  const board = useContext(FlowBoardContext);
+  const names = naming ? namesOf(card, board?.columns.next ?? [], projects) : [];
+  const named = names.length > 0;
   const onClick = (event: MouseEvent) => {
-    if (!(event.target instanceof Element) || event.target.closest(INNER) || !box.current?.contains(event.target)) return;
+    if (!(event.target instanceof Element) || event.target.closest(`${INNER}, [data-unlocked]`) || !box.current?.contains(event.target)) return;
     if (card.kind === "alert") {
       box.current.querySelector<HTMLElement>("[data-primary]")?.click();
       return;
@@ -412,15 +419,19 @@ export function FlowCard({
           className={`group/card relative flex cursor-pointer scroll-my-16 flex-col gap-2 rounded-lg bg-(--flow-card) p-3 leading-[normal] ${reach?.offline && !selected ? "outline-dashed" : "outline-solid"} ${selected ? "outline-[1.5px] outline-offset-[-0.75px] outline-(--flow-accent)" : `outline-1 outline-offset-[-0.5px] ${need?.tone === "err" && card.kind !== "alert" ? "outline-(--flow-err-line)" : reach?.offline ? "outline-(--flow-dim)" : "outline-(--flow-border)"}`}`}
         >
           <ChangeFlag card={card} />
-          <div className="flex items-center gap-1.5">
-            <div className="min-w-0 flex-1">
+          <div className={`flex items-center gap-1.5 ${named ? "flex-wrap" : ""}`}>
+            <div className={`min-w-0 ${named ? "flex-auto" : "flex-1"}`}>
               <Head card={card} projects={projects} machines={machines} />
             </div>
-            {menu && card.kind !== "ready" && <CardMenuButton acts={acts} />}
+            <div className={named ? "ml-auto flex items-center gap-1.5" : "contents"}>
+              <Unlocks count={named ? names.length : undefined} />
+              {menu && card.kind !== "ready" && <CardMenuButton acts={acts} />}
+            </div>
           </div>
           <h3 title={title} className="line-clamp-5 break-words text-[13px] leading-[18px] font-normal text-(--flow-text)">
             {title}
           </h3>
+          {named && <Names card={card} names={names} />}
           <ReadyReason card={card} />
           {need && card.run?.held && <RunMessage kind={card.run.held} text={need.reason} clamp={clamps} tight={clamps && need.reason.length <= WHOLE_REASON_AFTER && longerThanClamp(need.reason)} />}
           {need && !card.run?.held && (
@@ -429,7 +440,7 @@ export function FlowCard({
             </p>
           )}
           {need && clamps && need.reason.length > WHOLE_REASON_AFTER && (
-            <button type="button" onClick={(event) => onPick?.(event)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
+            <button type="button" onClick={(event) => onPick?.(event, true)} className="self-start text-xs text-(--flow-muted) underline underline-offset-2">
               Whole reason
             </button>
           )}

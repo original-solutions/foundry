@@ -2,6 +2,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
+import { gateView } from "../src/review-gate-fixtures";
 import { appUrl, diff, fromApi, lines, own, REFERENCE, settle, SHOT, size, snapshotOf, TEST_CSS, themedPages, THRESHOLD, writeRenders, type Api, type Guard, type Served } from "./visual";
 
 interface Fixture {
@@ -75,7 +76,7 @@ const EXAMPLE: Part = { name: "example-vote", board: "council", layer: "Example 
 const DIALOG: Part = { name: "add-member", board: "add-member", layer: "Add member dialog", app: dialog, anyOrder: true, leftOut: inDialog };
 
 function served(snapshot: unknown): Served {
-  return { pages: themedPages(references, ["council", "four-members", "add-member", "mobile-council", "mobile-add-member"]), answer: fromApi(fixture.api), events: [snapshot] };
+  return { pages: themedPages(references, ["council", "four-members", "add-member", "mobile-council", "mobile-add-member"]), answer: fromApi({ "GET /api/review-gate/settings": gateView(), ...fixture.api }), events: [snapshot] };
 }
 
 const test = base.extend<{ snapshot: unknown; guard: Guard }>({
