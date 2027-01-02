@@ -326,7 +326,7 @@ test.describe("on a phone", () => {
   const LENS_LINES = ["Correctness", "Does it work, and is it tested?", "Shipping risk", "What could break? How hard is it to undo?", "Intent", "Does it do only what the issue asked?"];
 
   const states: { frame: string; stored: object; spots: Spot[] }[] = [
-    { frame: "mobile-gate-setup", stored: { members: [] }, spots: [...INTRO, "Set up Council to enable review.", "Off", "Set up Council", "How reviews work", ...LENS_LINES] },
+    { frame: "mobile-gate-setup", stored: { members: [] }, spots: [...INTRO, "Set up Council to enable review.", "Set up Council", "How reviews work", ...LENS_LINES] },
     { frame: "mobile-gate-off", stored: {}, spots: [...INTRO, "Council is ready for review.", "How reviews work", ...LENS_LINES] },
     {
       frame: "mobile-gate-on",
@@ -365,7 +365,14 @@ test.describe("on a phone", () => {
       test.describe(`${theme} ${frame}`, () => {
         test.use({ snapshot: council(stored) });
         test("the page follows its picture with no sideways scroll", async ({ page, guard }) => {
-          await follows(page, guard, theme, frame, TITLE, spots, () => openGate(page, guard, theme));
+          await follows(page, guard, theme, frame, TITLE, spots, async () => {
+            const main = await openGate(page, guard, theme);
+            await picker(main).evaluate((row) => row.setAttribute("hidden", ""));
+            await expect(picker(main)).toBeHidden();
+            return main;
+          });
+          await page.locator("[role=radiogroup][hidden]").evaluate((row) => row.removeAttribute("hidden"));
+          await expect(picker(page.getByRole("main"))).toBeVisible();
           expect(await sideways(page), "parts that scroll sideways").toBe(0);
           await page.screenshot({ path: path.join(renders, `phone-${frame}-${theme}.png`), fullPage: true });
         });
