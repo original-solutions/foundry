@@ -7,6 +7,7 @@ export const outlined = "outline-1 outline-offset-[-0.5px] outline-(--set-border
 export const shadow = "shadow-[0_16px_48px_var(--set-shadow)]";
 
 export const focusRing = "focus-visible:outline-2 focus-visible:outline-(--set-accent-text)";
+export const insetRing = `${focusRing} focus-visible:-outline-offset-2`;
 const shell = `absolute inset-0 z-50 flex flex-col overflow-hidden bg-(--set-bg) font-flow leading-[normal] md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[calc(100dvh-32px)] md:max-w-[calc(100vw-32px)] md:-translate-x-1/2 md:translate-y-[round(up,-50%,1px)] md:rounded-[14px] md:bg-(--set-card) ${outlined}`;
 const anyButton = `flex shrink-0 items-center justify-center px-3 text-[13px] font-semibold whitespace-nowrap disabled:opacity-50 max-md:h-[46px] max-md:rounded-[9px] max-md:text-[14px] ${focusRing}`;
 const button = `${anyButton} h-[34px] rounded-md`;
@@ -173,8 +174,8 @@ export function Select<T extends string>({ label, shown, empty = "", options, pi
         {label}
       </span>
       <DropdownMenu.Root modal={false}>
-        <DropdownMenu.Trigger disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} className={`${box} relative flex pr-9 text-left disabled:opacity-50`}>
-          <span id={`${id}-value`} className={`min-w-0 flex-1 truncate ${shown === undefined ? "text-(--set-dim)" : ""}`}>
+        <DropdownMenu.Trigger disabled={disabled} aria-labelledby={`${id}-label ${id}-value`} className={`${box} relative flex pr-9 text-left enabled:cursor-pointer disabled:opacity-50 ${shown === undefined ? "enabled:bg-(--set-card)" : ""}`}>
+          <span id={`${id}-value`} className={`min-w-0 flex-1 truncate ${shown === undefined && disabled ? "text-(--set-dim)" : ""}`}>
             {shown ?? empty}
           </span>
           <span aria-hidden="true" className="absolute top-1.5 left-[calc(100%-26px)] text-[17px] leading-[normal] text-(--set-muted) max-md:hidden">

@@ -5278,3 +5278,112 @@ mod a_session_shown_as_ended {
         assert!(!view.session_ended(session()));
     }
 }
+
+mod a_working_session_that_could_not_be_read {
+    use super::*;
+
+    const PROBING: &str = r#"{"id":"op_probe1","status":"running"}"#;
+
+    fn is_unread(view: &VimsView) -> bool {
+        assert_eq!(seen(view).0, Some(SessionState::Working));
+        HostSource::session_unread(view, session())
+    }
+
+    fn silent(rig: &Rig) -> VimsView {
+        rig.fake.on("github", Reply::timeout());
+        view_with(rig, &rig.state)
+    }
+
+    fn running() -> Rig {
+        let rig = Rig::new();
+        launched(&rig);
+        rig
+    }
+
+    fn alive(rig: &Rig, probe: &str) {
+        let view = read(
+            rig,
+            &rig.state,
+            TURN1_DONE,
+            RUNNING,
+            Some((probe, "alive\n")),
+        );
+        assert!(!is_unread(&view));
+    }
+
+    fn still_probing(rig: &Rig) -> VimsView {
+        say(rig, "operation show", "op_probe1", PROBING);
+        read(rig, &rig.state, TURN1_DONE, RUNNING, None)
+    }
+
+    #[test]
+    fn is_not_one_whose_turn_was_probed_alive() {
+        alive(&running(), "op_probe1");
+    }
+
+    #[test]
+    fn is_one_while_vims_does_not_answer_even_when_it_was_alive_a_pass_ago() {
+        let rig = running();
+        alive(&rig, "op_probe0");
+        assert!(is_unread(&silent(&rig)));
+    }
+
+    #[test]
+    fn is_one_whose_workspace_sleeps_or_has_stopped() {
+        for workspace in [ASLEEP, PAUSED, STOPPED] {
+            let rig = running();
+            alive(&rig, "op_probe0");
+            let view = read(&rig, &rig.state, TURN1_DONE, workspace, None);
+            assert!(is_unread(&view), "{workspace}");
+        }
+    }
+
+    #[test]
+    fn is_one_whose_launch_is_not_finished_or_has_no_process() {
+        let rig = running();
+        assert!(is_unread(&read(&rig, &rig.state, OP_TURN1, RUNNING, None)));
+        let rig = running();
+        let no_process = Some(("op_probe1", "nopid\n"));
+        let view = read(&rig, &rig.state, TURN1_DONE, RUNNING, no_process);
+        assert!(is_unread(&view));
+    }
+
+    #[test]
+    fn is_one_whose_launch_was_refused() {
+        let rig = running();
+        let failed = r#"{"id":"op_turn1","status":"succeeded","exitCode":3}"#;
+        rig.fake
+            .when("operation logs", "op_turn1", Reply::ok("no folder"));
+        let no_folder = Some(("op_probe1", "nofolder\n"));
+        let view = read(&rig, &rig.state, failed, RUNNING, no_folder);
+        assert!(HostSource::session_refused(&view, session()).is_some());
+        assert!(is_unread(&view));
+    }
+
+    #[test]
+    fn is_not_one_alive_a_pass_ago_whose_next_probe_was_just_sent() {
+        let rig = running();
+        alive(&rig, "op_probe0");
+        say(&rig, "exec", "foundry:probe", PROBING);
+        assert!(!is_unread(&still_probing(&rig)));
+        assert!(
+            is_unread(&still_probing(&rig)),
+            "a probe unanswered for a second pass is no sign of work"
+        );
+    }
+
+    #[test]
+    fn is_one_never_probed_alive_whose_first_probe_was_just_sent() {
+        let rig = running();
+        say(&rig, "exec", "foundry:probe", PROBING);
+        assert!(is_unread(&still_probing(&rig)));
+    }
+
+    #[test]
+    fn is_not_one_whose_turn_ended() {
+        let rig = Rig::new();
+        ended_with(&rig, &result_json("one done"));
+        let view = view_with(&rig, &rig.state);
+        assert!(!HostSource::session_unread(&view, session()));
+    }
+}

@@ -93,14 +93,26 @@ impl Fleet {
     }
 
     fn ready(&self, list: &[CouncilSeat]) -> Vec<MachineId> {
-        ready_on(&wanted(list), &self.settings, &self.view())
-            .into_iter()
-            .collect()
+        lacking_nothing(list, &self.settings, &self.view())
     }
 
     fn answers(&self, members: &[CouncilSeat]) -> bool {
         cannot_answer(members, &self.settings, &self.view()).is_none()
     }
+}
+
+fn lacking_nothing(
+    list: &[CouncilSeat],
+    settings: &SharedSettings,
+    view: &StoreView,
+) -> Vec<MachineId> {
+    let list = wanted(list);
+    settings
+        .machines
+        .iter()
+        .map(|listed| listed.id)
+        .filter(|id| missing_on(&list, settings, view, *id).is_empty())
+        .collect()
 }
 
 fn can(provider: Provider) -> AgentHeld {
@@ -267,16 +279,11 @@ mod missing {
     }
 
     #[test]
-    fn a_chatgpt_plan_a_codex_seat_names_can_never_run_it() {
+    fn a_chatgpt_plan_a_codex_seat_names_runs_it() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
         let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
-        assert_eq!(
-            fleet.lacks(&[with(codex("gpt-5.5"), &plan)]).as_deref(),
-            Some(
-                "plan@a.dev is a ChatGPT plan, and a Codex seat needs an OpenAI API key or an endpoint"
-            )
-        );
+        assert_eq!(fleet.lacks(&[with(codex("gpt-5.5"), &plan)]), None);
     }
 
     #[test]
@@ -331,7 +338,7 @@ mod answering {
     }
 
     #[test]
-    fn a_codex_member_on_a_chatgpt_plan_cannot_answer_and_is_named() {
+    fn a_codex_member_on_a_chatgpt_plan_can_answer() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", behind_a_gateway(vec![can(Provider::Codex)]));
         let plan = fleet.account(mac, Provider::Codex, "plan@b.dev", AccountStatus::Ready);
@@ -349,13 +356,7 @@ mod answering {
                 &fleet.view(),
             )
         };
-        assert_eq!(
-            missing(&plan).as_deref(),
-            Some(
-                "The council cannot answer questions: plan@b.dev is a ChatGPT plan, and a Codex \
-                 seat needs an OpenAI API key or an endpoint."
-            )
-        );
+        assert_eq!(missing(&plan), None);
         assert_eq!(missing(&key), None);
     }
 
@@ -579,11 +580,11 @@ mod readiness {
     }
 
     #[test]
-    fn a_codex_entry_with_no_account_is_not_run_on_a_plan() {
+    fn a_codex_entry_with_no_account_runs_on_a_plan() {
         let mut fleet = Fleet::new();
         let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
         let plan = fleet.account(mac, Provider::Codex, "plan@a.dev", AccountStatus::Ready);
-        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), []);
+        assert_eq!(fleet.ready(&[codex("gpt-5.5")]), [mac]);
         assert_eq!(fleet.ready(&[with(codex("gpt-5.5"), &plan)]), [mac]);
         fleet.of_kind(
             mac,
@@ -733,8 +734,8 @@ mod readiness {
             }
         }
         assert_eq!(
-            ready_on(&wanted(&[claude("opus")]), &fleet.settings, &view.build()),
-            BTreeSet::from([busy, paused, offline])
+            lacking_nothing(&[claude("opus")], &fleet.settings, &view.build()),
+            [busy, paused, offline]
         );
     }
 }
@@ -777,5 +778,57 @@ mod advising {
         );
         fleet.accounts[0].status = AccountStatus::AtLimit;
         assert_eq!(missing(&fleet, &council), None);
+    }
+}
+
+mod a_plan_needs_a_worker_that_takes_it {
+    use foundry_proto::messages::CODEX_PLANS_SINCE;
+
+    use super::*;
+
+    const OLD: u16 = CODEX_PLANS_SINCE - 1;
+
+    fn missing_on_an_older_machine(
+        kind: AccountKind,
+        status: AccountStatus,
+        names_it: bool,
+    ) -> Vec<String> {
+        let mut fleet = Fleet::new();
+        let mac = fleet.machine("mac", runs(vec![can(Provider::Codex)]));
+        let account = fleet.of_kind(mac, Provider::Codex, kind, "ours", status);
+        let seat = match names_it {
+            true => with(codex("gpt-5.5"), &account),
+            false => codex("gpt-5.5"),
+        };
+        let view = fleet.view();
+        let wanted = wanted(&[seat]);
+        assert!(missing_on(&wanted, &fleet.settings, &view, mac).is_empty());
+        missing_on(&wanted, &fleet.settings, &view.speaking(mac, OLD), mac)
+    }
+
+    #[test]
+    fn a_seat_on_a_plan_is_missing_from_an_older_machine() {
+        for status in [AccountStatus::Ready, AccountStatus::AtLimit] {
+            for names_it in [false, true] {
+                assert_eq!(
+                    missing_on_an_older_machine(AccountKind::Subscription, status, names_it),
+                    [format!("speaks protocol {OLD}, below CODEX_PLANS_SINCE")],
+                    "{status:?} {names_it}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_seat_on_a_key_or_an_endpoint_still_runs_there() {
+        for kind in [AccountKind::ApiKey, AccountKind::Endpoint] {
+            for names_it in [false, true] {
+                assert_eq!(
+                    missing_on_an_older_machine(kind, AccountStatus::Ready, names_it),
+                    Vec::<String>::new(),
+                    "{kind:?} {names_it}"
+                );
+            }
+        }
     }
 }

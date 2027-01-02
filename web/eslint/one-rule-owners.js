@@ -1,4 +1,4 @@
-export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx", offlineName: "src/fleet.ts", repeatOptions: "src/ScheduleFields.tsx", lineCounts: "src/LineCounts.tsx" };
+export const OWNERS = { ended: "src/labels.ts", workspaceName: "src/factory.ts", runStep: "src/factory.ts", relayState: "src/fleet.ts", upNext: "src/factory.ts", offline: "src/fleet.ts", ranked: "src/fleet.ts", releases: "src/fleet.ts", checksPending: "src/shippingRead.ts", quietGlyph: "src/labels.ts", attentionCall: "src/attention/attention.ts", copyCommand: "src/useCopyCommand.ts", listeners: "src/listeners.ts", timeLimit: "src/api.ts", workspaceIn: "src/fleet.ts", sendsNow: "src/shortcut.ts", icon: "src/icons.tsx", offlineName: "src/fleet.ts", repeatOptions: "src/ScheduleFields.tsx", lineCounts: "src/LineCounts.tsx", unsaved: "src/ReviewBar.tsx", reorderGrip: "src/ReorderGrip.tsx", pageKey: "src/shortcut.ts" };
 
 export const FAKE_DAEMON = "src/test-utils.tsx";
 
@@ -127,6 +127,12 @@ const isLastDot = (node) => node.name.name === "circle" && drawnAt(node, "cx") =
 
 const colorsRemoved = (node) => memberNamed(unwrap(node.test), "removed") && /\btext-red-/.test(stringOf(node.consequent) ?? "");
 
+const asksMoved = (node) => node.type === "CallExpression" && memberNamed(node.callee, "has") && isNamed(unwrap(node.callee.object), "moved");
+
+const picksStale = (node, keys) => (calledWith(node, "filter") || calledWith(node, "flatMap")) && holds(node.arguments[0], asksMoved, keys);
+
+const hearsKeys = (node) => node.type === "CallExpression" && isNamed(node.callee, "addEventListener") && stringOf(node.arguments[0]) === "keydown";
+
 export default {
   meta: {
     type: "problem",
@@ -151,6 +157,9 @@ export default {
       offlineName: `A machine's name with (offline) after it is written by offlineNamed in ${OWNERS.offlineName}.`,
       repeatOptions: `How often a schedule repeats is offered by RepeatOptions in ${OWNERS.repeatOptions}.`,
       lineCounts: `The lines a change adds and removes are drawn by LineCounts in ${OWNERS.lineCounts}.`,
+      unsaved: `Which unsaved changes are stale, and when leaving the page asks first, is decided by useUnsaved in ${OWNERS.unsaved}.`,
+      reorderGrip: `The handle that reorders a list by a drag or the arrow keys is ReorderGrip in ${OWNERS.reorderGrip}.`,
+      pageKey: `A key that works anywhere on the page is heard by useShortcut or usePageKey in ${OWNERS.pageKey}.`,
       timeLimit: `A timer that gives up on a request is kept by within in ${OWNERS.timeLimit}.`,
     },
     schema: [],
@@ -219,6 +228,8 @@ export default {
         if (!owns("offline") && calledWith(node, "filter") && holds(node.arguments[0], isOfflineTest, keys)) context.report({ node, messageId: "offline" });
         if (!owns("ranked") && (calledWith(node, "sort") || calledWith(node, "toSorted")) && holds(node.arguments[0], (n) => memberNamed(n, "rank"), keys)) context.report({ node, messageId: "ranked" });
         if (!owns("workspaceIn") && findsWorkspace(node, keys)) context.report({ node, messageId: "workspaceIn" });
+        if (!owns("unsaved") && (isNamed(node.callee, "useBlocker") || picksStale(node, keys))) context.report({ node, messageId: "unsaved" });
+        if (!owns("pageKey") && isNamed(node.callee, "useLayoutEffect") && node.arguments[0]?.body && holds(node.arguments[0].body, hearsKeys, keys)) context.report({ node, messageId: "pageKey" });
         if (!owns("timeLimit") && abortsLater(node, keys)) context.report({ node, messageId: "timeLimit" });
         const callee = node.callee;
         if (callee.type === "MemberExpression" && !callee.computed && MEMBERSHIP.has(callee.property.name) && node.arguments.some(isStep)) step(node);
@@ -226,6 +237,7 @@ export default {
       MemberExpression(node) {
         const name = propertyName(node);
         if (name === "selectNodeContents" && !owns("copyCommand")) context.report({ node, messageId: "copyCommand" });
+        if (name === "setDragImage" && !owns("reorderGrip")) context.report({ node, messageId: "reorderGrip" });
         if (name === "blockers_read") ready(node);
         if (name === "length" && memberNamed(unwrap(node.object), "blocked_by")) ready(node);
         if (name === "filter" && memberNamed(unwrap(node.object), "ready")) ready(node);

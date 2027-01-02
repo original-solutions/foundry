@@ -966,7 +966,22 @@ mod codex_factory_work {
             let rig = Rig::new(None);
             let secrets = Arc::new(MemorySecrets::default());
             rig.login.set_secrets(secrets.clone());
+            let script = rig.root.path().join("codex");
+            std::fs::write(&script, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            rig.login
+                .set_codex(vec![script.to_string_lossy().into_owned()]);
             Self { rig, secrets }
+        }
+
+        fn plan(&self, label: &str, status: AccountStatus) -> AccountRecord {
+            let record = AccountRecord {
+                provider: Provider::Codex,
+                identity: IdentityKey::new("chatgpt", label),
+                ..self.rig.account(label, status)
+            };
+            self.rig.write(&record);
+            record
         }
 
         fn account(&self, kind: AccountKind, label: &str, status: AccountStatus) -> AccountRecord {
@@ -999,12 +1014,7 @@ mod codex_factory_work {
         }
 
         async fn named(&self, account: &IdentityKey) -> Result<String, String> {
-            match self
-                .rig
-                .login
-                .choose_codex_for_factory_work(Some(account), false)
-                .await
-            {
+            match self.rig.login.choose_codex(Some(account), false).await {
                 Ok(bound) => Ok(bound.account.directory),
                 Err(SessionError::Account { reason, .. }) => Err(reason.to_owned()),
                 Err(other) => panic!("not an account refusal: {other}"),
@@ -1014,27 +1024,24 @@ mod codex_factory_work {
         async fn chosen(
             &self,
             try_again: bool,
-        ) -> Result<(String, String, Option<String>), (&'static str, String)> {
-            match self
-                .rig
-                .login
-                .choose_codex_for_factory_work(None, try_again)
-                .await
-            {
-                Ok(bound) => {
-                    let key = bound.key.expect("factory work is paid for by a key");
-                    Ok((bound.account.directory, key.value, key.base_url))
-                }
+        ) -> Result<(String, Option<Paid>), (&'static str, String)> {
+            match self.rig.login.choose_codex(None, try_again).await {
+                Ok(bound) => Ok((
+                    bound.account.directory,
+                    bound.key.map(|key| (key.value, key.base_url)),
+                )),
                 Err(SessionError::Account { reason, said }) => Err((reason, said)),
                 Err(other) => panic!("not an account refusal: {other}"),
             }
         }
     }
 
-    const NONE: &str = "Codex factory work needs an OpenAI API key or an endpoint on this machine.";
+    type Paid = (String, Option<String>);
+
+    const NONE: &str = "No Codex account is on this machine.";
 
     #[tokio::test]
-    async fn the_first_key_or_endpoint_pays_and_a_plan_before_it_never_does() {
+    async fn the_first_account_in_the_order_pays_whatever_its_kind() {
         for (kind, base_url) in [
             (AccountKind::ApiKey, None),
             (
@@ -1043,45 +1050,58 @@ mod codex_factory_work {
             ),
         ] {
             let keys = Keys::new();
-            let plan = keys.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+            let plan = keys.plan("plan", AccountStatus::Ready);
             let ours = keys.account(kind, "ours", AccountStatus::Ready);
             keys.ordered(&[&plan, &ours]);
+            assert_eq!(keys.chosen(false).await, Ok((plan.directory.clone(), None)));
+            keys.ordered(&[&ours, &plan]);
             assert_eq!(
                 keys.chosen(false).await,
-                Ok((ours.directory, "sk-ours".to_owned(), base_url))
+                Ok((ours.directory, Some(("sk-ours".to_owned(), base_url))))
             );
         }
     }
 
     #[tokio::test]
-    async fn a_seat_that_names_an_account_takes_that_key_and_never_a_plan() {
+    async fn a_seat_that_names_an_account_takes_that_key_or_that_plan() {
         let keys = Keys::new();
-        let plan = keys.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
+        let plan = keys.plan("plan", AccountStatus::Ready);
         let first = keys.account(AccountKind::ApiKey, "first", AccountStatus::Ready);
         let next = keys.account(AccountKind::ApiKey, "next", AccountStatus::Ready);
         keys.ordered(&[&first, &next]);
 
-        let chosen = keys.named(&next.identity).await.unwrap();
-
-        assert_eq!(chosen, next.directory);
-        assert_eq!(
-            keys.named(&plan.identity).await,
-            Err("no_account".to_owned())
-        );
+        for named in [&next, &plan] {
+            assert_eq!(
+                keys.named(&named.identity).await,
+                Ok(named.directory.clone())
+            );
+        }
     }
 
     #[tokio::test]
-    async fn a_machine_with_only_a_plan_is_refused_with_the_sentence() {
+    async fn a_machine_with_no_codex_account_is_refused_with_the_sentence_and_a_plan_is_one() {
         let keys = Keys::new();
         assert_eq!(
             keys.chosen(false).await,
             Err(("no_account", NONE.to_owned()))
         );
-        keys.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
-        assert_eq!(
-            keys.chosen(false).await,
-            Err(("no_account", NONE.to_owned()))
-        );
+        let plan = keys.plan("plan", AccountStatus::Ready);
+        assert_eq!(keys.chosen(false).await, Ok((plan.directory, None)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_plan_is_refused_and_the_key_after_it_is_not_tried() {
+        let keys = Keys::new();
+        let plan = keys.plan("plan", AccountStatus::Failed);
+        let ours = keys.account(AccountKind::ApiKey, "ours", AccountStatus::Ready);
+        keys.ordered(&[&plan, &ours]);
+
+        let (reason, said) = keys.chosen(false).await.unwrap_err();
+
+        assert_eq!(reason, "account_turn_failed");
+        assert!(said.starts_with("plan "), "{said}");
+        assert_eq!(keys.rig.record(plan.id).status, AccountStatus::Failed);
+        assert_eq!(keys.chosen(true).await, Ok((plan.directory, None)));
     }
 
     #[tokio::test]
@@ -1098,7 +1118,7 @@ mod codex_factory_work {
             assert_eq!(reason, refused);
             assert!(said.starts_with("first "), "{said}");
             assert!(!said.contains("sk-"), "{said}");
-            assert_eq!(keys.chosen(true).await.unwrap().1, "sk-first");
+            assert_eq!(keys.chosen(true).await.unwrap().1.unwrap().0, "sk-first");
         }
     }
 }

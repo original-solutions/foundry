@@ -72,6 +72,27 @@ for (const theme of themes) {
       await expect(without({ remove: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
       await expect(without({ remove: ["Nav Sub"] })).rejects.toThrow(/Nav Sub: 8/);
       await expect(without({ blank: ["No such layer"] })).rejects.toThrow(/No such layer: 0/);
+      await expect(without({ blank: ["Nav Sub#1 of 9"] })).rejects.toThrow(/Nav Sub#1 of 9: 8/);
+    });
+
+    test("a number picks one of several layers that share a name", async ({ page, guard }) => {
+      const drawn = await openReference(page, guard, theme, FRAME);
+      const layers = page.locator('[data-pencil-name="Nav Sub"]');
+      await expect(layers).toHaveCount(8);
+      const words = await layers.allTextContents();
+      expect(await leaveOut(page, { remove: ["Nav Sub#2 of 8"] })).toEqual([]);
+      expect(await layers.allTextContents()).toEqual(words.filter((_, at) => at !== 1));
+      await expect(drawn).toBeVisible();
+    });
+
+    test("a box and the text inside it that share one layer name are left out as one layer", async ({ page, guard }) => {
+      const both = (body: Locator) => body.evaluate((root) => [...root.querySelectorAll('[data-pencil-name="Claiming switch"]')].forEach((box) => box.firstElementChild?.setAttribute("data-pencil-name", "Claiming switch")));
+      await openReference(page, guard, theme, FRAME);
+      const body = page.locator("body");
+      await both(body);
+      await expect(layer(body, "Claiming switch")).toHaveCount(2);
+      expect(await leaveOut(page, { remove: ["Claiming switch"] })).toEqual([]);
+      await expect(layer(body, "Claiming switch")).toHaveCount(0);
     });
 
     test("a page larger than the window is compared in a window its pane fills", async ({ page, guard }) => {

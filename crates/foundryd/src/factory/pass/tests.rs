@@ -369,6 +369,9 @@ impl FleetView for HostOnline<'_> {
     fn session_state(&self, s: SessionId) -> Option<SessionState> {
         self.0.session_state(s)
     }
+    fn session_since(&self, s: SessionId) -> Option<u64> {
+        self.0.session_since(s)
+    }
     fn terminal(&self, t: TerminalId) -> Option<(TerminalState, Option<i32>)> {
         self.0.terminal(t)
     }

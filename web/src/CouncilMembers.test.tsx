@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
-import { COUNCIL_MEMBERS_SINCE } from "./generated/limits";
+import { COUNCIL_MEMBERS_SINCE, EFFORTS } from "./generated/limits";
 import type { AccountRecord, CouncilSeat, CouncilSettings } from "./generated/wire";
 import { SettingsCouncil } from "./SettingsCouncil";
 import { ME, settings } from "./test-fixtures";
@@ -14,6 +14,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const THIS_ACCOUNT = "Only models available on this account are listed.";
+const MACHINE_WIDE = "Models offered by the Grok accounts on this account's machines are listed.";
 const WAITING = "Members saved. Foundry cannot ask them yet.";
 const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
 const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
@@ -298,6 +300,51 @@ describe("the council's members", () => {
     expect(posts()).toEqual([{ members: [{ account: "", agent: { provider: "grok", model: "grok-4.5", effort: "high" } }] }]);
     expect(shownIn(pick(member(1), "Agent & account"))).toBe("Grok");
     expect((member(1).getByLabelText("Model") as HTMLInputElement).value).toBe("grok-4.5");
+  });
+
+  describe("on Grok accounts whose machines report models", () => {
+    const grokOn = (identity: string, owner: string) => ({ ...account("codex", identity, identity, owner), provider: "grok" }) as AccountRecord;
+    const more = {
+      accounts: [grokOn("g-work", ME), grokOn("g-lab", "other")],
+      held: {
+        [ME]: { agents: [{ provider: "grok", models: [{ model: "grok-4.7" }, { model: "grok-4.5" }] }] },
+        other: { agents: [{ provider: "grok", models: [{ model: "grok-4.6" }] }] },
+      } as unknown as FleetState["held"],
+    };
+    const offered = (select: HTMLSelectElement) => [...select.options].map((o) => o.textContent);
+
+    it("says the listed models are of the Grok accounts on the account's machines, not of this account", async () => {
+      await show({}, {}, { accounts: [...more.accounts, ...accounts], held: { ...more.held, other: held.other! } });
+      const dialog = await openAdd();
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
+      expect(dialog.getByText(MACHINE_WIDE)).toBeDefined();
+      expect(dialog.queryByText(THIS_ACCOUNT)).toBeNull();
+      await choose(pick(dialog, "Agent & connected account"), "codex|x-home");
+      expect(dialog.getByText(THIS_ACCOUNT)).toBeDefined();
+      expect(dialog.queryByText(MACHINE_WIDE)).toBeNull();
+    });
+
+    it("offers the models of the machine that holds the account, and every effort", async () => {
+      const { posts } = await show({}, {}, more);
+      const dialog = await openAdd();
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-lab");
+      expect(offered(pick(dialog, "Model on Grok · g-lab"))).toEqual(["Choose a model", "grok-4.6"]);
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
+      expect(offered(pick(dialog, "Model on Grok · g-work"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5"]);
+      await choose(pick(dialog, "Model on Grok · g-work"), "grok-4.5");
+      expect([...pick(dialog, "Effort").options].map((o) => o.value).filter(Boolean)).toEqual([...EFFORTS]);
+      await choose(pick(dialog, "Effort"), "max");
+      await click(dialog.getByRole("button", { name: "Add member" }));
+      expect(posts()).toEqual([{ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-4.5", effort: "max" } }] }]);
+    });
+
+    it("keeps a stored model that is not in the list, also on save", async () => {
+      const { posts } = await show({ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-next", effort: "high" } }] }, {}, more);
+      expect(pick(member(1), "Model").value).toBe("grok-next");
+      expect(offered(pick(member(1), "Model"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5", "grok-next"]);
+      await choose(pick(member(1), "Effort"), "low");
+      expect(posts()).toEqual([{ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-next", effort: "low" } }] }]);
+    });
   });
 
   it("clears the model and effort when the new account's machines lack the model", async () => {

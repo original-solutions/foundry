@@ -17,6 +17,7 @@ use super::{
     POST_UNSEEN, POSTED_NOT_READIED, SENT, STOP_APP_UNKNOWN, Sending, TEXT_CHANGED, WAS_LEFT,
     edit_length, happened, trimmed_edit,
 };
+use crate::factory::acting::{acting_on, no_login};
 use crate::factory::director;
 use crate::factory::director_records::{
     DirectorRecordError, DirectorRecords, Move, add_app, is_app_login, names_app,
@@ -1003,27 +1004,10 @@ impl Counter<'_> {
         let settings = lock(self.store)
             .settings()
             .map_err(|error| Refused::Failed(hide(&error.to_string())))?;
-        let Some(watched) = crate::factory::watched(&settings)
-            .into_iter()
-            .find(|watched| watched.repo.eq_ignore_ascii_case(repo))
-        else {
-            return Err(Refused::Conflict(format!(
-                "no project whose factory is on works {repo}, so nothing was changed"
-            )));
-        };
-        let Some((guard, generation)) = self
-            .leases
-            .of_repo(repo)
-            .and_then(|(_, leased)| leased.holding())
-        else {
-            return Err(Refused::Conflict(format!(
-                "this machine does not hold the lease of {repo}, so nothing was changed; try again"
-            )));
-        };
+        let (watched, (guard, generation)) =
+            acting_on(&settings, self.leases, repo).map_err(Refused::Conflict)?;
         let Some(tracker) = self.reach.tracker(&watched, hide.clone()) else {
-            return Err(Refused::Unavailable(format!(
-                "this machine holds no GitHub login of {repo}, so nothing was changed"
-            )));
+            return Err(Refused::Unavailable(no_login(repo)));
         };
         let instructors = match crate::factory::config::instructors(&tracker, &watched.repo) {
             Ok(Ok(instructors)) => instructors,

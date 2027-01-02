@@ -325,7 +325,7 @@ The oldest versions today are 1.6.4 for Antigravity and 1.0.116 for Grok (`OLDES
 | The machine cannot start the sandbox | "the sandbox cannot start on this machine: it needs bwrap, socat and user namespaces" |
 | Its `foundryd` does not report a sandbox | "its foundryd does not say whether it can start the sandbox: update foundryd on it" |
 | A build there may be able to read a credential | "a build may be able to read a credential on this machine: \<why>". \<why> is one of the eight below |
-| No account | "no OpenAI API key or endpoint" |
+| No account | "no Codex account" |
 | Its account is not Ready | "\<account> is At limit", "\<account> is Signed out", "\<account> is Failed" or "\<account> is Unknown" |
 
 The eight for \<why>:

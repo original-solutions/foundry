@@ -242,6 +242,14 @@ export function settingsToFind(input: FindInput): Setting[] {
     ...councilFields(input.council, council).map((f) => setting("/settings/council", "Council", f, councilShown(f.part, council[f.key]), "council seat")),
     setting("/settings/accounts", "AI accounts", { key: "model", ...defaultsCopy.model }, defaults.model, "default new session"),
     setting("/settings/accounts", "AI accounts", { key: "effort", label: defaultsCopy.effort.label, help: effortHelp(defaults.effort) }, defaults.effort, "default new session"),
+    {
+      label: "Account access",
+      where: "Settings › AI accounts",
+      help: "Sign in to Grok and Antigravity on each machine, and turn Claude and Codex accounts on or off.",
+      value: undefined,
+      href: "/settings/accounts/access",
+      words: "Account access Settings AI accounts provider access grok antigravity sign in disable enable disabled account",
+    },
     ...limitFields.map((l) => setting("/settings/machines", "Machines › All machines", l, (input.fleetLimits && l.read(input.fleetLimits)) || "No limit", "limit placement fleet default")),
     ...input.machines
       .filter((m) => m.listed)

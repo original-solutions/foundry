@@ -115,7 +115,6 @@ pub enum Refusal {
     Failed,
     TurnFailed,
     NoAccount(Provider),
-    NoFactoryKey,
     Gone,
     Changed,
     DefaultChanged,
@@ -130,7 +129,7 @@ impl Refusal {
             Self::AtLimit => "account_at_limit",
             Self::Failed => "account_failed",
             Self::TurnFailed => "account_turn_failed",
-            Self::NoAccount(_) | Self::NoFactoryKey => "no_account",
+            Self::NoAccount(_) => "no_account",
             Self::Gone => "account_gone",
             Self::Changed | Self::DefaultChanged => "account_changed",
             Self::Disabled => "account_disabled",
@@ -162,9 +161,6 @@ impl Refusal {
                 format!("No Antigravity account on {machine}.")
             }
             Self::NoAccount(_) => format!("No Claude account is signed in on {machine}."),
-            Self::NoFactoryKey => {
-                format!("Codex factory work needs an OpenAI API key or an endpoint on {machine}.")
-            }
             Self::Gone => format!(
                 "{email} is no longer signed in on {machine}: its sign-in directory is gone. Start a new session to use another account."
             ),
@@ -215,25 +211,13 @@ fn chosen<'a>(
     provider: Provider,
     pick: Option<&IdentityKey>,
 ) -> Option<&'a AccountRecord> {
-    first_usable(records, settings, me, provider, |record| {
-        pick.is_none_or(|pick| *pick == record.identity)
-    })
-}
-
-fn factory_account<'a>(
-    records: &'a [AccountRecord],
-    settings: &SharedSettings,
-    machine: MachineId,
-    provider: Provider,
-    pick: Option<&IdentityKey>,
-) -> Option<&'a AccountRecord> {
-    first_usable(records, settings, machine, provider, |record| {
-        takes_factory_work(provider, record) && pick.is_none_or(|pick| *pick == record.identity)
-    })
-}
-
-pub(crate) fn takes_factory_work(provider: Provider, record: &AccountRecord) -> bool {
-    provider != Provider::Codex || !record.kind.is_subscription()
+    usable(records, settings, me, provider)
+        .filter(|record| pick.is_none_or(|pick| *pick == record.identity))
+        .min_by_key(|record| {
+            let at = place(settings, provider, &record.identity);
+            let by_key = !record.kind.is_subscription();
+            (at.is_none(), at, by_key, record.identity.clone())
+        })
 }
 
 pub(crate) fn factory_candidate<'a>(
@@ -242,7 +226,7 @@ pub(crate) fn factory_candidate<'a>(
     machine: MachineId,
     provider: Provider,
 ) -> Option<&'a AccountRecord> {
-    factory_account(records, settings, machine, provider, None)
+    chosen(records, settings, machine, provider, None)
 }
 
 pub(crate) fn usable<'a, 's>(
@@ -255,24 +239,6 @@ pub(crate) fn usable<'a, 's>(
         .iter()
         .filter(move |record| startable(me, provider)(record))
         .filter(move |record| barred(settings, provider, &record.identity).is_none())
-}
-
-fn first_usable<'a>(
-    records: &'a [AccountRecord],
-    settings: &SharedSettings,
-    me: MachineId,
-    provider: Provider,
-    takes: impl Fn(&AccountRecord) -> bool,
-) -> Option<&'a AccountRecord> {
-    let mut usable: Vec<&AccountRecord> = usable(records, settings, me, provider)
-        .filter(|record| takes(record))
-        .collect();
-    usable.sort_by_key(|record| {
-        let at = place(settings, provider, &record.identity);
-        let by_key = !record.kind.is_subscription();
-        (at.is_none(), at, by_key, record.identity.clone())
-    });
-    usable.first().copied()
 }
 
 fn seen(answer: &Answer, identity: &IdentityKey, another: Refusal) -> Result<(), Refusal> {
@@ -353,6 +319,16 @@ pub(crate) fn grok_seat_account<'a>(
         .ok_or((Refusal::NoAccount(Provider::Grok), String::new()))?;
     grok_judged(record, false).map_err(|refusal| (refusal, record.email.clone()))?;
     Ok(record)
+}
+
+pub(crate) fn signed_in_grok(
+    records: &[AccountRecord],
+    me: MachineId,
+) -> impl Iterator<Item = &AccountRecord> {
+    let live = live_of(me, Provider::Grok);
+    records
+        .iter()
+        .filter(move |record| live(record) && record.status != AccountStatus::SignedOut)
 }
 
 async fn check_antigravity(held: &Held, agy: &[String], record: &AccountRecord) -> Option<bool> {
@@ -964,29 +940,6 @@ impl Login {
         self.with_codex_key(account).await
     }
 
-    pub(super) async fn choose_codex_for_factory_work(
-        &self,
-        pick: Option<&IdentityKey>,
-        try_again: bool,
-    ) -> Result<codex::Account, SessionError> {
-        let none = Refusal::NoFactoryKey;
-        let Some(held) = self.held.get() else {
-            return Err(none.refused("", "this machine"));
-        };
-        let (records, settings) = held.read().await?;
-        let machine = machine_name(&settings, held.me);
-        let candidate = factory_account(&records, &settings, held.me, Provider::Codex, pick)
-            .ok_or_else(|| none.refused("", &machine))?;
-        judged(candidate, try_again)
-            .map_err(|refusal| refusal.refused(&candidate.email, &machine))?;
-        self.with_codex_key(SessionAccount {
-            identity: candidate.identity.clone(),
-            directory: candidate.directory.clone(),
-            past_gateway: false,
-        })
-        .await
-    }
-
     pub async fn resume(&self, account: &SessionAccount) -> Result<Option<PathBuf>, SessionError> {
         let Some(held) = self.held.get() else {
             return self.check().await.map(|()| None);
@@ -1384,6 +1337,10 @@ mod grok_accounts;
 #[cfg(test)]
 #[path = "account_choice/tests/antigravity_accounts.rs"]
 mod antigravity_accounts;
+
+#[cfg(test)]
+#[path = "account_choice/tests/first_choice.rs"]
+mod first_choice;
 
 #[cfg(test)]
 #[path = "account_choice/tests/refused_turns.rs"]

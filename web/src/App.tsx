@@ -23,11 +23,11 @@ import { TerminalHeader } from "./TerminalHeader";
 import { TerminalPane } from "./TerminalPane";
 import { TerminalActions } from "./TerminalMenu";
 import { locate, machineName, needsYouIn, terminalRunning, workspaceIn, type MachineView } from "./fleet";
-import { useSettingsKey, useShortcut } from "./shortcut";
+import { useHelpKey, useSettingsKey, useShortcut } from "./shortcut";
 import { spotOn, useSettingsToFind } from "./settingSpots";
 import { movedToBrowser } from "./settingsNav";
 import { Announcer, useAlerts } from "./AlertsBell";
-import { KeySheet, useHelpKey } from "./KeySheet";
+import { KeySheet } from "./KeySheet";
 import { Away } from "./Away";
 import { Toasts } from "./Toasts";
 import { PhoneNav } from "./PhoneNav";
@@ -354,6 +354,7 @@ const settingsCategoryRoute = createRoute({
     if (section) throw redirect({ to: "/settings/$category", params: { category: "browser" }, hash: spotOn("browser")(location.hash) ? location.hash : section, replace: true });
   },
 });
+const settingsAccessRoute = createRoute({ getParentRoute: () => settingsRoute, path: "accounts/access" });
 const settingsMachineRoute = createRoute({ getParentRoute: () => settingsRoute, path: "machines/$machine" });
 const settingsIntegrationRoute = createRoute({ getParentRoute: () => settingsRoute, path: "integrations/$integration" });
 const settingsWorkflowRoute = createRoute({ getParentRoute: () => settingsRoute, path: "projects/$project/workflow" });
@@ -364,7 +365,7 @@ export const routeTree = rootRoute.addChildren([
   machinesRoute,
   directorRoute,
   storageRoute,
-  settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsMachineRoute, settingsIntegrationRoute, settingsWorkflowRoute]),
+  settingsRoute.addChildren([settingsIndexRoute, settingsCategoryRoute, settingsAccessRoute, settingsMachineRoute, settingsIntegrationRoute, settingsWorkflowRoute]),
 ]);
 export const router = createRouter({ routeTree });
 

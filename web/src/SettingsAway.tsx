@@ -6,7 +6,7 @@ import { rankedMachines, type MachineView } from "./fleet";
 import type { AwayKind, AwaySettings } from "./generated/wire";
 import { button } from "./Modal";
 import { diff, type Field } from "./reviewDiff";
-import { ReviewBar, useLeaveGuard, useWholeFormDraft } from "./ReviewBar";
+import { ReviewBar, useUnsaved, useWholeFormDraft } from "./ReviewBar";
 import { browserZone } from "./scheduleApi";
 import { actingCoordinator, settingAccess, type Access } from "./settingAccess";
 import { BrowserPage, phoneCard, useWide, wideLink } from "./SettingsBrowserParts";
@@ -198,8 +198,7 @@ function Form({ saved, off, access, onSaved, children }: { saved: AwaySettings; 
   const draft = useWholeFormDraft(now, (a, b) => diff(a, b, fields), (key, value) => diff(now, { ...now, [key]: value }, fields).length === 0);
   const { values, refusals, setRefusals } = draft;
   const changes = diff(now, values, fields);
-  const stale = changes.map((c) => c.key).filter((key) => draft.moved.has(key));
-  useLeaveGuard(changes.length > 0);
+  const stale = useUnsaved(changes, (key) => draft.moved.has(key));
 
   const set = (key: Key, value: string | boolean) => {
     if (!access.editable) return;
