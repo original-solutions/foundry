@@ -481,6 +481,15 @@ fn after(fault: ApiError, saved: &[&str], stopped_at: &str) -> ApiError {
         ApiError::Rejected(status, message) => {
             ApiError::Rejected(status, format!("{done}: {message}"))
         }
+        ApiError::NotFound(message) => ApiError::NotFound(format!("{done}: {message}")),
+        ApiError::MayHaveRun(status, message) => {
+            ApiError::MayHaveRun(status, format!("{done}: {message}"))
+        }
+        ApiError::NoLease(message) => ApiError::NoLease(format!("{done}: {message}")),
+        ApiError::Store(error) => ApiError::Rejected(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("{done}: {error}"),
+        ),
         other => other,
     }
 }

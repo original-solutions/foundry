@@ -588,18 +588,89 @@ mod the_council_decides {
         }
     }
 
-    fn while_it_reads_github(
+    fn settings_change_while_it_reads_github(
         served: &Served,
-        change: impl FnOnce(&mut ProjectFactory) + Send + 'static,
+        change: impl FnOnce(&mut SharedSettings) + Send + 'static,
     ) {
         let store = served.store.clone();
         served.hub.before(Op::BranchTip, move |_| {
             let mut store = store.lock().unwrap();
             let mut settings = store.settings().unwrap();
             settings.seq += 1;
-            change(settings.project_factory.get_mut(&project_id()).unwrap());
+            change(&mut settings);
             store.apply_settings(settings).unwrap();
         });
+    }
+
+    fn while_it_reads_github(
+        served: &Served,
+        change: impl FnOnce(&mut ProjectFactory) + Send + 'static,
+    ) {
+        settings_change_while_it_reads_github(served, |settings| {
+            change(settings.project_factory.get_mut(&project_id()).unwrap());
+        });
+    }
+
+    async fn both_advised_until(
+        change: impl FnOnce(&mut SharedSettings) + Send + 'static,
+    ) -> (Served, u16, Value) {
+        let served = two(Some(CouncilGate::Advises), Some(CouncilGate::Advises)).await;
+        settings_change_while_it_reads_github(&served, change);
+        let both = json!({ "projects": [project_id(), other_project()] });
+        let (status, answer) = served.post(PATH, Some(both)).await;
+        (served, status, answer)
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_save_refused_part_way_names_the_projects_it_saved() {
+        let (served, status, answer) = both_advised_until(|settings| {
+            let held = settings.project_factory.get_mut(&other_project()).unwrap();
+            held.council_gate = Some(CouncilGate::Off);
+        })
+        .await;
+        assert_eq!(status, 422, "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!(
+                "The council now decides for softfac0, and the save stopped at softfac1: \
+                 The council can decide only for a project it advises on. \
+                 Choose Advises for softfac1 first."
+            )
+        );
+        assert_eq!(answer["field"], json!("council_gate"));
+        assert_eq!(gate_of(&served), Some(CouncilGate::Decides));
+        let other = all_of(&served).project_factory[&other_project()].council_gate;
+        assert_eq!(other, Some(CouncilGate::Off));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_project_removed_part_way_through_a_save_names_the_projects_it_saved() {
+        let (served, status, answer) = both_advised_until(|settings| {
+            settings.projects.retain(|held| held.id != other_project());
+            settings.project_factory.remove(&other_project());
+        })
+        .await;
+        assert_eq!(status, 404, "{answer}");
+        assert_eq!(
+            answer["error"],
+            json!(format!(
+                "The council now decides for softfac0, and the save stopped at softfac1: \
+                 no project {} here",
+                other_project()
+            ))
+        );
+        assert_eq!(gate_of(&served), Some(CouncilGate::Decides));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_save_made_before_the_secrets_stopped_reading_still_answers_saved() {
+        let served = ready(Some(CouncilGate::Advises)).await;
+        served.secrets.readable_for(1);
+        let body = json!({ "projects": [project_id()] });
+        let (status, answer) = served.post(PATH, Some(body)).await;
+        assert_eq!(status, 200, "{answer}");
+        assert_eq!(answer["unreadable"], json!(true), "{answer}");
+        assert_eq!(gate_of(&served), Some(CouncilGate::Decides));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

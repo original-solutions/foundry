@@ -261,7 +261,7 @@ pub fn standing_events(
         let st = lock(store);
         (
             st.runs_of(repo)?,
-            st.runs_with_event(repo, names::FINISHED)?,
+            st.first_event_text(repo, names::FINISHED, "pr_end")?,
         )
     };
     let mut latest: BTreeMap<IssueKey, u32> = BTreeMap::new();
@@ -271,7 +271,9 @@ pub fn standing_events(
     }
     let mut standing = Vec::new();
     for id in ids {
-        if finished.contains(&id) && latest.get(&id.issue()) != Some(&id.attempt()) {
+        if let Some(pr_end) = finished.get(&id)
+            && (pr_end.is_some() || latest.get(&id.issue()) != Some(&id.attempt()))
+        {
             continue;
         }
         let held = events(&lock(store), &id)?;
@@ -671,6 +673,17 @@ mod tests {
         let mut standing = standing_ids(&store);
         standing.sort_by_key(|id| (id.issue(), id.attempt()));
         assert_eq!(standing, [second, softfac(2), softfac(4)]);
+    }
+
+    #[test]
+    fn a_run_whose_pull_request_ended_is_left_out_without_reading_its_events() {
+        let (dir, store) = open_store();
+        for id in [&softfac(1), &softfac(2)] {
+            run_at(&store, id, T0, Some(State::Building), false, true);
+        }
+        ended(&store, &softfac(1), Some(PrEnd::Merged));
+        unreadable_run(dir.path(), &softfac(1));
+        assert_eq!(standing_ids(&store), [softfac(2)]);
     }
 
     #[test]
