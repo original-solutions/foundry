@@ -77,7 +77,7 @@ pub struct Mark {
     #[serde(skip)]
     runs_a_command: bool,
     #[serde(skip)]
-    only_pauses: bool,
+    turn_goes_on: bool,
 }
 
 pub type IdHash = [u8; 32];
@@ -139,6 +139,10 @@ impl Known {
 }
 
 impl Mark {
+    fn bounds_a_turn(&self) -> bool {
+        matches!(self.kind, StepKind::Done | StepKind::Prompt)
+    }
+
     pub(super) fn hidden_again(mut self, live: &[String]) -> Self {
         let hide = |text: &mut String| *text = tokens_hidden(&live_hidden(text, live));
         hide(&mut self.text);
@@ -260,6 +264,11 @@ impl Brief {
             _ => None,
         };
         if let Some(Step { kind, text, tool }) = taken {
+            let turn_goes_on = match kind {
+                StepKind::Done => Hook::from_payload(payload) == Some(Hook::StopAwaitingBackground),
+                StepKind::Prompt => self.waits_for_a_background_agent(),
+                _ => false,
+            };
             if self.trail.len() == TRAIL_LONGEST {
                 self.trail.pop_front();
             }
@@ -268,17 +277,23 @@ impl Brief {
                 text,
                 tool,
                 at,
-                outcome: (hook == Hook::StopFailure).then_some(StepOutcome::Failed),
+                outcome: (hook == Hook::StopFailure && !turn_goes_on)
+                    .then_some(StepOutcome::Failed),
                 code: None,
                 error: None,
                 said: said_at_the_end,
                 id: id.filter(|_| kind == StepKind::Tool),
                 runs_a_command: kind == StepKind::Tool
                     && field("tool_name").is_some_and(runs_a_command),
-                only_pauses: Hook::from_payload(payload) == Some(Hook::StopAwaitingBackground),
+                turn_goes_on,
             });
         }
         Noted::Counts
+    }
+
+    fn waits_for_a_background_agent(&self) -> bool {
+        let newest = self.trail.iter().rev().find(|mark| mark.bounds_a_turn());
+        newest.is_some_and(|mark| mark.turn_goes_on)
     }
 
     fn failed(&mut self, payload: &serde_json::Value, known: &Known) -> Noted {
@@ -288,10 +303,11 @@ impl Brief {
         else {
             return Noted::OnlyMarks;
         };
-        let turn_is_over = self.trail.iter().skip(place).any(|mark| match mark.kind {
-            StepKind::Done => !mark.only_pauses,
-            kind => kind == StepKind::Prompt,
-        });
+        let turn_is_over = self
+            .trail
+            .iter()
+            .skip(place)
+            .any(|mark| mark.bounds_a_turn() && !mark.turn_goes_on);
         let mark = &mut self.trail[place];
         if is_an_interrupt(payload) {
             mark.outcome = Some(StepOutcome::Stopped);
@@ -1069,18 +1085,39 @@ mod tests {
             }
         }
 
+        fn ends(event: &str, subagent: &str) -> Value {
+            json!({"hook_event_name": event, "last_assistant_message": "It runs.",
+                "background_tasks": [{"type": "subagent", "status": subagent}]})
+        }
+
         #[test]
         fn a_stop_that_waits_for_a_background_agent_does_not_end_the_turn_of_a_failure() {
-            let paused = |status: &str| {
-                json!({"hook_event_name": "Stop", "last_assistant_message": "It runs.",
-                    "background_tasks": [{"type": "subagent", "status": status}]})
-            };
-            for (status, noted_as) in [("running", Noted::Counts), ("completed", Noted::OnlyMarks)]
-            {
-                let mut brief = noted(&[prompt("go"), starts("one", "x"), paused(status)]);
+            let notice = || prompt("<task-notification>\n<task-id>b</task-id>");
+            let paused = || ends("Stop", "running");
+            let ended = || ends("Stop", "completed");
+            let one = || starts("one", "x");
+            for (hooks, noted_as) in [
+                (vec![one(), paused()], Noted::Counts),
+                (vec![one(), ended()], Noted::OnlyMarks),
+                (vec![paused(), one(), notice()], Noted::Counts),
+                (vec![one(), paused(), notice()], Noted::Counts),
+                (vec![paused(), one(), notice(), notice()], Noted::Counts),
+                (vec![paused(), one(), notice(), ended()], Noted::OnlyMarks),
+                (vec![ended(), one(), prompt("next")], Noted::OnlyMarks),
+            ] {
+                let mut brief = noted(&[vec![prompt("go")], hooks.clone()].concat());
                 let failure = fails("one", "Bash", "Exit code 1");
-                assert_eq!(note(&mut brief, &failure), noted_as, "{status}");
-                assert_eq!(brief.trail[1].outcome, Some(StepOutcome::Failed));
+                assert_eq!(note(&mut brief, &failure), noted_as, "{hooks:?}");
+                let step = brief.trail.iter().find(|mark| mark.kind == StepKind::Tool);
+                assert_eq!(step.unwrap().outcome, Some(StepOutcome::Failed));
+            }
+        }
+
+        #[test]
+        fn a_failed_request_that_waits_for_a_background_agent_is_no_failed_end() {
+            for (status, outcome) in [("running", None), ("completed", Some(StepOutcome::Failed))] {
+                let brief = noted(&[prompt("go"), ends("StopFailure", status)]);
+                assert_eq!(brief.trail[1].outcome, outcome, "{status}");
             }
         }
 
