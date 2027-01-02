@@ -389,6 +389,7 @@ impl Room for DraftRoom<'_> {
         login: &str,
         run: &RunId,
         name: &str,
+        floor: placing::Floor,
     ) -> Result<MachineId, placing::Refused> {
         let room = Queueing {
             book: self.book,
@@ -399,7 +400,7 @@ impl Room for DraftRoom<'_> {
             &room,
             view,
             shared,
-            placing::For::any(login),
+            placing::For::any(login).above(floor),
             placing::Need::Director,
             run,
             name,

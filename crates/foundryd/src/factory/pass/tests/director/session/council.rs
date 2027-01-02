@@ -1,4 +1,5 @@
 use super::*;
+use crate::factory::runs::directing::BUSY;
 use crate::factory::worker::DirectorCouncil;
 use foundry_proto::factory::DirectorQuestion;
 use foundry_proto::messages::COUNCIL_FIRST_SINCE;
@@ -281,13 +282,17 @@ fn a_decided_question_waits_with_its_reason_for_a_machine_that_can_be_told_the_c
     let run = asked(&mut rig, true);
     listed(&mut rig);
     council_says(&rig, &run, |question| question.asked.decided = Some(1));
+    let mut versions = BTreeSet::new();
     for _ in 0..3 {
         pass_at(&mut rig, Some(COUNCIL_FIRST_SINCE - 1), &run);
         assert_eq!(
             state_of(&rig, &run),
             Some(("waiting", Some(TOO_OLD.into())))
         );
+        let stored = rig.store.lock().unwrap().director_record(&run).unwrap();
+        versions.insert(stored.expect("a record").version);
     }
+    assert_eq!(versions.len(), 1, "{versions:?}");
     assert_eq!(sends(&rig).len(), 1);
     no_answer_went_out(&rig, &run);
 
@@ -336,28 +341,125 @@ fn a_lost_second_session_is_started_again_with_the_councils_choice() {
     assert_eq!(state_of(&rig, &run), Some(("drafting", None)));
 }
 
+fn lost_after_the_council_decided(speaks: Option<u16>) -> (Rig, RunId) {
+    let mut rig = Rig::new();
+    let run = asked(&mut rig, true);
+    listed(&mut rig);
+    council_says(&rig, &run, |question| question.asked.decided = Some(1));
+    pass(&mut rig, &run);
+    script(&rig, Ok(DirectorRead::from(Seen::Lost)));
+    pass_at(&mut rig, speaks, &run);
+    (rig, run)
+}
+
 #[test]
-fn a_lost_second_session_says_why_it_is_not_started_again() {
-    for (speaks, reason) in [(Some(COUNCIL_FIRST_SINCE - 1), TOO_OLD), (None, UNHEARD)] {
+fn a_lost_second_session_waits_with_its_reason_and_is_started_once_more() {
+    let old = Some(COUNCIL_FIRST_SINCE - 1);
+    let (mut rig, run) = lost_after_the_council_decided(old);
+    for _ in 0..2 {
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("waiting", Some(TOO_OLD.into())))
+        );
+        pass_at(&mut rig, old, &run);
+    }
+    assert_eq!(sends(&rig).len(), 2);
+
+    pass(&mut rig, &run);
+    assert_eq!(state_of(&rig, &run), Some(("drafting", None)));
+    let sent = sends(&rig);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(
+        sent[2].request.council,
+        Some(DirectorCouncil::Decided {
+            question: QUESTION.into(),
+            choice: "The shared login".into(),
+        })
+    );
+
+    lost(&mut rig, &run);
+    assert_eq!(
+        state_of(&rig, &run),
+        Some(("left_for_person", Some(NO_ANSWER.into())))
+    );
+    assert_eq!(sends(&rig).len(), 3);
+}
+
+#[test]
+fn a_lost_second_session_on_a_machine_of_unknown_protocol_keeps_no_slot() {
+    let (rig, run) = lost_after_the_council_decided(None);
+    assert_eq!(
+        state_of(&rig, &run),
+        Some(("waiting", Some(UNHEARD.into())))
+    );
+    assert_eq!(sends(&rig).len(), 2);
+}
+
+#[test]
+fn a_run_that_waits_for_a_capable_machine_leaves_its_slot_to_the_next_run() {
+    for lost_first in [false, true] {
         let mut rig = Rig::new();
         let run = asked(&mut rig, true);
         listed(&mut rig);
         council_says(&rig, &run, |question| question.asked.decided = Some(1));
-        pass(&mut rig, &run);
-        for _ in 0..2 {
+        if lost_first {
+            pass(&mut rig, &run);
             script(&rig, Ok(DirectorRead::from(Seen::Lost)));
-            pass_at(&mut rig, speaks, &run);
-            assert_eq!(
-                state_of(&rig, &run),
-                Some(("drafting", Some(reason.into())))
-            );
         }
-        assert_eq!(sends(&rig).len(), 2);
+        council_first(&mut rig, false);
+        rig.fleet_settings(|fleet| fleet.max_gates = 1);
+        let second = second_stop(&rig);
+        rig.memo.snapshot = None;
+        for _ in 0..if lost_first { 2 } else { 1 } {
+            pass_at(&mut rig, Some(COUNCIL_FIRST_SINCE - 1), &run);
+        }
 
-        lost(&mut rig, &run);
-        assert_eq!(state_of(&rig, &run), Some(("drafting", None)));
-        assert_eq!(sends(&rig).len(), 3);
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("waiting", Some(TOO_OLD.into())))
+        );
+        assert_eq!(state_of(&rig, &second).map(|s| s.0), Some("drafting"));
     }
+}
+
+fn an_old_and_a_capable_machine(capable_load: f64) -> StoreView {
+    StoreView::builder()
+        .online(me())
+        .online(builder_machine())
+        .sample(sample(me(), 0).with(|s| s.load_per_core = capable_load))
+        .sample(sample(builder_machine(), 0))
+        .held(me(), builder_held())
+        .held(builder_machine(), builder_held())
+        .speaks(me(), COUNCIL_FIRST_SINCE)
+        .speaks(builder_machine(), COUNCIL_FIRST_SINCE - 1)
+        .build()
+}
+
+#[test]
+fn a_decided_question_goes_to_the_machine_that_can_be_told_the_choice() {
+    let mut rig = Rig::new();
+    let run = asked(&mut rig, true);
+    listed(&mut rig);
+    rig.shared.limits.insert(me(), limits(1));
+    rig.shared.limits.insert(builder_machine(), limits(8));
+    council_says(&rig, &run, |question| question.asked.decided = Some(1));
+
+    rig.view = an_old_and_a_capable_machine(5.0);
+    directed(&mut rig, DIRECTOR);
+    let (state, reason) = state_of(&rig, &run).expect("a record");
+    assert_eq!(state, "waiting");
+    let reason = reason.expect("a reason");
+    assert!(reason.starts_with(BUSY), "{reason}");
+    assert_eq!(sends(&rig).len(), 1);
+
+    rig.view = an_old_and_a_capable_machine(0.0);
+    directed(&mut rig, DIRECTOR);
+    let state = record(&rig, &run).unwrap().state;
+    assert!(
+        matches!(state, DirectorState::Drafting { machine, .. } if machine == me()),
+        "{state:?}"
+    );
+    assert_eq!(sends(&rig).len(), 2);
 }
 
 #[test]

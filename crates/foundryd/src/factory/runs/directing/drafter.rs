@@ -24,7 +24,7 @@ use crate::factory::gate;
 use crate::factory::github::Commenting;
 use crate::factory::github::read::is_factory_comment;
 use crate::factory::job_failure::JobFailure;
-use crate::factory::placing;
+use crate::factory::placing::{self, Floor};
 use crate::factory::receipt;
 use crate::factory::text::sha256;
 use crate::factory::worker::{
@@ -47,6 +47,7 @@ pub trait Room {
         login: &str,
         run: &RunId,
         name: &str,
+        floor: Floor,
     ) -> Result<MachineId, placing::Refused>;
 }
 
@@ -308,13 +309,20 @@ impl Drafter<'_> {
             return Ok(());
         }
         let name = gate::director_name(run);
-        let machine = match self.room.place(
-            self.view,
-            self.shared,
-            &self.project.fleet_login,
-            run,
-            &name,
-        ) {
+        let place = |floor| {
+            let login = &self.project.fleet_login;
+            self.room
+                .place(self.view, self.shared, login, run, &name, floor)
+        };
+        let placed = if self.must_be_told(record) {
+            match place(Floor::CouncilFirst) {
+                Err(refused) if !refused.waits() => place(Floor::Any),
+                placed => placed,
+            }
+        } else {
+            place(Floor::Any)
+        };
+        let machine = match placed {
             Ok(machine) => machine,
             Err(refused) => {
                 self.room.give();
@@ -483,6 +491,13 @@ impl Drafter<'_> {
                 );
                 None
             }
+        }
+    }
+
+    fn must_be_told(&self, record: &DirectorRecord) -> bool {
+        match record.council.as_ref() {
+            Some(asked) => asked.chosen().is_some(),
+            None => self.council.first,
         }
     }
 
@@ -670,7 +685,8 @@ impl Drafter<'_> {
                 let council = match self.council(record, machine) {
                     Ok(council) => council,
                     Err(reason) => {
-                        self.write(run, from, from.clone(), Some(reason), None)?;
+                        lock(self.resent).insert(run.clone());
+                        self.write(run, from, DirectorState::Waiting, Some(reason), None)?;
                         return Ok(());
                     }
                 };
