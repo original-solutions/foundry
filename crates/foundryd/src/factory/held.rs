@@ -4549,8 +4549,323 @@ pub(crate) mod tests {
             }
         }
 
+        mod grok_models {
+            use foundry_proto::factory::{AccountKind, AccountStatus, IdentityKey, Plan};
+            use foundry_proto::ids::AccountId;
+
+            use super::*;
+            use crate::test_log::Logged;
+
+            const FOUR: [&str; 4] = ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"];
+
+            fn signed_in(models: &[&str]) -> String {
+                let listed: String = models.iter().map(|m| format!("  - {m}\n")).collect();
+                format!("You are logged in with grok.com.\n\nAvailable models:\n{listed}")
+            }
+
+            fn stands_in(dir: &Path) {
+                let at = dir.join("grok");
+                let script = format!(
+                    "#!/bin/sh\n\
+                     here=$(dirname \"$0\")\n\
+                     echo \"$*|$GROK_HOME|$GROK_SHARED_DAEMON|$GROK_DISABLE_AUTOUPDATER\" >> \"$here/asked\"\n\
+                     [ \"$*\" = models ] || {{ echo '{PRINTED}'; exit 0; }}\n\
+                     [ ! -e \"$GROK_HOME/hangs\" ] || exec sleep 61.476\n\
+                     [ ! -e \"$GROK_HOME/fails\" ] || exit 7\n\
+                     cat \"$GROK_HOME/prints\"\n"
+                );
+                std::fs::write(&at, script).unwrap();
+                std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+
+            fn machine() -> Machine {
+                Machine::new(stands_in)
+            }
+
+            impl Machine {
+                fn account(&self, name: &str, prints: &str) -> AccountRecord {
+                    let folder = self.dir.path().join("data/accounts").join(name);
+                    std::fs::create_dir_all(&folder).unwrap();
+                    std::fs::write(folder.join("prints"), prints).unwrap();
+                    std::fs::write(folder.join("auth.json"), "a credential").unwrap();
+                    let record = AccountRecord {
+                        id: AccountId::random(),
+                        owner: self.me,
+                        provider: Provider::Grok,
+                        kind: AccountKind::Subscription,
+                        identity: IdentityKey::new("grok", name),
+                        email: format!("{name}@example.com"),
+                        plan: Plan::default(),
+                        directory: folder.display().to_string(),
+                        default_login: false,
+                        status: AccountStatus::Ready,
+                        at_limit: None,
+                        removed: false,
+                    };
+                    self.write(&record);
+                    record
+                }
+
+                fn write(&self, record: &AccountRecord) {
+                    lock(&self.store)
+                        .write_own_factory(self.me, FactoryBody::Account(record.clone()))
+                        .unwrap();
+                }
+
+                fn models(&self) -> Option<Vec<String>> {
+                    let agents = self.agents()?;
+                    let grok = agents.into_iter().find(|a| a.provider == Provider::Grok)?;
+                    assert_eq!(grok.version.as_deref(), Some("1.0.116"));
+                    assert!(grok.models.iter().all(|model| model.efforts.is_empty()));
+                    Some(grok.models.into_iter().map(|model| model.model).collect())
+                }
+
+                async fn offers(&self, wanted: &[&str]) {
+                    until(&format!("{wanted:?}"), || {
+                        self.clock.advance(CHECK_EVERY);
+                        self.models().is_some_and(|models| models == wanted)
+                    })
+                    .await;
+                }
+
+                async fn rests(&self) {
+                    for _ in 0..4 {
+                        self.clock.advance(CHECK_EVERY);
+                        tokio::time::sleep(POLL * 3).await;
+                    }
+                }
+
+                fn reads(&self, record: &AccountRecord) -> usize {
+                    let line = format!("models|{}|0|1", record.directory);
+                    self.asked().iter().filter(|asked| **asked == line).count()
+                }
+
+                fn model_reads(&self) -> usize {
+                    let asked = self.asked();
+                    asked.iter().filter(|a| a.starts_with("models|")).count()
+                }
+            }
+
+            fn file(record: &AccountRecord, name: &str) -> PathBuf {
+                Path::new(&record.directory).join(name)
+            }
+
+            #[tokio::test]
+            async fn a_signed_in_accounts_models_are_read_as_the_account() {
+                let machine = machine();
+                machine.offers(&[]).await;
+                let ada = machine.account("ada", &signed_in(&FOUR));
+
+                machine.offers(&FOUR).await;
+                machine.rests().await;
+
+                assert_eq!(machine.reads(&ada), 1);
+                assert_eq!(machine.model_reads(), 1);
+                assert!(file(&ada, "prints").exists());
+            }
+
+            #[tokio::test]
+            async fn each_model_of_two_accounts_is_reported_once() {
+                let machine = machine();
+                machine.account("ada", &signed_in(&["grok-4.7", "grok-4.6"]));
+                machine.account("bob", &signed_in(&["grok-4.6", "grok-5"]));
+
+                machine.offers(&["grok-4.7", "grok-4.6", "grok-5"]).await;
+            }
+
+            #[tokio::test]
+            async fn no_model_is_read_for_an_account_that_is_not_signed_in_here() {
+                let machine = machine();
+                let elsewhere = MachineId::random();
+                let ada = machine.account("ada", &signed_in(&FOUR));
+                let listed = [
+                    AccountRecord {
+                        status: AccountStatus::SignedOut,
+                        ..ada.clone()
+                    },
+                    AccountRecord {
+                        removed: true,
+                        ..ada.clone()
+                    },
+                    AccountRecord {
+                        provider: Provider::Antigravity,
+                        ..ada.clone()
+                    },
+                    AccountRecord {
+                        owner: elsewhere,
+                        ..ada.clone()
+                    },
+                ];
+                for record in listed {
+                    assert_eq!(signed_in_grok(&[record], machine.me), []);
+                }
+                assert_eq!(
+                    signed_in_grok(std::slice::from_ref(&ada), machine.me).len(),
+                    1
+                );
+                std::fs::write(file(&ada, "auth.json"), "{}").unwrap();
+                assert_eq!(signed_in_grok(std::slice::from_ref(&ada), machine.me), []);
+                std::fs::remove_file(file(&ada, "auth.json")).unwrap();
+                assert_eq!(signed_in_grok(std::slice::from_ref(&ada), machine.me), []);
+            }
+
+            #[tokio::test]
+            async fn an_account_that_is_signed_out_or_removed_takes_its_models_with_it() {
+                let machine = machine();
+                let ada = machine.account("ada", &signed_in(&["grok-4.7"]));
+                let bob = machine.account("bob", &signed_in(&["grok-4.6"]));
+                let cy = machine.account("cy", &signed_in(&["grok-4.5"]));
+                machine.offers(&["grok-4.7", "grok-4.6", "grok-4.5"]).await;
+
+                machine.write(&AccountRecord {
+                    removed: true,
+                    ..ada
+                });
+                machine.offers(&["grok-4.6", "grok-4.5"]).await;
+                machine.write(&AccountRecord {
+                    status: AccountStatus::SignedOut,
+                    ..bob.clone()
+                });
+                machine.offers(&["grok-4.5"]).await;
+                std::fs::remove_file(file(&cy, "auth.json")).unwrap();
+                machine.offers(&[]).await;
+
+                machine.write(&bob);
+                machine.offers(&["grok-4.6"]).await;
+                assert_eq!(machine.reads(&bob), 2);
+            }
+
+            #[tokio::test]
+            async fn a_new_sign_in_a_new_grok_and_the_regular_round_each_read_again() {
+                let machine = machine();
+                let ada = machine.account("ada", &signed_in(&["grok-4.5"]));
+                machine.offers(&["grok-4.5"]).await;
+
+                std::fs::write(file(&ada, "prints"), signed_in(&["grok-4.6"])).unwrap();
+                machine.rests().await;
+                assert_eq!(machine.models().unwrap(), ["grok-4.5"]);
+                std::fs::write(file(&ada, "auth.json"), "another credential").unwrap();
+                machine.offers(&["grok-4.6"]).await;
+
+                std::fs::write(file(&ada, "prints"), signed_in(&["grok-4.7"])).unwrap();
+                let grok = machine.dir.path().join("grok");
+                let script = std::fs::read_to_string(&grok).unwrap();
+                std::fs::write(&grok, format!("{script}# newer\n")).unwrap();
+                machine.offers(&["grok-4.7"]).await;
+                machine.rests().await;
+                assert_eq!(machine.reads(&ada), 3);
+
+                std::fs::write(file(&ada, "prints"), signed_in(&["grok-5"])).unwrap();
+                machine.clock.advance(CLAUDE_READ_EVERY);
+                until("the regular round", || {
+                    machine.models().is_some_and(|models| models == ["grok-5"])
+                })
+                .await;
+            }
+
+            #[tokio::test]
+            async fn a_credential_that_grok_renews_during_the_read_starts_no_other_read() {
+                let machine = Machine::new(|dir| {
+                    stands_in(dir);
+                    let at = dir.join("grok");
+                    let script = std::fs::read_to_string(&at).unwrap();
+                    let renews = format!("{script}echo renewed >> \"$GROK_HOME/auth.json\"\n");
+                    std::fs::write(&at, renews).unwrap();
+                });
+                let ada = machine.account("ada", &signed_in(&FOUR));
+
+                machine.offers(&FOUR).await;
+                machine.rests().await;
+
+                assert_eq!(machine.reads(&ada), 1);
+            }
+
+            #[tokio::test]
+            async fn one_accounts_failure_hides_no_others_models_and_is_tried_again() {
+                let logged = Logged::default();
+                let _capture = logged.capture();
+                let machine = machine();
+                let ada = machine.account("ada", &signed_in(&["grok-4.7"]));
+                let bob = machine.account("bob", &signed_in(&["grok-4.6"]));
+                machine.offers(&["grok-4.7", "grok-4.6"]).await;
+                std::fs::write(file(&ada, "fails"), "").unwrap();
+                machine.clock.advance(CLAUDE_READ_EVERY);
+                machine.offers(&["grok-4.6"]).await;
+                let failed = machine.reads(&ada);
+                until("the failure is tried again", || {
+                    machine.clock.advance(CHECK_EVERY);
+                    machine.reads(&ada) > failed + 1
+                })
+                .await;
+                machine.rests().await;
+
+                let warnings = logged.warnings();
+                let told: Vec<&String> = warnings
+                    .iter()
+                    .filter(|line| line.contains("Grok offers"))
+                    .collect();
+                assert_eq!(told.len(), 1, "{warnings:?}");
+                assert!(
+                    told[0].contains("grok models exited with code 7"),
+                    "{told:?}"
+                );
+                for private in ["ada", &ada.directory, "accounts"] {
+                    assert!(!told[0].contains(private), "{told:?}");
+                }
+
+                std::fs::remove_file(file(&ada, "fails")).unwrap();
+                machine.offers(&["grok-4.7", "grok-4.6"]).await;
+                assert!(
+                    logged
+                        .text()
+                        .contains("the models Grok offers can be read again")
+                );
+                let kept = lock(&machine.store).accounts().unwrap();
+                assert!([&ada, &bob].iter().all(|record| kept.contains(record)));
+            }
+
+            #[tokio::test]
+            async fn a_read_that_hangs_keeps_the_version_and_the_other_models() {
+                let machine = machine();
+                let ada = machine.account("ada", &signed_in(&["grok-4.7"]));
+                std::fs::write(file(&ada, "hangs"), "").unwrap();
+                machine.account("bob", &signed_in(&["grok-4.6"]));
+
+                machine.offers(&["grok-4.6"]).await;
+
+                assert_eq!(machine.reads(&ada), 1);
+            }
+
+            #[tokio::test]
+            async fn output_that_is_not_signed_in_gives_no_models_and_changes_no_status() {
+                let machine = machine();
+                let printed = "You are not authenticated.\n\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n";
+                let ada = machine.account("ada", printed);
+
+                until("the account is read", || {
+                    machine.clock.advance(CHECK_EVERY);
+                    machine.reads(&ada) > 0
+                })
+                .await;
+                machine.rests().await;
+
+                assert_eq!(machine.models().unwrap(), Vec::<String>::new());
+                assert_eq!(lock(&machine.store).accounts().unwrap(), [ada]);
+            }
+
+            #[tokio::test]
+            async fn the_sign_in_file_is_never_opened() {
+                let machine = machine();
+                let ada = machine.account("ada", &signed_in(&FOUR));
+                let closed = std::fs::Permissions::from_mode(0o000);
+                std::fs::set_permissions(file(&ada, "auth.json"), closed).unwrap();
+
+                machine.offers(&FOUR).await;
+            }
+        }
+
         #[tokio::test]
-        async fn grok_is_one_entry_with_its_version_and_no_models() {
+        async fn grok_without_an_account_is_one_entry_with_its_version_and_no_models() {
             let machine = Machine::new(|dir| stand_in(dir, PRINTED));
 
             machine.holds(&[entry("1.0.116")]).await;

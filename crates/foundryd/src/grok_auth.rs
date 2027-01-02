@@ -462,3 +462,93 @@ mod version {
         panic!("no run of the stand-in started its processes");
     }
 }
+
+#[cfg(test)]
+mod models {
+    use super::*;
+
+    const NOT_SIGNED_IN: &str = "You are not authenticated.\n\nDefault model: grok-4.6\n\nAvailable models:\n  * grok-4.6 (default)\n  - grok-4.5\n";
+
+    fn recorded() -> Vec<String> {
+        let contract = include_str!("../../../docs/grok-contract.md");
+        let (_, section) = contract.split_once("### `grok models`\n").unwrap();
+        let (section, _) = section.split_once("\n## ").unwrap();
+        section
+            .split("```text\n")
+            .skip(1)
+            .map(|block| block.split_once("```").unwrap().0.to_owned())
+            .collect()
+    }
+
+    fn sh(script: &str) -> Vec<String> {
+        ["/bin/sh", "-c", script, "grok"].map(str::to_owned).into()
+    }
+
+    #[test]
+    fn the_recorded_output_gives_its_models_in_order() {
+        let recorded = recorded();
+        assert_eq!(recorded.len(), 2);
+        for printed in recorded {
+            assert_eq!(
+                models_in(&printed).unwrap(),
+                ["grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5"]
+            );
+        }
+    }
+
+    #[test]
+    fn output_that_says_it_is_not_signed_in_gives_no_models() {
+        assert_eq!(
+            models_in(NOT_SIGNED_IN),
+            Err("grok models said that it is not signed in".to_owned())
+        );
+    }
+
+    #[test]
+    fn only_marked_lines_under_the_heading_are_models() {
+        let printed =
+            "  - before\nAvailable models:\n  - grok-5\n  * grok-5-fast (default)\n\n  - a tip\n";
+        assert_eq!(models_in(printed).unwrap(), ["grok-5", "grok-5-fast"]);
+        for none in [
+            "",
+            "Available models:\n",
+            "  - grok-5\n",
+            "Available models:\ngrok-5\n",
+            "Available models:\n  - \u{1b}[31mgrok-5\n",
+        ] {
+            assert_eq!(
+                models_in(none),
+                Err("grok models listed no models".to_owned()),
+                "{none:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn grok_is_asked_for_its_models_with_the_environment_it_is_given() {
+        let asked = "printf 'Available models:\\n  - %s\\n  - %s\\n' \"$*\" \"$GROK_HOME\"";
+        let env = [("GROK_HOME".to_owned(), "/accounts/ada".to_owned())];
+
+        assert_eq!(
+            grok_models(&sh(asked), &env).await.unwrap(),
+            ["models", "/accounts/ada"]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_is_an_error_that_quotes_nothing() {
+        for (script, wanted) in [
+            (
+                "echo ada@example.com; exit 3",
+                "grok models exited with code 3",
+            ),
+            ("echo ada@example.com", "grok models listed no models"),
+        ] {
+            assert_eq!(grok_models(&sh(script), &[]).await, Err(wanted.to_owned()));
+        }
+        assert_eq!(
+            grok_models_within(&sh("exec sleep 61.475"), &[], Duration::from_millis(200)).await,
+            Err("grok models did not finish in time".to_owned())
+        );
+    }
+}
