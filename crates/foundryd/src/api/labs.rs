@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use foundry_proto::settings::Edit;
 use serde::Deserialize;
+use serde_json::{Map, Value, from_value};
 
 use super::{ApiError, Body, unprocessable};
 use crate::coordinator::Coordinator;
@@ -27,11 +28,11 @@ struct Switch {
 
 async fn detailed_sessions(
     State(coordinator): State<Arc<Coordinator>>,
-    sent: Result<Body<Switch>, ApiError>,
+    sent: Result<Body<Map<String, Value>>, ApiError>,
 ) -> Result<Response, ApiError> {
-    let Ok(Body(Switch { on })) = sent else {
-        return Err(unprocessable(WANTED.to_owned()));
-    };
+    let Body(fields) = sent.map_err(|_| unprocessable(WANTED.to_owned()))?;
+    let Switch { on } =
+        from_value(Value::Object(fields)).map_err(|_| unprocessable(WANTED.to_owned()))?;
     coordinator.edit(Edit::SetDetailedSessions { on }).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
@@ -49,7 +50,6 @@ mod tests {
     use foundry_proto::messages::{DETAILED_SESSIONS_SINCE, PeerMessage};
     use foundry_proto::settings::{Machine, SharedSettings};
     use futures::future::BoxFuture;
-    use serde_json::Value;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;
@@ -216,6 +216,8 @@ mod tests {
             "{",
             "{}",
             "[]",
+            "[true]",
+            "[false]",
             "false",
             r#"{"on": null}"#,
             r#"{"on": "false"}"#,
