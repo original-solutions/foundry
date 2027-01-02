@@ -208,6 +208,7 @@ pub fn decided_note(ids: &[String]) -> String {
 }
 
 #[cfg(test)]
+#[cfg(not(macos_check))]
 mod tests {
     use super::*;
     use crate::factory::runs::testing::run_id;

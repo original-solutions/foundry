@@ -380,6 +380,8 @@ impl FakeTracker {
         json!({
             "number": number,
             "url": self.url(number),
+            "title": "A pull request",
+            "body": format!("Closes #{}", pull.closes),
             "isDraft": pull.draft,
             "state": "OPEN",
             "headRefName": pull.head,

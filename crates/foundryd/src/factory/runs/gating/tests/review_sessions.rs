@@ -5311,7 +5311,7 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
                         assert_eq!(choices, &[STANDS, WRONG]);
                         assert_eq!(*leaning, 0);
                         assert_eq!(why, "the spec says nothing");
-                        assert_eq!(runs, &[it.flow.run.clone()]);
+                        assert_eq!(runs, std::slice::from_ref(&it.flow.run));
                         assert_eq!(issues.len(), 1);
                         assert_eq!(issues[0].issue, it.flow.run.issue());
                         assert_eq!(commit.as_deref(), Some(HEAD));
@@ -5482,7 +5482,8 @@ pub(in crate::factory::runs::gating::tests) mod review_session {
 
                     #[test]
                     fn a_finding_the_director_may_not_rule_on_is_never_asked() {
-                        let may_not: [(&str, fn(&mut Flow)); 3] = [
+                        type Change = fn(&mut Flow);
+                        let may_not: [(&str, Change); 3] = [
                             ("a council's own finding", |flow| {
                                 flow.rig.config.review = crate::factory::config::Review::Council;
                             }),
