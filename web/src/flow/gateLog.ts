@@ -41,13 +41,6 @@ const page = (url: string | undefined) => (url?.startsWith("https://github.com/"
 
 const comment = (prUrl: string | undefined, id: string | undefined) => (counted(id ?? "") === undefined ? undefined : page(prUrl && `${prUrl}#issuecomment-${id}`));
 
-function seatsStarted(json: string): { seats: unknown; missing: CouncilAbsent[] } {
-  const said = parsed(json);
-  if (said === null || typeof said !== "object" || Array.isArray(said)) return { seats: said, missing: [] };
-  const { seats, missing } = said as { seats?: unknown; missing?: CouncilAbsent[] };
-  return { seats, missing: Array.isArray(missing) ? missing : [] };
-}
-
 const lensesOf = (seats: unknown): unknown[] | undefined => (Array.isArray(seats) && seats.length > 0 ? seats.map((seat) => seat?.lens) : undefined);
 
 function allReady(json: string, started: unknown[] | undefined): boolean {
@@ -73,9 +66,11 @@ interface Council {
   head: string;
   review: string;
   seats?: unknown[];
-  ran?: string;
+  missing?: CouncilAbsent[];
   ready: boolean;
 }
+
+const seatsRan = ({ seats, missing }: Council) => (seats ? ranLine(seats.length, missing, "seats") : undefined);
 
 class Log {
   attempts: GateAttempt[] = [];
@@ -175,6 +170,15 @@ const reviewAs = (state: GatePartState): Read =>
     if (at?.key !== undefined && part?.state === "running") log.settle(at.attempt, at.key, state, ms);
   });
 
+const ofReview = (read: (council: Council, said: unknown) => void): Read => (log, [kind, k, ...json]) => {
+  const attempt = kind === "review" ? log.of(counted(k ?? "") ?? -1)?.attempt : undefined;
+  const council = attempt && log.council((one) => one.attempt === attempt);
+  if (!council) return;
+  read(council, parsed(json.join(" ")));
+  const part = attempt.parts.find(({ key }) => key === "council");
+  if (part) part.note = seatsRan(council);
+};
+
 const READS: Record<string, Read> = {
   "gate-queued": numbered(1, (log, [n], [what], ms) => {
     log.attempt(n).queued = { what, since: ms };
@@ -239,16 +243,12 @@ const READS: Record<string, Read> = {
     log.place(n, k, "council", head, machine, ms);
     log.councils.push({ attempt: log.attempt(n), head, review, ready: false });
   }),
-  "council-seats": (log, [kind, k, ...json]) => {
-    const attempt = kind === "review" ? log.of(counted(k ?? "") ?? -1)?.attempt : undefined;
-    const council = attempt && log.council((one) => one.attempt === attempt);
-    if (!council) return;
-    const { seats, missing } = seatsStarted(json.join(" "));
-    council.seats = lensesOf(seats);
-    council.ran = ranLine(council.seats?.length ?? 0, missing, "seats");
-    const part = attempt.parts.find(({ key }) => key === "council");
-    if (part) part.note = council.ran;
-  },
+  "council-missing": ofReview((council, said) => {
+    council.missing = Array.isArray(said) ? said : [];
+  }),
+  "council-seats": ofReview((council, said) => {
+    council.seats = lensesOf(said);
+  }),
   "council-ended": numbered(1, (log, [k], json, ms) => {
     const attempt = log.of(k)?.attempt;
     const council = log.council((one) => one.attempt === attempt);
@@ -260,7 +260,7 @@ const READS: Record<string, Read> = {
     const council = kind === "review" ? log.council((one) => one.review === review && one.head === head) : undefined;
     const open = (parsed(json.join(" ")) as { open?: unknown } | null | undefined)?.open;
     if (council === undefined || !Array.isArray(open)) return;
-    log.settle(council.attempt, "council", council.ready && open.length === 0 ? "passed" : "failed", ms, open.length > 0 ? { note: [plural(open.length, "finding"), council.ran].filter(Boolean).join(" · ") } : {});
+    log.settle(council.attempt, "council", council.ready && open.length === 0 ? "passed" : "failed", ms, open.length > 0 ? { note: [plural(open.length, "finding"), seatsRan(council)].filter(Boolean).join(" · ") } : {});
   },
   "council-posted": numbered(1, (log, [k], [id]) => {
     const part = log.of(k)?.attempt.parts.find((one) => one.key === "council");

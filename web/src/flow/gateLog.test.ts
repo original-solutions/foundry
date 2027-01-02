@@ -278,25 +278,30 @@ describe("the gate's record", () => {
 
     describe("some of whose seats did not run", () => {
       const three = ["correctness", "correctness", "intent"];
-      const partly = (...missing: [string, string][]) => `council-seats review 3 ${JSON.stringify({ seats: JSON.parse(seats(...three)), missing: missing.map(([provider, reason]) => ({ provider, reason })) })}`;
+      const missing = (...gone: [string, string][]) => `council-missing review 3 ${JSON.stringify(gone.map(([provider, reason]) => ({ provider, reason })))}`;
+      const ran = `council-seats review 3 ${seats(...three)}`;
       const all = ended(...three.map((lens) => [lens, true] as [string, boolean]));
 
       it("decides from the seats that ran, and says how many ran and why the others did not", () => {
-        expect(part([partly(["grok", "not signed in"])], all)).toMatchObject({ state: "passed", note: "3 of 4 seats ran. Grok: not signed in." });
-        expect(part([partly(["grok", "not signed in"])], ended(["correctness", true], ["correctness", true]))).toMatchObject({ state: "failed", note: "3 of 4 seats ran. Grok: not signed in." });
+        expect(part([missing(["grok", "not signed in"]), ran], all)).toMatchObject({ state: "passed", note: "3 of 4 seats ran. Grok: not signed in." });
+        expect(part([missing(["grok", "not signed in"]), ran], ended(["correctness", true], ["correctness", true]))).toMatchObject({ state: "failed", note: "3 of 4 seats ran. Grok: not signed in." });
       });
 
       it("counts every missing seat and gives one agent's reason once", () => {
-        expect(part([partly(["grok", "not signed in"], ["grok", "not signed in"], ["codex", "at its limit"])], all)?.note).toBe("3 of 6 seats ran. Grok: not signed in. Codex: at its limit.");
+        expect(part([missing(["grok", "not signed in"], ["grok", "not signed in"], ["codex", "at its limit"]), ran], all)?.note).toBe("3 of 6 seats ran. Grok: not signed in. Codex: at its limit.");
       });
 
       it("keeps the count beside the findings", () => {
-        expect(part([partly(["grok", "not signed in"])], all, ["c1", "c2"])).toMatchObject({ state: "failed", note: "2 findings · 3 of 4 seats ran. Grok: not signed in." });
+        expect(part([missing(["grok", "not signed in"]), ran], all, ["c1", "c2"])).toMatchObject({ state: "failed", note: "2 findings · 3 of 4 seats ran. Grok: not signed in." });
       });
 
       it("says nothing when every seat ran", () => {
-        expect(part([`council-seats review 3 ${seats(...three)}`], all)?.note).toBeUndefined();
-        expect(part([partly(["grok", "not signed in"]), `council-seats review 3 ${seats(...three)}`], all)?.note).toBeUndefined();
+        expect(part([ran], all)?.note).toBeUndefined();
+        expect(part([missing(["grok", "not signed in"]), ran, missing()], all)?.note).toBeUndefined();
+      });
+
+      it("leaves out the missing seats of a shadow review", () => {
+        expect(part([missing(["grok", "not signed in"]).replace("review", "shadow"), ran], all)?.note).toBeUndefined();
       });
     });
 
@@ -330,6 +335,10 @@ describe("the gate's record", () => {
 
     it("has a sample of every step the page reads, and of no other", () => {
       expect([...new Set(written.map((text) => text.split(" ")[0]))].sort()).toEqual([...STEP_NAMES].sort());
+    });
+
+    it("reads the missing seats where the daemon records them", () => {
+      expect(upTo("council-seats")[1].parts.find(({ key }) => key === "council")?.note).toBe("3 of 4 seats ran. Grok: not signed in.");
     });
 
     it("finds each word where the daemon puts it", () => {
