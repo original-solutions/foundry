@@ -101,6 +101,11 @@ pub(crate) struct Asked<'a> {
     pub(crate) times: Times,
 }
 
+fn texts_ran(prompts: &Prompts, personas: &[Persona]) -> String {
+    let texts = serde_json::json!([prompts.shared, prompts.checker, personas]);
+    crate::factory::text::sha256(&texts.to_string())
+}
+
 pub(crate) async fn review<H: ReviewHost>(
     host: H,
     asked: Asked<'_>,
@@ -118,7 +123,7 @@ pub(crate) async fn review<H: ReviewHost>(
         .map_err(|why: String| redact(&why))?;
     let personas = asked.prompts.for_repo(change.rules.as_deref())?;
     let mut material = Material::of(&change, asked.words, earlier);
-    let ran = asked.prompts.ran(&personas);
+    let ran = texts_ran(&asked.prompts, &personas);
     if material.since.is_some() && asked.last_ran.is_some_and(|last| last != ran) {
         material.since = None;
         material.whole = Some(OTHERS_RAN.to_owned());
@@ -280,7 +285,7 @@ impl<H: ReviewHost> Run<H> {
             binary: material.binary.clone(),
             earlier: earlier.clone(),
             whole: material.whole.clone(),
-            ran: review.prompts.ran(&review.personas),
+            ran: texts_ran(&review.prompts, &review.personas),
         })
     }
 
