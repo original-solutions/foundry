@@ -17,7 +17,7 @@ interface Fixture {
 
 type Theme = "dark" | "light";
 
-const BOARDS = ["accounts", "new-session", "start-refused", "machine-gateway"] as const;
+const BOARDS = ["new-session", "start-refused", "machine-gateway"] as const;
 
 type Board = (typeof BOARDS)[number];
 
@@ -40,11 +40,7 @@ const HEIGHT = 1260;
 const PICKER_ABOVE_HEIGHT = 1176;
 const MAX_DIFF_PIXELS = 100;
 
-const TARGETS: Target[] = [
-  { layer: "Settings Main", testId: "settings-main" },
-];
-
-const MAIN = TARGETS[0];
+const MAIN = "settings-main";
 
 interface Drawn {
   board: "add-account" | "sign-in-codex" | "sign-in-grok";
@@ -178,7 +174,7 @@ test.beforeEach(async ({ page }) => {
   await page.clock.setFixedTime(fixture.now);
 });
 
-async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Board = "accounts", targets: Target[] = TARGETS): Promise<Map<Target, Shot>> {
+async function referenceShots(page: Page, guard: Guard, theme: Theme, board: Board, targets: Target[]): Promise<Map<Target, Shot>> {
   await page.goto(`${REFERENCE}/${board}-${theme}.html`);
   await page.addStyleTag({ content: TEST_CSS });
   await settle(page, guard);
@@ -210,7 +206,7 @@ async function openAccounts(page: Page, guard: Guard, theme: Theme) {
   await page.getByRole("radio", { name: theme === "dark" ? "Dark" : "Light", exact: true }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
   await page.getByTestId("ai-accounts-nav-item").click();
-  await expect(page.getByTestId(MAIN.testId)).toContainText("old@example.com");
+  await expect(page.getByTestId(MAIN)).toContainText("alex@acme.dev");
   await page.addStyleTag({ content: TEST_CSS });
   await settle(page, guard);
 }
@@ -357,7 +353,7 @@ const MATCH = { ...SHOT, threshold: THRESHOLD, maxDiffPixels: MAX_DIFF_PIXELS };
 test("a request or socket the fixture does not answer fails the test with its URL", async ({ page }) => {
   const guard = await own(page, served());
   await page.goto(`${appUrl()}/settings/accounts`);
-  await expect(page.getByTestId(MAIN.testId)).toContainText("alex@acme.dev");
+  await expect(page.getByTestId(MAIN)).toContainText("alex@acme.dev");
   const api = `${appUrl()}/api/not-in-the-fixture`;
   const elsewhere = "https://elsewhere.invalid/script.js";
   const socket = `${appUrl().replace(/^http/, "ws")}/api/not-a-socket`;
@@ -377,14 +373,6 @@ test("a request or socket the fixture does not answer fails the test with its UR
   expect(guard.check).toThrow(`unanswered request: ${elsewhere}`);
   expect(guard.check).toThrow(`unanswered request: ${socket}`);
 });
-
-for (const theme of ["dark", "light"] as const) {
-  test(`${theme}: the AI accounts page matches the reference`, async ({ page, guard }) => {
-    const shots = await referenceShots(page, guard, theme);
-    await openAccounts(page, guard, theme);
-    for (const target of TARGETS) await compare(page, theme, target, shots.get(target)!);
-  });
-}
 
 test.describe("the dialog that adds an account or signs one in", () => {
   test.use({ viewport: { width: 1440, height: 1024 }, snapshot: WITH_GROK });
@@ -502,54 +490,6 @@ test("negative control: the picker comparison fails with the model options set i
   console.log(`negative control, picker option restyled: ${count} diff pixels`);
   await expect(element, "the picker with a restyled option").not.toHaveScreenshot(name, MATCH);
 });
-
-const CONTROLS: [string, (page: Page) => Promise<void>][] = [
-  [
-    "the account row border colour set to the accent colour",
-    (page) =>
-      page.evaluate(() => {
-        const root = document.documentElement;
-        root.style.setProperty("--set-border", getComputedStyle(root).getPropertyValue("--set-accent"));
-      }),
-  ],
-  [
-    "the first account row's padding raised by 4 px",
-    async (page) => {
-      const row = page.getByRole("list", { name: "Claude accounts" }).getByRole("listitem").first();
-      await expect(row).toHaveCSS("padding", "14px");
-      await row.evaluate((element) => {
-        (element as HTMLElement).style.padding = "18px";
-      });
-    },
-  ],
-  [
-    "At limit changed to Ready on the second identity's foundry-w4 chip",
-    async (page) => {
-      const chip = page.getByRole("list", { name: "Claude accounts" }).getByRole("listitem").nth(1).getByTestId("machine-chip").filter({ hasText: "foundry-w4" });
-      const word = chip.getByText("At limit", { exact: true });
-      await expect(word).toHaveCount(1);
-      await word.evaluate((element) => {
-        element.textContent = "Ready";
-      });
-    },
-  ],
-];
-
-for (const [change, apply] of CONTROLS) {
-  test(`negative control: the comparison fails with ${change}`, async ({ page, guard }) => {
-    const reference = (await referenceShots(page, guard, "dark")).get(MAIN)!;
-    const name = keepReference("dark", MAIN.testId, reference.png);
-    await openAccounts(page, guard, "dark");
-    await apply(page);
-    await settle(page, guard);
-    const element = page.getByTestId(MAIN.testId);
-    const shot = await element.screenshot(SHOT);
-    const { count } = size(shot) === size(reference.png) ? await diff(page, shot, reference.png) : { count: Number.POSITIVE_INFINITY };
-    test.info().annotations.push({ type: "diff pixels", description: `${change}: ${count}` });
-    console.log(`negative control, ${change}: ${count} diff pixels`);
-    await expect(element, `the app with ${change}`).not.toHaveScreenshot(name, MATCH);
-  });
-}
 
 test.describe("a start refused because the account is at its usage limit", () => {
   test.use({ api: REFUSED_AT_LIMIT });

@@ -16,7 +16,7 @@ The built-in Review Gate ([review-gate.md](../specs/review-gate.md)) replaces th
 - **One rule says when a thread's text has ended.** The post and the factory's read of open threads look for the same closing line. The factory also counts a thread as open again when someone replies to it. The post leaves a thread that has its closing line as it is, so only a person who resolves the thread clears that. A settled finding's thread is closed even when its lines changed since: only the finding raised again opens it.
 - **A finding with no site is taken as it is.** The Python program could write one, and refusing it would stop the pull request for good. A finding that a session raises or a person hands in must still have one.
 - **The head is read before the first write and after the last.** Moved before: nothing is posted. Moved during: the comment stays, marked stale, and the caller is told.
-- **Hidden first, then cut, then escaped.** Known secrets and the token are hidden in what the state holds, so the visible text and the block agree. Text from a finding is escaped so that it cannot end a fold or start an HTML comment. When the comment is too long, details are cut from the visible part and never from the state. When the state alone does not fit, a comment that hands the review to a person takes its place.
+- **Hidden first, then cut, then escaped.** Known secrets and the token are hidden in what the state holds, so the visible text and the block agree. Text from a finding is escaped so that it cannot end a fold or start an HTML comment. What a comment that is too long loses, and what happens when that is not enough, is in [ADR 218](0218-a-review-comment-that-is-too-long-loses-old-detail-only.md), which replaces the rule this record first had.
 
 ## Consequences
 
@@ -26,7 +26,7 @@ The built-in Review Gate ([review-gate.md](../specs/review-gate.md)) replaces th
 
 ## Code
 
-- `crates/foundryd/src/review_gate/state.rs`: `Past`, `read`, `blocks`
+- `crates/foundryd/src/review_gate/state.rs`: `Past`, `read`, `blocks_without`
 - `crates/foundryd/src/review_gate/comment.rs`: `Sheet`, `thread`, `closing`
 - `crates/foundryd/src/review_gate/posted.rs`: `PullRequest`, `Failure`
 - `crates/foundryd/src/factory/github/read.rs`: `FindingThread`

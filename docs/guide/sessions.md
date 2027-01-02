@@ -110,7 +110,7 @@ What is different from a Claude session:
 Grok Build is xAI's agent, and `grok` is its command. It runs on a machine you name, when you pick it or when [the form starts on it](#which-agent-the-form-starts-on). `grok` 1.0.116 or later must be installed there, and the machine needs a Grok account: [Grok](settings.md#grok) in AI accounts says how to add one, which also installs a missing `grok`. A fleet that several people share [must not run it on one person's plan](settings.md#grok).
 
 1. In **New session**, or in **New task** with a machine picked under **on.**, open the model list. When the machine has `grok`, the list has **Grok** at its side. When it does not, it says `Grok is not installed on <machine>.`
-2. Click **Grok**. Type a model's name, or leave it empty for Grok's own default. Pick an effort, or leave it on **auto** and Grok uses its own.
+2. Click **Grok**. Pick a model from the ones the machine's signed-in Grok accounts offer, or **Grok's own default**. When the machine reports none, type a model's name, or leave it empty for Grok's own default. Pick an effort, or leave it on **auto** and Grok uses its own.
 3. Check **Account**. The first account on that machine by label is picked, and you can pick another. When that machine has no Claude account and no gateway, the first one by label that can start is picked instead. When Grok cannot start there, the dialog says why:
    - `No Grok account on <machine>.` Press **Add account** beside it.
    - `<label> is signed out on <machine>.` Press **Sign in again** beside it.
@@ -131,7 +131,7 @@ What is different from a Claude session:
 - **States.** The session shows **Needs you** when Grok asks you a question, or asks for your approval after you turned asking on. [Session states](#session-states) says when it shows **Ready** while work goes on, and what it misses when a subagent asks for approval.
 - **A usage limit or a failed call.** The session shows **Ready**, and Grok's own message is in the terminal. Foundry has no state for a Grok plan's usage limit.
 - **Skills.** On a machine with a skills hub the dialog says `Grok reads its own skills folders, not this machine's skills hub.`
-- **What does not run on it.** API keys, factory builds and scheduled tasks do not run on Grok. It runs only on a plan, in a session that you start or resume yourself, or in a council seat that you set to Grok under [Council](settings.md#council). A council seat has a sandbox and can only read.
+- **What does not run on it.** API keys, factory builds and scheduled tasks do not run on Grok. It runs only on a plan, in a session that you start or resume yourself, or in a council seat that you set to Grok under [Council Review Gate](settings.md#council-review-gate). A council seat has a sandbox and can only read.
 
 ### Try a failed account again
 

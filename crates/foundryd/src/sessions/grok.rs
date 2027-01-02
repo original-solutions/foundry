@@ -371,6 +371,11 @@ pub(crate) async fn version_in(
     Ok(crate::grok_auth::grok_version(&wrapped(command, &set), &set).await)
 }
 
+pub(crate) async fn models_in(command: Vec<String>, home: &Path) -> Result<Vec<String>, String> {
+    let set = env(home);
+    crate::grok_auth::grok_models(&wrapped(command, &set), &set).await
+}
+
 pub(crate) async fn version_for_start(
     command: Vec<String>,
     data: &Path,
@@ -681,6 +686,51 @@ mod tests {
             set
         }
 
+        fn set_and_kept(folder: &Path) -> Env {
+            let mut both = set(folder);
+            both.extend(of(&[
+                ("GROKKING", "kept"),
+                ("MY_XAI_KEY", "kept"),
+                ("FOUNDRY_HOOK_CONFIGS", "kept"),
+                ("AN_ORDINARY_NAME", "kept"),
+            ]));
+            both
+        }
+
+        fn stand_in(folder: &Path, script: &str) {
+            let grok = folder.join("grok");
+            std::fs::write(&grok, script).unwrap();
+            std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        fn reported_by_a_daemon(folder: &Path, test: &str) -> Vec<u8> {
+            let report = folder.join("report.json");
+            let daemon = Command::new(std::env::current_exe().unwrap())
+                .arg(format!("sessions::grok::tests::environment::{test}"))
+                .args(["--exact", "--test-threads=1"])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env(REPORT, &report)
+                .envs(DAEMON)
+                .output()
+                .unwrap();
+            assert!(
+                daemon.status.success(),
+                "{}",
+                String::from_utf8_lossy(&daemon.stdout)
+            );
+            std::fs::read(&report).unwrap()
+        }
+
+        fn variables<'a>(lines: impl Iterator<Item = &'a str>) -> Env {
+            lines
+                .filter_map(|line| line.split_once('='))
+                .filter(|(name, _)| !["PATH", "PWD", "SHLVL", "_", "OLDPWD"].contains(name))
+                .filter(|(name, _)| !name.starts_with("__CF") && *name != REPORT)
+                .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                .collect()
+        }
+
         fn received(folder: &Path, set: &[(String, String)]) -> Env {
             let grok = folder.join("grok").to_str().unwrap().to_owned();
             let argv = wrapped(vec![grok, "an argument".into()], set);
@@ -693,12 +743,7 @@ mod tests {
             let said = String::from_utf8(done.stdout).unwrap();
             let (first, rest) = said.split_once('\n').unwrap();
             assert_eq!(first, "an argument");
-            rest.lines()
-                .filter_map(|line| line.split_once('='))
-                .filter(|(name, _)| !["PATH", "PWD", "SHLVL", "_", "OLDPWD"].contains(name))
-                .filter(|(name, _)| !name.starts_with("__CF") && *name != REPORT)
-                .map(|(name, value)| (name.to_owned(), value.to_owned()))
-                .collect()
+            variables(rest.lines())
         }
 
         #[test]
@@ -719,44 +764,43 @@ mod tests {
                 return;
             }
             let (_kept, folder) = folder();
-            let grok = folder.join("grok");
-            std::fs::write(
-                &grok,
+            stand_in(
+                &folder,
                 "#!/bin/sh\nprintf '%s\\n' \"$@\"\nexec /usr/bin/env\n",
-            )
-            .unwrap();
-            std::fs::set_permissions(&grok, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let this = concat!(
-                "sessions::grok::tests::environment::",
-                "a_stand_in_gets_what_its_start_sets_and_nothing_of_the_daemons"
             );
-            let report = folder.join("report.json");
-            let daemon = Command::new(std::env::current_exe().unwrap())
-                .args([this, "--exact", "--test-threads=1"])
-                .env_clear()
-                .env("PATH", "/usr/bin:/bin")
-                .env(REPORT, &report)
-                .envs(DAEMON)
-                .output()
-                .unwrap();
-            assert!(
-                daemon.status.success(),
-                "{}",
-                String::from_utf8_lossy(&daemon.stdout)
+            let report = reported_by_a_daemon(
+                &folder,
+                "a_stand_in_gets_what_its_start_sets_and_nothing_of_the_daemons",
             );
-            let [session, sign_in]: [Env; 2] =
-                serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
+            let [session, sign_in]: [Env; 2] = serde_json::from_slice(&report).unwrap();
 
-            let mut wanted = set(&folder);
-            wanted.extend(of(&[
-                ("GROKKING", "kept"),
-                ("MY_XAI_KEY", "kept"),
-                ("FOUNDRY_HOOK_CONFIGS", "kept"),
-                ("AN_ORDINARY_NAME", "kept"),
-            ]));
+            let mut wanted = set_and_kept(&folder);
             assert_eq!(sign_in, wanted);
             wanted.insert(HOOK_CONFIG.into(), "/sessions/one.curl".into());
             assert_eq!(session, wanted);
+        }
+
+        #[tokio::test]
+        async fn grok_models_gets_the_accounts_variables_and_nothing_of_the_daemons() {
+            if let Some(report) = std::env::var_os(REPORT) {
+                let report = PathBuf::from(report);
+                let folder = report.parent().unwrap();
+                let grok = folder.join("grok").to_str().unwrap().to_owned();
+                assert_eq!(models_in(vec![grok], folder).await.unwrap(), ["grok-4.7"]);
+                std::fs::rename(folder.join("grok.received"), &report).unwrap();
+                return;
+            }
+            let (_kept, folder) = folder();
+            stand_in(
+                &folder,
+                "#!/bin/sh\n/usr/bin/env >\"$0.received\"\nprintf 'Available models:\\n  - grok-4.7\\n'\n",
+            );
+            let report = reported_by_a_daemon(
+                &folder,
+                "grok_models_gets_the_accounts_variables_and_nothing_of_the_daemons",
+            );
+            let received = String::from_utf8(report).unwrap();
+            assert_eq!(variables(received.lines()), set_and_kept(&folder));
         }
 
         #[test]

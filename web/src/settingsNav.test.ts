@@ -88,37 +88,28 @@ describe("council", () => {
     expect(intelligence[at].label).toBe("Council");
   });
 
-  it("summarises Council as each seat's own model in lens order, with Factory's for a seat with none", () => {
-    expect(entry("council", { council: { correctness: { model: "opus" }, intent: { model: "sonnet" } } }).summary).toBe("opus · Factory's · sonnet");
-    expect(entry("council", { council: { correctness: { effort: "low" }, shipping_risk: { model: "fable", effort: "max" }, intent: {} } }).summary).toBe("Factory's · fable · Factory's");
-  });
-
-  it("names the agent and model a seat runs on, not the Claude model stored beside them", () => {
-    const council = {
-      correctness: { model: "opus", agent: { provider: "grok", model: "grok-4.5", effort: "high" } },
-      shipping_risk: { agent: { provider: "antigravity", model: "gemini-3.6-pro" } },
-      intent: { model: "sonnet", codex: { model: "gpt-5.6-codex", effort: "xhigh" } },
-    } as const;
-    expect(entry("council", { council }).summary).toBe("Grok grok-4.5 · Antigravity gemini-3.6-pro · Codex gpt-5.6-codex");
-    expect(entry("council", { council: { intent: council.shipping_risk } }).summary).toBe("Factory's · Factory's · Antigravity gemini-3.6-pro");
-  });
-
-  it("summarises a list of seats in its own order, whatever its length", () => {
-    const seats = [{ lens: "intent", model: "fable" }, { lens: "correctness" }, { lens: "correctness", codex: { model: "gpt-5.6-sol", effort: "high" } }, { lens: "correctness", model: "opus" }] as const;
-    expect(entry("council", { council: { seats: [...seats] } }).summary).toBe("fable · Factory's · Codex gpt-5.6-sol · opus");
-    expect(entry("council", { council: { seats: [{ lens: "intent" }] } }).summary).toBe("Factory's model");
-  });
-
-  it("counts the voting members once there are any", () => {
+  it("counts the voting members, and says when there are none", () => {
     expect(entry("council", { council: { members: [{}], correctness: { model: "opus" } } }).summary).toBe("1 voting member");
     expect(entry("council", { council: { members: [{}, { model: "sonnet" }] } }).summary).toBe("2 voting members");
-    expect(entry("council", { council: { members: [], correctness: { model: "opus" } } }).summary).toBe("opus · Factory's · Factory's");
+    for (const council of [undefined, {}, { members: [], correctness: { model: "opus" } }]) expect(entry("council", { council }).summary).toBe("Setup required");
+  });
+});
+
+describe("the Council Review Gate entry", () => {
+  const summary = (council?: NavInput["council"]) => entry("council-gate", { council }).summary;
+  const members = [{}, { model: "sonnet" }];
+
+  it("says an off gate is optional, or that it requires Council while it has no members", () => {
+    expect(summary()).toBe("Off · requires Council");
+    expect(summary({ members: [], gate: "off" })).toBe("Off · requires Council");
+    expect(summary({ members })).toBe("Off · optional");
+    expect(summary({ members, gate: "off" })).toBe("Off · optional");
   });
 
-  it("reads Factory's model when no seat has a model of its own", () => {
-    expect(entry("council").summary).toBe("Factory's model");
-    expect(entry("council", { council: {} }).summary).toBe("Factory's model");
-    expect(entry("council", { council: { correctness: { effort: "high" }, shipping_risk: {} } }).summary).toBe("Factory's model");
+  it("counts the seats and every lens there is while the gate is on, members or none", () => {
+    expect(summary({ members, gate: "advises" })).toBe("Shadow · 3 seats · 3 lenses");
+    expect(summary({ gate: "advises", seats: [{ lens: "intent" }], lenses: [{ id: "a-1", name: "Accessibility", question: "?" }] })).toBe("Shadow · 1 seat · 4 lenses");
+    expect(summary({ members, gate: "decides" })).toBe("Decides · 3 seats · 3 lenses");
   });
 });
 
@@ -128,11 +119,11 @@ describe("navEntries", () => {
     expect(groups.map((g) => [g.title, g.entries.map((e) => e.category)])).toEqual([
       ["Operations", ["factory", "projects", "schedules", "machines"]],
       ["Intelligence", ["accounts", "skills", "director", "council"]],
-      ["Review Gates", ["review-gate"]],
+      ["Review Gates", ["review-gate", "council-gate"]],
       ["Integrations", ["credentials", "vims"]],
       ["Personal", ["browser", "labs"]],
     ]);
-    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Review Gate", "Credentials", "Vims", "This browser", "Labs"]);
+    expect(entries().map((e) => e.label)).toEqual(["Factory", "Projects", "Schedules", "Machines", "AI accounts", "Skills", "Director", "Council", "Review Gate", "Council Review Gate", "Credentials", "Vims", "This browser", "Labs"]);
   });
 
   it("summarises the Review Gate with the personas that are on, and nothing before they are read", () => {

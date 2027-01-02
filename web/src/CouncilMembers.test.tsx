@@ -3,7 +3,7 @@ import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { FactoryOverview } from "./api";
 import { emptyState, type FleetState, type MachineView } from "./fleet";
-import { COUNCIL_MEMBERS_SINCE } from "./generated/limits";
+import { COUNCIL_MEMBERS_SINCE, EFFORTS } from "./generated/limits";
 import type { AccountRecord, CouncilSeat, CouncilSettings } from "./generated/wire";
 import { SettingsCouncil } from "./SettingsCouncil";
 import { ME, settings } from "./test-fixtures";
@@ -14,6 +14,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const THIS_ACCOUNT = "Only models available on this account are listed.";
+const MACHINE_WIDE = "Models offered by the Grok accounts on this account's machines are listed.";
 const WAITING = "Members saved. Foundry cannot ask them yet.";
 const overview: FactoryOverview = { settings: { paused: false, poll_seconds: 30, feedback_seconds: 300, max_runs: 3, max_gates: 2, model: "opus", effort: "high" }, projects: [] };
 const account = (provider: "claude" | "codex", identity: string, email: string, owner = ME): AccountRecord => ({ id: `${owner}-${identity}`, owner, provider, identity, email, directory: "/d", status: "ok", kind: "api_key" }) as unknown as AccountRecord;
@@ -62,7 +64,7 @@ const openAdd = async () => {
 const example = () => screen.queryByText("Should the demo seed keep the original bill amounts?");
 
 describe("the council's members", () => {
-  it("lists each member with its agent and account, model and effort, above the review seats", async () => {
+  it("lists each member with its agent and account, model and effort, and no review seats", async () => {
     await show({ members: [claude, codex] });
     expect(members()).toHaveLength(2);
     expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · work@example.com");
@@ -73,8 +75,8 @@ describe("the council's members", () => {
     expect(pick(member(2), "Effort").value).toBe("high");
     expect(screen.getByText("2 voting members · 2 providers")).toBeDefined();
     expect(screen.getByText("Members vote independently on each question sent to Council. The decision goes back to whoever asked.")).toBeDefined();
-    const seats = screen.getByRole("region", { name: "Review seats", description: /^Read-only sessions review each pull request/ });
-    expect(roster().compareDocumentPosition(seats) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Review seats")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Add seat" })).toBeNull();
   });
 
   it("starts empty", async () => {
@@ -84,11 +86,12 @@ describe("the council's members", () => {
     expect(screen.getByText("0 voting members · 0 providers")).toBeDefined();
   });
 
-  it("says it cannot ask the members yet while they are ready, and offers no shadow review settings", async () => {
+  it("says it cannot ask the members yet while they are ready, and opens the shadow review settings", async () => {
     await show({ members: [claude, codex] });
     expect(await screen.findByRole("heading", { name: WAITING })).toBeDefined();
     expect(screen.getByText(`Enable shadow reviews alongside Review Gate. ${WAITING}`)).toBeDefined();
-    expect(screen.queryByText(/Ready for questions|can already vote|Shadow review settings/)).toBeNull();
+    expect(screen.queryByText(/Ready for questions|can already vote/)).toBeNull();
+    expect(screen.getByRole("link", { name: "Shadow review settings" }).getAttribute("href")).toBe("/settings/council-gate");
   });
 
   it("says what the daemon finds missing, in its words", async () => {
@@ -300,6 +303,51 @@ describe("the council's members", () => {
     expect((member(1).getByLabelText("Model") as HTMLInputElement).value).toBe("grok-4.5");
   });
 
+  describe("on Grok accounts whose machines report models", () => {
+    const grokOn = (identity: string, owner: string) => ({ ...account("codex", identity, identity, owner), provider: "grok" }) as AccountRecord;
+    const more = {
+      accounts: [grokOn("g-work", ME), grokOn("g-lab", "other")],
+      held: {
+        [ME]: { agents: [{ provider: "grok", models: [{ model: "grok-4.7" }, { model: "grok-4.5" }] }] },
+        other: { agents: [{ provider: "grok", models: [{ model: "grok-4.6" }] }] },
+      } as unknown as FleetState["held"],
+    };
+    const offered = (select: HTMLSelectElement) => [...select.options].map((o) => o.textContent);
+
+    it("says the listed models are of the Grok accounts on the account's machines, not of this account", async () => {
+      await show({}, {}, { accounts: [...more.accounts, ...accounts], held: { ...more.held, other: held.other! } });
+      const dialog = await openAdd();
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
+      expect(dialog.getByText(MACHINE_WIDE)).toBeDefined();
+      expect(dialog.queryByText(THIS_ACCOUNT)).toBeNull();
+      await choose(pick(dialog, "Agent & connected account"), "codex|x-home");
+      expect(dialog.getByText(THIS_ACCOUNT)).toBeDefined();
+      expect(dialog.queryByText(MACHINE_WIDE)).toBeNull();
+    });
+
+    it("offers the models of the machine that holds the account, and every effort", async () => {
+      const { posts } = await show({}, {}, more);
+      const dialog = await openAdd();
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-lab");
+      expect(offered(pick(dialog, "Model on Grok · g-lab"))).toEqual(["Choose a model", "grok-4.6"]);
+      await choose(pick(dialog, "Agent & connected account"), "grok|g-work");
+      expect(offered(pick(dialog, "Model on Grok · g-work"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5"]);
+      await choose(pick(dialog, "Model on Grok · g-work"), "grok-4.5");
+      expect([...pick(dialog, "Effort").options].map((o) => o.value).filter(Boolean)).toEqual([...EFFORTS]);
+      await choose(pick(dialog, "Effort"), "max");
+      await click(dialog.getByRole("button", { name: "Add member" }));
+      expect(posts()).toEqual([{ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-4.5", effort: "max" } }] }]);
+    });
+
+    it("keeps a stored model that is not in the list, also on save", async () => {
+      const { posts } = await show({ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-next", effort: "high" } }] }, {}, more);
+      expect(pick(member(1), "Model").value).toBe("grok-next");
+      expect(offered(pick(member(1), "Model"))).toEqual(["Choose a model", "grok-4.7", "grok-4.5", "grok-next"]);
+      await choose(pick(member(1), "Effort"), "low");
+      expect(posts()).toEqual([{ members: [{ account: "g-work", agent: { provider: "grok", model: "grok-next", effort: "low" } }] }]);
+    });
+  });
+
   it("clears the model and effort when the new account's machines lack the model", async () => {
     const { posts } = await show({ members: [codex] });
     await choose(pick(member(1), "Agent & account"), "codex|x-home");
@@ -420,13 +468,12 @@ describe("the council's members", () => {
     expect(shownIn(pick(member(1), "Agent & account"))).toBe("Claude · gone");
   });
 
-  it("locks the members while the coordinator cannot hold them, and leaves the seats open", async () => {
+  it("locks the members while the coordinator cannot hold them", async () => {
     const acting = { id: "other", name: "other", listed: true, status: "online", acting: true, workspaces: [] } as unknown as MachineView;
     await show({ members: [claude] }, {}, { protocols: { other: COUNCIL_MEMBERS_SINCE - 1 } }, [acting]);
     expect((screen.getByRole("button", { name: "Add member" }) as HTMLButtonElement).disabled).toBe(true);
     expect(pick(member(1), "Effort").matches(":disabled")).toBe(true);
     expect(screen.getByText(`A council member can be edited once the acting coordinator speaks protocol ${COUNCIL_MEMBERS_SINCE}`)).toBeDefined();
-    expect((screen.getByRole("button", { name: "Add seat" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
   it("asks again what is missing once a member is saved", async () => {
@@ -496,67 +543,5 @@ describe("the council's members", () => {
       }
       expect(posts()).toEqual([]);
     });
-  });
-});
-
-describe("review seats beside the members", () => {
-  const saveSeats = () => click(within(screen.getByRole("region", { name: "Unsaved changes" })).getByRole("button", { name: /^Save/ }));
-  const seats: CouncilSettings["seats"] = [
-    { lens: "correctness", account: "c-work" },
-    { lens: "intent", codex: { model: "gpt-5.4", effort: "high" } },
-  ];
-
-  it("sends the account each stored seat names with the seats", async () => {
-    const { posts } = await show({ seats, members: [claude] });
-    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
-    await saveSeats();
-    expect(posts()).toEqual([
-      {
-        seats: [
-          { lens: "correctness", effort: "low", account: "c-work" },
-          { lens: "intent", codex: { model: "gpt-5.4", effort: "high" }, account: "" },
-        ],
-      },
-    ]);
-  });
-
-  it("sends each keyed seat's account with the seats", async () => {
-    const { posts } = await show({ intent: { account: "c-work" } });
-    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
-    await saveSeats();
-    expect(posts()).toEqual([{ correctness: { effort: "low", account: "" }, shipping_risk: { account: "" }, intent: { account: "c-work" } }]);
-  });
-
-  it("keeps a waiting seat edit while a member is saved, then saves the seats alone", async () => {
-    const { posts } = await show({ members: [claude] });
-    const effort = () => pick(within(screen.getByRole("region", { name: "Correctness" })), "Effort");
-    await choose(effort(), "low");
-    await choose(pick(member(1), "Effort"), "medium");
-    expect(posts()).toEqual([{ members: [{ account: "c-work", effort: "medium" }] }]);
-    expect(within(screen.getByRole("region", { name: "Unsaved changes" })).getByText(/Correctness/)).toBeDefined();
-    expect(effort().value).toBe("low");
-    await saveSeats();
-    expect(Object.keys(posts()[1] as object).sort()).toEqual(["correctness", "intent", "shipping_risk"]);
-    expect(pick(member(1), "Effort").value).toBe("medium");
-    expect(effort().value).toBe("low");
-    expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull();
-  });
-
-  it("keeps the account of a seat on an agent this build does not open", async () => {
-    const agent = { provider: "antigravity", model: "gemini-3-pro" } as const;
-    const { posts } = await show({ seats: [{ lens: "correctness" }, { lens: "intent", agent, account: "g-work" }] });
-    await choose(within(screen.getByRole("region", { name: "Correctness" })).getByLabelText("Effort"), "low");
-    await saveSeats();
-    expect((posts()[0] as { seats: unknown[] }).seats[1]).toEqual({ lens: "intent", agent, account: "g-work" });
-  });
-
-  it("drops a seat's account when its agent changes", async () => {
-    const { posts } = await show({ seats });
-    const seat = within(screen.getByRole("region", { name: "Correctness" }));
-    await choose(seat.getByLabelText("Agent"), "codex");
-    await choose(seat.getByLabelText("Codex model"), "gpt-5.4");
-    await choose(seat.getByLabelText("Codex effort"), "medium");
-    await saveSeats();
-    expect((posts()[0] as { seats: unknown[] }).seats[0]).toEqual({ lens: "correctness", codex: { model: "gpt-5.4", effort: "medium" }, account: "" });
   });
 });

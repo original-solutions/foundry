@@ -2,17 +2,18 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 
 const url = (path: string) => `${process.env.FOUNDRY_E2E_URL}${path}`;
 const menu = (page: Page) => page.getByRole("navigation", { name: "Settings" });
-const entry = (scope: Locator, name: string) => scope.getByRole("link", { name: new RegExp(`^${name}`) });
+const entry = (scope: Locator, name: string) => scope.getByRole("link", { name: new RegExp(`^${name}(?! Review)`) });
 const heading = (scope: Locator, title: string) => scope.locator("p", { hasText: new RegExp(`^${title}$`) });
 
 const pages = [
   { group: "Operations", path: "/settings/schedules", name: "Schedules" },
   { group: "Intelligence", path: "/settings/accounts", name: "AI accounts" },
+  { group: "Review Gates", path: "/settings/council-gate", name: "Council Review Gate" },
   { group: "Integrations", path: "/settings/integrations/vims", name: "Vims" },
   { group: "Personal", path: "/settings/browser", name: "This browser" },
 ] as const;
 
-const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Review Gates", "Review Gate", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
+const order = ["Operations", "Factory", "Projects", "Schedules", "Machines", "Intelligence", "AI accounts", "Skills", "Director", "Council", "Review Gates", "Review Gate", "Council Review Gate", "Integrations", "Credentials", "Vims", "Personal", "This browser", "Labs"];
 const titles = ["Operations", "Intelligence", "Review Gates", "Integrations", "Personal"];
 
 const listed = (scope: Locator) =>
@@ -98,7 +99,7 @@ for (const theme of ["light", "dark"] as const) {
 
         const links = nav.locator(`[data-group="${group}"] a`);
         const others = await links.evaluateAll((all) => all.map((link, at) => (link.getAttribute("aria-current") ? -1 : at)).filter((at) => at >= 0));
-        if (group !== "Personal") expect(others.length).toBeGreaterThan(0);
+        if (group !== "Personal" && group !== "Review Gates") expect(others.length).toBeGreaterThan(0);
         for (const at of others) {
           const other = await read(links.nth(at));
           expect(other).toMatchObject({ wash: CLEAR, bar: "none", radius: "6px", height: 47, x: marked.x + 2, textX: marked.textX - 2 });
@@ -185,7 +186,7 @@ test.describe("on a phone", () => {
     expect(await listed(dialog)).toEqual(order);
     for (const title of titles) await expect(dialog.getByText(title, { exact: true })).toBeVisible();
 
-    await dialog.getByRole("link", { name: /^Council/ }).click();
+    await dialog.getByRole("link", { name: /^Council(?! Review)/ }).click();
     await expect(page).toHaveURL(/\/settings\/council$/);
   });
 });

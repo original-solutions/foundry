@@ -62,11 +62,11 @@
 //!   idle session with its newest turn unread since the launch), not taken over with the
 //!   time-limit words. Questions already posted it finishes from the ledger alone, whatever
 //!   the session shows.
-//!   The runner asked the thread for how recently the session was active and said so in the
-//!   reason; Foundry has no such read, so the reason is the plain [`messages::TIME_LIMIT`] and
-//!   the runner's cases about a busy or an idle session, a thread archived or unreadable, and
-//!   a run of another repo (`WrongRepoError`) have no counterpart. The branch in the stop is
-//!   the launch line's, `Stop::branch` prepared as the stuck path's other texts are.
+//!   The reason says what the view's record of the session shows ([`last_activity`]): still
+//!   working, or quiet and for how long. It is the plain [`messages::TIME_LIMIT`] when that is
+//!   unknown: a hosted session that could not be read, or a quiet headless Vims one (no time is
+//!   kept). A thread archived or unreadable, and a run of another repo (`WrongRepoError`), have
+//!   no counterpart. The stop's branch is the launch line's, prepared as the stuck path's is.
 //! - A reminder is a keyed send (`result-line-reminder <n>`) through the shared `send_once`, so a
 //!   forward and a reminder each wait while the other may have typed (one message at a time
 //!   per session). `result-line-reminding <n>`, `turn-read <n>` and `result-line-reminded` are
@@ -127,10 +127,12 @@ use crate::factory::ledger::events::{Cause, CauseStep, Event, Outcome, causes, n
 use crate::factory::ledger::steps;
 use crate::factory::lifecycle::{Event as LifecycleEvent, State, transition};
 use crate::factory::messages::{
-    self, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text, prepared,
-    time_limit_reason,
+    self, LastActivity, SESSION_GONE, WRONG_ACCOUNT, WRONG_ACCOUNT_PREFIX, prepare_session_text,
+    prepared, time_limit_reason,
 };
 use crate::factory::placing;
+use crate::factory::text::elapsed_ms;
+use crate::sessions::STUCK_AFTER;
 use crate::sessions::factory::SendRefused;
 use crate::sessions::result_line::{self, NO_MESSAGE, NO_RESULT_LINE, SAID_STUCK, SessionResult};
 use crate::sessions::turns::TurnText;
@@ -1380,6 +1382,25 @@ fn advance_can_finish_questions(ctx: &RunContext<'_>, seen: &Seen) -> bool {
     seen.questions_intent_since_launch
 }
 
+fn last_activity(ctx: &RunContext<'_>, seen: &Seen, now_ms: u64) -> Option<LastActivity> {
+    let session = session_id(seen.thread_id.as_deref()?).ok()?;
+    let silent_before = match ctx.view.session_state(session)? {
+        SessionState::Working if ctx.view.session_unread(session) => return None,
+        SessionState::Working => return Some(LastActivity::Working),
+        SessionState::Stuck => STUCK_AFTER,
+        SessionState::Idle | SessionState::WaitingForYou => Duration::ZERO,
+        SessionState::Starting
+        | SessionState::Finished
+        | SessionState::Failed
+        | SessionState::Unreachable => return None,
+    };
+    let since = ctx.view.session_since(session)?;
+    let silent_before = u64::try_from(silent_before.as_millis()).unwrap_or(u64::MAX);
+    Some(LastActivity::Quiet {
+        ms: elapsed_ms(since, now_ms).saturating_add(silent_before),
+    })
+}
+
 /// [`time_limit`] with "now" given, in Unix epoch milliseconds on the ledger's stamping base:
 /// what the running stint's start (`working_since`) is on. A "now" before the start adds no
 /// time ([`progress::worked_ms_at`]), as a wall clock that stepped back would give. Skips a
@@ -1456,7 +1477,7 @@ fn time_limit_at(
     }
     gating::end_gate_sessions(ctx, &events)?;
     let stop = Stop {
-        reason: time_limit_reason(worked, None),
+        reason: time_limit_reason(worked, last_activity(ctx, &seen, now_ms)),
         branch: seen.last_branch.as_deref().and_then(prepared),
         commits_ahead: None,
         ..Stop::default()

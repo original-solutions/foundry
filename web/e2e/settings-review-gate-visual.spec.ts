@@ -36,7 +36,7 @@ const rowOf = (pane: Locator, name: string) => pane.getByRole("button", { name: 
 for (const { frame, row, edited } of frames) {
   const test = settingsTest({
     frames: [frame],
-    folder: "review-gate",
+    references: path.resolve(import.meta.dirname, "../../docs/specs/review-gate"),
     now: fleet.now,
     api: { ...fleet.api, "GET /api/review-gate/settings": gateView({ built_in: true, edited }) },
     snapshot: { ...snapshot, protocol, protocols: Object.fromEntries(snapshot.settings.machines.map((one) => [one.id, protocol])) } as Snapshot,

@@ -42,8 +42,9 @@ Behaviour-level inventory of Foundry's web UI and `foundryd` commands. Agents re
 - [settings-projects](settings-projects.md): set the defaults for all projects, override them per project, add, rename and remove projects, and open a project to see its runs.
 - [settings-factory](settings-factory.md): set how the factory claims, which model and effort it uses, how many runs and gates at once, and how often it looks.
 - [settings-director](settings-director.md): pause the Director, the kinds it may answer, rulings on disputed findings, how many answers it gives an issue, and each project's learnings.
-- [settings-council](settings-council.md): the members that vote on a question, what is missing before they can, and the seats that review each pull request, with each one's lens, agent, model and effort.
+- [settings-council](settings-council.md): the members that vote on a question, and what is missing before they can.
 - [settings-review-gate](settings-review-gate.md): the personas of the built-in review: switch each one, edit or reset every prompt, and see the projects where the council replaced it.
+- [settings-council-gate](settings-council-gate.md): the council's advisory review of pull requests, off or on, with its seats and lenses.
 - [settings-schedules](settings-schedules.md): list, pause, resume, run now, edit and remove scheduled tasks.
 - [settings-skills](settings-skills.md): every machine's hub skills: find a skill, copy its command, and review lessons.
 - [settings-machines](settings-machines.md): add a machine, set the coordinator order, rename, limit and pause a machine, and keep its GitHub logins and keys.

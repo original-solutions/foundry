@@ -74,13 +74,14 @@ function TypedModel({ model, empty, onModel, onDone }: { model: string; empty: s
   );
 }
 
-function ModelRows({ model, models, onPick }: { model: string; models?: string[]; onPick: (model: string) => void }) {
-  const listed = models ?? KNOWN_MODELS;
+function ModelRows({ model, models, unset, onPick }: { model: string; models?: string[]; unset?: string; onPick: (model: string) => void }) {
+  const listed = unset === undefined ? (models ?? KNOWN_MODELS) : [...new Set(["", ...(models ?? []), model])];
+  const named = (m: string) => m || (unset ?? "");
   const known = listed.includes(model);
   const [search, setSearch] = useState("");
   const [custom, setCustom] = useState(!known);
   const needle = search.trim().toLowerCase();
-  const shown = listed.filter((m) => m.toLowerCase().includes(needle));
+  const shown = listed.filter((m) => named(m).toLowerCase().includes(needle));
   return (
     <div className="flex min-h-0 w-full flex-col items-start [@media(max-height:420px)]:shrink-0">
       <div className="flex w-full shrink-0 items-center gap-2 border-b border-(--set-border) px-3 py-2.5 [@media(max-height:420px)]:py-1.5">
@@ -103,7 +104,7 @@ function ModelRows({ model, models, onPick }: { model: string; models?: string[]
               onClick={() => onPick(m)}
               className={`flex w-full shrink-0 items-center gap-2 rounded-md px-2.5 py-[7px] text-left text-[13px] text-(--set-text) ${m === model ? "bg-(--set-raised) font-semibold" : ""}`}
             >
-              <span className="flex-1">{m}</span>
+              <span className="flex-1">{named(m)}</span>
               {m === model && <CheckIcon className="text-(--set-accent-text)" />}
             </button>
           ))}
@@ -165,6 +166,7 @@ export function ModelPicker({
     done();
   };
   const provider = providers?.current ?? "claude";
+  const unset = provider === "grok" ? GROK_DEFAULT_MODEL : undefined;
   return (
     <Popover.Root open={open} onOpenChange={(next) => setOpen(next && !disabled)}>
       <Popover.Trigger asChild>{trigger(open)}</Popover.Trigger>
@@ -174,7 +176,7 @@ export function ModelPicker({
             <ProviderRail {...(providers ?? { current: "claude", offered: false, onPick: () => {} })} />
           </div>
           <div className="flex min-h-0 min-w-0 flex-1 flex-col items-start self-stretch max-md:w-full">
-            {models?.length === 0 ? <TypedModel model={model} empty={provider === "grok" ? GROK_DEFAULT_MODEL : "Model name"} onModel={onModel} onDone={done} /> : <ModelRows key={provider} model={model} models={models} onPick={pick} />}
+            {models?.length === 0 ? <TypedModel model={model} empty={unset ?? "Model name"} onModel={onModel} onDone={done} /> : <ModelRows key={provider} model={model} models={models} unset={unset} onPick={pick} />}
             {children}
           </div>
         </Popover.Content>

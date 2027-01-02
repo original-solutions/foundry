@@ -265,6 +265,9 @@ body {
   --set-operations: #82C8FF;
   --set-intelligence: #C5ACFF;
   --set-review-gates: #FFC376;
+  --set-diagram: #9FBC6A;
+  --set-accent-line: #C8F06033;
+  --set-warn-wash: #F2B44B19;
   --set-integrations: #6FE0BF;
   --set-project-1: #E8618C;
   --set-project-2: #3CC6B4;
@@ -312,6 +315,9 @@ body {
   --set-operations: #145B8E;
   --set-intelligence: #6543A1;
   --set-review-gates: #905013;
+  --set-diagram: #688338;
+  --set-accent-line: #7FAE1A66;
+  --set-warn-wash: #B5771A14;
   --set-integrations: #006955;
   --set-project-1: #C2366A;
   --set-project-2: #0D8A7C;
