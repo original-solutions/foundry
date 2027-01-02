@@ -247,8 +247,8 @@ struct Extra {
     sites: Vec<Site>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     personas: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    changed: Vec<Site>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    changed: Option<Vec<Site>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     joined: Option<Vec<Told>>,
 }
@@ -337,7 +337,7 @@ fn kept(row: Row, extra: Option<Extra>) -> Result<Kept, Unread> {
         Some(extra) => (
             extra.sites,
             extra.personas,
-            extra.changed,
+            extra.changed.unwrap_or_default(),
             extra.joined.unwrap_or_default(),
         ),
         None => (
@@ -379,11 +379,6 @@ fn kept(row: Row, extra: Option<Extra>) -> Result<Kept, Unread> {
 }
 
 #[must_use]
-pub fn blocks(past: &Past) -> String {
-    blocks_without(past, 0)
-}
-
-#[must_use]
 pub fn fixed(past: &Past) -> usize {
     past.findings.iter().filter(|one| is_fixed(one)).count()
 }
@@ -401,6 +396,9 @@ pub fn blocks_without(past: &Past, oldest_fixed: usize) -> String {
         row.scenario.clear();
         row.sites.clear();
         extra.sites.clear();
+        if let Some(changed) = &mut extra.changed {
+            changed.clear();
+        }
         if let Some(joined) = &mut extra.joined {
             joined.clear();
         }
@@ -446,7 +444,7 @@ fn extra(one: &Kept) -> Extra {
         id: one.earlier.id.clone(),
         sites: finding.sites.clone(),
         personas: finding.personas.clone(),
-        changed: one.earlier.changed.clone(),
+        changed: (!one.earlier.changed.is_empty()).then(|| one.earlier.changed.clone()),
         joined: (!finding.joined.is_empty()).then(|| finding.joined.clone()),
     }
 }

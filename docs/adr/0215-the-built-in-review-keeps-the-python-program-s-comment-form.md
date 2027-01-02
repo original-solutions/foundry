@@ -26,7 +26,7 @@ The built-in Review Gate ([review-gate.md](../specs/review-gate.md)) replaces th
 
 ## Code
 
-- `crates/foundryd/src/review_gate/state.rs`: `Past`, `read`, `blocks`
+- `crates/foundryd/src/review_gate/state.rs`: `Past`, `read`, `blocks_without`
 - `crates/foundryd/src/review_gate/comment.rs`: `Sheet`, `thread`, `closing`
 - `crates/foundryd/src/review_gate/posted.rs`: `PullRequest`, `Failure`
 - `crates/foundryd/src/factory/github/read.rs`: `FindingThread`

@@ -63,7 +63,7 @@ impl fmt::Display for Failure {
                 "the review's state no longer fits in its comment, so a person takes over",
             ),
             Failure::DoesNotFit => out.write_str(
-                "the findings that are open or settled do not fit in one comment, so a person takes over",
+                "the open and settled findings, with the titles of the fixed ones and the names of personas and binary files, do not fit in one comment, so a person takes over",
             ),
             Failure::Corrupt(why) => write!(out, "the review's comment cannot be read: {why}"),
             Failure::Secrets => {
@@ -539,7 +539,7 @@ fn holds(body: &str, now: &Past) -> bool {
 
 fn handed_off() -> String {
     format!(
-        "{POSTED_MARKER}\n{POSTED_HANDED_OFF}\n\nThis review's findings no longer fit in one comment. A person takes over from here.\n"
+        "{POSTED_MARKER}\n{POSTED_HANDED_OFF}\n\nThis review no longer fits in one comment. A person takes over from here.\n"
     )
 }
 
