@@ -23,9 +23,9 @@ Source: web/src/SettingsReviewGate.tsx, web/src/reviewGateApi.ts, crates/foundry
 
 ## Driving it
 
-The steps were driven in headless Chromium on the build of the branch for #2901, after doctor showed the served path was that checkout, with the Review Gate settings at their defaults. A browser drive is owed for **Replaced by Council** with a project in it, **Locked by an older coordinator**, which needs a second machine, a failed read, and an edit of the checker's prompt.
+The steps were driven in headless Chromium on the build of the branch for #2901, after doctor showed the served path was that checkout, with the Review Gate settings at their defaults. A browser drive is owed for **Replaced by Council** with a project in it, **Locked by an older coordinator**, which needs a second machine, a failed read, an edit of the checker's prompt, and the state of `Built-in review` in step 1, which changed after that drive: on a machine alone, and with a listed machine that is too old or not heard from, which needs a second machine.
 
-1. From `/`, click link `Settings`, then link `Review Gate`. The entry reads `10 of 11 personas`, the list has eleven rows, `Built-in review` is disabled, and no `Replaced by Council` shows.
+1. From `/`, click link `Settings`, then link `Review Gate`. The entry reads `10 of 11 personas`, the list has eleven rows, `Built-in review` is off and enabled on a machine alone, and no `Replaced by Council` shows. While a listed machine is too old or not heard from, `Built-in review` is disabled and the line under it names that machine.
 2. Click button `Security`. Textbox `Security prompt` holds the default, and `Reset to default` is disabled.
 3. Fill the box with `**fm-gate: who gets in?**` and press switch `Design system`. The bar reads `2 changes · Design system on → off · Security prompt default → edited, 25 characters`. Save answers 200.
 4. Reload. The entry reads `9 of 11 personas`, and the Security row reads `fm-gate: who gets in?` and `Edited`.

@@ -61,7 +61,7 @@ With `review: review-gate` in that file, or `review_gate: true` and no `review` 
 
 ### The built-in review
 
-Foundry can run that round itself, with its own reviewers, called personas, in place of the review-gate checkout. It is off for every fleet until someone turns it on, and no page shows the switch yet. Turning it on is refused while a machine in the list runs a build that does not know it.
+Foundry can run that round itself, with its own reviewers, called personas, in place of the review-gate checkout. It is off for every fleet until someone turns it on, with the **Built-in review** switch in [Settings → Review Gate](settings.md#review-gate). It cannot be turned on while a machine in the list runs a build that does not know it, or is one Foundry has not heard from, and the page names that machine.
 
 With it on, a round needs no checkout and no Python. The gate's workspace goes to any machine that can run a Claude session, has a free gate slot and is inside its limits. Each persona is a read-only session in that workspace, and a checker session then goes through what they found. All of them together hold the one gate slot and count toward no session limit. One you resume after the round is your session, and counts. What happens after the round is the same: the score, the comment on the pull request, the findings that go back to the build session, and the stops. A pull request that was reviewed by review-gate before keeps its findings and their ids.
 
