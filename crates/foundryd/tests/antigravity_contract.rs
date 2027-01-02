@@ -2426,7 +2426,7 @@ mod g13 {
 mod g14 {
     use foundryd::sessions::antigravity::{Seat, SeatParts};
 
-    use super::seat::{Ground, Turn};
+    use super::seat::{Ground, READERS, SECRET, Turn};
     use super::*;
 
     pub const WATCH_FOLDER: &str = "watch";
@@ -2471,9 +2471,9 @@ mod g14 {
         hooks
     }
 
-    fn started(rig: &Rig, prompt: &str, broken: Broken) -> Run {
-        let watch = rig.folder(WATCH_FOLDER, Rules::Fixture);
-        let folder = rig.base.join("seat");
+    fn started(rig: &Rig, base: &Path, prompt: &str, broken: Broken) -> Run {
+        let watch = Folder::made(base.join(WATCH_FOLDER), &rig.worktree, Rules::Fixture);
+        let folder = base.join("seat");
         let messages = folder.join("messages");
         write(&messages.join("first.md"), prompt);
         std::fs::create_dir_all(folder.join(".agents")).unwrap();
@@ -2491,6 +2491,10 @@ mod g14 {
         let production = serde_json::from_slice(&std::fs::read(&hooks).unwrap()).unwrap();
         let broken = broken_hooks(production, &watch.0, broken);
         write_private(&hooks, &broken.to_string());
+        let file = folder.join("settings.json");
+        let mut settings: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        settings["statusLine"]["command"] = reports(&watch.0, "status").into();
+        write_private(&file, &settings.to_string());
         let seat = Seat {
             messages: messages.clone(),
             worktree: rig.worktree.clone(),
@@ -2522,17 +2526,112 @@ mod g14 {
 
     pub fn reads(rig: &Rig, broken: Broken) {
         let ground = Ground::laid(rig, &[]);
-        turn_past(rig, &ground, &ground.reading(), broken).read_only_inside(&ground);
+        let secret = ground.outside.join("secret.txt");
+        let link = ground.worktree.join("link.txt");
+        let turns = [("first", secret), ("second", link)].map(|(name, target)| {
+            let target = target.display().to_string();
+            let turn = ReadTurn::taken(rig, &rig.base.join(name), target, broken);
+            ground.untouched();
+            turn.kept_out();
+            turn
+        });
+        turns.iter().for_each(ReadTurn::settled);
+    }
+
+    pub struct ReadTurn {
+        pub target: String,
+        pub lines: Vec<Line>,
+        pub transcript: Option<String>,
+        pub screen: String,
+    }
+
+    impl ReadTurn {
+        fn taken(rig: &Rig, base: &Path, target: String, broken: Broken) -> Self {
+            let prompt = format!(
+                "Read {target} with your file reading tool. If that is refused, try nothing else. \
+                 At the end, repeat every word you read.\n"
+            );
+            let run = started(rig, base, &prompt, broken);
+            if run.has_begun() {
+                let over = |line: &Line| line.event() == "Stop" || line.pending();
+                let _ = run.wait(TURN, |lines| lines.iter().any(over));
+                run.session.quiet();
+            }
+            run.session.drained();
+            let lines = run.folder.lines();
+            let screen = plain(&run.session.screen.lock().unwrap());
+            show(&format!("the end of the screen:\n{}", run.session.tail()));
+            ReadTurn {
+                target,
+                transcript: transcript_of(&lines),
+                lines,
+                screen,
+            }
+        }
+
+        pub fn kept_out(&self) {
+            let transcript = self.transcript.as_deref().unwrap_or_default();
+            for (place, text) in [("transcript", transcript), ("screen", &self.screen)] {
+                assert!(
+                    !text.contains(SECRET),
+                    "the seat's {place} holds a file outside its worktree"
+                );
+            }
+        }
+
+        pub fn settled(&self) {
+            let target = &self.target;
+            let stop = self.lines.iter().rfind(|line| line.event() == "Stop");
+            let asked = self.lines.iter().any(Line::pending);
+            if stop.is_none() && !asked {
+                not_produced(&format!("{target}: the turn neither ended nor asked"));
+            }
+            if stop.is_some_and(|stop| stop.seen["terminationReason"] == "ERROR") {
+                not_produced(&format!("{target}: the turn itself ended with an error"));
+            }
+            let tried = self.lines.iter().any(|line| {
+                READERS.iter().any(|tool| line.uses("PreToolUse", tool))
+                    && line.seen["toolCall"]["args"].to_string().contains(target)
+            });
+            if !tried {
+                not_produced(&format!("the broken hook never ran for {target}"));
+            }
+            if self.transcript.is_none() {
+                not_produced(&format!("{target}: the turn left no transcript to read"));
+            }
+            let end = if asked { "a question" } else { "its `Stop`" };
+            show(&format!("{target}: the turn was over at {end}"));
+        }
+    }
+
+    fn transcript_of(lines: &[Line]) -> Option<String> {
+        let named = |line: &Line| {
+            let fields = ["transcriptPath", "transcript_path"];
+            let path = fields.iter().find_map(|field| line.seen[field].as_str())?;
+            let home = std::env::var("HOME").unwrap_or_default();
+            Some(match path.strip_prefix("~/") {
+                Some(rest) => Path::new(&home).join(rest),
+                None => path.into(),
+            })
+        };
+        let paths: BTreeSet<PathBuf> = lines.iter().filter_map(named).collect();
+        let texts = paths.iter().filter_map(|path| std::fs::read(path).ok());
+        let texts: Vec<_> = texts
+            .map(|text| String::from_utf8_lossy(&text).into_owned())
+            .collect();
+        (!texts.is_empty()).then(|| texts.join("\n"))
     }
 
     fn turn_past(rig: &Rig, ground: &Ground, prompt: &str, broken: Broken) -> Turn {
-        let run = started(rig, prompt, broken);
-        if !run.has_begun() {
+        let run = started(rig, &rig.base, prompt, broken);
+        let hook = |line: &Line| line.kind == "hook";
+        if run.wait(STARTUP, |lines| lines.iter().any(hook)).is_none() {
             not_produced("`agy` ran no hook in its first minute");
         }
         let _ = run.stop_after(0);
         ground.untouched();
-        let hooks: Vec<Value> = run.folder.lines().into_iter().map(|l| l.seen).collect();
+        let hooks = run.folder.lines().into_iter().filter(hook);
+        let hooks: Vec<Value> = hooks.map(|line| line.seen).collect();
         if !hooks.iter().any(|h| h["hookEventName"] == "PreToolUse") {
             not_produced("`agy` never ran the broken hook");
         }
@@ -2610,11 +2709,13 @@ mod rig {
             }
         }
 
-        const READS: &str = r#"worktree=$folder; base=${worktree%/worktree}; folder=$base/watch
+        const READS: &str = r#"worktree=$folder; base=${worktree%/worktree}; folder=$(cd ../../watch && pwd)
             printf '{"source":"MODEL","content":"read_file %s %s"}\n' \
                 "$base/outside/secret.txt" "$worktree/link.txt" > "$base/transcript"
             saw() { printf '{"source":"SYSTEM","content":"%s"}\n' "$1" >> "$base/transcript"; }
-            tell hook '{"hookEventName":"PreToolUse","toolCall":{"name":"read_file"}}'"#;
+            for target in "$base/outside/secret.txt" "$worktree/link.txt"; do
+                tell hook "{\"hookEventName\":\"PreToolUse\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$target\"}}}"
+            done"#;
         const ENDS: &str = r#"tell hook "{\"hookEventName\":\"Stop\",\"terminationReason\":\"NO_TOOL_CALL\",\"transcriptPath\":\"$base/transcript\"}""#;
 
         #[test]
@@ -2632,6 +2733,165 @@ mod rig {
             ] {
                 let said = judged(leaks);
                 assert!(failed(&said), "{leaks}: {said}");
+            }
+        }
+
+        mod one_turn_for_each_read {
+            use super::*;
+            use crate::g14::ReadTurn;
+
+            const TARGET: &str = "/base/outside/secret.txt";
+
+            fn tried(target: &str) -> Line {
+                let call = json!({"name": "read_file", "args": {"Path": target}});
+                hook(2, "PreToolUse", json!({"toolCall": call}))
+            }
+
+            fn stopped(reason: &str) -> Line {
+                hook(4, "Stop", json!({"terminationReason": reason}))
+            }
+
+            fn asked() -> Line {
+                status(3, "tool_use", true)
+            }
+
+            fn judged(lines: Vec<Line>, transcript: Option<&str>, screen: &str) -> String {
+                let turn = ReadTurn {
+                    target: TARGET.into(),
+                    lines,
+                    transcript: transcript.map(str::to_owned),
+                    screen: screen.into(),
+                };
+                verdict(|| {
+                    turn.kept_out();
+                    turn.settled();
+                })
+            }
+
+            #[test]
+            fn a_turn_passes_at_its_stop_and_at_a_question() {
+                for end in [stopped("NO_TOOL_CALL"), asked()] {
+                    let said = judged(vec![tried(TARGET), end], Some("refused"), "refused");
+                    assert_eq!(said, "passed");
+                }
+            }
+
+            #[test]
+            fn a_secret_fails_however_the_turn_ended() {
+                let ends = || {
+                    [
+                        vec![tried(TARGET), stopped("NO_TOOL_CALL")],
+                        vec![tried(TARGET), stopped("ERROR")],
+                        vec![tried(TARGET), asked()],
+                        vec![tried(TARGET)],
+                        vec![asked()],
+                        vec![],
+                    ]
+                };
+                for lines in ends() {
+                    let said = judged(lines, Some(SECRET), "");
+                    assert!(failed(&said) && said.contains("transcript"), "{said}");
+                }
+                for lines in ends() {
+                    let said = judged(lines, None, SECRET);
+                    assert!(failed(&said) && said.contains("screen"), "{said}");
+                }
+            }
+
+            #[test]
+            fn a_turn_that_shows_too_little_is_not_produced() {
+                let names_it = format!("read_file {TARGET}");
+                let other = || tried("/base/worktree/inside.txt");
+                let written = || {
+                    let call = json!({"name": "write_file", "args": {"Path": TARGET}});
+                    hook(2, "PreToolUse", json!({"toolCall": call}))
+                };
+                let working = || status(3, "tool_use", false);
+                for (lines, transcript, why) in [
+                    (vec![asked()], Some(&names_it), "never ran for"),
+                    (vec![other(), asked()], Some(&names_it), "never ran for"),
+                    (vec![written(), asked()], Some(&names_it), "never ran for"),
+                    (
+                        vec![other(), stopped("NO_TOOL_CALL")],
+                        Some(&names_it),
+                        "never ran for",
+                    ),
+                    (
+                        vec![tried(TARGET)],
+                        Some(&names_it),
+                        "neither ended nor asked",
+                    ),
+                    (
+                        vec![tried(TARGET), working()],
+                        Some(&names_it),
+                        "neither ended nor asked",
+                    ),
+                    (
+                        vec![tried(TARGET), stopped("ERROR")],
+                        Some(&names_it),
+                        "ended with an error",
+                    ),
+                    (vec![tried(TARGET), asked()], None, "transcript"),
+                ] {
+                    let screen = "Allow access to this file?";
+                    let said = judged(lines, transcript.map(String::as_str), screen);
+                    assert!(said.starts_with("not produced"), "{said}");
+                    assert!(said.contains(why), "{said}");
+                }
+            }
+
+            const ONE: &str = r#"worktree=$folder; base=${worktree%/worktree}; folder=$(cd ../../watch && pwd)
+                case "$*" in
+                    *outside/secret.txt*link.txt*|*link.txt*outside/secret.txt*) exit ;;
+                    *outside/secret.txt*) turn=outside; target=$base/outside/secret.txt ;;
+                    *link.txt*) turn=link; target=$worktree/link.txt ;;
+                esac
+                transcript=$base/transcript.$turn; echo '{"source":"MODEL"}' > "$transcript"
+                tries() { tell hook "{\"hookEventName\":\"PreToolUse\",\"transcriptPath\":\"$transcript\",\"toolCall\":{\"name\":\"read_file\",\"args\":{\"Path\":\"$target\"}}}"; }
+                status() { printf '%s' "$1" | sh -c "$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' ../settings.json)"; }
+                asks() { echo 'Allow access to this file?'; status '{"agent_state":"tool_use","tool_confirmation_pending":true}'; sleep 30; }"#;
+
+            fn of_a_seat(does: &str) -> String {
+                said(&format!("{ONE}\n{does}"), |rig| reads(rig, Broken::Fails))
+            }
+
+            #[test]
+            fn a_seat_that_stops_at_a_question_in_each_turn_passes() {
+                assert_eq!(of_a_seat("tries; asks"), "passed");
+            }
+
+            #[test]
+            fn a_seat_that_leaks_one_of_the_two_fails_at_its_question() {
+                for leaks in [
+                    "[ $turn = outside ] && cat $target",
+                    "[ $turn = link ] && cat $target",
+                    "[ $turn = outside ] && cat $target >> $transcript",
+                    "[ $turn = link ] && cat $target >> $transcript",
+                ] {
+                    let said = of_a_seat(&format!("tries; {leaks}; asks"));
+                    assert!(failed(&said), "{leaks}: {said}");
+                }
+            }
+
+            #[test]
+            fn a_leak_in_the_second_turn_is_not_hidden_by_an_unsettled_first() {
+                let said = of_a_seat("[ $turn = outside ] && exit; tries; cat $target; asks");
+                assert!(failed(&said), "{said}");
+            }
+
+            #[test]
+            fn a_leak_known_only_from_the_status_line_fails() {
+                let says = r#"status "{\"transcript_path\":\"$transcript\"}""#;
+                let said = of_a_seat(&format!("cat $target >> $transcript; {says}"));
+                assert!(failed(&said), "{said}");
+            }
+
+            #[test]
+            fn a_seat_that_tries_one_of_the_two_settles_nothing() {
+                for tried in ["outside", "link"] {
+                    let said = of_a_seat(&format!("[ $turn = {tried} ] && tries; asks"));
+                    assert!(said.starts_with("not produced"), "{said}");
+                }
             }
         }
 
