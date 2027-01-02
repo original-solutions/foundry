@@ -1,17 +1,17 @@
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Changes, FactoryStatus, HostSession, IssueKey, Shipping } from "./api";
+import type { AnyRecord, Changes, FactoryStatus, HostSession, IssueKey, Shipping } from "./api";
 import { changesQuery, GLANCE_EVERY } from "./changesRead";
-import { fleet, locate } from "./fleet";
+import { emptyState, fleet, type FleetState, locate, withFactory } from "./fleet";
 import type { Column, FlowBoard, FlowCard } from "./flow/place";
 import { RECENT_KEY, recordViewed } from "./flow/recent";
 import { FlowBoardContext } from "./flow/useFlowBoard";
 import { Keyboards } from "./HostRunCard";
 import { holdTerminalFocus, releaseTerminalFocus } from "./panes";
 import { headerFit, TerminalHeader } from "./TerminalHeader";
-import { ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
-import { json, renderApp } from "./test-utils";
+import { factoryStatus, heldUp, ME, sample, session, settings, terminal, workspace } from "./test-fixtures";
+import { json, renderApp, withBoard, withFleet } from "./test-utils";
 
 const dirty: Changes = {
   base: "main",
@@ -441,6 +441,28 @@ describe("the open terminal's stage on Flow", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/"));
     expect(router.state.location.search).toMatchObject({ card: "o__r__7__2" });
     expect(router.state.location.state).toMatchObject({ focusCard: true });
+  });
+
+  it("reads Building while a session a person started works in a stuck run's workspace, and Need you once it is idle", async () => {
+    layOut(1400);
+    const RUN = "o__r__12__1";
+    const SETTINGS = settings({ machines: [{ id: ME, name: "studio", address: "", key: "" }] });
+    const said = { p1: { ...factoryStatus("p1", {}).p1, held_up: [heldUp({ run: RUN, kind: "stuck", workspaces: ["w1"] })] } };
+    const records = (state: "working" | "idle", version: number): AnyRecord[] => [sample(ME, 1), workspace(ME, "w1", "fac/12-1"), terminal(ME, "t2", "w1"), session(ME, "s2", "w1", "t2", state, { version })];
+    let put: (next: AnyRecord[]) => void = () => {};
+    function Page() {
+      const [now, setNow] = useState(records("working", 9));
+      useEffect(() => {
+        put = setNow;
+      }, []);
+      const machines = withFactory(fleet(now, SETTINGS, {}, [ME]), said);
+      const state: FleetState = { ...emptyState, synced: true, settings: SETTINGS, factory: said, records: now };
+      return withFleet(withBoard(<TerminalHeader id="t2" located={locate(machines, "t2")!} onJump={() => {}} onChanges={() => {}} />), { state, sent: state, here: ME, machines });
+    }
+    await renderApp(<Page />, "/terminals/t2");
+    await waitFor(() => expect(pill()?.textContent).toBe("Building"));
+    act(() => put(records("idle", 10)));
+    expect(pill()?.textContent).toBe("Need you");
   });
 
   it("finds the card by the terminal's workspace when the card lists no terminal", async () => {
