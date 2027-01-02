@@ -38,6 +38,8 @@ const RUNNING_ISSUE = 2403;
 const LATER = "The list of saved searches keeps the order each person gave it in every browser";
 const SOON = "Saved searches open from the Claims page";
 const ABSENT = 3999;
+const GATED = "Demo reseed shows BIL-2026-00374 on the Late tab";
+const GATED_ISSUE = 2404;
 
 function running(): Board {
   const board = JSON.parse(readFileSync(path.join(import.meta.dirname, "fixtures/flow-board.json"), "utf8")) as Board;
@@ -110,11 +112,18 @@ async function runnerBare(page: Page) {
   await expect(page.getByRole("list", { name: /^Unlocked by/ })).toHaveCount(0);
 }
 
+const spills = (card: Locator) =>
+  card.evaluate((root) =>
+    [root, ...root.querySelectorAll("*")]
+      .filter((e) => e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).overflowX !== "hidden" && getComputedStyle(e).display !== "inline")
+      .map((e) => `${e.tagName} ${e.getAttribute("class")}`),
+  );
+
 const overlaps = (card: Locator) =>
   card.evaluate((root) => {
     const edge = root.getBoundingClientRect();
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
-    const seen: { text: string; box: DOMRect }[] = [];
+    const seen: { node: Node; text: string; box: DOMRect }[] = [];
     const wrong: string[] = [];
     while (walker.nextNode()) {
       const node = walker.currentNode;
@@ -123,15 +132,19 @@ const overlaps = (card: Locator) =>
       if (text === "" || !holder || holder.closest(".sr-only") || !holder.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
       const range = document.createRange();
       range.selectNodeContents(node);
-      for (const box of range.getClientRects()) {
+      const clip = getComputedStyle(holder).overflowX === "hidden" ? holder.getBoundingClientRect() : edge;
+      for (const drawn of range.getClientRects()) {
+        const left = clip === edge ? drawn.left : Math.max(drawn.left, clip.left);
+        const right = clip === edge ? drawn.right : Math.min(drawn.right, clip.right);
+        const box = new DOMRect(left, drawn.top, Math.max(right - left, 0), drawn.height);
         if (box.width < 1 || box.height < 1) continue;
         if (box.left < edge.left || box.right > edge.right + 0.5) wrong.push(`${text} leaves the card`);
         for (const other of seen) {
           const across = Math.min(box.right, other.box.right) - Math.max(box.left, other.box.left);
           const down = Math.min(box.bottom, other.box.bottom) - Math.max(box.top, other.box.top);
-          if (across > 1 && down > 3) wrong.push(`${text} over ${other.text}`);
+          if (other.node !== node && across > 1 && down > 3) wrong.push(`${text} over ${other.text}`);
         }
-        seen.push({ text, box });
+        seen.push({ node, text, box });
       }
     }
     return wrong;
@@ -218,7 +231,8 @@ for (const { name, viewport, colorScheme } of LOOKS) {
       await expect(page).toHaveURL(url("/"));
       await runnerNames(page);
       expect(await overlaps(runner(page))).toEqual([]);
-      expect(await sideways(page)).toEqual([]);
+      expect(await spills(runner(page))).toEqual([]);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
       await picture(page, "building-names");
 
       await unlocked(page).getByText(SOON).click();
@@ -239,13 +253,20 @@ for (const colorScheme of ["dark", "light"] as const) {
     test.use({ viewport: { width: 768, height: 1000 }, colorScheme });
 
     test("hold a card with the pill and long names with no overlap and no sideways scroll", async ({ page }) => {
-      await serve(page, running());
+      const board = running();
+      board.factory[0].ready.push({ ...board.factory[0].ready[1], issue: 3204, blocked_by: [{ number: GATED_ISSUE }] });
+      await serve(page, board);
       await page.goto(url("/settings/labs"));
       await experiment(page).check();
       await page.getByRole("link", { name: "Open the board" }).click();
       await runnerNames(page);
       expect(await overlaps(runner(page))).toEqual([]);
-      expect(await runner(page).evaluate((card) => [card, ...card.querySelectorAll("*")].filter((e) => e.scrollWidth > e.clientWidth + 1 && e.clientWidth > 0 && getComputedStyle(e).overflowX !== "hidden" && getComputedStyle(e).display !== "inline").map((e) => e.className))).toEqual([]);
+      expect(await spills(runner(page))).toEqual([]);
+      const gated = page.getByRole("region", { name: "Gate", exact: true }).getByRole("article", { name: GATED, exact: true });
+      await expect(gated.getByText("unlocks 1", { exact: true })).toBeVisible();
+      await expect(gated.getByRole("link", { name: /^PR / })).toBeVisible();
+      expect(await overlaps(gated)).toEqual([]);
+      expect(await spills(gated)).toEqual([]);
       await picture(page, "narrow");
       await picture(runner(page), "narrow-card");
     });

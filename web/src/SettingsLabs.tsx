@@ -5,6 +5,8 @@ import { type ExperimentKey, experiments, setExperiment, useEnabledExperiments }
 import { issueShown } from "./factory";
 import { lookAtColumn } from "./flow/columnInView";
 import { filterBoard, useFlowFilter } from "./flow/filter";
+import { BUILDING_SHOWN, type FlowCard } from "./flow/place";
+import { namesOf } from "./flow/Unlocked";
 import { firstNamed, useShownGroups } from "./flow/UpNext";
 import { FlowBoardContext } from "./flow/useFlowBoard";
 import { ArrowRightIcon, FlaskConicalIcon, GitForkIcon, MonitorIcon } from "./icons";
@@ -101,26 +103,34 @@ interface Face {
   Drawing: FC<{ tone: string }>;
   off: string;
   On: FC<{ projects: Project[] }>;
-  Open: FC<{ filled: boolean }>;
+  Open: FC<{ filled: boolean; projects: Project[] }>;
 }
 
-function UnlocksOn({ projects }: { projects: Project[] }) {
+function useFirstNamed(projects: Project[]): Pick<FlowCard, "column" | "issue"> | undefined {
   const all = useContext(FlowBoardContext);
   const filter = useFlowFilter();
   const phone = !useMediaQuery(MD, true);
   const shown = useShownGroups();
-  const blocker = all ? firstNamed(filterBoard(all, filter).columns.next, projects, { phone, open: false, shown })?.issue : undefined;
-  return <>{blocker === undefined ? "Open Up next to see the issue names below each blocker." : `Open Up next to see the issues under ${issueShown(blocker)}.`}</>;
+  if (!all) return undefined;
+  const { columns } = filterBoard(all, filter);
+  const started = [...columns.building.slice(0, BUILDING_SHOWN), ...columns.gate, ...columns.merge, ...columns.need];
+  return firstNamed(columns.next, projects, { phone, open: false, shown }) ?? started.find((card) => namesOf(card, all.columns.next, projects).length > 0);
 }
 
-function OpenUpNext({ filled }: { filled: boolean }) {
+function UnlocksOn({ projects }: { projects: Project[] }) {
+  const issue = useFirstNamed(projects)?.issue;
+  return <>{issue === undefined ? "Open the board to see the issue names below each blocker." : `Open the board to see the issues under ${issueShown(issue)}.`}</>;
+}
+
+function OpenBoard({ filled, projects }: { filled: boolean; projects: Project[] }) {
+  const column = useFirstNamed(projects)?.column ?? "next";
   return (
     <Link
       to="/"
-      onClick={() => lookAtColumn("next")}
+      onClick={() => lookAtColumn(column)}
       className={`${filled ? filledLinkButton : `${linkButton} text-(--set-text)`} h-11! min-w-[182px] gap-2.5! rounded-lg! text-[14px]! max-[719px]:w-full`}
     >
-      Open Up next
+      Open the board
       <ArrowRightIcon />
     </Link>
   );
@@ -131,9 +141,9 @@ const faces: Record<ExperimentKey, Face> = {
     Icon: GitForkIcon,
     place: "UP NEXT",
     Drawing: UnlocksDrawing,
-    off: "Turn on to see the issue names below each blocker in Up next.",
+    off: "Turn on to see the issue names below each blocker on the board.",
     On: UnlocksOn,
-    Open: OpenUpNext,
+    Open: OpenBoard,
   },
 };
 
@@ -174,7 +184,7 @@ function ExperimentCard({ experiment: { key, title, help }, on, projects }: { ex
           <p className="mt-[11px] text-[14px] text-(--set-muted) max-[719px]:mt-1.5 max-[719px]:text-[13px]">{on ? <face.On projects={projects} /> : face.off}</p>
         </div>
         <div className="mt-2 flex max-[719px]:mt-0">
-          <face.Open filled={on} />
+          <face.Open filled={on} projects={projects} />
         </div>
       </div>
     </section>
