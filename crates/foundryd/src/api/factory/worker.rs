@@ -22,7 +22,7 @@ use crate::api::council_settings::SeatsOpen;
 use crate::api::hidden::{self, Unreadable, hide_strings};
 use crate::api::{
     Api, ApiError, blocking, council_question, created, director_job, made_without_setup, no_route,
-    on_store, unprocessable,
+    on_store, session_job, unprocessable,
 };
 use crate::factory::Answering;
 use crate::factory::file_read::{Git, ReadError, file_read};
@@ -483,6 +483,7 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
                     sessions.start_factory(id, &worktree, factory, first).await
                 }
                 Begin::Gate(gate) => {
+                    drop_old_receipt(&worktree).await?;
                     sessions
                         .start_gate_session(id, &worktree, gate, first)
                         .await
@@ -498,6 +499,16 @@ async fn start(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Api
             Json(serde_json::json!({ "id": session.to_string() })).into_response()
         }
     })
+}
+
+async fn drop_old_receipt(worktree: &std::path::Path) -> Result<(), ApiError> {
+    session_job::clear_left_over(worktree, FactoryFile::AcReceipt.path())
+        .await
+        .map_err(not_cleared)
+}
+
+fn not_cleared(error: String) -> ApiError {
+    ApiError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, error)
 }
 
 enum Begin {
@@ -561,22 +572,16 @@ async fn review(api: &Api, id: WorkspaceId, body: &Bytes) -> Result<Response, Ap
     api.sessions.end_factory(id).await?;
     api.workspaces
         .start_in(id, move |worktree| async move {
-            for stale in [
-                crate::workspaces::REVIEW_RESULT,
-                crate::workspaces::REVIEW_REVIEWED,
-                crate::workspaces::REVIEW_PAST,
-                crate::workspaces::REVIEW_FOUND,
+            use crate::workspaces::{REVIEW_FOUND, REVIEW_PAST, REVIEW_RESULT, REVIEW_REVIEWED};
+            for (path, writing) in [
+                (REVIEW_RESULT, REVIEW_REVIEWED),
+                (REVIEW_PAST, REVIEW_FOUND),
             ] {
-                if let Err(error) =
-                    crate::removal::gone(tokio::fs::remove_file(worktree.join(stale)).await)
-                {
-                    return Err(ApiError::Rejected(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("{stale} cannot be removed: {error}"),
-                    ));
-                }
+                session_job::clear_result(&worktree, path, writing)
+                    .await
+                    .map_err(not_cleared)?;
             }
-            Ok(())
+            Ok::<(), ApiError>(())
         })
         .await?;
     api.rounds.begin(

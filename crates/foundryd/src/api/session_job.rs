@@ -449,6 +449,16 @@ pub(super) async fn cleared_unless_held<K: Kind>(
     Ok(true)
 }
 
+pub(super) async fn clear_left_over(worktree: &Path, path: &str) -> Result<(), String> {
+    let file = worktree.join(path);
+    match tokio::fs::symlink_metadata(file.parent().unwrap_or(worktree)).await {
+        Ok(folder) if folder.is_dir() => remove_stale(worktree, path).await,
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("{path} cannot be removed: {error}")),
+    }
+}
+
 async fn remove_stale(worktree: &Path, path: &str) -> Result<(), String> {
     crate::removal::gone(tokio::fs::remove_file(worktree.join(path)).await)
         .map_err(|error| format!("{path} cannot be removed: {error}"))

@@ -48,6 +48,10 @@ pub fn name(run: &RunId, k: u32) -> String {
     format!("{}-g{k}", build_name(run))
 }
 
+pub fn receipt_name(run: &RunId, k: u32) -> String {
+    format!("{}-receipt", name(run, k))
+}
+
 pub fn review_name(run: &RunId, k: u32) -> String {
     format!("{}-v{k}", build_name(run))
 }
