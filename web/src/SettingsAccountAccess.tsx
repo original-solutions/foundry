@@ -5,6 +5,7 @@ import { focusRing, outlined, usePhone } from "./AccountDialog";
 import { mainLook, Refusal, useAccounts, type Accounts } from "./accountParts";
 import { PhoneAccess } from "./AccountPhone";
 import { providerLabel } from "./accounts";
+import { ReorderGrip } from "./ReorderGrip";
 import { LockedReason } from "./SettingsFactory";
 import type { PageProps } from "./SettingsRow";
 
@@ -81,7 +82,7 @@ function AccountRow({ accounts, line }: { accounts: Accounts; line: AccessLine }
           {on ? (
             <span className="relative has-[[aria-disabled=true]]:opacity-50">
               <span aria-hidden="true">⠿</span>
-              <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`absolute inset-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default ${focusRing}`} />
+              <ReorderGrip id={identity.identity} name={identity.email} label="Drag to reorder" reorder={ordered.reorder} pending={accounts.held} className={`absolute inset-0 cursor-grab rounded active:cursor-grabbing aria-disabled:cursor-default ${focusRing}`} />
             </span>
           ) : (
             <span className="invisible">⠿</span>

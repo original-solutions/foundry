@@ -9,7 +9,7 @@ import { compilesWait, plural } from "./labels";
 import { isPaused } from "./machineApi";
 import type { MachineProvider } from "./machineFacts";
 import { limitFields, type LimitField } from "./machineLimits";
-import { dropping, gripping, lowDisk, overloaded, ownText } from "./MachineRow";
+import { dropping, lowDisk, MachineGrip, overloaded, ownText } from "./MachineRow";
 import { machineEdge } from "./MachinesHead";
 import { changeMark } from "./SettingsRow";
 import type { Reorder } from "./useMachineOrder";
@@ -131,9 +131,9 @@ export function PhoneMachineRow({ machine, position, of, sample, providers, reor
   return (
     <li aria-label={machine.name} {...dropping(machine, reorder)} className={`${divider} before:left-[52px] flex min-h-[69px] items-center gap-2.5 py-2.5 pr-[15px] pl-3 data-over:shadow-[inset_0_2px_0_var(--set-accent)]`}>
       {ranked && of >= 2 ? (
-        <button type="button" {...gripping(machine, position, of, reorder)} className={`relative z-10 cursor-grab active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${chip}`}>
+        <MachineGrip machine={machine} position={position} of={of} reorder={reorder} className={`relative z-10 cursor-grab active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${chip}`}>
           {number}
-        </button>
+        </MachineGrip>
       ) : (
         <span className={chip}>{number}</span>
       )}

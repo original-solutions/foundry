@@ -10,7 +10,7 @@ const ui = (path: string) => `${process.env.FOUNDRY_E2E_URL}${path}`;
 const dialog = (page: Page) => page.getByRole("dialog");
 const listed = (page: Page) => page.getByRole("list", { name: "Codex accounts" }).getByTestId("account-email");
 const account = (page: Page, label: string) => page.getByRole("list", { name: "Codex accounts" }).getByRole("listitem").filter({ has: page.getByTestId("account-email").getByText(label, { exact: true }) });
-const cell = (page: Page, label: string) => account(page, label).getByTestId("account-cell");
+const cell = (page: Page, label: string) => account(page, label).getByRole("button", { name: `${label} on e2e-machine: ` });
 
 async function held(request: APIRequestContext) {
   const { accounts } = (await (await request.get(api("/api/state"))).json()) as { accounts?: Held[] };

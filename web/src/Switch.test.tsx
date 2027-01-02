@@ -149,6 +149,16 @@ describe("PowerSwitch", () => {
     fireEvent.click(box);
     expect(onChange).toHaveBeenCalledWith(true);
   });
+
+  it("draws words before On or Off, all of it the switch, dimmed together when off limits", () => {
+    const { rerender } = render(<PowerSwitch label="Nightly" size="small" checked onChange={() => {}}>Schedule </PowerSwitch>);
+    const sw = screen.getByRole("switch", { name: "Nightly" });
+    expect(sw.parentElement!.textContent).toBe("Schedule On");
+    expect(screen.getByText("Schedule").className).not.toContain("opacity-40");
+    rerender(<PowerSwitch label="Nightly" size="small" checked={false} disabled onChange={() => {}}>Schedule </PowerSwitch>);
+    expect(sw.parentElement!.textContent).toBe("Schedule Off");
+    for (const word of ["Schedule", "Off"]) expect(screen.getByText(word).className).toContain("opacity-40");
+  });
 });
 
 describe("SwitchTrack", () => {

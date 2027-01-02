@@ -8,6 +8,7 @@ import type { Accounts, Ordered } from "./accountParts";
 import { EllipsisIcon, GripIcon, PersonIcon, ProviderPlusIcon, SmallNoteIcon } from "./accountTableIcons";
 import { providerLabel } from "./accounts";
 import { focusRing } from "./AccountDialog";
+import { ReorderGrip } from "./ReorderGrip";
 
 const COLUMN = 101;
 const LEAD = 336;
@@ -95,9 +96,9 @@ function Row({ accounts, row, position, ordered }: { accounts: Accounts; row: Ta
       <div className="sticky left-[150px] z-10 h-full w-[186px] shrink-0 bg-(--set-card)">
         {identity && ordered ? (
           <>
-            <button type="button" aria-label="Drag to reorder" {...ordered.grip(identity)} className={`absolute top-[22px] left-2.5 flex cursor-grab rounded text-(--set-muted) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${focusRing}`}>
+            <ReorderGrip id={identity.identity} name={identity.email} label="Drag to reorder" reorder={ordered.reorder} pending={accounts.held} className={`absolute top-[22px] left-2.5 flex cursor-grab rounded text-(--set-muted) active:cursor-grabbing aria-disabled:cursor-default aria-disabled:opacity-50 ${focusRing}`}>
               <GripIcon />
-            </button>
+            </ReorderGrip>
             <span data-testid="account-position" className="absolute top-[22px] left-[34px] font-flow-mono text-[12px] font-medium text-(--set-muted)">
               {position}
             </span>

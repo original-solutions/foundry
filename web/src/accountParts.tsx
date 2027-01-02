@@ -1,12 +1,13 @@
 import { useMutation } from "@tanstack/react-query";
 import { AlertDialog } from "radix-ui";
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type KeyboardEvent, type ReactNode, type RefObject, type SyntheticEvent } from "react";
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ButtonHTMLAttributes, type DragEvent, type HTMLAttributes, type ReactNode, type RefObject, type SyntheticEvent } from "react";
 import { fullOrder, groupAccounts, isKey, moved, saveDefaults, saveOrder, sendAction, sessionDefaults, withAction, withDefaults, withOrder, type AccountAction, type Identity } from "./accounts";
 import { focusRing } from "./AccountDialog";
 import { AddAccount, outlined, useAntigravitySignIn, type AddAccountOpen, type AddProvider } from "./AddAccount";
 import type { AccountKind, AccountSettings, IdentityKey, SessionDefaults } from "./generated/wire";
 import { inCoordinatorOrder } from "./fleet";
 import { lostFocus } from "./Modal";
+import type { GripReorder } from "./ReorderGrip";
 import { actingCoordinator, settingAccess } from "./settingAccess";
 import type { PageProps } from "./SettingsRow";
 
@@ -167,7 +168,7 @@ export interface Ordered {
   enabled: Identity[];
   disabled: Identity[];
   dropTarget: (identity: IdentityKey) => Pick<HTMLAttributes<HTMLElement>, "onDragOver" | "onDrop">;
-  grip: (identity: Identity) => ButtonHTMLAttributes<HTMLButtonElement>;
+  reorder: GripReorder<IdentityKey>;
   act: (identity: Identity, action: AccountAction) => void;
   askRemove: (identity: Identity, from?: HTMLElement | null) => void;
 }
@@ -251,24 +252,14 @@ export function useAccounts(props: PageProps, root: RefObject<HTMLDivElement | n
           reorderTo(dragging.identity, identity);
         },
       }),
-      grip: ({ identity, email }) => ({
-        draggable: !held,
-        "aria-disabled": held || undefined,
-        onDragStart: (e: DragEvent<HTMLButtonElement>) => {
-          setDragging({ provider: name, identity });
-          e.dataTransfer?.setData("text/plain", email);
-          const row = e.currentTarget.closest("li");
-          if (row) e.dataTransfer?.setDragImage(row, 0, 0);
-        },
-        onDragEnd: () => setDragging(undefined),
-        onKeyDown: (e: KeyboardEvent) => {
-          const by = e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : undefined;
-          if (by === undefined) return;
-          e.preventDefault();
+      reorder: {
+        start: (identity) => setDragging({ provider: name, identity }),
+        end: () => setDragging(undefined),
+        step: (identity, by) => {
           const target = enabled[enabled.findIndex((i) => i.identity === identity) + by];
-          if (!held && target) reorderTo(identity, target.identity);
+          if (target) reorderTo(identity, target.identity);
         },
-      }),
+      },
     };
   };
   const dialogs = (

@@ -11,6 +11,7 @@ import { eachMachine, menuItem, Refusal, type Accounts, type Ordered } from "./a
 import { providerLabel } from "./accounts";
 import { DisabledLine } from "./AccountTable";
 import { PhoneHeading, PhoneWay, phoneCard, phoneLink, phoneOverlay, phoneRow, phoneSub } from "./MachinePhone";
+import { ReorderGrip } from "./ReorderGrip";
 import { LockedReason } from "./SettingsFactory";
 import { ChevronRightIcon } from "./workflowIcons";
 
@@ -66,13 +67,15 @@ function AccountLine({ accounts, row, position, ordered }: { accounts: Accounts;
   return (
     <li className={`${phoneRow} gap-0! px-0! before:left-[52px]! ${under ? "h-[69px]" : "h-[54px]"}`} {...(identity && ordered?.dropTarget(identity.identity))}>
       {identity && ordered ? (
-        <button
-          type="button"
-          aria-label="Drag to reorder"
-          {...ordered.grip(identity)}
+        <ReorderGrip
+          id={identity.identity}
+          name={identity.email}
+          label="Drag to reorder"
+          reorder={ordered.reorder}
+          pending={accounts.held}
           className={`ml-3 flex size-[30px] shrink-0 touch-none items-center justify-center rounded-lg font-flow-mono text-[13px] font-semibold text-(--set-muted) aria-disabled:opacity-50 ${focusRing} ${position === 1 ? "bg-(--set-accent-wash)" : "bg-(--set-raised)"}`}>
           {String(position).padStart(2, "0")}
-        </button>
+        </ReorderGrip>
       ) : (
         <span aria-hidden="true" className="ml-3 flex size-[30px] shrink-0 items-center justify-center rounded-lg bg-(--set-accent-wash) font-flow-mono text-[13px] font-semibold text-(--set-muted)">
           01

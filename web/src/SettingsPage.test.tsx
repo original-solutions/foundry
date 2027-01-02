@@ -519,7 +519,7 @@ describe("SettingsPage's one frame", () => {
 
   it.each([
     ["/settings/projects", "Projects", "Add project"],
-    ["/settings/schedules", "Schedules", "Add a schedule"],
+    ["/settings/schedules", "Schedules", "Add schedule"],
     ["/settings/machines", "Machines", "Add machine"],
   ])("%s keeps its add button in the page head, beside the heading", async (path, title, action) => {
     await open(path);
