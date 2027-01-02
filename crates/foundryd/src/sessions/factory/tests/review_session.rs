@@ -98,6 +98,7 @@ async fn a_persona_and_the_checker_start_within_their_bounds_and_say_what_they_a
         let seen = f.shown(id, |t| t.contains("started")).await;
         assert_bounds(&f, id, &seen);
         assert_eq!(recorded(&f, id).review, Some(of(persona)));
+        assert_eq!(recorded(&f, id).gate, None);
     }
 }
 

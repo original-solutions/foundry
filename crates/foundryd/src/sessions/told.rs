@@ -347,7 +347,7 @@ impl Inner {
         }
         match state.marks.get(&session)?.kind {
             Some(MarkKind::Build | MarkKind::Gate) => None,
-            Some(MarkKind::Review) => Some(REVIEW),
+            Some(MarkKind::Review | MarkKind::ReviewSeat) => Some(REVIEW),
             Some(MarkKind::ResumedGate) => Some(RESUMED_GATE),
             Some(MarkKind::Ruling) => Some(RULING),
             Some(MarkKind::ReleaseManager) => Some(RELEASE_MANAGER),

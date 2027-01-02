@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { get, post, refused } from "./api";
+import type { FleetState } from "./fleet";
 import type { PromptView, ReviewGateView } from "./generated/rest";
 import type { Change } from "./reviewDiff";
 
@@ -17,8 +18,8 @@ function viewOf(json: Record<string, unknown>): ReviewGateView {
 
 export const readReviewGate = async (): Promise<ReviewGateView> => viewOf(await get(path));
 
-export function useReviewGate(seq: number) {
-  const { data, error, isPlaceholderData, refetch } = useQuery({ queryKey: [...reviewGateKey, seq], queryFn: readReviewGate, retry: false, placeholderData: (previous) => previous });
+export function useReviewGate({ settings, protocols }: Pick<FleetState, "settings" | "protocols">) {
+  const { data, error, isPlaceholderData, refetch } = useQuery({ queryKey: [...reviewGateKey, settings.seq, protocols], queryFn: readReviewGate, retry: false, placeholderData: (previous) => previous });
   const [last, setLast] = useState(data);
   if (data && data !== last) setLast(data);
   return { view: data ?? last, behind: error !== null || data === undefined || isPlaceholderData, error, refetch };

@@ -168,19 +168,21 @@ export function leaseHolder(entry: FactoryOverview["projects"][number], status: 
   return status.holds && entry.status?.holds && entry.status.generation === status.generation ? entry.writer : null;
 }
 
+export const IDLE_LEAD = "Idle: ";
+
 export function projectLine(entry: FactoryOverview["projects"][number], status: FactoryStatus | undefined, name: (machine: string) => string): string[] {
   if (!entry.factory.on) return ["Factory off"];
   if (!status) return ["No status yet"];
   if (status.holds) {
     const known = leaseHolder(entry, status);
     const lines = [`Holds the lease at generation ${status.generation}${known ? `, on ${name(known)}` : ""}`];
-    if (status.idle) lines.push(`Idle: ${localTimes(status.idle)}`);
+    if (status.idle) lines.push(`${IDLE_LEAD}${localTimes(status.idle)}`);
     return lines;
   }
   const why = status.not_holding;
-  if (why?.kind === "no_token") return [`Idle: this coordinator holds no token for ${why.login}`];
+  if (why?.kind === "no_token") return [`${IDLE_LEAD}this coordinator holds no token for ${why.login}`];
   if (why?.kind === "held_by") return [`Idle here: ${name(why.machine)} holds the lease at generation ${why.generation}`];
-  return [status.idle ? `Idle: ${localTimes(status.idle)}` : "Idle"];
+  return [status.idle ? `${IDLE_LEAD}${localTimes(status.idle)}` : "Idle"];
 }
 
 export interface Tally {

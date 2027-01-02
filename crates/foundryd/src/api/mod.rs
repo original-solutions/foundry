@@ -192,6 +192,7 @@ mod hidden;
 mod jobs;
 pub mod labs;
 pub mod lessons;
+mod live_review;
 mod live_seat;
 mod machine;
 pub mod machine_add;

@@ -206,10 +206,11 @@ pub(super) enum MarkKind {
     Conversation,
     ReleaseManager,
     ResumedGate,
+    ReviewSeat,
 }
 
 impl MarkKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Build,
         Self::Gate,
         Self::Review,
@@ -219,6 +220,7 @@ impl MarkKind {
         Self::Conversation,
         Self::ReleaseManager,
         Self::ResumedGate,
+        Self::ReviewSeat,
     ];
 
     fn word(self) -> &'static str {
@@ -232,6 +234,7 @@ impl MarkKind {
             Self::Conversation => "conversation",
             Self::ReleaseManager => "release-manager",
             Self::ResumedGate => "resumed-gate",
+            Self::ReviewSeat => "review-seat",
         }
     }
 }
@@ -288,7 +291,8 @@ impl Mark {
                 | MarkKind::Gate
                 | MarkKind::Review
                 | MarkKind::ReleaseManager
-                | MarkKind::ResumedGate,
+                | MarkKind::ResumedGate
+                | MarkKind::ReviewSeat,
             )
             | None => false,
         }
@@ -497,6 +501,13 @@ impl GateKind {
         Self {
             review: Some(review),
             ..Self::council(Provider::Claude, project, None)
+        }
+    }
+
+    fn review_seat(project: ProjectId, review: ReviewSession) -> Self {
+        Self {
+            mark: Mark::of(project, MarkKind::ReviewSeat),
+            ..Self::review(project, review)
         }
     }
 
@@ -2106,20 +2117,6 @@ impl Sessions {
             .await
     }
 
-    pub async fn start_seat(
-        &self,
-        workspace: WorkspaceId,
-        worktree: &Path,
-        provider: Provider,
-        name: &str,
-        start: GateStart,
-        first: Message,
-    ) -> Result<SessionId, SessionError> {
-        let kind = GateKind::council(provider, start.project, None);
-        self.start_named(workspace, worktree, name, start, first, kind)
-            .await
-    }
-
     pub async fn start_review_seat(
         &self,
         workspace: WorkspaceId,
@@ -2129,7 +2126,7 @@ impl Sessions {
         first: Message,
         review: ReviewSession,
     ) -> Result<SessionId, SessionError> {
-        let kind = GateKind::review(start.project, review);
+        let kind = GateKind::review_seat(start.project, review);
         self.start_named(workspace, worktree, name, start, first, kind)
             .await
     }
@@ -2214,6 +2211,14 @@ impl Sessions {
         match closed {
             Ok(()) | Err(TerminalError::Gone(_) | TerminalError::Unknown(_)) => Ok(()),
             Err(error) => Err(error.into()),
+        }
+    }
+
+    pub(super) async fn end_review_seats(&self) {
+        for seat in self.factory_sessions_of(|mark| mark.kind == Some(MarkKind::ReviewSeat)) {
+            if let Err(error) = self.end_factory_session(seat).await {
+                tracing::warn!(session = %seat, error = %redact(&error.to_string()), "a session of a review this daemon no longer runs could not be ended");
+            }
         }
     }
 

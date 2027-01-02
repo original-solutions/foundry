@@ -427,6 +427,41 @@ jobs:
       - name: cargo build -p foundry-holder -p foundry-fake-agent --locked
         if: needs.changes.outputs.macos == 'true'
         run: cargo build -p foundry-holder -p foundry-fake-agent --locked
+      # The library and its test build need about 4.5 GB and 8.5 GB, and the runner has 7 GB, so this
+      # builds the library first and the next step does not compile the two at once.
+      - name: cargo test --no-run on the binaries
+        if: needs.changes.outputs.macos == 'true'
+        run: cargo test --no-run -p foundryd -p foundry-holder --locked --bins
+      # Builds what the next step runs, then checks it without asking cargo: each binary is newer than
+      # every tracked file and web/dist, and the two that serve the web UI hold its current bytes.
+      - name: cargo nextest list, and no binary is stale
+        if: needs.changes.outputs.macos == 'true'
+        run: |
+          cargo nextest list -p foundryd -p foundry-holder --locked --lib --bins \
+            --test daemon --test cli --test service --test update --test holder \
+            --list-type binaries-only --message-format json > "$RUNNER_TEMP/binaries.json"
+          python3 - "$RUNNER_TEMP/binaries.json" <<'EOF'
+          import json, os, pathlib, subprocess, sys
+
+          listed = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          debug = pathlib.Path(listed["rust-build-meta"]["target-directory"], "debug")
+          tests = {name: pathlib.Path(test["binary-path"]) for name, test in listed["rust-binaries"].items()}
+          started = [debug / name for name in ("foundryd", "foundry-holder", "foundry-fake-agent")]
+          pages = [path for path in pathlib.Path("web/dist").rglob("*") if path.is_file()]
+          if pathlib.Path("web/dist/index.html") not in pages:
+              sys.exit("web/dist/index.html is missing")
+          tracked = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout
+          inputs = [os.fsdecode(name) for name in tracked.split(b"\0") if name] + pages
+          newest = max(inputs, key=lambda path: os.lstat(path).st_mtime_ns)
+          for binary in [*tests.values(), *started]:
+              if binary.stat().st_mtime_ns <= os.lstat(newest).st_mtime_ns:
+                  sys.exit(f"{binary} is stale: {newest} is newer")
+          for binary in (tests["foundryd"], debug / "foundryd"):
+              held = binary.read_bytes()
+              for page in pages:
+                  if page.read_bytes() not in held:
+                      sys.exit(f"{binary} is stale: it does not embed the current {page}")
+          EOF
       - name: cargo nextest run on the macOS-sensitive tests
         if: needs.changes.outputs.macos == 'true'
         env:

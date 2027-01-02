@@ -59,6 +59,14 @@ The repo also needs a `.dw/config.yml` on its default branch. [Turn a project's 
 
 With `review: review-gate` in that file, or `review_gate: true` and no `review` key while the council's gate is off, a gate that passes does not mark the pull request ready yet. `review` wins over `review_gate`, so `review: off` turns the round off beside `review_gate: true`. The factory first runs one review-gate round on the gated commit, in the gate's own workspace, on the machine that ran the gate. A round that saves 5/5 marks the pull request ready, and the results comment links review-gate's comment. A round with open findings goes back to the build session, as a failed gate does. After `limits.review_rounds` rounds (10 by default) with findings still open, the run is stuck. A round whose open finding ids are exactly the ids of the last round sent back to the build session, in any order, goes back once more, with a message that says the last push did not close them. The next round in a row with those same ids sticks the run as no progress. A round with other, fewer or added ids goes back to the build session. `review: council` and `review: shadow` are in [Review with the council](#review-with-the-council).
 
+### The built-in review
+
+Foundry can run that round itself, with its own reviewers, called personas, in place of the review-gate checkout. It is off for every fleet until someone turns it on, with the **Built-in review** switch in [Settings → Review Gate](settings.md#review-gate). It cannot be turned on while a machine in the list runs a build that does not know it, or is one Foundry has not heard from, and the page names that machine.
+
+With it on, a round needs no checkout and no Python. The gate's workspace goes to any machine that can run a Claude session, has a free gate slot and is inside its limits. Each persona is a read-only session in that workspace, and a checker session then goes through what they found. All of them together hold the one gate slot and count toward no session limit. One you resume after the round is your session, and counts. What happens after the round is the same: the score, the comment on the pull request, the findings that go back to the build session, and the stops. A pull request that was reviewed by review-gate before keeps its findings and their ids.
+
+When a persona or the checker gives no answer that can be read, the round posts nothing and counts as a review that could not run. Turning the built-in review on or off, or changing a prompt, counts from the next review. A review that is tried again keeps the reviewers and prompts it started with.
+
 ## Review with the council
 
 The `review` key in the `factory` block of the default branch's `.dw/config.yml` picks what reviews a pull request after its gate passes:

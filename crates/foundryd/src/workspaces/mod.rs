@@ -122,12 +122,14 @@ use crate::capacity::terminal::{self, Terminal, Turn};
 use crate::clock::Clock;
 use crate::git_auth::NoToken;
 use crate::lock::lock;
+use crate::review_prompts::Prompts;
 use crate::secrets::Secrets;
 use crate::store::{SharedStore, Store, StoreError};
 use crate::terminals::{TerminalError, Terminals};
 
 mod access;
 mod archive;
+pub mod built_in;
 mod changes;
 mod cleanups;
 mod create;
@@ -159,6 +161,8 @@ pub const REVIEW_SCRATCH: &str = ".factory";
 pub const REVIEW_REQUEST: &str = ".factory/review-request.json";
 pub const REVIEW_STATE: &str = ".factory/review-state.json";
 pub const REVIEW_STATE_READ: &str = ".factory/review-state-read.json";
+pub const REVIEW_PAST: &str = ".factory/review-past.json";
+pub const REVIEW_FOUND: &str = ".factory/review-found.json";
 pub const REVIEW_REVIEWED: &str = ".factory/review-reviewed.txt";
 pub const REVIEW_RESULT: &str = ".factory/review-result.txt";
 
@@ -656,6 +660,15 @@ pub struct ReviewSettle {
 
 pub const SETTLED_BY: &str = "foundry-director";
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuiltInReview {
+    pub prompts: Prompts,
+    pub pull_request: String,
+    pub issue: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<String>,
+}
+
 #[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReviewSetup {
@@ -674,6 +687,8 @@ pub struct ReviewSetup {
     pub token: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub settles: Vec<ReviewSettle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_in: Option<BuiltInReview>,
 }
 
 impl fmt::Debug for ReviewSetup {
@@ -689,6 +704,7 @@ impl fmt::Debug for ReviewSetup {
             .field("head", &self.head)
             .field("poster", &self.poster)
             .field("settles", &self.settles)
+            .field("built_in", &self.built_in.is_some())
             .finish_non_exhaustive()
     }
 }

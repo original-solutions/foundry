@@ -89,7 +89,7 @@ mod unsettle;
 mod walk;
 mod whole_suite;
 
-pub(crate) use reviews::Judged;
+pub(crate) use reviews::{Judged, Running};
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 pub(crate) use walk::Walk;
 
@@ -639,6 +639,7 @@ impl Sessions {
     /// logged and nothing is taken up, so the daemon still starts.
     pub async fn adopt(&self) {
         self.inner.adopt().await;
+        self.end_review_seats().await;
     }
 
     /// `POST /hooks/{session}`, the endpoint a session's hooks post to.

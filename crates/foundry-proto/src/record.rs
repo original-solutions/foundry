@@ -172,11 +172,19 @@ impl Session {
     pub fn resumes_a_gate(&self) -> bool {
         self.gate.is_some() && self.resumed_from.is_some()
     }
+
+    pub fn is_review_seat(&self) -> bool {
+        self.review.is_some() && self.resumed_from.is_none()
+    }
 }
 
 impl Record<Session> {
     pub fn is_live(&self) -> bool {
         !self.deleted && !self.body.state.is_ended()
+    }
+
+    pub fn counts_toward_session_limit(&self) -> bool {
+        self.is_live() && !self.body.is_review_seat()
     }
 
     pub fn runs_on(&self, me: MachineId) -> bool {

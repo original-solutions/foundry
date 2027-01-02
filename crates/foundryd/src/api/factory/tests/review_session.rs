@@ -168,6 +168,14 @@ impl crate::api::review_round::RoundHost for Held {
         Box::pin(futures::future::pending())
     }
 
+    fn personas(
+        &self,
+        _: crate::api::review_round::Panel,
+        _: Arc<std::sync::atomic::AtomicBool>,
+    ) -> BoxFuture<'static, Result<crate::review_gate::run::Reviewed, String>> {
+        Box::pin(futures::future::pending())
+    }
+
     fn program(&self) -> std::path::PathBuf {
         "foundryd".into()
     }
@@ -491,4 +499,95 @@ async fn the_state_of_a_commit_with_no_round_is_lost_and_a_bad_commit_is_422() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}
+
+mod built_in_review {
+    use super::*;
+    use crate::review_prompts::{Persona, Prompts};
+    use crate::workspaces::BuiltInReview;
+
+    fn start(prompts: Prompts) -> Bytes {
+        let mut body: serde_json::Value =
+            serde_json::from_slice(&start_body(HEAD, TOKEN, "opus")).unwrap();
+        body["review"]["built_in"] = serde_json::to_value(BuiltInReview {
+            prompts,
+            pull_request: "a title".into(),
+            issue: "an issue".into(),
+            comments: Vec::new(),
+        })
+        .unwrap();
+        Bytes::from(body.to_string())
+    }
+
+    fn with_a_later_persona(on: bool) -> Prompts {
+        let mut prompts = Prompts::built_in();
+        prompts.personas.push(Persona {
+            id: "from-a-later-build".into(),
+            name: "Later".into(),
+            prompt: "Look.".into(),
+            on,
+        });
+        prompts
+    }
+
+    #[tokio::test]
+    async fn a_persona_this_machine_does_not_know_is_refused_only_while_it_is_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+
+        let (status, said) =
+            answer(&api, Worker::Review(id), start(with_a_later_persona(true))).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+        assert!(said.contains("from-a-later-build"), "{said}");
+        assert!(!said.contains(TOKEN), "{said}");
+        assert!(!api.rounds.has(id, HEAD, 1));
+        assert_eq!(prepares(&held), 0);
+
+        let (status, said) =
+            answer(&api, Worker::Review(id), start(with_a_later_persona(false))).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        prepared(&held, 1).await;
+    }
+
+    #[tokio::test]
+    async fn shared_rules_or_a_checker_this_machine_cannot_read_answers_to_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, held, id) = owned(dir.path());
+        let shared = Prompts {
+            shared: "Answer as you like.".into(),
+            ..Prompts::built_in()
+        };
+        let checker = Prompts {
+            checker: "Answer as you like.".into(),
+            ..Prompts::built_in()
+        };
+        for (prompts, named) in [(shared, "the shared rules"), (checker, "the checker")] {
+            let (status, said) = answer(&api, Worker::Review(id), start(prompts)).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{said}");
+            assert!(said.contains(named), "{said}");
+        }
+        assert_eq!(prepares(&held), 0);
+    }
+
+    #[tokio::test]
+    async fn a_start_removes_what_an_earlier_built_in_review_left() {
+        let dir = tempfile::tempdir().unwrap();
+        let (api, _held, id) = owned(dir.path());
+        let worktree = api.workspaces.worktree(id).await.unwrap();
+        let files = [
+            worktree.join(crate::workspaces::REVIEW_PAST),
+            worktree.join(crate::workspaces::REVIEW_FOUND),
+        ];
+        std::fs::create_dir_all(files[0].parent().unwrap()).unwrap();
+        for file in &files {
+            std::fs::write(file, "{}").unwrap();
+        }
+
+        let (status, said) = answer(&api, Worker::Review(id), start(Prompts::built_in())).await;
+
+        assert_eq!(status, StatusCode::ACCEPTED, "{said}");
+        for file in &files {
+            assert!(!file.exists(), "{}", file.display());
+        }
+    }
 }

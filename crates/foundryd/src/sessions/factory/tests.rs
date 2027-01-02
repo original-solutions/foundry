@@ -6282,6 +6282,8 @@ mod council_seat;
 
 mod gate_kept;
 
+mod review_seat;
+
 mod review_session;
 
 mod seat_saved_output {

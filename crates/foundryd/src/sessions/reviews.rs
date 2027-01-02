@@ -35,7 +35,7 @@ pub(super) const STILL_RUNNING: &str =
 #[derive(Default)]
 pub(super) struct Reviews {
     rounds: Mutex<HashMap<(ProjectId, u64), u32>>,
-    running: Mutex<HashSet<WorkspaceId>>,
+    running: Mutex<HashMap<WorkspaceId, usize>>,
     failed: Mutex<HashMap<SessionId, u32>>,
 }
 
@@ -140,11 +140,11 @@ impl Seen {
                 let Some(number) = review.pull_request else {
                     continue;
                 };
-                let finished = review.outcome == Some(ReviewOutcome::Finished);
-                let seen = places
-                    .entry(workspace)
-                    .or_insert((number, review.round, false));
-                seen.2 |= finished;
+                let finished =
+                    (review.outcome == Some(ReviewOutcome::Finished)).then_some(review.round);
+                let (_, last, last_finished) = places.entry(workspace).or_insert((number, 0, None));
+                *last = review.round.max(*last);
+                *last_finished = finished.max(*last_finished);
             }
         }
         let mut seen = Self::default();
@@ -163,13 +163,11 @@ impl Seen {
                 }
             };
             let pull_request = (record.body.project, number);
-            let place = Place { round, workspace };
+            let place = |round| Place { round, workspace };
             seen.of.insert(workspace, pull_request);
             let latest = seen.latest.entry(pull_request).or_default();
-            latest.started = latest.started.max(Some(place));
-            if finished {
-                latest.finished = latest.finished.max(Some(place));
-            }
+            latest.started = latest.started.max(Some(place(round)));
+            latest.finished = latest.finished.max(finished.map(place));
         }
         Ok(seen)
     }
@@ -299,7 +297,13 @@ impl Running {
 
 impl Drop for Running {
     fn drop(&mut self) {
-        lock(&self.inner.reviews.running).remove(&self.workspace);
+        let mut running = lock(&self.inner.reviews.running);
+        if let Some(held) = running.get_mut(&self.workspace) {
+            *held -= 1;
+            if *held == 0 {
+                running.remove(&self.workspace);
+            }
+        }
     }
 }
 
@@ -321,7 +325,9 @@ impl Sessions {
     }
 
     pub fn review_running(&self, workspace: WorkspaceId) -> Running {
-        lock(&self.inner.reviews.running).insert(workspace);
+        *lock(&self.inner.reviews.running)
+            .entry(workspace)
+            .or_insert(0) += 1;
         Running {
             inner: self.inner.clone(),
             workspace,
@@ -393,7 +399,7 @@ impl Sessions {
         let unjudged = self.inner.unjudged(|_| true).await?;
         let running = lock(&self.inner.reviews.running).clone();
         for (id, workspace) in unjudged {
-            if running.contains(&workspace) {
+            if running.contains_key(&workspace) {
                 continue;
             }
             if let Err(error) = self.end_one_forsaken(id).await {

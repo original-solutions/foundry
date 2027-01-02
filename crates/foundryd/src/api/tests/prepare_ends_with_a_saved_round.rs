@@ -99,6 +99,14 @@ impl RoundHost for Saved {
         Box::pin(async {})
     }
 
+    fn personas(
+        &self,
+        _: crate::api::review_round::Panel,
+        _: Arc<std::sync::atomic::AtomicBool>,
+    ) -> BoxFuture<'static, Result<crate::review_gate::run::Reviewed, String>> {
+        Box::pin(async { Err("no persona runs here".to_owned()) })
+    }
+
     fn issue(
         &self,
         _: String,

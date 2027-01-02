@@ -45,6 +45,7 @@ pub mod redraw;
 pub mod removal;
 pub mod review_gate;
 pub mod review_personas;
+pub mod review_prompts;
 pub mod sandbox;
 pub mod schedule;
 mod seats;

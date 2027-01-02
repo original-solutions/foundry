@@ -1,4 +1,4 @@
-# 220. A gate session resumes to read only
+# 221. A gate session resumes to read only
 
 Status: accepted, 2027-01-02
 
