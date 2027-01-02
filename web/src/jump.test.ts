@@ -491,9 +491,9 @@ describe("settled sessions in the palette", () => {
 
 describe("a gate's settled sessions in the palette", () => {
   const NOW = 1_800_000_000_000;
-  const judged = (id: string, run: string, part: string, name?: string): AnyRecord[] => {
-    const r = session(ME, id, "w1", `t-${id}`, "finished", { since: NOW - 60_000, name });
-    return [terminal(ME, `t-${id}`, "w1", "exited", { deleted: true }), { ...r, body: { ...r.body, conversation: `c-${id}`, gate: { run, k: 1, part, head: "68a0f0c" } } } as AnyRecord];
+  const judged = (id: string, run: string, part: string, name?: string, w = "w1"): AnyRecord[] => {
+    const r = session(ME, id, w, `t-${id}`, "finished", { since: NOW - 60_000, name });
+    return [terminal(ME, `t-${id}`, w, "exited", { deleted: true }), { ...r, body: { ...r.body, conversation: `c-${id}`, gate: { run, k: 1, part, head: "68a0f0c" } } } as AnyRecord];
   };
   const run = "original-solutions__foundry__3001__1";
   const all = () =>
@@ -505,7 +505,8 @@ describe("a gate's settled sessions in the palette", () => {
           ...judged("s1", run, "criteria"),
           ...judged("s2", run, "review"),
           ...judged("s3", run, "council", "shipping risk"),
-          ...judged("s4", "original-solutions__foundry__ENG-7__1", "unknown"),
+          ...judged("s4", "original-solutions__foundry__ENG-7__1", "unknown", undefined, "w2"),
+          workspace(ME, "w2", "fac/ENG-7-1-g1", { deleted: true }),
         ],
         settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }] }),
         {},
