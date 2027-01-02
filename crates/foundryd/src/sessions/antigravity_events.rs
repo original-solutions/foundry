@@ -1138,6 +1138,16 @@ mod tests {
             }
 
             #[test]
+            fn a_stop_after_an_idle_that_asked_nothing_is_still_read() {
+                let folder = Folder::new();
+                let mut events = in_a_turn(Some(7));
+                let (hook, _) = events.translate(idle_at(Some(8))).unwrap();
+                assert_eq!(hook, Hook::Interrupt);
+                let (hook, _) = events.translate(stop(&folder, "an answer")).unwrap();
+                assert_eq!(hook, Hook::Stop);
+            }
+
+            #[test]
             fn one_turn_fails_once_and_the_next_is_read_as_usual() {
                 let folder = Folder::new();
                 let mut events = in_a_turn(Some(7));
