@@ -11,6 +11,7 @@ import { plural } from "../labels";
 import { projectSpot } from "../landing";
 import { lostFocus } from "../Modal";
 import { useShell } from "../pages";
+import { chipShape } from "../projectTone";
 import { ResumeButton, ResumePanel, useRunResume } from "../ResumeRun";
 import { type Context, useTerminalActions } from "../TerminalMenu";
 import { agoText } from "../trail";
@@ -24,13 +25,11 @@ import { type Goes, kindWord, rowOf, TONE } from "./needText";
 import { type FlowCard as Placed, type FlowWorkspace, overLimitSession } from "./place";
 import { stripLabel } from "./SlotsStrip";
 
-const CHIP = "rounded px-[5px] py-0.5 font-flow-mono text-[10px] leading-[normal] font-semibold";
-
 export function AlertHead({ item, onIssue, projectChip, machines }: { item: AttentionItem; onIssue: () => void; projectChip: ReactNode; machines: string[] }) {
   const issue = issueNumber(item.issue_url);
   return (
     <div className="flex items-center gap-1.5 leading-[normal]">
-      {item.project ? projectChip : <span className={`${CHIP} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name, machines)}</span>}
+      {item.project ? projectChip : <span className={`${chipShape} bg-(--flow-raised) text-(--flow-muted)`}>{stripLabel(item.machine_name, machines)}</span>}
       <span className="font-flow-mono text-[11px] text-(--flow-muted)">{kindWord(item)}</span>
       {issue !== undefined && item.issue_url && (
         <a href={item.issue_url} target="_blank" rel="noreferrer" onClick={onIssue} className="font-flow-mono text-[11px] text-(--flow-muted) hover:underline">

@@ -1,6 +1,6 @@
 # 212. A review persona is a seat, and the gate's own code holds the checker
 
-Status: accepted, 2027-01-01. Amended by [ADR 0216](0216-a-review-keeps-the-engine-and-texts-it-started-with.md): the factory uses the review while **Built-in review** is on, edits reach it through the start call, and a restart ends the sessions of a review
+Status: accepted, 2027-01-01. Amended by [ADR 0218](0218-a-review-keeps-the-engine-and-texts-it-started-with.md): the factory uses the review while **Built-in review** is on, edits reach it through the start call, and a restart ends the sessions of a review
 
 ## Context
 

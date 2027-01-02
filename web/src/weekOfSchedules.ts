@@ -31,7 +31,7 @@ export interface Week {
 const MINUTES_A_DAY = 24 * 60;
 const weekdays: Day[] = ["mon", "tue", "wed", "thu", "fri"];
 
-function daysOf(when: When): Day[] {
+export function daysOf(when: When): Day[] {
   switch (when.every) {
     case "day":
       return days.map((d) => d.day);

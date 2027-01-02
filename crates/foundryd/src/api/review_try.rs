@@ -11,11 +11,12 @@ use axum::extract::{Path as UrlPath, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use foundry_proto::ids::WorkspaceId;
+use foundry_proto::record::ReviewSession;
 use futures::FutureExt as _;
 use tokio::sync::oneshot;
 
 use super::error::Body;
-use super::live_review::LiveReview;
+use super::live_review::{LiveReview, ended};
 use super::session_job::Failed;
 use super::{Api, ApiError, created, parse_id};
 use crate::lock::lock;
@@ -129,6 +130,10 @@ impl Tries {
             .into_iter()
             .flatten()
             .collect();
+        let round = match asked.pull_request {
+            Some(number) => self.sessions.next_round(asked.project, number).await?,
+            None => 1,
+        };
         let workspace = self
             .workspaces
             .create_held(
@@ -147,11 +152,21 @@ impl Tries {
             ));
         }
         let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
+        let running = sessions.review_running(workspace);
         let host = LiveReview {
             workspaces: self.workspaces.clone(),
             sessions: self.sessions.clone(),
             project: asked.project,
             of: None,
+            review: ReviewSession {
+                pull_request: asked.pull_request,
+                round,
+                persona: String::new(),
+                head: asked.head.clone(),
+                outcome: None,
+            },
+            started: Arc::default(),
         };
         let copies = self.copies.join(workspace.to_string());
         self.jobs.begin(workspace, |stopped| async move {
@@ -186,12 +201,14 @@ impl Tries {
                 }
                 Err(failed) => Err(failed.said(STOPPED)),
             };
+            let finished = reviewed.is_ok() && !stopped.load(Ordering::Relaxed);
             if let Err(error) = crate::removal::gone(tokio::fs::remove_dir_all(&copies).await) {
                 tracing::warn!(%workspace, error = %redact(&error.to_string()), "a tried review's copies were not removed");
             }
             if !stopped.load(Ordering::Relaxed) {
                 put_away(&workspaces, workspace).await;
             }
+            ended(sessions, running, finished).await;
             reviewed
         });
         Ok(workspace)

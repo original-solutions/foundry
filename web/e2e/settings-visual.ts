@@ -26,13 +26,14 @@ export interface Comparison {
   layer?: string;
   reference?: Leave<string>;
   app?: (pane: Locator) => Leave<Locator>;
+  hover?: (pane: Locator) => Locator;
   timeout?: number;
 }
 
-export function settingsTest({ frames, api, snapshot, now }: { frames: string[]; api: Api; snapshot: Snapshot; now: number }) {
+export function settingsTest({ frames, api, snapshot, events = [], now }: { frames: string[]; api: Api; snapshot: Snapshot; events?: unknown[]; now: number }) {
   const test = base.extend<{ guard: Guard }>({
     guard: async ({ page }, provide) => {
-      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot] });
+      const guard = await own(page, { pages: themedPages(references, frames), answer: fromApi(api), events: [snapshot, ...events] });
       await provide(guard);
       guard.check();
     },
@@ -69,14 +70,20 @@ export function leaveOut(page: Page, { remove = [], blank = [] }: Leave<string>)
     ({ remove, blank }) => {
       const wrong: string[] = [];
       const find = (path: string) => {
-        const found = document.querySelectorAll<HTMLElement>(
-          path
-            .split("/")
-            .map((name) => `[data-pencil-name="${name}"]`)
-            .join(" "),
-        );
-        if (found.length !== 1) wrong.push(`${path}: ${found.length}`);
-        return found.length === 1 ? found[0]! : undefined;
+        const [, layers = path, nth = "1", count = "1"] = /^(.*)#(\d+) of (\d+)$/.exec(path) ?? [];
+        const names = layers.split(/(?<! )\/(?! )/);
+        const up = names.at(-1) === "..";
+        const matches = [
+          ...document.querySelectorAll<HTMLElement>(
+            (up ? names.slice(0, -1) : names)
+              .map((name) => `:is([data-pencil-name="${name}"],[data-icon-name="${name}"])`)
+              .join(" "),
+          ),
+        ];
+        const outermost = matches.filter((layer) => !matches.some((other) => other !== layer && other.contains(layer)));
+        const found = up ? outermost.flatMap((layer) => layer.parentElement ?? []) : outermost;
+        if (found.length !== Number(count)) wrong.push(`${path}: ${found.length}`);
+        return found.length === Number(count) ? found[Number(nth) - 1] : undefined;
       };
       const removed = remove.map(find);
       const blanked = blank.map(find);
@@ -143,7 +150,7 @@ async function fitWindow(page: Page, pane: Locator, wanted: { width: number; hei
   }
 }
 
-export async function compareSettings(page: Page, guard: Guard, { theme, frame, open, name = frame, layer = "Page", reference = {}, app, timeout }: Comparison) {
+export async function compareSettings(page: Page, guard: Guard, { theme, frame, open, name = frame, layer = "Page", reference = {}, app, hover, timeout }: Comparison) {
   await page.setViewportSize(WINDOW);
   const drawn = await openReference(page, guard, theme, frame, layer);
   expect(await leaveOut(page, reference), "the layers the reference does not hold exactly once").toEqual([]);
@@ -154,6 +161,7 @@ export async function compareSettings(page: Page, guard: Guard, { theme, frame, 
   await fitWindow(page, pane, expected.box);
   await leaveOutOfApp(app?.(pane) ?? {});
   await settle(page, guard);
+  await hover?.(pane).hover();
 
   const stem = `${name}-${theme}`;
   snapshotOf(renders, `${stem}.png`, expected.png);

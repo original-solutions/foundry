@@ -144,7 +144,8 @@ pub const PROJECT_LOGIN_SINCE: u16 = 96;
 pub const DIRECTOR_MESSAGE_SINCE: u16 = 97;
 pub const ANTIGRAVITY_ACCOUNTS_SINCE: u16 = 98;
 pub const SCHEDULED_CREATE_SINCE: u16 = 99;
-pub const BUILT_IN_REVIEW_SINCE: u16 = 100;
+pub const CODEX_PLANS_SINCE: u16 = 100;
+pub const BUILT_IN_REVIEW_SINCE: u16 = 101;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewerKinds {
@@ -2608,12 +2609,23 @@ mod scheduled_create {
 }
 
 #[cfg(test)]
+mod codex_plans {
+    use super::*;
+
+    #[test]
+    fn a_plan_that_pays_for_factory_work_follows_the_scheduled_create() {
+        assert_eq!(CODEX_PLANS_SINCE, SCHEDULED_CREATE_SINCE + 1);
+        const { assert!(PROTOCOL >= CODEX_PLANS_SINCE) };
+    }
+}
+
+#[cfg(test)]
 mod built_in_review {
     use super::*;
 
     #[test]
     fn the_built_in_review_is_the_newest_thing_this_build_speaks() {
-        assert_eq!(BUILT_IN_REVIEW_SINCE, SCHEDULED_CREATE_SINCE + 1);
+        assert_eq!(BUILT_IN_REVIEW_SINCE, CODEX_PLANS_SINCE + 1);
         assert_eq!(PROTOCOL, BUILT_IN_REVIEW_SINCE);
     }
 }

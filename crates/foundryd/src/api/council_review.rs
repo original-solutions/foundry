@@ -12,8 +12,8 @@ use tokio::time::Instant;
 use super::diff_facts::{FACTS_LIMIT, facts, fill, git, run};
 use super::live_seat;
 use super::session_job::{
-    self, Failed, Look, Running, Unprepared, first_lines, holds_result, plain_factory, put_result,
-    remove_stale, write_new,
+    self, Failed, Look, Running, Unprepared, clear_result, first_lines, holds_result,
+    plain_factory, put_result, write_new,
 };
 use crate::factory::council::{
     self, BodyParts, COUNCIL_BODY_PATH, COUNCIL_PATCH_PATH, Ids, Next, NoVerdict, Site, Verdict,
@@ -295,8 +295,7 @@ pub(crate) async fn prepare_in(
     if held(worktree, &files.head, &files.run).await {
         return Ok(Prepared::Held);
     }
-    remove_stale(worktree, RESULT_PATH).await?;
-    remove_stale(worktree, RESULT_WRITING).await?;
+    clear_result(worktree, RESULT_PATH, RESULT_WRITING).await?;
     crate::removal::gone(tokio::fs::remove_dir_all(copies).await)
         .map_err(|error| format!("the council's old copy cannot be removed: {error}"))?;
     let mut copy = Scratch {
@@ -1604,7 +1603,10 @@ mod live_codex_account {
             let id = AccountId::random();
             let directory = self.gate.root().join("accounts").join(id.to_string());
             std::fs::create_dir_all(&directory).unwrap();
-            let identity = IdentityKey::new("key", label);
+            let identity = match kind {
+                AccountKind::Subscription => IdentityKey::new("chatgpt", label),
+                _ => IdentityKey::new("key", label),
+            };
             self.secrets
                 .set(&crate::accounts::key_name(id), &format!("sk-{label}"))
                 .unwrap();
@@ -1646,8 +1648,12 @@ mod live_codex_account {
         }
 
         async fn ready(&self) -> Result<(), Refused> {
+            self.ready_on(None).await
+        }
+
+        async fn ready_on(&self, account: Option<IdentityKey>) -> Result<(), Refused> {
             LiveCouncil::new(self.gate.workspaces.clone(), self.gate.sessions.clone())
-                .provider_ready(Provider::Codex, None)
+                .provider_ready(Provider::Codex, account)
                 .await
         }
     }
@@ -1660,17 +1666,55 @@ mod live_codex_account {
         assert_eq!(machine.ready().await, Ok(()));
     }
 
+    #[cfg(unix)]
     #[tokio::test]
-    async fn a_machine_with_only_a_plan_refuses_with_the_sentence_that_asks_for_a_key() {
+    async fn a_machine_with_only_a_plan_lets_the_council_start_unless_the_plan_is_failed() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        for (status, said) in [
+            (AccountStatus::Ready, None),
+            (
+                AccountStatus::Failed,
+                Some(
+                    "plan has completed no turn on this machine since it was added or since the vendor refused it. Try again, or check the account with its vendor.",
+                ),
+            ),
+        ] {
+            let machine = Machine::new().await;
+            let codex = machine.gate.root().join("codex");
+            std::fs::write(&codex, "#!/bin/sh\nexit 0\n").unwrap();
+            std::fs::set_permissions(&codex, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let login = machine.gate.sessions.login();
+            login.set_codex(vec![codex.display().to_string()]);
+            machine.account(AccountKind::Subscription, "plan", status);
+
+            let refused = said.map(|said| Refused::Account(said.into()));
+            assert_eq!(machine.ready().await.err(), refused, "{status:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_machine_with_no_codex_account_refuses_and_says_so() {
         let machine = Machine::new().await;
-        machine.account(AccountKind::Subscription, "plan", AccountStatus::Ready);
 
         assert_eq!(
             machine.ready().await,
             Err(Refused::Account(
-                "Codex factory work needs an OpenAI API key or an endpoint on this machine.".into()
+                "No Codex account is on this machine.".into()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn a_named_account_is_the_one_checked_whatever_the_first_is() {
+        let machine = Machine::new().await;
+        let first = machine.account(AccountKind::ApiKey, "first", AccountStatus::Failed);
+        let named = machine.account(AccountKind::ApiKey, "named", AccountStatus::Ready);
+        machine.ordered(vec![first.clone(), named.clone()]);
+
+        assert_eq!(machine.ready_on(Some(named)).await, Ok(()));
+        assert!(machine.ready_on(Some(first)).await.is_err());
+        assert!(machine.ready().await.is_err());
     }
 
     #[tokio::test]
@@ -4856,14 +4900,12 @@ mod tests {
         }
 
         #[test]
-        fn a_codex_seat_with_no_key_or_endpoint_waits_with_the_sentence_that_says_what_to_add() {
-            let failed = Failed::Session(Refusal::NoFactoryKey.refused("", "box"));
+        fn a_codex_seat_with_no_account_waits_with_the_sentence_that_says_so() {
+            let failed = Failed::Session(Refusal::NoAccount(Provider::Codex).refused("", "box"));
 
             assert_eq!(
                 refused(failed, Provider::Codex),
-                Refused::Account(
-                    "Codex factory work needs an OpenAI API key or an endpoint on box.".to_owned()
-                )
+                Refused::Account("No Codex account is on box.".to_owned())
             );
         }
     }

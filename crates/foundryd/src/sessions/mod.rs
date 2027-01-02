@@ -78,15 +78,18 @@ pub mod message;
 mod opened;
 mod project_login;
 pub mod result_line;
+mod reviews;
 pub mod state;
 #[cfg(test)]
 mod tests;
 pub mod told;
+mod transcripts;
 pub mod turns;
 mod unsettle;
 mod walk;
 mod whole_suite;
 
+pub(crate) use reviews::Running;
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 pub(crate) use walk::Walk;
 
@@ -183,6 +186,8 @@ pub enum SessionError {
     GitSetup(#[from] factory::GitRefused),
     #[error("sessions: a step run apart from its caller did not finish: {0}")]
     Interrupted(#[from] tokio::task::JoinError),
+    #[error("the session is kept, because its transcript was not deleted: {0}")]
+    TranscriptKept(String),
     #[error("a scheduled session never starts with factory options")]
     ScheduledFactory,
 }
@@ -326,6 +331,7 @@ struct Inner {
     walk: Walk,
     live: Mutex<HashMap<SessionId, Arc<Live>>>,
     unsettle: unsettle::Turns,
+    reviews: reviews::Reviews,
     #[cfg(test)]
     launch_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
@@ -346,6 +352,7 @@ struct Live {
     /// file when a daemon takes the session up. Never logged.
     given: Vec<String>,
     account_dir: Option<PathBuf>,
+    on_a_plan: bool,
     /// The body of the session's newest record. Held across each write of the record, so one
     /// session's writes never cross.
     body: tokio::sync::Mutex<Session>,
@@ -433,6 +440,7 @@ impl Sessions {
                 walk: Walk::default(),
                 live: Mutex::default(),
                 unsettle: Mutex::default(),
+                reviews: reviews::Reviews::default(),
                 #[cfg(test)]
                 launch_gate: tokio::sync::Mutex::new(()),
                 #[cfg(test)]
@@ -853,6 +861,7 @@ impl Inner {
             token,
             given: given_values.clone(),
             account_dir: bound.as_ref().map(|bound| PathBuf::from(&bound.directory)),
+            on_a_plan: bound.as_ref().is_some_and(|bound| !bound.identity.is_key()),
             body: tokio::sync::Mutex::new(Session {
                 provider: agent.provider(),
                 id,
@@ -866,7 +875,7 @@ impl Inner {
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),
                     None => factory
-                        .is_none_or(|f| f.run.is_some())
+                        .is_none_or(|f| f.run.is_some() || f.review.is_some())
                         .then(|| worktree.to_string_lossy().into_owned()),
                 },
                 conversation: resume.map(|resume| resume.conversation.clone()),
@@ -877,6 +886,7 @@ impl Inner {
                 origin: choice.origin,
                 director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
                 cut_off: false,
+                review: factory.and_then(|f| f.review.clone()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -1326,16 +1336,12 @@ impl Inner {
                     "this Codex session has no account on record, so it cannot be resumed.".into(),
                 ));
             }
-            None if parts.factory.is_some() => {
-                let named = parts.factory.and_then(|launch| launch.account.as_ref());
-                self.login
-                    .choose_codex_for_factory_work(named, choice.try_again)
-                    .await?
-            }
             None => {
-                self.login
-                    .choose_codex(choice.account.as_ref(), choice.try_again)
-                    .await?
+                let named = match parts.factory {
+                    Some(launch) => launch.account.as_ref(),
+                    None => choice.account.as_ref(),
+                };
+                self.login.choose_codex(named, choice.try_again).await?
             }
         };
         let shared = self.on_store(|store| store.settings_shared()).await?;
@@ -2311,6 +2317,10 @@ impl Inner {
                 .account
                 .as_ref()
                 .map(|bound| PathBuf::from(&bound.directory)),
+            on_a_plan: session
+                .account
+                .as_ref()
+                .is_some_and(|bound| !bound.identity.is_key()),
             body: tokio::sync::Mutex::new(session),
             activity: watch::Sender::new(Instant::now()),
             started: watch::Sender::new(started),
@@ -4058,6 +4068,7 @@ mod names_an_update_drops {
             run: None,
             suite_elsewhere: false,
             account: None,
+            review: None,
         };
         let (argv, env) = launch.command(&cli(), "opus", Some(&build));
         let mut names = dropped_by(&argv);

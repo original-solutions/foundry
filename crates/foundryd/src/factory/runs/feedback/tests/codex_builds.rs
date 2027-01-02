@@ -95,6 +95,53 @@ fn a_round_of_a_codex_run_starts_on_codex_after_settings_leave_it() {
     assert_eq!(launched, ("gpt-5.5-codex".to_owned(), "medium".to_owned()));
 }
 
+mod a_chatgpt_plan_pays {
+    use super::*;
+    use foundry_proto::factory::{AccountKind, AccountRecord};
+
+    fn on_a_plan(status: AccountStatus) -> FleetViewBuilder {
+        fleet()
+            .held(
+                m1(),
+                holds_codex(AgentCan {
+                    can: true,
+                    why: None,
+                    account_only: false,
+                }),
+            )
+            .account(AccountRecord {
+                kind: AccountKind::Subscription,
+                ..codex_key(m1(), status)
+            })
+    }
+
+    #[test]
+    fn a_round_starts_on_a_ready_plan() {
+        let mut world = asked_of(&[ON_CODEX]);
+        world.rig.view = on_a_plan(AccountStatus::Ready).build();
+        assert!(matches!(go(&world), FeedbackStep::Decided { .. }));
+        world.rig.worker.on_create(Ok(fresh()));
+        assert_eq!(go(&world), FeedbackStep::Preparing(Wait::Workspace));
+        workspace_ready(&mut world, on_a_plan(AccountStatus::Ready));
+        world.rig.worker.on_start_session(Ok(round_session()));
+        assert!(matches!(go(&world), FeedbackStep::Started { .. }));
+        assert_eq!(world.rig.worker.started_providers(), [Provider::Codex]);
+    }
+
+    #[test]
+    fn a_round_waits_on_a_failed_plan_and_names_it() {
+        let mut world = asked_of(&[ON_CODEX]);
+        world.rig.view = on_a_plan(AccountStatus::Failed).build();
+        match go(&world) {
+            FeedbackStep::Waiting { reason } => {
+                assert!(reason.contains("main is Failed"), "{reason}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(world.rig.worker.started_providers().is_empty());
+    }
+}
+
 #[test]
 fn a_round_of_a_codex_run_waits_when_no_machine_can_build_on_codex() {
     let mut world = asked_of(&[ON_CODEX]);
@@ -129,7 +176,7 @@ fn a_round_of_a_claude_run_stays_on_claude_after_settings_turn_to_codex() {
 
 #[test]
 fn a_refused_round_on_codex_ends_with_the_workers_sentence_and_no_second_start() {
-    let refusal = "Codex factory work needs an OpenAI API key or an endpoint on mac.";
+    let refusal = "No Codex account is on mac.";
     let mut world = asked_of(&[ON_CODEX]);
     world.rig.view = machine(true).build();
     go(&world);

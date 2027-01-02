@@ -178,13 +178,13 @@ The names and numbers in them are sample data. The Flow frames show only what th
 - Three constants. Each refuses what it gates while a listed machine is below it. `REVIEW_PERSONAS_SINCE` gates saving personas. `BUILT_IN_REVIEW_SINCE`, raised by the issue that makes it work, gates turning `built_in` on and a review's placement. `REVIEW_NOW_SINCE` gates a review by hand.
 - The review's start call gains the shared rules, the checker's prompt and every built-in persona, each with an id, a name, a prompt and whether it is on, so that a repo that turns test integrity on gets the coordinator's prompt for it. A call without them is a review by the Python program.
 - A session's record says which pull request, round and persona it is for.
-- Turning `built_in` on or off counts from the next review. A retry of a review keeps its engine and its texts ([ADR 216](../adr/0216-a-review-keeps-the-engine-and-texts-it-started-with.md)).
+- Turning `built_in` on or off counts from the next review. A retry of a review keeps its engine and its texts ([ADR 218](../adr/0218-a-review-keeps-the-engine-and-texts-it-started-with.md)).
 
 ## Proof
 
 The new prompts have not been measured yet. The built-in review replaces the old one only when it does at least as well on the same pull requests.
 
-`foundryd review-round try` runs one review of a given head through the machine's daemon, and prints it. It reads no token and posts nothing. It runs the default prompts of the installed build, whatever Settings says, and `--persona <id>` runs only the ones named: `.review.md` then turns on and adds none. It is run by hand, because it spends model calls, on:
+`foundryd review-round try` runs one review of a given head through the machine's daemon, and prints it. It reads no token and posts nothing. It runs the default prompts of the installed build, whatever Settings says, and `--persona <id>` runs only the ones named: `.review.md` then turns on and adds none. `--pull-request <number>` says which pull request the review is of: its sessions can then be resumed, and once it finishes, those of that pull request's earlier reviews are deleted. Without it, no later review could replace this one, so its sessions are not kept and cannot be resumed. It is run by hand, because it spends model calls, on:
 
 - 20 merged foundry pull requests, each at the head of its first review-gate round, half of them with a finding that was later fixed. Prompts may be changed between these runs;
 - 11 small branches with one planted defect each, one for each persona, with that persona on;

@@ -505,6 +505,8 @@ pub enum WorkspaceError {
     MovedOn { branch: String, head: String },
     #[error("its worktree is not on branch {0} with every commit on a remote")]
     OffUpstream(String),
+    #[error("its worktree is no longer at {0}, the commit its review read")]
+    OffReview(String),
     #[error("GitHub could not say whether branch {0} has a pull request")]
     PullRequestUnknown(String),
     #[error("these build caches could not be moved aside: {}", .0.join(", "))]
@@ -1357,8 +1359,22 @@ impl Workspaces {
         folder: Option<String>,
     ) -> Result<Restored, WorkspaceError> {
         let inner = self.inner.clone();
-        self.locked(id, async move { inner.restore(id, folder).await })
+        self.locked(id, async move { inner.restore(id, folder, None).await })
             .await
+    }
+
+    pub async fn restore_at(
+        &self,
+        id: WorkspaceId,
+        folder: Option<String>,
+        head: String,
+    ) -> Result<Restored, WorkspaceError> {
+        let inner = self.inner.clone();
+        self.locked(
+            id,
+            async move { inner.restore(id, folder, Some(&head)).await },
+        )
+        .await
     }
 
     /// Closes the workspace's terminals, removes its worktree and its files folder

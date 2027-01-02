@@ -1,19 +1,21 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use foundry_proto::factory::Provider;
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::{ReviewOutcome, ReviewSession};
 use futures::future::BoxFuture;
 
 use super::live_seat;
-use crate::review_gate::run::{ReviewHost, STOPPED};
+use crate::review_gate::run::{Opening, ReviewHost, STOPPED};
 use crate::seats::{FailedTurn, Look, Refused, SeatHost, Unsent};
-use crate::sessions::Sessions;
-use crate::sessions::factory::GateStart;
+use crate::sessions::factory::{GateStart, REVIEW_EFFORT};
 use crate::sessions::message::Message;
+use crate::sessions::{Running, Sessions};
+
 use crate::workspaces::Workspaces;
 
 const MODEL: &str = "opus";
-const EFFORT: &str = "high";
 const NAME_CHARS: usize = 60;
 
 pub(super) struct LiveReview {
@@ -21,6 +23,19 @@ pub(super) struct LiveReview {
     pub(super) sessions: Arc<Sessions>,
     pub(super) project: ProjectId,
     pub(super) of: Option<(u64, u32)>,
+    pub(super) review: ReviewSession,
+    pub(super) started: Arc<AtomicBool>,
+}
+
+pub(super) async fn ended(sessions: Arc<Sessions>, running: Running, finished: bool) {
+    running
+        .ended(if finished {
+            ReviewOutcome::Finished
+        } else {
+            ReviewOutcome::Incomplete
+        })
+        .await;
+    tokio::spawn(async move { sessions.expire_reviews().await });
 }
 
 fn named(of: Option<(u64, u32)>, who: &str) -> String {
@@ -32,12 +47,12 @@ fn named(of: Option<(u64, u32)>, who: &str) -> String {
 }
 
 impl SeatHost for LiveReview {
-    type Start = String;
+    type Start = Opening;
 
     fn start_seat(
         &self,
         workspace: WorkspaceId,
-        name: String,
+        opening: Opening,
         first: Message,
     ) -> BoxFuture<'static, Result<SessionId, Refused>> {
         let workspaces = self.workspaces.clone();
@@ -45,18 +60,28 @@ impl SeatHost for LiveReview {
         let start = GateStart {
             project: self.project,
             model: MODEL.to_owned(),
-            effort: EFFORT.to_owned(),
+            effort: REVIEW_EFFORT.to_owned(),
             run: None,
         };
-        let name = named(self.of, &name);
+        let name = named(self.of, &opening.name);
+        let review = ReviewSession {
+            persona: opening.persona,
+            ..self.review.clone()
+        };
+        let started = self.started.clone();
         Box::pin(async move {
-            live_seat::start(&workspaces, workspace, move |worktree| async move {
+            let after = sessions.clone();
+            let seat = live_seat::start(&workspaces, workspace, move |worktree| async move {
                 sessions
-                    .start_seat(workspace, &worktree, Provider::Claude, &name, start, first)
+                    .start_review_seat(workspace, &worktree, &name, start, first, review)
                     .await
             })
             .await
-            .map_err(|failed| failed.refused(Provider::Claude, STOPPED))
+            .map_err(|failed| failed.refused(Provider::Claude, STOPPED))?;
+            if !started.swap(true, Ordering::Relaxed) {
+                tokio::spawn(async move { after.expire_reviews().await });
+            }
+            Ok(seat)
         })
     }
 

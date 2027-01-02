@@ -29,17 +29,18 @@ test("the Flow board and the top bar are light in the light theme, and an open t
   expect(await background(well)).toBe("rgb(8, 9, 10)");
 });
 
-test("each theme preview draws its top bar in its own theme, whatever the page's theme", async ({ page }) => {
+test("each theme preview draws its page and its top bar in its own theme, whatever the page's theme", async ({ page }) => {
   for (const theme of ["light", "dark"] as const) {
     await page.addInitScript((value) => localStorage.setItem("foundry.theme", value), theme);
     await page.goto(`${process.env.FOUNDRY_E2E_URL}/settings/appearance`);
     await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-    for (const [name, look, colour] of [
-      ["Dark", "dark", "rgb(14, 15, 17)"],
-      ["Light", "light", "rgb(245, 246, 247)"],
+    for (const [name, look, ground, top] of [
+      ["Dark", "dark", "rgb(14, 15, 17)", "rgb(21, 23, 26)"],
+      ["Light", "light", "rgb(245, 246, 247)", "rgb(255, 255, 255)"],
     ] as const) {
-      const bar = page.getByRole("radio", { name, exact: true }).locator(`[data-look="${look}"] [class*="bg-(--flow-bg)"]`).first();
-      expect(await background(bar), `${look} preview's top bar under the ${theme} theme`).toBe(colour);
+      const preview = page.getByRole("radio", { name, exact: true }).locator(`[data-look="${look}"] [class*="bg-(--set-bg)"]`);
+      expect(await background(preview), `${look} preview's page under the ${theme} theme`).toBe(ground);
+      expect(await background(preview.locator('[class*="bg-(--set-card)"]').first()), `${look} preview's top bar under the ${theme} theme`).toBe(top);
     }
   }
 });

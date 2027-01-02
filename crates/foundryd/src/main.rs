@@ -34,7 +34,7 @@ enum ReviewRoundCommand {
             It runs through this machine's daemon, reads no GitHub token and posts nothing. \
             To stop it, archive the workspace it names when it starts."
     )]
-    Try(review_gate::command::TryArgs),
+    Try(Box<review_gate::command::TryArgs>),
 }
 
 #[derive(Subcommand)]

@@ -460,7 +460,7 @@ pub(super) async fn answered(
     let on_codex_for_the_factory =
         live.provider == Provider::Codex && lock(&inner.factory).marks.contains_key(&live.id);
     let failed = on_codex_for_the_factory
-        .then(|| codex_failed_turn(&payload))
+        .then(|| codex_failed_turn(&payload, live.on_a_plan))
         .flatten();
     let turn_failed = failed.is_some();
     let payload = failed.unwrap_or(payload);
@@ -2118,8 +2118,16 @@ async fn apply(
     let factory = lock(&inner.factory).marks.contains_key(&live.id);
     let ran_command = said.ran_command && live.body.lock().await.state != SessionState::Starting;
     let seat = matches!(live.provider, Provider::Codex | Provider::Grok);
+    let records_it = {
+        let body = live.body.lock().await;
+        let kept_review = body
+            .review
+            .as_ref()
+            .is_some_and(|review| review.pull_request.is_some());
+        seat || body.run.is_some() || (kept_review && body.conversation.is_none())
+    };
     let captured = match &said.prompted {
-        Some(prompted) if factory && (seat || live.body.lock().await.run.is_some()) => Some((
+        Some(prompted) if factory && records_it => Some((
             prompted.conversation.as_str(),
             prompted.transcript.as_deref(),
         )),
@@ -2229,6 +2237,13 @@ const CODEX_PASSING_TEXTS: [&str; 3] = [
 
 const CODEX_SPENT_QUOTA: &str = "Quota exceeded. Check your plan and billing details.";
 
+const CODEX_PLAN_LIMITS: [&str; 4] = [
+    " usage limit ",
+    " usage limits ",
+    " plan limit ",
+    " plan limits ",
+];
+
 const CODEX_SHORT_WINDOWS: [&str; 3] = [" per second ", " per minute ", " per hour "];
 
 const CODEX_TIME_FOLLOWS: [&str; 3] = [" retry in ", " retry after ", " try again in "];
@@ -2240,7 +2255,7 @@ const CODEX_SHORT_TIMES: [&str; 8] = [
 const CODEX_STATUS_FOLLOWS: [&str; 2] =
     ["unexpected status ", "exceeded retry limit, last status: "];
 
-fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
+fn codex_failed_turn(payload: &serde_json::Value, on_a_plan: bool) -> Option<serde_json::Value> {
     let text = |key: &str| payload.get(key).and_then(serde_json::Value::as_str);
     let own_thread = text("thread_id").is_some_and(|thread| text("session_id") == Some(thread));
     let failed = Hook::from_codex_payload(payload) == Some(Hook::PostModelRequest)
@@ -2254,17 +2269,18 @@ fn codex_failed_turn(payload: &serde_json::Value) -> Option<serde_json::Value> {
             "transcript_path": payload["transcript_path"],
             "model": payload["model"],
             "turn_id": payload["turn_id"],
-            "error": codex_api_error(text("error"), &CODEX_PASSING_TEXTS),
+            "error": codex_api_error(text("error"), &CODEX_PASSING_TEXTS, on_a_plan),
         })
     })
 }
 
-fn codex_api_error(message: Option<&str>, passing_texts: &[&str]) -> &'static str {
+fn codex_api_error(message: Option<&str>, passing_texts: &[&str], on_a_plan: bool) -> &'static str {
     let [refused, unpaid] = REFUSED;
     let message = message.unwrap_or_default();
     match codex_status(message) {
         Some(401 | 403) => refused,
         Some(402) => unpaid,
+        _ if on_a_plan && says_the_plan_is_at_its_limit(message) => unpaid,
         Some(429) if says_the_quota_is_spent(message) => unpaid,
         None if message == CODEX_SPENT_QUOTA => unpaid,
         Some(429 | 500..=599) => SERVER_ERROR,
@@ -2286,6 +2302,12 @@ fn codex_status(message: &str) -> Option<u16> {
         .find_map(|before| message.strip_prefix(before))?;
     let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
     (digits.len() == 3).then(|| digits.parse().ok()).flatten()
+}
+
+fn says_the_plan_is_at_its_limit(message: &str) -> bool {
+    let said = message.split(", url: ").next().unwrap_or_default();
+    let words = spaced_words(said);
+    CODEX_PLAN_LIMITS.iter().any(|text| words.contains(text))
 }
 
 fn says_the_quota_is_spent(message: &str) -> bool {
@@ -5421,7 +5443,7 @@ mod codex_failed_turn {
          thread or clear earlier history before retrying.";
 
     fn read(message: &str) -> &'static str {
-        codex_api_error(Some(message), &CODEX_PASSING_TEXTS)
+        codex_api_error(Some(message), &CODEX_PASSING_TEXTS, false)
     }
 
     fn failed_request() -> Value {
@@ -5461,6 +5483,69 @@ mod codex_failed_turn {
             "Quota exceeded. Check your plan and billing details.",
         ] {
             assert_eq!(read(message), "billing_error", "{message}");
+        }
+    }
+
+    mod a_plan_that_has_reached_its_limit {
+        use super::*;
+
+        fn read(message: &str) -> &'static str {
+            codex_api_error(Some(message), &CODEX_PASSING_TEXTS, true)
+        }
+
+        #[test]
+        fn is_never_read_from_what_the_vendor_of_a_key_or_an_endpoint_says() {
+            for message in [
+                "unexpected status 429 Too Many Requests: usage limit of 60 requests per minute reached, try again in 20 seconds",
+                "unexpected status 503 Service Unavailable: usage limit service is down",
+            ] {
+                assert_eq!(super::read(message), "server_error", "{message}");
+            }
+            assert_eq!(super::read("You've hit your usage limit."), "unknown");
+        }
+
+        #[test]
+        fn is_a_billing_error_with_any_status_or_none() {
+            for message in [
+                "You\u{2019}ve hit your usage limit. Upgrade to Pro or try again in 2 hours.",
+                "You've hit your usage limit.",
+                "usage_limit_reached",
+                "You have reached the usage limits of this week.",
+                "Your plan limit is reached.",
+                "You are over your plan limits, which reset in 20 minutes.",
+                "unexpected status 429 Too Many Requests: The usage limit has been reached, url: http://localhost/responses",
+                "unexpected status 400 Bad Request: usage_limit_reached",
+                "stream disconnected before completion: You\u{2019}ve hit your usage limit.",
+            ] {
+                assert_eq!(read(message), "billing_error", "{message}");
+            }
+        }
+
+        #[test]
+        fn is_not_read_from_a_bare_429_a_rate_limit_or_an_address() {
+            for message in [
+                "exceeded retry limit, last status: 429 Too Many Requests",
+                "unexpected status 429 Too Many Requests: rate_limit_exceeded",
+                "unexpected status 429 Too Many Requests: Rate limit reached for requests. Limit 3, used 3, requested 1.",
+                "unexpected status 429 Too Many Requests: Slow down., url: http://localhost/usage/limit/responses",
+            ] {
+                assert_eq!(read(message), "server_error", "{message}");
+            }
+            for message in [
+                "Your usage is unlimited",
+                "The limit of this plan is unknown",
+                "unexpected status 400 Bad Request: Bad., url: http://localhost/usage_limit/responses",
+            ] {
+                assert_eq!(read(message), "unknown", "{message}");
+            }
+        }
+
+        #[test]
+        fn is_still_a_failed_sign_in_when_the_status_says_so() {
+            assert_eq!(
+                read("unexpected status 401 Unauthorized: Sign in to see your usage limit."),
+                "authentication_failed"
+            );
         }
     }
 
@@ -5513,17 +5598,17 @@ mod codex_failed_turn {
     fn only_the_exact_texts_of_the_list_passed_in_are_a_server_error() {
         let lost = "the line went dead";
         assert_eq!(
-            codex_api_error(Some(lost), &["other", lost]),
+            codex_api_error(Some(lost), &["other", lost], false),
             "server_error"
         );
-        assert_eq!(codex_api_error(Some(lost), &[]), "unknown");
+        assert_eq!(codex_api_error(Some(lost), &[], false), "unknown");
         assert_eq!(
-            codex_api_error(Some("the line went dead."), &[lost]),
+            codex_api_error(Some("the line went dead."), &[lost], false),
             "unknown"
         );
         for recorded in CODEX_PASSING_TEXTS {
             assert_eq!(
-                codex_api_error(Some(recorded), &[]),
+                codex_api_error(Some(recorded), &[], false),
                 "unknown",
                 "{recorded}"
             );
@@ -5543,7 +5628,10 @@ mod codex_failed_turn {
         ] {
             assert_eq!(read(message), "unknown", "{message}");
         }
-        assert_eq!(codex_api_error(None, &CODEX_PASSING_TEXTS), "unknown");
+        assert_eq!(
+            codex_api_error(None, &CODEX_PASSING_TEXTS, false),
+            "unknown"
+        );
     }
 
     #[test]
@@ -5561,7 +5649,7 @@ mod codex_failed_turn {
     fn the_failed_turn_keeps_its_kind_and_not_the_message() {
         let payload = failed_request();
         assert_eq!(
-            codex_failed_turn(&payload),
+            codex_failed_turn(&payload, false),
             Some(json!({
                 "hook_event_name": "StopFailure",
                 "session_id": payload["session_id"],
@@ -5586,13 +5674,13 @@ mod codex_failed_turn {
         ] {
             let mut payload = failed_request();
             payload[key] = value.clone();
-            assert_eq!(codex_failed_turn(&payload), None, "{key}: {value}");
+            assert_eq!(codex_failed_turn(&payload, false), None, "{key}: {value}");
         }
         let mut payload = failed_request();
         for key in ["thread_id", "session_id"] {
             payload.as_object_mut().unwrap().remove(key);
         }
-        assert_eq!(codex_failed_turn(&payload), None);
+        assert_eq!(codex_failed_turn(&payload, false), None);
     }
 
     fn failure(kind: &str, error: &str, attempt: Value) -> Value {
@@ -5604,7 +5692,7 @@ mod codex_failed_turn {
     }
 
     fn api_error(payload: &Value) -> Option<Value> {
-        codex_failed_turn(payload).map(|turn| turn["error"].clone())
+        codex_failed_turn(payload, false).map(|turn| turn["error"].clone())
     }
 
     const LOST: &str = "Connection failed: error sending request";
@@ -5683,7 +5771,7 @@ mod codex_cut_off_answer {
     ];
 
     fn read(message: &str) -> &'static str {
-        codex_api_error(Some(message), &CODEX_PASSING_TEXTS)
+        codex_api_error(Some(message), &CODEX_PASSING_TEXTS, false)
     }
 
     #[test]
@@ -5775,7 +5863,7 @@ mod codex_cut_off_answer {
                 payload["status"] = json!("failed");
                 payload["kind"] = json!(kind);
                 payload["error"] = json!(message);
-                let turn = codex_failed_turn(&payload).unwrap();
+                let turn = codex_failed_turn(&payload, false).unwrap();
                 assert_eq!(turn["error"], json!("server_error"), "{kind} {message}");
                 assert!(!turn.to_string().contains("stream disconnected"), "{turn}");
             }

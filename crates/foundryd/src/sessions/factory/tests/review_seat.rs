@@ -1,15 +1,25 @@
+use foundry_proto::record::ReviewSession;
 use foundry_proto::settings::CouncilLens;
 
 use super::*;
 
 const IDLE: &str = "- hook: {event: SessionStart}\n- wait_prompt\n- wait_input\n";
 
+fn of_a_review() -> ReviewSession {
+    ReviewSession {
+        pull_request: Some(12),
+        round: 3,
+        persona: "security".into(),
+        head: "a".repeat(40),
+        outcome: None,
+    }
+}
+
 async fn review_seat(f: &Fx, workspace: WorkspaceId, project: ProjectId) -> SessionId {
     f.sessions
-        .start_seat(
+        .start_review_seat(
             workspace,
             f.worktree.path(),
-            Provider::Claude,
             "PR #12 round 3: Security",
             GateStart {
                 project,
@@ -18,6 +28,7 @@ async fn review_seat(f: &Fx, workspace: WorkspaceId, project: ProjectId) -> Sess
                 run: None,
             },
             f.line(),
+            of_a_review(),
         )
         .await
         .unwrap()
@@ -31,11 +42,13 @@ async fn shown(f: &Fx, id: SessionId) {
 fn a_review_seat_is_told_from_a_council_seat_by_its_mark() {
     let project = ProjectId::random();
 
-    let review = GateKind::review_seat(Provider::Claude, project);
+    let review = GateKind::review_seat(project, of_a_review());
+    let resumed = GateKind::review(project, of_a_review());
     let council = GateKind::council(Provider::Claude, project, None);
 
     assert_eq!(review.mark, Mark::of(project, MarkKind::ReviewSeat));
     assert_eq!(council.mark.kind, None);
+    assert_eq!(resumed.mark.kind, None);
     assert!(review.args.reads_checked());
     assert_eq!(
         Mark::read(&format!("{project}\nreview-seat\n")),

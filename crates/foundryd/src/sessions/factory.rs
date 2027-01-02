@@ -25,6 +25,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{IdentityKey, Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
+use foundry_proto::record::ReviewSession;
 use foundry_proto::settings::{AddedLens, CouncilLens, LensSeat, SharedSettings};
 use foundry_proto::state::SessionState;
 use futures::future::BoxFuture;
@@ -43,6 +44,8 @@ use crate::terminals::TerminalError;
 
 /// The name of the mark file in a factory session's folder.
 pub(super) const MARK: &str = "factory";
+
+pub const REVIEW_EFFORT: &str = "high";
 const DIRECTOR_OWNER: &str = "director";
 
 /// The name of the file beside the mark that holds the session's workspace.
@@ -442,6 +445,7 @@ pub(super) struct FactoryLaunch {
     pub suite_elsewhere: bool,
     pub builder: String,
     pub account: Option<IdentityKey>,
+    pub review: Option<ReviewSession>,
 }
 
 struct GateKind {
@@ -449,6 +453,7 @@ struct GateKind {
     args: FactoryArgs,
     provider: Provider,
     account: Option<IdentityKey>,
+    review: Option<ReviewSession>,
 }
 
 impl GateKind {
@@ -458,6 +463,7 @@ impl GateKind {
             args,
             provider: Provider::Claude,
             account: None,
+            review: None,
         }
     }
 
@@ -470,13 +476,21 @@ impl GateKind {
             args: FactoryArgs::Council,
             provider,
             account,
+            review: None,
         }
     }
 
-    fn review_seat(provider: Provider, project: ProjectId) -> Self {
+    fn review(project: ProjectId, review: ReviewSession) -> Self {
+        Self {
+            review: Some(review),
+            ..Self::council(Provider::Claude, project, None)
+        }
+    }
+
+    fn review_seat(project: ProjectId, review: ReviewSession) -> Self {
         Self {
             mark: Mark::of(project, MarkKind::ReviewSeat),
-            ..Self::council(provider, project, None)
+            ..Self::review(project, review)
         }
     }
 
@@ -503,6 +517,7 @@ impl GateKind {
             checks,
             suite_elsewhere: false,
             account: self.account,
+            review: self.review,
         }
     }
 }
@@ -1650,6 +1665,9 @@ pub(super) async fn resumed_seat(
             ));
         }
     }
+    if let Some(review) = &resume.review {
+        return resumed_review(inner, worktree, resume.workspace, review.clone()).await;
+    }
     let Some(account) = &resume.account else {
         return Ok(None);
     };
@@ -1702,6 +1720,32 @@ pub(super) async fn resumed_seat(
         })?;
     let seat = GateKind::council(resume.provider, project, None);
     Ok(Some(seat.launch(effort, generation, None, None)))
+}
+
+async fn resumed_review(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    workspace: WorkspaceId,
+    review: ReviewSession,
+) -> Result<Option<FactoryLaunch>, SessionError> {
+    let generation = inner.ends_so_far(workspace);
+    may_start(inner, worktree, None).await?;
+    let project = inner
+        .on_store(move |store| store.workspace(workspace))
+        .await?
+        .map(|record| record.body.project)
+        .ok_or_else(|| {
+            SessionError::Refused(
+                "this review session's workspace has no record, so it cannot be resumed.".into(),
+            )
+        })?;
+    let seat = GateKind::review(project, review);
+    Ok(Some(seat.launch(
+        REVIEW_EFFORT.to_owned(),
+        generation,
+        None,
+        None,
+    )))
 }
 
 async fn may_start(
@@ -1787,6 +1831,7 @@ async fn local_launch(
         run: start.run,
         suite_elsewhere: start.suite_elsewhere,
         account: None,
+        review: None,
     })
 }
 
@@ -1998,16 +2043,16 @@ impl Sessions {
             .await
     }
 
-    pub async fn start_seat(
+    pub async fn start_review_seat(
         &self,
         workspace: WorkspaceId,
         worktree: &Path,
-        provider: Provider,
         name: &str,
         start: GateStart,
         first: Message,
+        review: ReviewSession,
     ) -> Result<SessionId, SessionError> {
-        let kind = GateKind::review_seat(provider, start.project);
+        let kind = GateKind::review_seat(start.project, review);
         self.start_named(workspace, worktree, name, start, first, kind)
             .await
     }
@@ -2036,7 +2081,7 @@ impl Sessions {
     ) -> Result<(), SessionError> {
         self.inner
             .login
-            .choose_codex_for_factory_work(account, false)
+            .choose_codex(account, false)
             .await
             .map(drop)
     }
@@ -2136,6 +2181,7 @@ impl Sessions {
                 comment: None,
                 suite_elsewhere: false,
                 account: None,
+                review: None,
             };
             inner
                 .start_kind(

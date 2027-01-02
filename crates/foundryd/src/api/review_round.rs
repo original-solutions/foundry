@@ -1,17 +1,18 @@
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
+use foundry_proto::record::ReviewSession;
 use futures::future::BoxFuture;
 use tokio::process::Command;
 
 use super::jobs::Jobs;
-use super::live_review::LiveReview;
-use super::session_job::{end_or_warn, remove_stale, start_unless_stopped, write_new};
+use super::live_review::{LiveReview, ended};
+use super::session_job::{end_or_warn, remove_all, start_unless_stopped, write_new};
 use crate::factory::messages::{Message, review_session_again, review_session_first};
 use crate::factory::worker::{ReviewRead, ReviewStart, ReviewState};
 use crate::lock::lock;
@@ -363,13 +364,28 @@ impl RoundHost for LiveHost {
         panel: Panel,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<Reviewed, String>> {
-        let host = LiveReview {
-            workspaces: self.workspaces.clone(),
-            sessions: self.sessions.clone(),
-            project: panel.project,
-            of: Some((panel.pr, panel.round)),
-        };
+        let workspaces = self.workspaces.clone();
+        let sessions = self.sessions.clone();
         Box::pin(async move {
+            let round = sessions
+                .next_round(panel.project, panel.pr)
+                .await
+                .map_err(|error| redact(&error.to_string()))?;
+            let running = sessions.review_running(panel.workspace);
+            let host = LiveReview {
+                workspaces,
+                sessions: sessions.clone(),
+                project: panel.project,
+                of: Some((panel.pr, panel.round)),
+                review: ReviewSession {
+                    pull_request: Some(panel.pr),
+                    round,
+                    persona: String::new(),
+                    head: panel.head.clone(),
+                    outcome: None,
+                },
+                started: Arc::default(),
+            };
             let asked = Asked {
                 workspace: panel.workspace,
                 checkout: &panel.worktree,
@@ -385,7 +401,10 @@ impl RoundHost for LiveHost {
                 last_ran: panel.last_ran,
                 times: Times::default(),
             };
-            review(host, asked, &stopped).await
+            let reviewed = review(host, asked, &stopped).await;
+            let finished = reviewed.is_ok() && !stopped.load(Ordering::Relaxed);
+            ended(sessions, running, finished).await;
+            reviewed
         })
     }
 
@@ -689,17 +708,15 @@ async fn run(job: Job) {
 const TOUCHED: &str = "the review session changed the round's request or state";
 
 async fn put_away(worktree: &Path) -> Result<(), String> {
-    for path in [
+    let own = [
         REVIEW_REQUEST,
         REVIEW_STATE,
         REVIEW_STATE_READ,
         REVIEW_PAST,
         REVIEW_FOUND,
         REVIEW_REVIEWED,
-    ] {
-        remove_stale(worktree, path).await?;
-    }
-    Ok(())
+    ];
+    remove_all(worktree, &own).await
 }
 
 fn lost(job: &Job, why: &str) {
@@ -3788,6 +3805,69 @@ mod tests {
                 assert_eq!(issuer.issues().len(), 1, "{:?}", issuer.calls());
                 assert_eq!(issuer.revokes().len(), 1, "{:?}", issuer.calls());
             }
+        }
+    }
+
+    mod how_a_built_in_review_ended {
+        use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, Session};
+        use foundry_proto::state::SessionState;
+
+        use super::*;
+        use crate::api::council_review::review_base_fetch::{Gate, MISSING};
+
+        #[tokio::test]
+        async fn one_that_broke_off_takes_its_round_and_marks_its_sessions_incomplete() {
+            let gate = Gate::new().await;
+            let session = Session {
+                workspace: gate.workspace,
+                state: SessionState::Finished,
+                review: Some(ReviewSession {
+                    pull_request: Some(12),
+                    round: 1,
+                    persona: "security".into(),
+                    head: HEAD.into(),
+                    outcome: None,
+                }),
+                ..Session::fixture()
+            };
+            let id = session.id;
+            gate.store
+                .lock()
+                .unwrap()
+                .write_own(|version| {
+                    AnyRecord::Session(Record {
+                        owner: gate.me,
+                        version,
+                        deleted: false,
+                        body: session,
+                    })
+                })
+                .unwrap();
+            let host = LiveHost::new(gate.workspaces.clone(), gate.sessions.clone());
+            let panel = Panel {
+                workspace: gate.workspace,
+                project: gate.project,
+                pr: 12,
+                round: 1,
+                worktree: gate.worktree.clone(),
+                copies: gate.worktree.join("copies"),
+                base: MISSING.into(),
+                head: MISSING.into(),
+                since: None,
+                last_ran: None,
+                words: Words::default(),
+                earlier: Vec::new(),
+                prompts: Prompts::built_in(),
+            };
+
+            assert!(host.personas(panel, Arc::default()).await.is_err());
+
+            let held = gate.store.lock().unwrap().session(id).unwrap().unwrap();
+            assert_eq!(
+                held.body.review.and_then(|review| review.outcome),
+                Some(ReviewOutcome::Incomplete)
+            );
+            assert_eq!(gate.sessions.next_round(gate.project, 12).await.unwrap(), 3);
         }
     }
 

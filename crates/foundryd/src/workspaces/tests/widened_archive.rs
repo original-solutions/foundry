@@ -126,19 +126,28 @@ impl Widening {
         terminal: TerminalId,
         state: SessionState,
     ) -> SessionId {
-        let session = SessionId::random();
-        let mut store = self.setup.store.lock().unwrap();
-        let record = AnyRecord::Session(Record {
-            owner: self.setup.me,
-            version: store.own_next_version().unwrap(),
-            deleted: false,
-            body: Session {
-                id: session,
+        self.put_session(
+            false,
+            Session {
                 workspace: id,
                 terminal,
                 model: "claude-opus-5-5".into(),
                 state,
                 ..Session::fixture()
+            },
+        )
+    }
+
+    fn put_session(&self, deleted: bool, body: Session) -> SessionId {
+        let session = SessionId::random();
+        let mut store = self.setup.store.lock().unwrap();
+        let record = AnyRecord::Session(Record {
+            owner: self.setup.me,
+            version: store.own_next_version().unwrap(),
+            deleted,
+            body: Session {
+                id: session,
+                ..body
             },
         });
         store.apply(&record, self.setup.me).unwrap();
@@ -760,4 +769,114 @@ async fn a_sampled_refusal_names_unpushed_commits_by_hash_without_their_subjects
         sampled[0].reason
     );
     assert!(t.live(id));
+}
+
+mod reviewed_without_a_branch {
+    use foundry_proto::record::{ReviewOutcome, ReviewSession};
+
+    use super::*;
+
+    async fn restored(t: &Widening) -> (WorkspaceId, PathBuf) {
+        let checkout = tempfile::tempdir().unwrap();
+        let bare = t.remote.bare.to_string_lossy().into_owned();
+        git(checkout.path(), &["clone", "-q", &bare, "."]);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+            git(checkout.path(), &["config", key, value]);
+        }
+        git(
+            checkout.path(),
+            &["commit", "-q", "--allow-empty", "-m", "on no remote"],
+        );
+        let head = git(checkout.path(), &["rev-parse", "HEAD"])
+            .trim()
+            .to_owned();
+        let id = t
+            .setup
+            .workspaces
+            .create_held(t.remote.project, "try", &head, Vec::new(), checkout.path())
+            .await
+            .unwrap();
+        let worktree = t
+            .setup
+            .workspaces
+            .start_in(id, |folder| async move { Ok::<_, WorkspaceError>(folder) })
+            .await
+            .unwrap();
+        let folder = Some(worktree.to_string_lossy().into_owned());
+        t.setup.workspaces.archive(id, true).await.unwrap();
+        let back = t.setup.workspaces.restore_at(id, folder, head.clone());
+        assert_eq!(back.await.unwrap(), Restored::Ready);
+        t.put_session(
+            true,
+            Session {
+                workspace: id,
+                review: Some(ReviewSession {
+                    pull_request: Some(7),
+                    round: 1,
+                    persona: "security".into(),
+                    head,
+                    outcome: Some(ReviewOutcome::Finished),
+                }),
+                ..Session::fixture()
+            },
+        );
+        t.put_session(
+            true,
+            Session {
+                workspace: id,
+                ..Session::fixture()
+            },
+        );
+        (id, worktree)
+    }
+
+    #[tokio::test]
+    async fn one_made_again_for_a_resume_goes_after_a_quiet_day() {
+        let t = Widening::new();
+        let (id, worktree) = restored(&t).await;
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert!(!t.live(id), "{:?}", t.sampled());
+        assert!(!worktree.exists());
+    }
+
+    #[tokio::test]
+    async fn one_holding_a_persons_commit_or_file_is_kept() {
+        for commit in [true, false] {
+            let t = Widening::new();
+            let (id, worktree) = restored(&t).await;
+            if commit {
+                git(&worktree, &["commit", "-q", "--allow-empty", "-m", "mine"]);
+            } else {
+                std::fs::write(worktree.join("mine.txt"), "mine").unwrap();
+            }
+            let mut tidy = t.tidy("[]");
+
+            t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+            assert!(t.live(id), "a commit: {commit}");
+            assert!(worktree.exists());
+            assert_eq!(t.refused(), [id]);
+        }
+    }
+
+    #[tokio::test]
+    async fn one_moved_to_another_pushed_commit_is_kept() {
+        let t = Widening::new();
+        let (id, worktree) = restored(&t).await;
+        git(&worktree, &["checkout", "-q", "--detach", "HEAD~1"]);
+        let last_change = t.setup.workspaces.inner.last_change(id).await.unwrap();
+
+        let refused = t
+            .setup
+            .workspaces
+            .archive_quiet(id, QuietArchive::Unshipped { last_change }, Vec::new)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(refused, WorkspaceError::OffReview(_)), "{refused}");
+        assert!(worktree.exists());
+    }
 }

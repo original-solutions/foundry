@@ -92,6 +92,7 @@ fn launch() -> FactoryLaunch {
         run: None,
         suite_elsewhere: false,
         account: None,
+        review: None,
     }
 }
 
@@ -233,6 +234,7 @@ mod permission_requests {
             transcript: None,
             account: None,
             provider: Provider::Claude,
+            review: None,
         };
 
         for (start, kind, refuses) in [
