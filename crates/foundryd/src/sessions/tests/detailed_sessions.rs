@@ -97,6 +97,7 @@ fn launch(args: factory::FactoryArgs) -> factory::FactoryLaunch {
         suite_elsewhere: false,
         account: None,
         review: None,
+        gate: None,
     }
 }
 
@@ -112,6 +113,7 @@ fn resume() -> Resume {
         account: None,
         provider: Provider::Claude,
         review: None,
+        gate: None,
     }
 }
 

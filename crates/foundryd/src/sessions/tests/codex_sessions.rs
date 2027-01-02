@@ -261,6 +261,7 @@ impl Codex {
             account: body.account.clone(),
             provider: body.provider,
             review: None,
+            gate: None,
         };
         (body, resume)
     }
@@ -483,6 +484,7 @@ mod builds {
             account: ended.account.clone(),
             provider: Provider::Codex,
             review: None,
+            gate: None,
         };
         let (second, _) =
             c.f.sessions
@@ -697,6 +699,7 @@ mod seats {
             effort: "high".into(),
             account,
             added: None,
+            repo: None,
         }
     }
 

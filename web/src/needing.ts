@@ -1,5 +1,6 @@
 import type { Step } from "./api";
 import { cardKey, heldCard, waitCard } from "./cards";
+import { gateMadeAgain } from "./factory";
 import { needingRows, type MachineView, type Row, type WorkspaceView } from "./fleet";
 import type { Glyph } from "./labels";
 import { lanes } from "./lanes";
@@ -24,7 +25,7 @@ export function rowDismissed(workspace: WorkspaceView, row: Row, dismissed: stri
 
 export function needing(machines: MachineView[], dismissed: string[] = []): Needing[] {
   const needs = lanes(machines).find((l) => l.lane === "needs")?.cards ?? [];
-  return needs.flatMap((card) =>
+  return needs.filter((card) => !gateMadeAgain(card.workspace.name)).flatMap((card) =>
     needingRows(card.workspace, card.rows.filter((row) => !rowDismissed(card.workspace, row, dismissed))).map((row) => ({ terminal: row.terminal, workspace: card.workspace.name, name: row.name, glyph: row.glyph, label: row.label, fullLabel: row.fullLabel, now: row.now })),
   );
 }

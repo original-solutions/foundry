@@ -265,6 +265,7 @@ impl Shop {
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
             review: None,
+            gate: None,
         }
     }
 }

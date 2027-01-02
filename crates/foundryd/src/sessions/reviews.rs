@@ -3,6 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use foundry_proto::factory::{Provider, RunId};
 use foundry_proto::ids::{MachineId, ProjectId, SessionId, WorkspaceId};
 use foundry_proto::record::{AnyRecord, Record, ReviewOutcome, ReviewSession, Session};
 
@@ -14,6 +15,19 @@ use crate::store::{SessionRows, Store, StoreError, UnreadableSession};
 
 pub(super) const DELETED_A_PASS: usize = 50;
 pub(super) const FAILED_A_PASS: usize = 100;
+
+pub(crate) enum Judged {
+    Review {
+        head: String,
+    },
+    Gate {
+        workspace: WorkspaceId,
+        head: Option<String>,
+        run: RunId,
+        k: u32,
+    },
+}
+
 const CLAUDE_KEEPS_FOR: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub(super) const STILL_RUNNING: &str =
     "its review is still running; it can be resumed once the review has ended";
@@ -320,13 +334,27 @@ impl Sessions {
         }
     }
 
-    pub async fn reviewed_head(&self, id: SessionId) -> Result<Option<String>, SessionError> {
+    pub(crate) async fn judged(&self, id: SessionId) -> Result<Option<Judged>, SessionError> {
         self.inner
             .on_store(move |store| {
-                Ok(store
-                    .session(id)?
-                    .and_then(|record| record.body.review)
-                    .map(|review| review.head))
+                Ok(store.session(id)?.and_then(|record| {
+                    let Session {
+                        review,
+                        gate,
+                        provider,
+                        workspace,
+                        ..
+                    } = record.body;
+                    if let Some(review) = review {
+                        return Some(Judged::Review { head: review.head });
+                    }
+                    gate.map(|gate| Judged::Gate {
+                        workspace,
+                        head: (provider == Provider::Claude).then_some(gate.head),
+                        run: gate.run,
+                        k: gate.k,
+                    })
+                }))
             })
             .await
     }

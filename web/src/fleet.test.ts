@@ -1317,6 +1317,20 @@ describe("fleet and settled sessions", () => {
     expect(machine.workspaces[0].ended).toEqual({ model: "opus", state: "finished", since: NOW - 1000 });
   });
 
+  it("keeps a gate's settled session in its workspace's ended slot, and lists it with the issue and the part it judged", () => {
+    const gate = { run: "original-solutions__foundry__3001__1", k: 1, part: "criteria", head: "68a0f0c" };
+    const ended = talked(session(ME, "s1", "w1", "t1", "finished", { version: 3, since: NOW - 1000 }));
+    const records = [
+      sample(ME, 1),
+      workspace(ME, "w1", "fac/3001-1-g1"),
+      terminal(ME, "t1", "w1", "exited", { deleted: true, version: 4 }),
+      { ...ended, body: { ...ended.body, gate } } as AnyRecord,
+    ];
+    const [machine] = view(records);
+    expect(machine.workspaces[0].ended).toEqual({ model: "opus", state: "finished", since: NOW - 1000 });
+    expect(machine.settled?.map((s) => [s.id, s.gate])).toEqual([["s1", "gate #3001 · criteria"]]);
+  });
+
   it("lists a session whose workspace was archived, with the deleted workspace's name", () => {
     const records = [
       sample(ME, 1),

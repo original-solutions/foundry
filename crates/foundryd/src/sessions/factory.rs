@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use foundry_proto::factory::{IdentityKey, Provider, RunId};
 use foundry_proto::ids::{ProjectId, SessionId, TerminalId, WorkspaceId};
-use foundry_proto::record::ReviewSession;
+use foundry_proto::record::{GatePart, GateSession, ReviewSession};
 use foundry_proto::settings::{AddedLens, CouncilLens, LensSeat, SharedSettings};
 use foundry_proto::state::SessionState;
 use futures::future::BoxFuture;
@@ -137,6 +137,7 @@ pub struct CouncilStart {
     pub model: String,
     pub effort: String,
     pub account: Option<IdentityKey>,
+    pub repo: Option<String>,
 }
 
 impl CouncilStart {
@@ -173,6 +174,7 @@ impl CouncilStart {
                     model,
                     effort,
                     account: seat.account.clone(),
+                    repo: None,
                 }
             })
             .collect()
@@ -203,11 +205,12 @@ pub(super) enum MarkKind {
     HandOff,
     Conversation,
     ReleaseManager,
+    ResumedGate,
     ReviewSeat,
 }
 
 impl MarkKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 10] = [
         Self::Build,
         Self::Gate,
         Self::Review,
@@ -216,6 +219,7 @@ impl MarkKind {
         Self::HandOff,
         Self::Conversation,
         Self::ReleaseManager,
+        Self::ResumedGate,
         Self::ReviewSeat,
     ];
 
@@ -229,6 +233,7 @@ impl MarkKind {
             Self::HandOff => "hand-off",
             Self::Conversation => "conversation",
             Self::ReleaseManager => "release-manager",
+            Self::ResumedGate => "resumed-gate",
             Self::ReviewSeat => "review-seat",
         }
     }
@@ -286,6 +291,7 @@ impl Mark {
                 | MarkKind::Gate
                 | MarkKind::Review
                 | MarkKind::ReleaseManager
+                | MarkKind::ResumedGate
                 | MarkKind::ReviewSeat,
             )
             | None => false,
@@ -446,6 +452,7 @@ pub(super) struct FactoryLaunch {
     pub builder: String,
     pub account: Option<IdentityKey>,
     pub review: Option<ReviewSession>,
+    pub gate: Option<GateSession>,
 }
 
 struct GateKind {
@@ -454,6 +461,7 @@ struct GateKind {
     provider: Provider,
     account: Option<IdentityKey>,
     review: Option<ReviewSession>,
+    judges: Option<(String, GatePart)>,
 }
 
 impl GateKind {
@@ -464,6 +472,14 @@ impl GateKind {
             provider: Provider::Claude,
             account: None,
             review: None,
+            judges: None,
+        }
+    }
+
+    fn judging(self, repo: Option<String>, part: GatePart) -> Self {
+        Self {
+            judges: repo.map(|repo| (repo, part)),
+            ..self
         }
     }
 
@@ -477,6 +493,7 @@ impl GateKind {
             provider,
             account,
             review: None,
+            judges: None,
         }
     }
 
@@ -518,6 +535,7 @@ impl GateKind {
             suite_elsewhere: false,
             account: self.account,
             review: self.review,
+            gate: None,
         }
     }
 }
@@ -1668,6 +1686,9 @@ pub(super) async fn resumed_seat(
     if let Some(review) = &resume.review {
         return resumed_review(inner, worktree, resume.workspace, review.clone()).await;
     }
+    if let (Provider::Claude, Some(gate)) = (resume.provider, &resume.gate) {
+        return resumed_gate(inner, worktree, resume.workspace, gate.clone()).await;
+    }
     let Some(account) = &resume.account else {
         return Ok(None);
     };
@@ -1718,8 +1739,57 @@ pub(super) async fn resumed_seat(
                 "this council seat's workspace has no record, so it cannot be resumed.".into(),
             )
         })?;
-    let seat = GateKind::council(resume.provider, project, None);
-    Ok(Some(seat.launch(effort, generation, None, None)))
+    let mut seat = GateKind::council(resume.provider, project, None);
+    if resume.gate.is_some() {
+        seat.mark = Mark::of(project, MarkKind::ResumedGate);
+    }
+    let mut launch = seat.launch(effort, generation, None, None);
+    launch.gate.clone_from(&resume.gate);
+    Ok(Some(launch))
+}
+
+async fn resumed_gate(
+    inner: &Arc<Inner>,
+    worktree: &Path,
+    workspace: WorkspaceId,
+    gate: GateSession,
+) -> Result<Option<FactoryLaunch>, SessionError> {
+    let generation = inner.ends_so_far(workspace);
+    may_start(inner, worktree, None).await?;
+    let project = inner
+        .on_store(move |store| store.workspace(workspace))
+        .await?
+        .map(|record| record.body.project)
+        .ok_or_else(|| {
+            SessionError::Refused(
+                "this gate session's workspace has no record, so it cannot be resumed.".into(),
+            )
+        })?;
+    let mut seat = GateKind::council(Provider::Claude, project, None);
+    seat.mark = Mark::of(project, MarkKind::ResumedGate);
+    let mut launch = seat.launch(REVIEW_EFFORT.to_owned(), generation, None, None);
+    launch.gate = Some(gate);
+    Ok(Some(launch))
+}
+
+async fn gate_judged(
+    inner: &Arc<Inner>,
+    workspace: WorkspaceId,
+    worktree: &Path,
+    judges: Option<(String, GatePart)>,
+) -> Option<GateSession> {
+    let (repo, part) = judges?;
+    let record = inner
+        .on_store(move |store| store.workspace(workspace))
+        .await
+        .inspect_err(|error| tracing::warn!(%workspace, %error, "a gate's workspace was not read"))
+        .ok()??;
+    let (run, k) = crate::gate_number::read(&repo, &record.body.name)?;
+    let head = crate::git_copy::head(worktree)
+        .await
+        .inspect_err(|error| tracing::warn!(%workspace, %error, "a gate's head was not read"))
+        .ok()?;
+    Some(GateSession { run, k, part, head })
 }
 
 async fn resumed_review(
@@ -1832,6 +1902,7 @@ async fn local_launch(
         suite_elsewhere: start.suite_elsewhere,
         account: None,
         review: None,
+        gate: None,
     })
 }
 
@@ -1952,7 +2023,8 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Gate);
-        let kind = GateKind::claude(mark, FactoryArgs::Local);
+        let repo = start.run.as_ref().map(|run| run.repo().to_owned());
+        let kind = GateKind::claude(mark, FactoryArgs::Local).judging(repo, GatePart::Criteria);
         self.start_gate_kind(workspace, worktree, start, first, kind)
             .await
     }
@@ -1962,10 +2034,11 @@ impl Sessions {
         workspace: WorkspaceId,
         worktree: &Path,
         start: GateStart,
+        repo: Option<String>,
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let mark = Mark::of(start.project, MarkKind::Review);
-        let kind = GateKind::claude(mark, FactoryArgs::Watching);
+        let kind = GateKind::claude(mark, FactoryArgs::Watching).judging(repo, GatePart::Review);
         self.start_gate_kind(workspace, worktree, start, first, kind)
             .await
     }
@@ -2031,14 +2104,15 @@ impl Sessions {
         first: Message,
     ) -> Result<SessionId, SessionError> {
         let name = start.label.replace('_', " ");
-        let (provider, account) = (start.provider, start.account);
+        let (provider, account, repo) = (start.provider, start.account, start.repo);
         let start = GateStart {
             project: start.project,
             model: start.model,
             effort: start.effort,
             run: None,
         };
-        let kind = GateKind::council(provider, start.project, account);
+        let kind =
+            GateKind::council(provider, start.project, account).judging(repo, GatePart::Council);
         self.start_named(workspace, worktree, &name, start, first, kind)
             .await
     }
@@ -2182,6 +2256,7 @@ impl Sessions {
                 suite_elsewhere: false,
                 account: None,
                 review: None,
+                gate: None,
             };
             inner
                 .start_kind(
@@ -2352,7 +2427,9 @@ impl Sessions {
         tokio::spawn(async move {
             let local = kind.args == FactoryArgs::Local;
             may_start(&inner, &worktree, local.then_some(kind.provider)).await?;
+            let gate = gate_judged(&inner, workspace, &worktree, kind.judges.clone()).await;
             let mut launch = kind.launch(start.effort, generation, first_body, start.run);
+            launch.gate = gate;
             if local {
                 let own = local_env(&inner.data, &folder(&inner.dir, launch.id));
                 launch.env.extend(own);
@@ -2384,7 +2461,9 @@ impl Sessions {
 
     /// The factory sessions of `project` that still run, sorted.
     pub fn factory_sessions(&self, project: ProjectId) -> Vec<SessionId> {
-        self.factory_sessions_of(|mark| mark.project() == Some(project))
+        self.factory_sessions_of(|mark| {
+            mark.project() == Some(project) && mark.kind != Some(MarkKind::ResumedGate)
+        })
     }
 
     pub fn factory_sessions_but_seats(&self, project: ProjectId) -> Vec<SessionId> {
@@ -2393,6 +2472,30 @@ impl Sessions {
             .into_iter()
             .filter(|id| !seats.contains(id))
             .collect()
+    }
+
+    pub async fn gate_session_open(&self, workspace: WorkspaceId) -> Result<bool, SessionError> {
+        let open: Vec<SessionId> = {
+            let state = lock(&self.inner.factory);
+            state
+                .marks
+                .keys()
+                .filter(|id| state.workspaces.get(id) == Some(&workspace))
+                .filter(|id| self.inner.live(**id).is_some())
+                .copied()
+                .collect()
+        };
+        self.inner
+            .on_store(move |store| {
+                for id in open {
+                    let record = store.session(id)?;
+                    if record.is_none_or(|record| record.body.resumed_from.is_none()) {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })
+            .await
     }
 
     /// The factory sessions of every project that still run, sorted. A start names its project

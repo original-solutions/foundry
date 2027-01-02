@@ -17,7 +17,13 @@ async fn the_live_review_host_opens_a_read_only_session_with_no_project_settings
     };
     let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
     let session = host
-        .start(workspace, start, first, Arc::default())
+        .start(
+            workspace,
+            start,
+            "rawphp/softfac".to_owned(),
+            first,
+            Arc::default(),
+        )
         .await
         .unwrap();
     let terminal = daemon
@@ -66,7 +72,15 @@ async fn a_live_review_host_start_whose_round_was_stopped_opens_no_session() {
     let first = crate::factory::messages::review_session_first(".factory/review-out/report.md");
     let stopped = Arc::new(AtomicBool::new(false));
     stopped.store(true, Ordering::SeqCst);
-    let started = host.start(workspace, start, first, stopped).await;
+    let started = host
+        .start(
+            workspace,
+            start,
+            "rawphp/softfac".to_owned(),
+            first,
+            stopped,
+        )
+        .await;
     assert_eq!(started, Err("the round was stopped".to_owned()));
     let opened: Vec<AnyRecord> = daemon
             .records()
@@ -107,7 +121,15 @@ async fn a_live_review_host_start_whose_round_stops_while_it_starts_ends_the_ses
             false
         })
     };
-    let started = host.start(workspace, start, first, stopped).await;
+    let started = host
+        .start(
+            workspace,
+            start,
+            "rawphp/softfac".to_owned(),
+            first,
+            stopped,
+        )
+        .await;
     assert!(flip.await.unwrap(), "the start was never seen in flight");
     assert_eq!(started, Err("the round was stopped".to_owned()));
     let opened: Vec<AnyRecord> = daemon

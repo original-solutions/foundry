@@ -57,7 +57,7 @@ impl fmt::Display for Refusal {
                  branch-named folder",
             ),
             Refusal::HeadGone(head) => {
-                write!(f, "The commit its review read, {head}, is gone")
+                write!(f, "The commit its sessions read, {head}, is gone")
             }
         }
     }
@@ -69,6 +69,7 @@ impl Inner {
         id: WorkspaceId,
         folder: Option<String>,
         at: Option<&str>,
+        name: Option<String>,
     ) -> Result<Restored, WorkspaceError> {
         let me = self.me;
         let record = self.with_store(move |store| store.workspace(id)).await?;
@@ -182,6 +183,7 @@ impl Inner {
         let written = self
             .write_new(Workspace {
                 setup: None,
+                name: name.unwrap_or(body.name),
                 ..body
             })
             .await;

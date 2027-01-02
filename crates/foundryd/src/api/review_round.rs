@@ -117,6 +117,7 @@ pub(crate) trait RoundHost: Send + Sync + 'static {
         &self,
         workspace: WorkspaceId,
         start: GateStart,
+        repo: String,
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>>;
@@ -320,6 +321,7 @@ impl RoundHost for LiveHost {
         &self,
         workspace: WorkspaceId,
         start: GateStart,
+        repo: String,
         first: Message,
         stopped: Arc<AtomicBool>,
     ) -> BoxFuture<'static, Result<SessionId, String>> {
@@ -334,7 +336,7 @@ impl RoundHost for LiveHost {
                 "a stopped round's review session did not end",
                 move |sessions, worktree| async move {
                     sessions
-                        .start_review_session(workspace, &worktree, start, first)
+                        .start_review_session(workspace, &worktree, start, Some(repo), first)
                         .await
                 },
             )
@@ -493,9 +495,21 @@ impl Rounds {
         self.jobs.stop(workspace)
     }
 
+    pub(crate) fn at_work(&self, workspace: WorkspaceId) -> bool {
+        self.held(workspace, |_, progress| {
+            progress.phase.state() == ReviewState::Running
+        })
+    }
+
     pub(crate) fn holds(&self, workspace: WorkspaceId, commit: &str) -> bool {
+        self.held(workspace, |head, _| head == commit)
+    }
+
+    fn held(&self, workspace: WorkspaceId, asked: impl FnOnce(&str, &Progress) -> bool) -> bool {
         self.jobs
-            .with(workspace, |(head, _), _| head == commit)
+            .with(workspace, |(head, _), progress| {
+                asked(head, &lock(progress))
+            })
             .unwrap_or(false)
     }
 
@@ -764,7 +778,13 @@ async fn by_the_program(
         run: None,
     };
     let session = match host
-        .start(workspace, gate, first, job.stopped.clone())
+        .start(
+            workspace,
+            gate,
+            job.review.repo.clone(),
+            first,
+            job.stopped.clone(),
+        )
         .await
     {
         Ok(session) => session,
@@ -1135,7 +1155,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
     use std::time::Duration;
 
-    use foundry_proto::factory::KeysMode;
+    use foundry_proto::factory::{KeysMode, RunId};
     use foundry_proto::ids::{ProjectId, SessionId, WorkspaceId};
     use futures::future::BoxFuture;
 
@@ -1162,6 +1182,7 @@ mod tests {
         env_broken: AtomicBool,
         start_fails: AtomicBool,
         started: Mutex<Vec<(String, String, String)>>,
+        judged: Mutex<Vec<(String, Option<RunId>)>>,
         session: Mutex<Option<SessionId>>,
         refusals: AtomicUsize,
         typed_then_fails: AtomicUsize,
@@ -1245,6 +1266,7 @@ mod tests {
             &self,
             _workspace: WorkspaceId,
             start: GateStart,
+            repo: String,
             first: Message,
             stopped: Arc<AtomicBool>,
         ) -> BoxFuture<'static, Result<SessionId, String>> {
@@ -1252,6 +1274,7 @@ mod tests {
             if self.start_fails.load(Ordering::SeqCst) {
                 return Box::pin(async { Err("the session did not start".to_owned()) });
             }
+            self.judged.lock().unwrap().push((repo, start.run));
             self.started
                 .lock()
                 .unwrap()
@@ -1407,6 +1430,7 @@ mod tests {
                 env_broken: AtomicBool::new(false),
                 start_fails: AtomicBool::new(false),
                 started: Mutex::default(),
+                judged: Mutex::default(),
                 session: Mutex::default(),
                 refusals: AtomicUsize::new(0),
                 typed_then_fails: AtomicUsize::new(0),
@@ -1579,6 +1603,8 @@ mod tests {
         assert!(line.contains(".factory/review-out/report.md"), "{line}");
         assert!(!line.contains("review-round"), "{line}");
         assert!(!line.contains(TOKEN), "{line}");
+        let judged = rig.host.judged.lock().unwrap().clone();
+        assert_eq!(judged, [("rawphp/softfac".to_owned(), None)]);
         assert_eq!(rig.state(HEAD), ReviewState::Running);
         rig.release();
     }
@@ -1782,6 +1808,19 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(rig.log().len(), 2);
         assert!(!rig.survived());
+    }
+
+    #[tokio::test]
+    async fn a_workspace_is_at_work_while_its_review_runs_and_not_before_or_after() {
+        let rig = Rig::new(0);
+        assert!(!rig.rounds.at_work(rig.workspace));
+        rig.begin(HEAD, 1);
+        rig.until_reviewing().await;
+        assert!(rig.rounds.at_work(rig.workspace));
+        assert!(!rig.rounds.at_work(WorkspaceId::random()));
+        rig.release();
+        rig.until(HEAD, ReviewState::Done).await;
+        assert!(!rig.rounds.at_work(rig.workspace));
     }
 
     #[tokio::test]

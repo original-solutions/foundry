@@ -1236,6 +1236,29 @@ mod the_end_of_a_run {
     }
 
     #[test]
+    fn a_merged_pull_request_leaves_a_gate_workspace_made_again_for_a_resume() {
+        let gate_workspace = WorkspaceId(uuid::Uuid::from_u128(0xe04));
+        let ended_with = |name: &dyn Fn(&RunId) -> String| {
+            let (mut rig, run) = pr_open_run();
+            rig.view = StoreView::builder()
+                .online(rig.machine)
+                .workspace(workspace_record(rig.machine, gate_workspace, &name(&run)))
+                .build();
+            rig.fake.set_pull(REPO, pull(PullState::Merged));
+            assert_eq!(pass(&rig, &run), ReconcileStep::Ended);
+            archive_calls(&rig)
+        };
+        assert_eq!(
+            ended_with(&|run| crate::factory::gate::name(run, 1)),
+            vec![gate_workspace]
+        );
+        assert_eq!(
+            ended_with(&|run| crate::factory::gate::resumed_name(run, 1)),
+            vec![]
+        );
+    }
+
+    #[test]
     fn a_merged_pull_request_ends_a_pr_open_run_and_archives_a_feedback_workspace() {
         let (mut rig, run) = pr_open_run();
         with_feedback_workspace(&mut rig, None);

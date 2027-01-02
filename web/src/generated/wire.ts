@@ -116,6 +116,10 @@ export type ForeignClaim = { issue: IssueKey, title: string, state: string, };
 
 export type GateInfraDetail = { run: RunId, reason: string, failures: number, passes_left: number, };
 
+export type GatePart = "criteria" | "review" | "council" | "unknown";
+
+export type GateSession = { run: RunId, k: number, part: GatePart, head: string, };
+
 export type GatewayKeys = { key: boolean, management: boolean, url?: GatewayUrlSource, };
 
 export type GatewayUrlSource = "stored" | "install" | "none";
@@ -300,7 +304,7 @@ export type ScheduleId = string;
 
 export type SeatAgent = { provider: Provider, model: string, effort?: string, };
 
-export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, ran_model?: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, cut_off?: boolean, review?: ReviewSession, };
+export type Session = { id: SessionId, workspace: WorkspaceId, terminal: TerminalId, model: string, ran_model?: string, state: SessionState, name: string | null, since: number | null, folder?: string, conversation?: string, transcript?: string, resumed_from?: SessionId, account?: SessionAccount, run?: RunId, origin?: Origin, provider?: Provider, director_thread?: boolean, cut_off?: boolean, review?: ReviewSession, gate?: GateSession, };
 
 export type SessionAccount = { identity: IdentityKey, directory: string, past_gateway?: boolean, };
 

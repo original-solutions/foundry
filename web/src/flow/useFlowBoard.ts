@@ -3,7 +3,7 @@ import { useNavigate } from "@tanstack/react-router";
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef } from "react";
 import type { AnyRecord, FactoryStatus, HostSession, ManualWorkspace, SharedSettings, Shipping } from "../api";
 import { IN_CONTACT, waitsForAny } from "../contact";
-import { namesRun } from "../factory";
+import { gateMadeAgain, namesRun } from "../factory";
 import { type MachineView, newestHostSessions } from "../fleet";
 import { useFleetView } from "../FleetView";
 import { pollEvery } from "../poll";
@@ -40,7 +40,7 @@ function manualWorkspaces(machines: MachineView[], statuses: Record<string, Fact
 
 function settled(machines: MachineView[], statuses: Record<string, FactoryStatus> | undefined, settings: SharedSettings): MachineView[] {
   const waits = (w: MachineView["workspaces"][number]) => namesRun(w.name) && (w.statusUnknown === true || (statuses === undefined && settings.project_factory?.[w.projectId]?.on === true));
-  return machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !waits(w)) }));
+  return machines.map((m) => ({ ...m, workspaces: m.workspaces.filter((w) => !waits(w) && !gateMadeAgain(w.name)) }));
 }
 
 export function useFlowBoard(): FlowBoard {

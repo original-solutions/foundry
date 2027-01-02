@@ -618,6 +618,7 @@ fn seat(project: ProjectId) -> CouncilStart {
         effort: EFFORT.into(),
         account: None,
         added: None,
+        repo: None,
     }
 }
 

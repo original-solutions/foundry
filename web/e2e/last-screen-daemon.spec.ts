@@ -100,8 +100,8 @@ async function endsUnderTheReader(page: Page, screen: Locator, issue: number, ga
 
   await expect.poll(() => live("workspace", gate.workspace), { timeout: 60_000 }).toBe(false);
   await expect.poll(() => live("terminal", gate.terminal)).toBe(false);
-  await expect(screen.getByTestId("kept-bar")).toContainText("Ended.");
-  await expect(screen.getByRole("button", { name: "Resume" })).toHaveCount(0);
+  await expect(screen.getByTestId("kept-bar")).toContainText("Ended. You can resume it until ");
+  await expect(screen.getByRole("button", { name: "Resume" })).toHaveCount(1);
   await expect(screen.locator(".xterm-rows")).toContainText(lastLine(issue));
   await expect.poll(() => factory.github.labels(REPO, issue), { timeout: 120_000 }).toContain("factory:pr-open");
   await page.waitForTimeout(3_000);

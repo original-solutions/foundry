@@ -2456,7 +2456,7 @@ async fn a_factory_session_marked_with_another_project_still_holds_an_unforced_a
     };
     let session = daemon
         .sessions
-        .start_review_session(workspace, &worktree, start, first)
+        .start_review_session(workspace, &worktree, start, None, first)
         .await
         .unwrap();
     let terminal = daemon
@@ -6457,7 +6457,13 @@ mod review_session_nudges {
         let report = ".factory/review-out/report.md";
         let first = crate::factory::messages::review_session_first(report);
         let session = host
-            .start(workspace, start, first, Arc::default())
+            .start(
+                workspace,
+                start,
+                "rawphp/softfac".to_owned(),
+                first,
+                Arc::default(),
+            )
             .await
             .unwrap();
         let terminal = daemon

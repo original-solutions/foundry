@@ -5040,3 +5040,82 @@ mod gate_session_start_timeout {
         );
     }
 }
+
+mod a_resumed_gate_session {
+    use foundry_proto::record::{GatePart, GateSession, Record, Session};
+
+    use super::gate_session_in_ci::*;
+    use super::*;
+
+    fn resumed(run: &RunId, k: u32) -> Record<Session> {
+        let mut record = session_record(
+            machine(),
+            SessionId(uuid::Uuid::from_u128(0x7e5)),
+            gate_ws(k),
+            SessionState::Idle,
+        );
+        record.body.resumed_from = Some(gsession(k));
+        record.body.gate = Some(GateSession {
+            run: run.clone(),
+            k,
+            part: GatePart::Criteria,
+            head: HEAD.into(),
+        });
+        record
+    }
+
+    fn two_gates(with_one: bool) -> (Vec<String>, Vec<Call>) {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(FAILING)));
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+        let head = pushed(&hub, 2);
+        reported_again(&mut rig, &run, &hub, 2);
+        rig.worker.on_create(Ok(gate_ws(2)));
+        rig.worker.on_start_session(Ok(gsession(2)));
+        let shown = |rig: &mut Rig, gate| {
+            let mut view = built_at(&run, SessionState::Idle, gate, None, 2);
+            if with_one {
+                let name = gate::resumed_name(&run, 1);
+                view = view
+                    .workspace(workspace_record(machine(), gate_ws(1), &name))
+                    .session(resumed(&run, 1));
+            }
+            rig.view = view.build();
+        };
+        shown(&mut rig, None);
+        assert_eq!(go(&rig, &run), GateStep::Running);
+        shown(&mut rig, Some((2, SessionState::Idle)));
+        green(&hub);
+        rig.worker.on_factory_file(Ok(receipt_on(PASSING, &head)));
+        go(&rig, &run);
+        assert!(has_step(&rig, &run, "gate-receipt-passed"));
+        (rig.steps(&run), calls(&rig))
+    }
+
+    #[test]
+    fn of_the_first_gate_changes_nothing_in_the_second() {
+        assert_eq!(two_gates(true), two_gates(false));
+    }
+
+    #[test]
+    fn is_still_open_after_its_gate_is_archived_again() {
+        let (mut rig, run, hub) = on();
+        placed(&mut rig, &run, 1);
+        idle(&mut rig, &run, 1);
+        rig.worker.on_factory_file(Ok(receipt(PASSING)));
+        go(&rig, &run);
+        let name = gate::resumed_name(&run, 1);
+        rig.view = built_at(&run, SessionState::Idle, None, None, 1)
+            .workspace(workspace_record(machine(), gate_ws(1), &name))
+            .session(resumed(&run, 1))
+            .build();
+        hub.set_mergeable("CONFLICTING");
+
+        assert_eq!(go(&rig, &run), GateStep::SentBack { attempt: 1 });
+
+        assert!(has_step(&rig, &run, "gate-archived 1"));
+        assert!(!archived(&rig).contains(&gate_ws(1)));
+    }
+}

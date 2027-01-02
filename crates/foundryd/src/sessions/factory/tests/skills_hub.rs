@@ -103,6 +103,7 @@ async fn a_factory_build_and_a_gate_session_get_the_stage_trusted_with_rules_and
             WorkspaceId::random(),
             g.worktree.path(),
             gate(project),
+            None,
             g.line(),
         )
         .await
@@ -290,6 +291,7 @@ mod lessons {
                 WorkspaceId::random(),
                 f.worktree.path(),
                 gate(project),
+                None,
                 f.line(),
             )
             .await

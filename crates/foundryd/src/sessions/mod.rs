@@ -89,7 +89,7 @@ mod unsettle;
 mod walk;
 mod whole_suite;
 
-pub(crate) use reviews::Running;
+pub(crate) use reviews::{Judged, Running};
 pub use unsettle::{FactoryResumed, Forgot, Resume, Unsettled};
 pub(crate) use walk::Walk;
 
@@ -875,7 +875,10 @@ impl Inner {
                 folder: match resume {
                     Some(resume) => resume.folder.clone(),
                     None => factory
-                        .is_none_or(|f| f.run.is_some() || f.review.is_some())
+                        .is_none_or(|f| {
+                            let gate = f.gate.is_some() && f.provider == Provider::Claude;
+                            f.run.is_some() || f.review.is_some() || gate
+                        })
                         .then(|| worktree.to_string_lossy().into_owned()),
                 },
                 conversation: resume.map(|resume| resume.conversation.clone()),
@@ -887,6 +890,7 @@ impl Inner {
                 director_thread: factory.is_some_and(|f| f.mark.project().is_none()),
                 cut_off: false,
                 review: factory.and_then(|f| f.review.clone()),
+                gate: factory.and_then(|f| f.gate.clone()),
             }),
             activity,
             started: watch::Sender::new(None),
@@ -4072,6 +4076,7 @@ mod names_an_update_drops {
             suite_elsewhere: false,
             account: None,
             review: None,
+            gate: None,
         };
         let (argv, env) = launch.command(&cli(), "opus", Some(&build));
         let mut names = dropped_by(&argv);

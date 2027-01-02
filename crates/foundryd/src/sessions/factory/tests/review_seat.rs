@@ -74,6 +74,7 @@ async fn a_restart_ends_the_seats_of_a_built_in_review_and_leaves_a_council_seat
                 effort: EFFORT.into(),
                 account: None,
                 added: None,
+                repo: None,
             },
             f.line(),
         )

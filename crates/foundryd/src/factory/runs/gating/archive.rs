@@ -120,7 +120,13 @@ impl Gate<'_, '_> {
             ctx.view.workspaces_named(ctx.project.id, &name)
         };
         let recorded = req.created.as_deref().map(workspace_id).transpose()?;
-        let mut ids: Vec<WorkspaceId> = recorded.into_iter().collect();
+        let made_again = !session
+            && recorded.is_some_and(|id| {
+                ctx.view
+                    .workspace(id)
+                    .is_some_and(|record| record.body.name == gate::resumed_name(self.run, req.k))
+            });
+        let mut ids: Vec<WorkspaceId> = recorded.filter(|_| !made_again).into_iter().collect();
         for record in &live {
             if !ids.contains(&record.body.id) {
                 ids.push(record.body.id);
@@ -150,6 +156,10 @@ impl Gate<'_, '_> {
             gate::is_gone(ctx.view.unreachable_for(Target::Machine(machine)))
         }) {
             return left(LEFT_GONE);
+        }
+        if ids.is_empty() && made_again {
+            self.write(&Step::GateArchived { k: req.k }, "gate-archived", None)?;
+            return Ok(Archive::Done);
         }
         if ids.is_empty() {
             if mode != Mode::Place || req.unseen + 1 >= UNSEEN_PASSES {

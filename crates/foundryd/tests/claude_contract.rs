@@ -2511,6 +2511,7 @@ mod factory_resume {
             account: None,
             provider: foundry_proto::factory::Provider::Claude,
             review: None,
+            gate: None,
         };
         let start = FactoryStart {
             builder: String::new(),
@@ -2749,6 +2750,7 @@ mod hub {
                             effort: EFFORT.into(),
                             run: None,
                         },
+                        None,
                         Message::new(FIRST_LINE.into(), body.clone()),
                     )
                     .await
@@ -6617,6 +6619,7 @@ mod council_seat {
                     effort: EFFORT.into(),
                     account: None,
                     added: None,
+                    repo: None,
                 },
                 Message::new(FIRST_LINE.into(), body),
             )
@@ -7216,6 +7219,7 @@ mod council_review_seats {
                         effort: EFFORT.into(),
                         account: None,
                         added: None,
+                        repo: None,
                     },
                     Message::new(SEAT_LINE.into(), council::brief(lens, 3)),
                 )

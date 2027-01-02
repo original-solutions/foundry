@@ -541,6 +541,10 @@ impl Councils {
         self.jobs.has(workspace, &(run.to_owned(), head.to_owned()))
     }
 
+    pub(crate) fn at_work(&self, workspace: WorkspaceId) -> bool {
+        super::session_job::at_work(&self.jobs, workspace)
+    }
+
     pub(crate) fn running(&self, workspace: WorkspaceId, run: &str, head: &str) -> bool {
         session_job::at_work_on(&self.jobs, workspace, Some(run), head)
     }
@@ -824,6 +828,7 @@ impl Job {
                 model: seat.model.clone(),
                 effort: seat.effort.clone(),
                 account: seat.account.clone(),
+                repo: Some(self.start.repo.clone()),
             };
             let first = Message::new(council::SEAT_LINE.to_owned(), brief);
             match seats.open(self.workspace, start, first, stopped).await {
@@ -2138,6 +2143,7 @@ mod tests {
                 assert_eq!(start.model, format!("model-{}", lens.as_str()));
                 assert_eq!(start.effort, "high");
                 assert_eq!(start.project, ProjectId(uuid::Uuid::from_u128(5)));
+                assert_eq!(start.repo.as_deref(), Some("rawphp/softfac"));
                 assert_eq!(
                     *first,
                     Message::new(council::SEAT_LINE.to_owned(), council::brief(lens, 3))
@@ -4562,6 +4568,24 @@ mod tests {
 
             assert!(councils.has(ws, RUN, &repo.head));
             assert!(matches!(written(&repo), CouncilReviewRead::Done(_)));
+        }
+
+        #[tokio::test]
+        async fn a_workspace_is_at_work_while_its_council_runs_and_not_before_or_after() {
+            let repo = repo();
+            let host = Scripted::new(&repo, vec![Script::default(); 3]);
+            let councils = councils(&host);
+            let ws = WorkspaceId(uuid::Uuid::from_u128(7));
+            assert!(!councils.at_work(ws));
+
+            councils.begin(ws, start(&repo));
+            until("three seats start", || host.started().len() == 3).await;
+            assert!(councils.at_work(ws));
+            assert!(!councils.at_work(WorkspaceId(uuid::Uuid::from_u128(8))));
+
+            councils.stop(ws);
+            until("three seats end", || host.ended().len() == 3).await;
+            assert!(!councils.at_work(ws));
         }
 
         #[tokio::test]

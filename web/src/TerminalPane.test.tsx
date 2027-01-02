@@ -1799,6 +1799,14 @@ describe("Resume on a settled session's page", () => {
       await vi.waitFor(() => expect(document.activeElement).toBe(within(dialog).getByRole("button", { name: "Cancel" })));
     });
 
+    it("keeps a gate session's page with Resume, and says its transcript stays", async () => {
+      refusedThen(() => new Response(null, { status: 204 }));
+      const gate = { run: "original-solutions__foundry__3001__1", k: 1, part: "criteria", head: "a".repeat(40) };
+      await page(records().map((r) => (r.kind === "session" ? ({ ...r, body: { ...r.body, gate } } as AnyRecord) : r)));
+      expect((screen.getByRole("button", { name: "Resume" }) as HTMLButtonElement).disabled).toBe(false);
+      expect((await confirm()).textContent).toContain("Claude Code keeps its transcript.");
+    });
+
     it("says a review session's transcript goes with it", async () => {
       refusedThen(() => new Response(null, { status: 204 }));
       const review = { round: 1, persona: "security", head: "a".repeat(40) };

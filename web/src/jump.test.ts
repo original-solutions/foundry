@@ -489,6 +489,63 @@ describe("settled sessions in the palette", () => {
   });
 });
 
+describe("a gate's settled sessions in the palette", () => {
+  const NOW = 1_800_000_000_000;
+  const judged = (id: string, run: string, part: string, name?: string, w = "w1"): AnyRecord[] => {
+    const r = session(ME, id, w, `t-${id}`, "finished", { since: NOW - 60_000, name });
+    return [terminal(ME, `t-${id}`, w, "exited", { deleted: true }), { ...r, body: { ...r.body, conversation: `c-${id}`, gate: { run, k: 1, part, head: "68a0f0c" } } } as AnyRecord];
+  };
+  const run = "original-solutions__foundry__3001__1";
+  const all = () =>
+    destinations(
+      fleet(
+        [
+          sample(ME, 1),
+          workspace(ME, "w1", "fac/3001-1-g1", { deleted: true }),
+          ...judged("s1", run, "criteria"),
+          ...judged("s2", run, "review"),
+          ...judged("s3", run, "council", "shipping risk"),
+          ...judged("s4", "original-solutions__foundry__ENG-7__1", "unknown", undefined, "w2"),
+          workspace(ME, "w2", "fac/ENG-7-1-g1", { deleted: true }),
+        ],
+        settings({ machines: [{ id: ME, name: "studio", address: "a", key: "" }] }),
+        {},
+        undefined,
+        undefined,
+        { now: NOW },
+      ),
+      [],
+      undefined,
+      NOW,
+    );
+  const found = (query: string) => search(all(), query).filter((d) => d.kind === "settled").map((d) => d.key.slice("settled:".length)).sort();
+
+  it("lists none while the search is empty", () => {
+    expect(all().filter((d) => d.kind === "settled")).toHaveLength(4);
+    expect(found("")).toEqual([]);
+  });
+
+  it.each([
+    ["3001", ["s1", "s2", "s3"]],
+    ["#3001", ["s1", "s2", "s3"]],
+    ["gate", ["s1", "s2", "s3", "s4"]],
+    ["criteria", ["s1"]],
+    ["review", ["s2"]],
+    ["council", ["s3"]],
+    ["shipping risk", ["s3"]],
+    ["ENG-7", ["s4"]],
+  ])("finds them by %s", (query, ids) => {
+    expect(found(query)).toEqual(ids);
+  });
+
+  it("reads the gate's issue and the part, with the seat, its workspace and its model below", () => {
+    const row = (id: string) => all().find((d) => d.key === `settled:${id}`);
+    expect(row("s1")).toMatchObject({ title: "gate #3001 · criteria", subtitle: "fac/3001-1-g1 · opus · workspace archived" });
+    expect(row("s3")).toMatchObject({ title: "gate #3001 · council", subtitle: "shipping risk · fac/3001-1-g1 · opus · workspace archived" });
+    expect(row("s4")).toMatchObject({ title: "gate ENG-7" });
+  });
+});
+
 describe("GitHub rows", () => {
   const headings: Record<Column, string> = { need: "Need you", next: "Up next", building: "Building", gate: "Gate", merge: "Ready for merge" };
   const projects = [

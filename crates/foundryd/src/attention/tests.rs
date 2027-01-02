@@ -3919,6 +3919,65 @@ fn a_director_session_with_no_project_raises_no_item_on_its_machine_or_another()
     }
 }
 
+#[cfg(test)]
+mod a_gates_session {
+    use super::*;
+    use foundry_proto::record::{GatePart, GateSession};
+
+    fn gate() -> GateSession {
+        GateSession {
+            run: "acme__web__8__1".parse().unwrap(),
+            k: 1,
+            part: GatePart::Criteria,
+            head: "0".repeat(40),
+        }
+    }
+
+    #[test]
+    fn raises_no_item_on_its_machine_or_another() {
+        let mut world = World::new();
+        for owner in [world.me, world.peer] {
+            for state in [
+                SessionState::Stuck,
+                SessionState::WaitingForYou,
+                SessionState::Failed,
+            ] {
+                let mut session = world.session(owner, state);
+                assert_eq!(world.items().len(), 1, "{state:?}");
+
+                session.gate = Some(gate());
+                world.put_session(owner, session, false);
+
+                assert!(world.items().is_empty(), "{state:?}: {:?}", world.items());
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_the_failed_setup_of_its_workspace_made_again_out_of_need_you() {
+        let mut world = World::new();
+        let me = world.me;
+        let setup = TerminalId::random();
+        let workspace = world.workspace(me, Some(setup));
+        world.terminal(me, setup, workspace, Some(Some(1)), false);
+        let mut session = Session {
+            id: SessionId::random(),
+            workspace,
+            terminal: TerminalId::random(),
+            model: "opus".into(),
+            state: SessionState::Finished,
+            ..Session::fixture()
+        };
+        world.put_session(me, session.clone(), false);
+        assert_eq!(world.of(Kind::SetupFailed).len(), 1);
+
+        session.gate = Some(gate());
+        world.put_session(me, session, false);
+
+        assert!(world.items().is_empty(), "{:?}", world.items());
+    }
+}
+
 #[test]
 fn marks_and_statuses_count_only_for_their_own_projects_factory() {
     let mut world = World::new();

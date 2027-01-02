@@ -160,3 +160,90 @@ async fn an_unsettle_of_an_offline_machines_session_is_503_and_changes_nothing()
     assert_eq!(reply.json()["error"], "peer is offline");
     assert_eq!(&session_record(&daemon, record.body.id), record);
 }
+
+mod of_a_gate {
+    use super::*;
+    use foundry_proto::record::{GatePart, GateSession};
+
+    const STILL: &str = "its gate is still running; it can be resumed once the gate has ended";
+
+    fn judged(daemon: &Daemon, workspace: WorkspaceId) -> SessionId {
+        let id = ended(daemon, workspace, written_transcript(daemon));
+        let mut store = daemon.store.lock().unwrap();
+        let mut record = store.session(id).unwrap().unwrap();
+        record.version = store.own_next_version().unwrap();
+        record.body.gate = Some(GateSession {
+            run: "original-solutions__foundry__3001__1".parse().unwrap(),
+            k: 1,
+            part: GatePart::Criteria,
+            head: "a".repeat(40),
+        });
+        store.apply(&AnyRecord::Session(record), daemon.me).unwrap();
+        id
+    }
+
+    fn setting_up(daemon: &Daemon, workspace: WorkspaceId, state: TerminalState) {
+        let mut store = daemon.store.lock().unwrap();
+        let terminal = TerminalId::random();
+        let record = AnyRecord::Terminal(Record {
+            owner: daemon.me,
+            version: store.own_next_version().unwrap(),
+            deleted: false,
+            body: foundry_proto::record::Terminal {
+                id: terminal,
+                workspace,
+                state,
+                exit_code: None,
+            },
+        });
+        store.apply(&record, daemon.me).unwrap();
+        let mut record = store.workspace(workspace).unwrap().unwrap();
+        record.version = store.own_next_version().unwrap();
+        record.body.setup = Some(terminal);
+        store
+            .apply(&AnyRecord::Workspace(record), daemon.me)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn that_is_still_setting_up_is_409_and_nothing_changes() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "gate-3001-1-g1").await;
+        let id = judged(&daemon, workspace);
+        setting_up(&daemon, workspace, TerminalState::Running);
+        let before = session_record(&daemon, id);
+
+        let reply = unsettle(&daemon, id).await;
+
+        assert_eq!(reply.status, 409, "{}", reply.body);
+        assert_eq!(reply.json(), serde_json::json!({"error": STILL}));
+        assert_eq!(session_record(&daemon, id), before);
+        assert!(sessions_with(&daemon, id).is_empty());
+    }
+
+    #[tokio::test]
+    async fn that_has_ended_is_resumed_in_the_workspace_that_is_still_there() {
+        let daemon = Daemon::new(TURN).await;
+        let project = daemon.project();
+        let workspace = daemon.create_workspace(project, "gate-3001-1-g1").await;
+        let id = judged(&daemon, workspace);
+        let named = |daemon: &Daemon| {
+            let store = daemon.store.lock().unwrap();
+            store.workspace(workspace).unwrap().unwrap().body.name
+        };
+        let before = named(&daemon);
+
+        let reply = unsettle(&daemon, id).await;
+
+        assert_eq!(reply.status, 200, "{}", reply.body);
+        let new = sessions_with(&daemon, id);
+        assert_eq!(new.len(), 1, "{new:?}");
+        assert_eq!(new[0].body.workspace, workspace);
+        assert_eq!(
+            new[0].body.gate.as_ref().map(|gate| gate.part),
+            Some(GatePart::Criteria)
+        );
+        assert_eq!(named(&daemon), before);
+    }
+}

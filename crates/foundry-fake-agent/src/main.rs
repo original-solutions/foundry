@@ -12,7 +12,7 @@
 //! - hook: {event: PreToolUse, tool_name: Bash}   # claude, codex: extra keys join the payload
 //! - notify: "may I?"                    # claude, codex: fires Notification with that message
 //! - stop: {last_assistant_message: "done"}       # fires Stop; in agy and grok ends the turn
-//! - wait_line: "/factory-build"         # read lines until one starts with that; "" takes any
+//! - wait_line: "/factory-build"         # to a line that starts so ("" any); LINE=, no hook
 //! - sleep_ms: 200                       # all modes: also print: "text", print_args, exit: 3
 //! - print_env: ANTHROPIC_AUTH_TOKEN     # prints NAME=value, or "NAME unset"
 //! - sign_in                             # agy only: signs `$HOME` in; also at_once: [run: "ls"]
@@ -24,11 +24,11 @@
 //! - late_report: cancel                 # or stop, fail: for the turn with none; also new_session
 //! - spawn_subagent: explore             # then subagent: {subagent_type: explore, tools: [...]}
 //! ```
-//! A script is that list, or a mapping of `steps`, `version` (agy, grok), `models` (codex, agy) and
-//! `login` (what a login writes, or `cancelled` in grok mode). The end exits 0. `wait_prompt` reads
-//! one bracketed paste and its Enter, or one typed line, with echo off, prints `PROMPT=` and it as
-//! JSON, and fires `UserPromptSubmit` (agy: `PreInvocation`). Agy and grok take the prompt argument
-//! first, and end at `/exit` and `/quit`. `wait_line` prints `LINE=` and fires no hook.
+//! A script is that list, or a mapping of `steps`, `version` (agy, grok), `models` (codex, agy),
+//! `login` (what a login writes, or `cancelled`) and `conversation` (claude: the transcript file,
+//! named `<session_id>.jsonl`). The end exits 0. `wait_prompt` reads one bracketed paste and its
+//! Enter, or a typed line, echo off, prints `PROMPT=` and it as JSON, and fires `UserPromptSubmit`
+//! (agy: `PreInvocation`). Agy and grok take the prompt argument first and end at `/exit`, `/quit`.
 
 mod agy;
 mod grok;
@@ -138,6 +138,7 @@ const LOGGED_OUT: &str = "{\"loggedIn\": false}";
 struct Script {
     login: Option<serde_yaml_ng::Value>,
     models: Option<serde_yaml_ng::Value>,
+    conversation: Option<PathBuf>,
     steps: Vec<Step>,
 }
 
@@ -211,13 +212,18 @@ fn read_script(path: Option<&Path>, codex: bool) -> Result<Script, String> {
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let cannot_parse = |e: serde_yaml_ng::Error| format!("cannot parse {}: {e}", path.display());
     let value: serde_yaml_ng::Value = serde_yaml_ng::from_str(&text).map_err(cannot_parse)?;
-    let (login, models, steps) = match value {
+    let (login, models, conversation, steps) = match value {
         serde_yaml_ng::Value::Mapping(mut mapping) => {
             let login = mapping.remove("login");
             let models = if codex {
                 mapping.remove("models")
             } else {
                 None
+            };
+            let conversation = if codex {
+                None
+            } else {
+                mapping.remove("conversation")
             };
             let steps = mapping
                 .remove("steps")
@@ -228,9 +234,9 @@ fn read_script(path: Option<&Path>, codex: bool) -> Result<Script, String> {
                     path.display()
                 ));
             }
-            (login, models, steps)
+            (login, models, conversation, steps)
         }
-        steps => (None, None, steps),
+        steps => (None, None, None, steps),
     };
     let steps: Vec<Step> =
         serde_yaml_ng::with::singleton_map_recursive::deserialize(steps).map_err(cannot_parse)?;
@@ -240,15 +246,20 @@ fn read_script(path: Option<&Path>, codex: bool) -> Result<Script, String> {
             path.display()
         ));
     }
+    let conversation = conversation
+        .map(serde_yaml_ng::from_value)
+        .transpose()
+        .map_err(cannot_parse)?;
     Ok(Script {
         login,
         models,
+        conversation,
         steps,
     })
 }
 
 fn session(cli: &Cli) -> Result<u8, String> {
-    let steps = read_script(cli.script.as_deref(), false)?.steps;
+    let script = read_script(cli.script.as_deref(), false)?;
     let settings_path = cli.settings.as_ref().ok_or("--settings is required")?;
     let settings: serde_json::Value = std::fs::read(settings_path)
         .map_err(|e| format!("cannot read {}: {e}", settings_path.display()))
@@ -258,11 +269,20 @@ fn session(cli: &Cli) -> Result<u8, String> {
         })?;
     let agent = Agent {
         config: settings,
-        session_id: "fake-session".to_string(),
-        transcript_path: None,
+        session_id: script
+            .conversation
+            .as_deref()
+            .and_then(Path::file_stem)
+            .map_or_else(
+                || "fake-session".to_string(),
+                |stem| stem.to_string_lossy().into_owned(),
+            ),
+        transcript_path: script
+            .conversation
+            .map(|path| path.to_string_lossy().into_owned()),
         prompt: None,
     };
-    act(&agent, steps)
+    act(&agent, script.steps)
 }
 
 fn act(agent: &Agent, steps: Vec<Step>) -> Result<u8, String> {

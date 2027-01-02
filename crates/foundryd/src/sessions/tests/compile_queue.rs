@@ -35,6 +35,7 @@ fn launch(args: FactoryArgs) -> FactoryLaunch {
         run: None,
         suite_elsewhere: false,
         account: None,
+        gate: None,
     }
 }
 
@@ -50,6 +51,7 @@ fn resume() -> Resume {
         transcript: None,
         account: None,
         provider: Provider::Claude,
+        gate: None,
     }
 }
 

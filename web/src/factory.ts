@@ -1,6 +1,7 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, useContext, useEffect, useRef } from "react";
 import { factoryOverview, type FactoryOverview, type FactorySettings, type FactoryStatus, type FactoryWaiting, type IssueKey, type ProjectFactory, type RunParts, type Workspace } from "./api";
+import type { GateSession } from "./generated/wire";
 import { plural } from "./labels";
 import { localTimes } from "./localTimes";
 import { RETRY_EVERY } from "./poll";
@@ -127,6 +128,15 @@ const GATE_WORKSPACE = new RegExp(`^(fac/${KEY}-\\d+)-g(\\d+)$`);
 export function gateWorkspace(name: string): { run: string; gate: number } | undefined {
   const parts = GATE_WORKSPACE.exec(name);
   return parts ? { run: parts[1], gate: Number(parts[2]) } : undefined;
+}
+
+const MADE_AGAIN = new RegExp(`^gate (#\\d+|${KEY}) · \\d+-\\d+$`);
+
+export const gateMadeAgain = (name: string): boolean => MADE_AGAIN.test(name);
+
+export function gateShown({ run, part }: GateSession): string {
+  const of = parseRun(run);
+  return `gate ${of ? issueShown(of.issue) : run}${part === "unknown" ? "" : ` · ${part}`}`;
 }
 
 const SHADOW_WORKSPACE = new RegExp(`^(fac/(${KEY})-\\d+)-s(\\d+)$`);

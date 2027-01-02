@@ -772,11 +772,40 @@ async fn a_sampled_refusal_names_unpushed_commits_by_hash_without_their_subjects
 }
 
 mod reviewed_without_a_branch {
-    use foundry_proto::record::{ReviewOutcome, ReviewSession};
+    use foundry_proto::record::{GatePart, GateSession, ReviewOutcome, ReviewSession};
 
     use super::*;
 
+    fn a_review(head: String) -> Session {
+        Session {
+            review: Some(ReviewSession {
+                pull_request: Some(7),
+                round: 1,
+                persona: "security".into(),
+                head,
+                outcome: Some(ReviewOutcome::Finished),
+            }),
+            ..Session::fixture()
+        }
+    }
+
+    fn a_gate(head: String) -> Session {
+        Session {
+            gate: Some(GateSession {
+                run: "original-solutions__foundry__3001__1".parse().unwrap(),
+                k: 1,
+                part: GatePart::Criteria,
+                head,
+            }),
+            ..Session::fixture()
+        }
+    }
+
     async fn restored(t: &Widening) -> (WorkspaceId, PathBuf) {
+        restored_for(t, a_review).await
+    }
+
+    async fn restored_for(t: &Widening, read: fn(String) -> Session) -> (WorkspaceId, PathBuf) {
         let checkout = tempfile::tempdir().unwrap();
         let bare = t.remote.bare.to_string_lossy().into_owned();
         git(checkout.path(), &["clone", "-q", &bare, "."]);
@@ -810,14 +839,7 @@ mod reviewed_without_a_branch {
             true,
             Session {
                 workspace: id,
-                review: Some(ReviewSession {
-                    pull_request: Some(7),
-                    round: 1,
-                    persona: "security".into(),
-                    head,
-                    outcome: Some(ReviewOutcome::Finished),
-                }),
-                ..Session::fixture()
+                ..read(head)
             },
         );
         t.put_session(
@@ -828,6 +850,18 @@ mod reviewed_without_a_branch {
             },
         );
         (id, worktree)
+    }
+
+    #[tokio::test]
+    async fn one_of_a_gate_made_again_for_a_resume_goes_after_a_quiet_day() {
+        let t = Widening::new();
+        let (id, worktree) = restored_for(&t, a_gate).await;
+        let mut tidy = t.tidy("[]");
+
+        t.quiet(&mut tidy, UNSHIPPED_QUIET_FOR).await;
+
+        assert!(!t.live(id), "{:?}", t.sampled());
+        assert!(!worktree.exists());
     }
 
     #[tokio::test]

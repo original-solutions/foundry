@@ -97,6 +97,29 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(any(test, feature = "ts"), ts(optional))]
     pub review: Option<ReviewSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(any(test, feature = "ts"), ts(optional))]
+    pub gate: Option<GateSession>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+pub struct GateSession {
+    pub run: RunId,
+    pub k: u32,
+    pub part: GatePart,
+    pub head: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "ts"), derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum GatePart {
+    Criteria,
+    Review,
+    Council,
+    #[serde(other)]
+    Unknown,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,6 +169,10 @@ pub struct SessionAccount {
 }
 
 impl Session {
+    pub fn resumes_a_gate(&self) -> bool {
+        self.gate.is_some() && self.resumed_from.is_some()
+    }
+
     pub fn is_review_seat(&self) -> bool {
         self.review.is_some() && self.resumed_from.is_none()
     }
@@ -236,6 +263,7 @@ impl Session {
             director_thread: false,
             cut_off: false,
             review: None,
+            gate: None,
         }
     }
 }
@@ -884,6 +912,60 @@ pub(crate) mod tests {
                 read.body.review.unwrap().outcome,
                 Some(ReviewOutcome::Unknown)
             );
+        }
+    }
+
+    mod gate_session {
+        use super::*;
+
+        fn of(part: GatePart) -> Record<Session> {
+            let mut record = session();
+            record.body.gate = Some(GateSession {
+                run: "original-solutions__foundry__3001__1".parse().unwrap(),
+                k: 1,
+                part,
+                head: "6".repeat(40),
+            });
+            record
+        }
+
+        #[test]
+        fn the_record_says_the_run_the_gate_the_part_and_the_head() {
+            for (part, word) in [
+                (GatePart::Criteria, "criteria"),
+                (GatePart::Review, "review"),
+                (GatePart::Council, "council"),
+            ] {
+                let record = of(part);
+                let wire = serde_json::to_value(&record).unwrap();
+                assert_eq!(
+                    wire["body"]["gate"],
+                    serde_json::json!({
+                        "run": "original-solutions__foundry__3001__1",
+                        "k": 1,
+                        "part": word,
+                        "head": "6".repeat(40),
+                    })
+                );
+                assert!(wire["body"].get("run").is_none());
+                assert_round_trip(&record);
+            }
+        }
+
+        #[test]
+        fn a_record_from_before_still_parses_and_says_nothing_new() {
+            let wire = serde_json::to_value(session()).unwrap();
+            assert!(wire["body"].get("gate").is_none());
+            let read: Record<Session> = serde_json::from_value(wire).unwrap();
+            assert_eq!(read.body.gate, None);
+        }
+
+        #[test]
+        fn a_later_builds_part_still_parses() {
+            let mut wire = serde_json::to_value(of(GatePart::Criteria)).unwrap();
+            wire["body"]["gate"]["part"] = "coverage".into();
+            let read: Record<Session> = serde_json::from_value(wire).unwrap();
+            assert_eq!(read.body.gate.unwrap().part, GatePart::Unknown);
         }
     }
 

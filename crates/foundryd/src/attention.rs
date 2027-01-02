@@ -335,7 +335,7 @@ impl FactoryWork {
         }
         for record in &fleet.records {
             if let AnyRecord::Session(r) = record
-                && work.sessions.contains(&r.body.id)
+                && (r.body.gate.is_some() || work.sessions.contains(&r.body.id))
             {
                 work.workspaces.insert(r.body.workspace);
             }
@@ -344,7 +344,7 @@ impl FactoryWork {
     }
 
     fn session(&self, session: &Session) -> bool {
-        session.director_thread || self.sessions.contains(&session.id)
+        session.director_thread || session.gate.is_some() || self.sessions.contains(&session.id)
     }
 
     fn workspace(&self, workspace: WorkspaceId) -> bool {

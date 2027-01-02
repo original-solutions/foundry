@@ -221,6 +221,7 @@ impl VimsView {
                                 director_thread: false,
                                 cut_off: false,
                                 review: None,
+                                gate: None,
                             },
                         },
                     },

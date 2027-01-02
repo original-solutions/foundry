@@ -1,9 +1,9 @@
 import { limitsInEffect } from "./machineLimits";
 import type { AnyRecord, Capabilities, CliUpdate, FactoryStatus, HeldUp, HostSession, IssueKey, MachineStatus, ManualWorkspace, RunParts, MachineHeld, ProjectFactory, Briefs, Limits, MachineSample, SessionState, SharedSettings, Step, TerminalState, UiMessage } from "./api";
-import type { AccountRecord, Provider } from "./generated/wire";
+import type { AccountRecord, GateSession, Provider } from "./generated/wire";
 import { followCliRuns } from "./cliRuns";
 import { STUCK_AFTER_SECONDS } from "./generated/limits";
-import { atBuildingStep, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
+import { atBuildingStep, gateShown, gateWorkspace, inReview, issueUrl, parseRun, runParts, runWorkspace, shadowWorkspace, workspaceName } from "./factory";
 import { busy, needsYou, sessionEnded, sessionLabel, sessionGlyph, terminalLabel, terminalGlyph, urgency, type Glyph } from "./labels";
 import { modelName } from "./modelName";
 
@@ -205,6 +205,7 @@ export interface SettledSession {
   workspaceId: string;
   archived?: true;
   review?: true;
+  gate?: string;
   state: SessionState;
   since?: number;
   run?: string;
@@ -286,6 +287,7 @@ function allSettled(records: AnyRecord[]): SettledRecord[] {
       workspaceId: r.body.workspace,
       ...(place?.deleted ? { archived: true as const } : {}),
       ...(r.body.review ? { review: true as const } : {}),
+      ...(r.body.gate ? { gate: gateShown(r.body.gate) } : {}),
       state: r.body.state,
       ...(r.body.since == null ? {} : { since: r.body.since }),
       ...(r.body.run ? { run: r.body.run, ...(place ? { project: place.project } : {}), ...(replaced ? { replaced } : {}) } : {}),
@@ -304,7 +306,7 @@ export function settledSessions(records: AnyRecord[], now: number): SettledRecor
   });
 }
 
-const settledView = ({ id, terminal, provider, model, ranModel, name, workspace, workspaceId, archived, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, ...providerOf({ provider }), model, ...(ranModel ? { ranModel } : {}), name, workspace, workspaceId, ...(archived ? { archived } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
+const settledView = ({ id, terminal, provider, model, ranModel, name, workspace, workspaceId, archived, gate, state, since, run, project, replaced }: SettledRecord): SettledSession => ({ id, terminal, ...providerOf({ provider }), model, ...(ranModel ? { ranModel } : {}), name, workspace, workspaceId, ...(archived ? { archived } : {}), ...(gate ? { gate } : {}), state, ...(since === undefined ? {} : { since }), ...(run ? { run } : {}), ...(project === undefined ? {} : { project }), ...(replaced ? { replaced } : {}) });
 
 export interface WorkspaceView {
   id: string;
@@ -427,7 +429,7 @@ export function fleet(
   const samplesByOwner = new Map<string, HeldSample>();
   const closed = new Set<string>();
   const opened = new Map<string, number>();
-  const liveSessions: { id: string; workspace: string; provider?: Provider; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; version: number }[] = [];
+  const liveSessions: { id: string; workspace: string; provider?: Provider; model: string; ran_model?: string; state: SessionState; terminal: string; name?: string | null; since?: number | null; conversation?: string; run?: string; gate?: GateSession; version: number }[] = [];
   const liveTerminals: { workspace: string; view: Omit<ShellView, "name"> }[] = [];
   const workspacesByOwner = new Map<string, { id: string; name: string; branch: string | null; base: string; project: string; projectId: string; setup: string | null }[]>();
 
@@ -482,7 +484,7 @@ export function fleet(
   const endedIn = new Map<string, (typeof liveSessions)[number]>();
   for (const s of liveSessions) {
     if (closed.has(s.terminal)) {
-      if (s.conversation && s.run === undefined) continue;
+      if (s.conversation && s.run === undefined && s.gate === undefined) continue;
       const newest = endedIn.get(s.workspace);
       if (!newest || s.version > newest.version) endedIn.set(s.workspace, s);
       continue;
