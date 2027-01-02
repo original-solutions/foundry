@@ -653,6 +653,44 @@ mod session {
     }
 
     #[test]
+    fn a_session_that_says_the_issue_is_on_hold_posts_nothing_and_starts_no_run() {
+        use crate::factory::director;
+
+        const HOLD: &str = "on hold until 5 January 2027, as the issue says";
+        let director::Outcome::Person { reason } = director::answer(&format!(
+            "Nothing lifts the hold.\n\nFACTORY-DIRECTOR: person: {HOLD}"
+        )) else {
+            panic!("the last message is not left for a person");
+        };
+        let mut rig = Rig::new();
+        let run = started(&mut rig);
+        let posted = posting(&mut rig);
+        show(&mut rig, &run, None);
+        script(&rig, done(DirectorResult::Person { reason }));
+        let written = rig.hub.writes();
+        let events = ledger_len(&rig, &run);
+        for _ in 0..3 {
+            directed(&mut rig, DIRECTOR);
+        }
+        assert_eq!(
+            state_of(&rig, &run),
+            Some(("left_for_person", Some(HOLD.into())))
+        );
+        let card = shown_draft(&rig, &run).expect("the card shows the record");
+        assert_eq!(card.state, "left_for_person");
+        assert_eq!(card.reason.as_deref(), Some(HOLD));
+        assert_eq!(card.answer, None);
+        assert_eq!(posted.load(Ordering::SeqCst), 0);
+        assert_eq!(rig.hub.writes(), written);
+        assert_eq!(rig.hub.labels(5), ["factory:needs-info"]);
+        assert_eq!(ledger_len(&rig, &run), events);
+        let next = RunId::new(REPO, 5, 2).unwrap();
+        assert!(rig.ledger.read(&next).unwrap().is_empty());
+        assert_eq!(rig.creates().len(), 1);
+        assert_eq!(sends(&rig).len(), 1);
+    }
+
+    #[test]
     fn a_timed_out_session_is_left_for_a_person_and_any_other_failure_says_no_answer() {
         let mut rig = Rig::new();
         let run = started(&mut rig);
