@@ -1349,6 +1349,153 @@ describe("machine pause", () => {
     });
   });
 
+  describe("when settings arrive while a pause is being saved", () => {
+    const SEQ = 7;
+
+    async function driven(paused: string[] = []) {
+      const answers: Record<string, (response: Response) => void> = {};
+      const out = (id: string) => () => new Promise<Response>((resolve) => (answers[id] = resolve));
+      fakeDaemon({ [`POST /api/machines/${OTHER}/pause`]: out(OTHER), [`POST /api/machines/${ME}/pause`]: out(ME) });
+      let change: (next: SharedSettings) => void = () => {};
+      let go: (id: string) => void = () => {};
+      function Live() {
+        const [given, setGiven] = useState<SharedSettings>({ ...limited, seq: SEQ, paused });
+        const [id, setId] = useState(OTHER);
+        change = setGiven;
+        go = setId;
+        const machines = fleet([at(ME, 1), at(OTHER, 1)], given, {}, [ME, OTHER]);
+        return <SettingsMachine {...pageProps({ state: { ...emptyState, synced: true, settings: given, protocol: MACHINE_PAUSE_SINCE }, machines, here: ME })} machineId={id} />;
+      }
+      await renderApp(<Live />);
+      return {
+        arrives: (seq: number, held: string[]) => act(() => change({ ...limited, seq, paused: held })),
+        answered: (id: string, response = new Response(null, { status: 204 })) =>
+          act(async () => {
+            answers[id](response);
+            await new Promise((resolve) => setTimeout(resolve));
+          }),
+        open: (id: string) => act(() => go(id)),
+      };
+    }
+
+    function expectSwitch(word: "Paused" | "Taking work", busy = false) {
+      expect(taking().checked).toBe(word === "Taking work");
+      expect(taking().disabled).toBe(busy);
+      expect(within(section()).getByText(word)).toBeDefined();
+    }
+
+    it("stays off after an unrelated edit, until the copy that holds the pause arrives", async () => {
+      const { arrives, answered } = await driven();
+      fireEvent.click(taking());
+      arrives(SEQ + 1, []);
+      expectSwitch("Paused", true);
+      await answered(OTHER);
+      expectSwitch("Paused");
+      arrives(SEQ + 2, [OTHER]);
+      expectSwitch("Paused");
+      arrives(SEQ + 3, []);
+      expectSwitch("Taking work");
+    });
+
+    it("stays on after an unrelated edit, until the copy that holds the end of the pause arrives", async () => {
+      const { arrives, answered } = await driven([OTHER]);
+      fireEvent.click(taking());
+      arrives(SEQ + 1, [OTHER]);
+      expectSwitch("Taking work", true);
+      await answered(OTHER);
+      expectSwitch("Taking work");
+      arrives(SEQ + 2, []);
+      expectSwitch("Taking work");
+      arrives(SEQ + 3, [OTHER]);
+      expectSwitch("Paused");
+    });
+
+    it.each([
+      ["pause", [], [OTHER], "Paused", "Taking work"],
+      ["end of a pause", [OTHER], [], "Taking work", "Paused"],
+    ] as const)("follows the settings when the copy that holds the %s arrives before the save answers", async (_, before, after, pressed, undone) => {
+      const { arrives, answered } = await driven([...before]);
+      fireEvent.click(taking());
+      arrives(SEQ + 1, [...after]);
+      await answered(OTHER);
+      expectSwitch(pressed);
+      arrives(SEQ + 2, [...before]);
+      expectSwitch(undone);
+    });
+
+    it.each([
+      ["pause", [], [OTHER], "Taking work"],
+      ["end of a pause", [OTHER], [], "Paused"],
+    ] as const)("follows a change made elsewhere after the %s arrived, when both come before the save answers", async (_, before, after, undone) => {
+      const { arrives, answered } = await driven([...before]);
+      fireEvent.click(taking());
+      arrives(SEQ + 1, [...after]);
+      arrives(SEQ + 2, [...before]);
+      await answered(OTHER);
+      expectSwitch(undone);
+    });
+
+    it("keeps the pressed and the sent value on their own machine while another is open", async () => {
+      const { arrives, answered, open } = await driven();
+      fireEvent.click(taking());
+      open(ME);
+      expectSwitch("Taking work");
+      open(OTHER);
+      expectSwitch("Paused", true);
+      open(ME);
+      arrives(SEQ + 1, []);
+      await answered(OTHER);
+      expectSwitch("Taking work");
+      open(OTHER);
+      expectSwitch("Paused");
+    });
+
+    it("keeps a refusal on its own machine while another is open", async () => {
+      const { answered, open } = await driven();
+      fireEvent.click(taking());
+      open(ME);
+      await answered(OTHER, json(503, { error: "the acting coordinator cannot be reached" }));
+      expectSwitch("Taking work");
+      expect(screen.queryByRole("alert")).toBeNull();
+      open(OTHER);
+      expectSwitch("Taking work");
+      expect(within(section()).getByRole("alert").textContent).toBe("the acting coordinator cannot be reached");
+    });
+
+    it("follows a change made elsewhere to a machine that was not open when its pause arrived", async () => {
+      const { arrives, answered, open } = await driven();
+      fireEvent.click(taking());
+      open(ME);
+      arrives(SEQ + 1, [OTHER]);
+      arrives(SEQ + 2, []);
+      await answered(OTHER);
+      open(OTHER);
+      expectSwitch("Taking work");
+    });
+
+    it("keeps both machines' presses when both saves are out at once", async () => {
+      const { answered, open } = await driven();
+      fireEvent.click(taking());
+      open(ME);
+      fireEvent.click(taking());
+      await answered(OTHER);
+      expectSwitch("Paused", true);
+      await answered(ME, json(503, { error: "the acting coordinator cannot be reached" }));
+      expectSwitch("Taking work");
+      open(OTHER);
+      expectSwitch("Paused");
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("says the pause was not saved when the refusal has no message", async () => {
+      const { answered } = await driven();
+      fireEvent.click(taking());
+      await answered(OTHER, json(503, { error: "" }));
+      expectSwitch("Taking work");
+      expect(within(section()).getByRole("alert").textContent).toBe("Pause was not saved.");
+    });
+  });
+
   it("disables the switch for a machine the fleet's list does not hold", async () => {
     const calls = mockFetch();
     await show(OTHER, { given: { ...limited, machines: [{ id: ME, name: "studio", address: "", key: "" }] } });

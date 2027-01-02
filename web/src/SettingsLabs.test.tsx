@@ -503,6 +503,14 @@ describe("Detailed sessions on the Labs page", () => {
     expect(detailed().checked).toBe(true);
   });
 
+  it("says detailed sessions was not saved when the refusal has no message", async () => {
+    answering(503, { error: "" });
+    await renderApp(<SettingsLabs {...fleet(false)} />, "/settings/labs");
+    fireEvent.click(detailed());
+    expect((await within(own()).findByRole("alert")).textContent).toBe("Detailed sessions was not saved.");
+    expect(detailed().checked).toBe(false);
+  });
+
   it("is locked with the reason while the acting coordinator is too old", async () => {
     await renderApp(<SettingsLabs {...fleet(false, SEQ, DETAILED_SESSIONS_SINCE - 1)} />, "/settings/labs");
     expect(detailed().disabled).toBe(true);
