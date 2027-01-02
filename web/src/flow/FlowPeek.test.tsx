@@ -2,11 +2,11 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { type QueryClient, useMutation, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
+import { type AnyRecord, type Changes, type HeldUp, type LiveRun, type Mark, type Project, type SessionState, type RunFinding, type RunFindings, startShell, type TerminalState } from "../api";
 import type { AttentionItem } from "../attention/attention";
 import { emptyState, type MachineView, type ShellView, type WorkspaceView } from "../fleet";
 import { Shell, type ShellValue } from "../pages";
-import { TerminalActions } from "../TerminalMenu";
+import { TerminalActions, useTerminalActions } from "../TerminalMenu";
 import { heldUp, liveRun, ME } from "../test-fixtures";
 import { fakeDaemon as daemonWith, json, renderApp, type Routes, withFleet } from "../test-utils";
 import type { RunQueue, RunRuling } from "../generated/wire";
@@ -216,27 +216,19 @@ describe("flow peek foot", () => {
   });
 });
 
-describe("flow peek steps", () => {
-  const ran = (text: string): Mark => ({ kind: "tool", tool: "Bash", text: `$ ${text}`, at: Date.now() - MIN });
-  const trails: Routes = { "POST /api/sessions/:id/trail": (_, url) => json(200, { steps: [ran(url.includes("s1") ? "npm test" : "review-gate run")] }) };
-  const two = () => {
-    const lead = sessionRow("working");
-    return runCard({ step: "building" }, "building", { lead, terminals: [lead, sessionRow("idle", { terminal: "t9", session: "s9" }), shellRow("running")] });
-  };
+describe("flow peek rows without the lanes (#3018)", () => {
+  const ran: Mark = { kind: "tool", tool: "Bash", text: "$ npm test", at: Date.now() - MIN };
+  const trails: Routes = { "POST /api/sessions/:id/trail": () => json(200, { steps: [ran] }) };
 
-  it("shows the open terminal's steps under its screen, above its controls, and follows the row you open", async () => {
+  it.each(["starting", "working", "idle", "waiting_for_you", "finished", "failed", "stuck", "unreachable"] as SessionState[])("shows a %s session's screen and controls with nothing between them, and reads no trail", async (state) => {
     const daemon = fakeDaemon(trails);
-    const { drawer } = await peek(two());
-    const steps = await within(drawer).findByRole("region", { name: "What it has done" });
-    expect(rows()[0].contains(steps)).toBe(true);
-    expect(steps.compareDocumentPosition(within(rows()[0]).getByRole("group", { name: "Terminal actions" }))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-    await within(steps).findByText("npm test");
-    expect(daemon.reads.filter((r) => r.url.endsWith("/trail")).map((r) => r.url)).toEqual(["/api/sessions/s1/trail"]);
-    fireEvent.click(within(rows()[1]).getAllByRole("button")[0]);
-    await within(drawer).findByText("review-gate run");
-    expect(within(drawer).queryByText("npm test")).toBeNull();
-    fireEvent.click(within(rows()[2]).getAllByRole("button")[0]);
-    expect(within(drawer).queryByRole("region", { name: "What it has done" })).toBeNull();
+    const lead = sessionRow(state);
+    const { drawer } = await peek(runCard({ step: "building" }, "building", { lead, terminals: [lead] }));
+    const pane = within(rows()[0]).getByTestId("pane");
+    expect(pane.nextElementSibling).toBe(within(rows()[0]).getByRole("group", { name: "Terminal actions" }));
+    expect(within(drawer).queryByRole("region", { name: /has done/ })).toBeNull();
+    expect(within(drawer).queryByRole("slider")).toBeNull();
+    expect(daemon.reads.some((r) => r.url.endsWith("/trail"))).toBe(false);
   });
 
   it("does not ask for the steps of a session its run has settled", async () => {
@@ -245,6 +237,216 @@ describe("flow peek steps", () => {
     await peek(runCard({ step: "building" }, "building", { lead, terminals: [lead] }));
     expect(rows()).toHaveLength(1);
     expect(daemon.reads.some((r) => r.url.endsWith("/trail"))).toBe(false);
+  });
+});
+
+describe("flow peek Resume on a terminal's row (#3018)", () => {
+  const DAY = 24 * 60 * MIN;
+  const record = (body: Record<string, unknown> = {}): AnyRecord => ({
+    kind: "session",
+    owner: ME,
+    version: 3,
+    deleted: false,
+    body: { id: "s1", workspace: "w1", terminal: "t1", model: "opus", state: "finished", name: null, since: Date.now() - 5 * MIN, conversation: "c1", ...body },
+  });
+  const show = (session: AnyRecord, { machine = studio, lost = false, state = "finished" as SessionState } = {}) => {
+    const lead = sessionRow(state, { machine, since: Date.now() - 5 * MIN });
+    return peek(placed({ lead, terminals: [lead, shellRow("running")] }), {
+      fleet: { state: { ...emptyState, synced: true, records: [session] }, machines: [machine], link: { tries: 0, retry: () => {}, ...(lost && { lostAt: Date.now() }) } },
+    });
+  };
+  const resume = () => within(rows()[0]).getByRole<HTMLButtonElement>("button", { name: "Resume" });
+  const opener = (row: HTMLElement) => row.querySelector<HTMLButtonElement>("button[aria-expanded]")!;
+
+  it("has Resume beside the age, outside the button that opens the row, whether or not the row is open", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(opener(rows()[0]).getAttribute("aria-expanded")).toBe("true");
+    expect(within(opener(rows()[0])).getByText("5m")).toBeTruthy();
+    expect(opener(rows()[0]).nextElementSibling).toBe(resume());
+    fireEvent.click(opener(rows()[1]));
+    expect(opener(rows()[0]).getAttribute("aria-expanded")).toBe("false");
+    expect(opener(rows()[0]).nextElementSibling).toBe(resume());
+    expect(within(rows()[1]).queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("wears the peek's outlined button look, 40 px high on a phone", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(resume().className).toBe(within(rows()[0]).getByRole("link", { name: "Attach" }).className);
+    expect(resume().className.split(" ")).toEqual(expect.arrayContaining(["outline-1", "max-md:h-10", "shrink-0"]));
+  });
+
+  it.each([
+    ["is live", record({ state: "idle" }), "idle"],
+    ["has no conversation", record({ conversation: "" }), "finished"],
+    ["is past its 7 days", record({ since: Date.now() - 8 * DAY }), "finished"],
+    ["is a factory build session", record({ run: "o__r__42__1" }), "finished"],
+  ] as [string, AnyRecord, SessionState][])("has no Resume when the session %s", async (_name, session, state) => {
+    fakeDaemon({});
+    await show(session, { state });
+    expect(rows()).toHaveLength(2);
+    expect(screen.queryByRole("button", { name: "Resume" })).toBeNull();
+  });
+
+  it("reads Resuming… and is disabled until the call answers, leaves the row as it is, then opens the new terminal", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const { router } = await show(record());
+    fireEvent.click(opener(rows()[1]));
+    fireEvent.click(resume());
+    const waiting = await within(rows()[0]).findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    expect(opener(rows()[0]).getAttribute("aria-expanded")).toBe("false");
+    expect(router.state.location.pathname).toBe("/");
+    await act(async () => answer(json(200, { terminal: "t9" })));
+    await waitFor(() => expect(router.state.location.pathname).toBe("/terminals/t9"));
+    expect(daemon.reads.filter((r) => r.url.endsWith("/unsettle"))).toEqual([{ url: "/api/sessions/s1/unsettle", method: "POST", body: undefined }]);
+  });
+
+  it.each([404, 409])("shows the reason of a %i under the row and offers Resume again", async (status) => {
+    const reason = "The branch login-fix is checked out in another worktree";
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(status, { error: reason }) });
+    const { router } = await show(record());
+    fireEvent.click(resume());
+    const said = await within(rows()[0]).findByRole("alert");
+    expect(said.textContent).toBe(reason);
+    expect(opener(rows()[0]).parentElement!.nextElementSibling).toBe(said);
+    expect(resume().disabled).toBe(false);
+    expect(router.state.location.pathname).toBe("/");
+  });
+
+  it("is disabled, and says why, while the owner is offline", async () => {
+    fakeDaemon({});
+    await show(record(), { machine: { ...studio, status: "offline" } });
+    expect(resume().disabled).toBe(true);
+    expect(resume().title).toBe("Its machine is unreachable");
+  });
+
+  it("is disabled while this page has lost its daemon, with no title about the machine", async () => {
+    fakeDaemon({});
+    await show(record(), { lost: true });
+    expect(resume().disabled).toBe(true);
+    expect(resume().title).toBe("");
+  });
+
+  const unsettles = (daemon: ReturnType<typeof fakeDaemon>) => daemon.reads.filter((r) => r.url.endsWith("/unsettle"));
+  const hosted: { deliver?: (session: AnyRecord) => void; setOpen?: (open: boolean) => void } = {};
+  function Board({ first }: { first: AnyRecord }) {
+    const [session, deliver] = useState(first);
+    const [open, setOpen] = useState(true);
+    useEffect(() => {
+      Object.assign(hosted, { deliver, setOpen });
+    }, []);
+    const lead = sessionRow("finished", { since: Date.now() - 5 * MIN });
+    const card = placed({ lead, terminals: [lead] });
+    return withFleet(
+      <Shell.Provider value={noShell}>{open && <FlowPeek card={card} projects={projects} here={ME} onClose={() => setOpen(false)} />}</Shell.Provider>,
+      { state: { ...emptyState, synced: true, records: [session] }, machines: [studio] },
+    );
+  }
+  const shut = () => {
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(screen.queryByRole("complementary")).toBeNull();
+  };
+  const reopen = () => act(() => hosted.setOpen!(true));
+
+  it("still reads Resuming… when the peek is closed and opened while the call runs, and then shows its refusal", async () => {
+    let answer: (response: Response) => void = () => {};
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => (answer = resolve)) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await within(rows()[0]).findByRole("button", { name: "Resuming…" });
+    shut();
+    reopen();
+    expect(within(rows()[0]).getByRole<HTMLButtonElement>("button", { name: "Resuming…" }).disabled).toBe(true);
+    await act(async () => answer(json(409, { error: "Another worktree has it" })));
+    expect((await within(rows()[0]).findByRole("alert")).textContent).toBe("Another worktree has it");
+    expect(resume().disabled).toBe(false);
+    expect(unsettles(daemon)).toHaveLength(1);
+  });
+
+  it("shows a refusal that came while the peek was closed, until Resume is pressed again", async () => {
+    const answers: ((response: Response) => void)[] = [];
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>((resolve) => answers.push(resolve)) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await waitFor(() => expect(answers).toHaveLength(1));
+    shut();
+    await act(async () => answers[0](json(409, { error: "Another worktree has it" })));
+    reopen();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("Another worktree has it");
+    fireEvent.click(resume());
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(within(rows()[0]).queryByRole("alert")).toBeNull();
+  });
+
+  it("still shows, ten minutes later, a refusal that came while the peek was closed", async () => {
+    const sent = unanswered();
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": sent.route });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await waitFor(() => expect(unsettles(daemon)).toHaveLength(1));
+    await longBefore(async () => {
+      shut();
+      await sent.answer(json(409, { error: "Another worktree has it" }));
+    });
+    reopen();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("Another worktree has it");
+  });
+
+  it("keeps the reason of a 410 when the session then loses its conversation, and the row keeps the keyboard", async () => {
+    fakeDaemon({ "POST /api/sessions/:id/unsettle": () => json(410, { error: "The conversation is gone" }) });
+    await renderApp(<Board first={record()} />);
+    fireEvent.click(resume());
+    await within(rows()[0]).findByRole("alert");
+    const held = opener(rows()[0]);
+    held.focus();
+    act(() => hosted.deliver!({ ...record({ conversation: undefined }), version: 4 } as AnyRecord));
+    expect(within(rows()[0]).queryByRole("button", { name: "Resume" })).toBeNull();
+    expect(within(rows()[0]).getByRole("alert").textContent).toBe("The conversation is gone");
+    expect(document.activeElement).toBe(held);
+  });
+
+  it("keeps the keyboard on the row when its session ends and Resume appears", async () => {
+    fakeDaemon({});
+    await renderApp(<Board first={record({ state: "working" })} />);
+    const held = opener(rows()[0]);
+    held.focus();
+    act(() => hosted.deliver!({ ...record(), version: 4 } as AnyRecord));
+    expect(resume()).toBeTruthy();
+    expect(document.activeElement).toBe(held);
+  });
+
+  it("waits for a resume of the same session started elsewhere on the page, and sends no second one", async () => {
+    const daemon = fakeDaemon({ "POST /api/sessions/:id/unsettle": () => new Promise<Response>(() => {}) });
+    const Elsewhere = () => {
+      const at = useTerminalActions();
+      return <button onClick={() => void at?.resume("s1", "login-fix")}>Elsewhere</button>;
+    };
+    const lead = sessionRow("finished", { since: Date.now() - 5 * MIN });
+    await renderApp(
+      withFleet(
+        <Shell.Provider value={noShell}>
+          <TerminalActions onOpen={vi.fn()} onBeside={vi.fn()} onSteps={vi.fn()} onChanges={vi.fn()} onFind={vi.fn()} onNewSession={vi.fn()}>
+            <Elsewhere />
+            <FlowPeek card={placed({ lead, terminals: [lead] })} projects={projects} here={ME} onClose={vi.fn()} />
+          </TerminalActions>
+        </Shell.Provider>,
+        { state: { ...emptyState, synced: true, records: [record()] }, machines: [studio] },
+      ),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Elsewhere" }));
+    const waiting = await within(rows()[0]).findByRole<HTMLButtonElement>("button", { name: "Resuming…" });
+    expect(waiting.disabled).toBe(true);
+    fireEvent.click(waiting);
+    await waitFor(() => expect(unsettles(daemon)).toHaveLength(1));
+  });
+
+  it("tells the open terminal that its row has Resume, so it draws none", async () => {
+    fakeDaemon({});
+    await show(record());
+    expect(panes.seen.at(-1)).toMatchObject({ id: "t1", resumeOnRow: true });
   });
 });
 
